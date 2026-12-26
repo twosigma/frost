@@ -52,9 +52,10 @@ module vec_fp_due_formal (
 );
   logic past = 1'b0;
   always_ff @(posedge i_clk) past <= 1'b1;
+  logic [2:0] due_pair;
   logic position_next;
-  assign position_next = roll_d && stream_next && group_d < last_group_q &&
-      pair_d == last_pair_q - 3'd1;
+  assign due_pair = (last_pair_q == 3'd0) ? 3'd0 : (last_pair_q - 3'd1);
+  assign position_next = roll_d && stream_next && group_d < last_group_q && pair_d == due_pair;
   always_comb begin
     if (!past) assume (i_rst);
     // vec_unit issues only into a ready executor.

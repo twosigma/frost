@@ -34,6 +34,7 @@ from .test_vec_fp_exec import (
     execute,
     geometry,
     has_sum_unit,
+    op_beat_width,
     unordered_sum,
 )
 
@@ -172,12 +173,12 @@ class Producer:
 
     @classmethod
     def from_result(
-        cls, owner: int, op: Instruction, model: Model, mask: int
+        cls, owner: int, op: Instruction, model: Model, mask: int, lanes: int = 2
     ) -> "Producer":
-        """Pack active elements into two-lane beats or whole broadcast registers."""
+        """Pack active elements into dynamic-width beats or whole broadcast registers."""
         _, dw, _, reduction = geometry(op.name, op.sew)
         per_reg = model.vlen // dw
-        group = per_reg if op.name == "mv_v_f" else 2
+        group = per_reg if op.name == "mv_v_f" else op_beat_width(op.name, lanes)
         beats: dict[int, int] = {}
         for i in range(op.start, op.vl):
             if not reduction and not op.vm and not (mask >> i & 1):
@@ -200,6 +201,7 @@ class OverlapBench:
         """Attach the VRF image and the ordered reference queue."""
         self.dut = dut
         self.vlen = len(dut.o_wdata)
+        self.lanes = int(dut.LANES.value)
         self.registered = int(dut.VRF_REG_DATA.value)
         self.registered_hazard = int(dut.REGISTERED_HAZARD.value)
         self.sum_unit = has_sum_unit(dut)
@@ -292,7 +294,9 @@ class OverlapBench:
                 and older.forwardable(self.vlen)
                 and older.sew == op.sew
                 and older.vl >= op.vl
-                and p.launches == (older.vl + 1) // 2
+                and p.launches
+                == (older.vl + op_beat_width(older.name, self.lanes) - 1)
+                // op_beat_width(older.name, self.lanes)
             ):
                 mask |= 1 << older.vd
                 owner = p.owner
@@ -396,7 +400,11 @@ class OverlapBench:
             if int(dut.stream_launch.value):
                 producer = self.producers[-1]
                 if producer.op.forwardable(self.vlen):
-                    assert int(dut.idx_q.value) == 2 * producer.launches
+                    assert (
+                        int(dut.idx_q.value)
+                        == op_beat_width(producer.op.name, self.lanes)
+                        * producer.launches
+                    )
                     producer.launches += 1
         if accepted:
             assert insn is not None
@@ -442,6 +450,7 @@ class OverlapBench:
                 scratch.regs = self.model.regs.copy()
                 _, oracle.pairs, _ = unordered_sum(
                     scratch,
+                    self.lanes,
                     int(dut.VRF_REG_DATA.value) == 1,
                     aw_u,
                     dw_u,
@@ -469,7 +478,9 @@ class OverlapBench:
             )
             self.expected.append((flags, insn))
             self.producers.append(
-                Producer.from_result(self.allocate, insn, self.model, mask_before)
+                Producer.from_result(
+                    self.allocate, insn, self.model, mask_before, self.lanes
+                )
             )
             self.allocate ^= 1
         self.prepared = insn if prepare and not reset and not accepted else None
@@ -571,7 +582,8 @@ class OverlapBench:
             finished = self.producers.popleft()
             assert not finished.writes, (owner, finished.writes)
             if owner.forwardable(self.vlen):
-                assert finished.launches == (owner.vl + 1) // 2
+                bw = op_beat_width(owner.name, self.lanes)
+                assert finished.launches == (owner.vl + bw - 1) // bw
             assert int(dut.context_done_id.value) == finished.owner
             assert int(dut.o_flags_valid.value) == bool(flags), f"{owner}: flag pulse"
             assert int(dut.o_flags.value) == flags, f"{owner}: flags"
@@ -1071,10 +1083,10 @@ async def dependent_rounded_beats(dut: Any) -> None:
                 # Native arithmetic returns at +9. The second instruction
                 # can use a prepared read and launch one clock later. For
                 # subsequent instructions, a write from the previous owner
-                # of v16 invalidates the read. With eight pairs there are
+                # of v16 invalidates the read. With eight beats there are
                 # too few clocks to prepare it again before admission.
                 # PRE, PRE2 and SNAP put launch at admission +4.
-                beats = (length + 1) // 2
+                beats = (length + b.lanes - 1) // b.lanes
                 lane = 7 + 2
                 ready_gap = lane + 1
                 following = max(ready_gap, beats + 4)
@@ -1087,7 +1099,7 @@ async def dependent_rounded_beats(dut: Any) -> None:
         admitted = b.accepted_cycles[-1]
         await b.drain()
         isolated[sew] = b.completion_cycles[-1] - admitted
-        assert isolated[sew] <= 18 + (n + 1) // 2
+        assert isolated[sew] <= 18 + (n + b.lanes - 1) // b.lanes
 
         if sew == 32:
             # Malformed scalar boxes become quiet NaNs before arithmetic,
@@ -1205,7 +1217,9 @@ async def dependent_rounded_beats(dut: Any) -> None:
     assert b.forwarded_admissions > 100
     assert b.forwarded_returns > 0
     assert 1 in b.return_to_launch
-    assert b.return_to_launch.count(3) == (5 * (24 - 2) if b.vlen == 512 else 0)
+    assert b.return_to_launch.count(3) == (
+        5 * (24 - 2) if b.vlen // 32 == 8 * b.lanes else 0
+    )
     dut._log.info(
         "Dependent FP: %d completions, %d forwarded admissions, %d immediate returns; "
         "isolated %s; first-beat gaps %s; return-to-launch counts %s",
@@ -1282,10 +1296,10 @@ async def multi_producer_operands(dut: Any) -> None:
 
         # The older destination must cross the VRF read registers while the
         # younger destination comes from its retained rounded beats.
-        # With eight pairs, the younger producer's last launch coincides
-        # with the older producer's final write. Also send a seven-pair
-        # producer to keep admission on the final write itself.
-        for length in (n, n - 2) if n == 16 else (n,):
+        # Retain the extra 512-bit FP32 case with one fewer beat.
+        # Only an eight-beat producer still launches on the cycle
+        # when the older producer writes its final beat.
+        for length in (n, n - b.lanes) if n == 16 else (n,):
             fill()
             prod_a = Instruction("add", sew=sew, vl=n, vd=8, vs2=4)
             prod_b = Instruction("add", sew=sew, vl=length, vd=16, vs2=12)
@@ -1299,11 +1313,14 @@ async def multi_producer_operands(dut: Any) -> None:
             await b.send(consumer_b)
             admission = b.observations[-1]
             # The second producer can start two clocks after admission.
-            # The first writes its last pair nine clocks after that
+            # The first writes its last beat nine clocks after that
             # admission (native lane return plus registered write).
-            if length == 16:
+            if length == 8 * b.lanes:
                 release = b.observations[-2]
-                assert release["lanes"] == 3 and release["index"] == length - 2
+                assert (
+                    release["lanes"] == (1 << b.lanes) - 1
+                    and release["index"] == length - b.lanes
+                )
                 assert not release["accepted"]
                 assert admission["live"] == 1 << second_owner
                 assert not admission["retiring"]
@@ -1513,7 +1530,8 @@ async def check_flag_pair(b: OverlapBench, case: FlagCase) -> None:
     """Observe the actual forwarded launch, beat flags and both owner completions."""
     first, second = case.prepare(b)
     index = first.vl - 1 if case.last else 0
-    beat = index & ~1
+    bw_second = op_beat_width(second.name, b.lanes)
+    beat_second = (index // bw_second) * bw_second
     masked = case.action == "masked"
     dependent = case.role in ("producer", "consumer")
     forward = dependent and not masked
@@ -1537,13 +1555,17 @@ async def check_flag_pair(b: OverlapBench, case: FlagCase) -> None:
         for _ in range(64):
             await b.tick()
             row = b.observations[-1]
-            if row["lanes"] and row["launch_owner"] != owner and row["index"] == beat:
+            if (
+                row["lanes"]
+                and row["launch_owner"] != owner
+                and row["index"] == beat_second
+            ):
                 break
         else:
             raise AssertionError(f"no forwarded launch for {case}")
         # The producer retires on the write edge that launches the consumer's
         # final forwarded beat. Both FP64 elements at VLEN 128 share that beat.
-        retired = int(beat + 2 >= first.vl)
+        retired = int(beat_second + bw_second >= first.vl)
         assert row["retiring"] == retired, case
         assert b.completed == before + retired and len(b.expected) == 2 - retired, case
         await b.tick(reset=True)
@@ -1559,10 +1581,12 @@ async def check_flag_pair(b: OverlapBench, case: FlagCase) -> None:
         expected = []
         for slot, insn in enumerate((first, second)):
             dw = geometry(insn.name, insn.sew)[1]
-            for start in range(0, insn.vl, 2):
+            bw = op_beat_width(insn.name, b.lanes)
+            slot_beat = (index // bw) * bw
+            for start in range(0, insn.vl, bw):
                 flags = (
                     case.flags
-                    if not masked and owner ^ slot == exceptional and start == beat
+                    if not masked and owner ^ slot == exceptional and start == slot_beat
                     else 0
                 )
                 expected.append((owner ^ slot, start * dw // 8, flags))
@@ -1573,19 +1597,26 @@ async def check_flag_pair(b: OverlapBench, case: FlagCase) -> None:
         ]
         assert actual == expected, (case, actual, expected)
 
-    for slot in (0, 1):
+    for slot, insn in enumerate((first, second)):
+        bw = op_beat_width(insn.name, b.lanes)
+        slot_beat = (index // bw) * bw
         launches = [
             r
             for r in b.observations
-            if r["lanes"] and r["launch_owner"] == owner ^ slot and r["index"] == beat
+            if r["lanes"]
+            and r["launch_owner"] == owner ^ slot
+            and r["index"] == slot_beat
         ]
         assert len(launches) == 1, (case, slot)
         row = launches[0]
         inactive = masked and owner ^ slot == exceptional
-        assert row["lanes"] == (3 ^ (1 << (index % 2)) if inactive else 3), case
+        full_mask = (1 << min(bw, insn.vl - slot_beat)) - 1
+        assert row["lanes"] == (
+            full_mask ^ (1 << (index % bw)) if inactive else full_mask
+        ), case
         if slot == 1 and forward:
             assert row["sources"] == 1 and row["forward_owner"] == owner, case
-            actual_a = (row["operand"] >> (64 * (index % 2))) & ((1 << case.width) - 1)
+            actual_a = (row["operand"] >> (64 * (index % bw))) & ((1 << case.width) - 1)
             assert actual_a == forwarded, (case, actual_a, forwarded)
 
 
@@ -1626,7 +1657,7 @@ async def test_fp_boundaries(dut: Any) -> None:
     # Each reset cancels the consumer. The producer also gets canceled when
     # the selected first beat has a successor.
     assert flushed == sum(
-        1 + int(not c.last and b.vlen // c.width > 2)
+        1 + int(not c.last and b.vlen // c.width > b.lanes)
         for c in checked
         if c.action == "flush"
     )

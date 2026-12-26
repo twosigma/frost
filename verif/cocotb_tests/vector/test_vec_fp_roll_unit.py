@@ -48,17 +48,36 @@ async def committed_streams(dut: Any) -> None:
     dut.i_rst.value = 1
     Clock(dut.i_clk, 10, unit="ns").start(start_high=False)
     fp = dut.u_engine.u_fp_exec
+    lanes_cfg = read(fp.LANES)
+    rolling_cfg = bool(read(fp.Rolling))
     for case in (
         "second_word",
         "partial_word",
         "short_mask",
         "full_flush",
         "partial_flush",
+        "fp64_single_flush",
     ):
         b = VecUnitBench(dut)
         await b.reset()
         model = Model(256)
-        if not case.endswith("flush"):
+        if case == "fp64_single_flush":
+            seq = [
+                Op("macc", sew=64, lm=4, vl=16, vd=16, vs2=8, vs1=4),
+                Op("macc", sew=64, lm=4, vl=16, vd=24, vs2=8, vs1=4, rm=3),
+            ]
+            data = {i: 0 for i in range(4, 32)}
+            data.update(
+                {
+                    4: 0x3FF00000,
+                    5: 0x40000000,
+                    8: 0x3FF80000,
+                    9: 0x40080000,
+                    16: 0x3FE00000,
+                    24: 0x40100000,
+                }
+            )
+        elif not case.endswith("flush"):
             seq = [
                 Op("add", sew=32, vl=8, vd=9, vs2=2, vs1=3),
                 Op(
@@ -119,8 +138,10 @@ async def committed_streams(dut: Any) -> None:
             return make_vtype(op.sew, int(op.lm).bit_length() - 1)
 
         physical = model.regs.copy()
-        rolling = bool(read(fp.Rolling))
-        refs = [Record(model, op, i, 0, rolling=rolling) for i, op in enumerate(seq)]
+        refs = [
+            Record(model, op, i, 0, rolling=rolling_cfg, lanes=lanes_cfg)
+            for i, op in enumerate(seq)
+        ]
         b.set_state(i_head_tag=0, i_rob_empty=0, i_vtype=vt(seq[0]), i_vl=seq[0].vl)
         for tag, op in enumerate(seq):
             await b.tick(
@@ -204,21 +225,35 @@ async def committed_streams(dut: Any) -> None:
                 and not read(fp.context_done)
             )
         if not case.endswith("flush"):
-            # Four setup cycles, four beats, final return and write.
-            assert pops[1][0] - pops[0][0] == 4 + 4 + refs[0].latency
+            # Four setup clocks, the active beats, final return and write.
+            assert (
+                pops[1][0] - pops[0][0] == 4 + refs[0].expect_steps() + refs[0].latency
+            )
             assert pops[1][1:] == [0x30330, 0x30000]
+        elif case == "fp64_single_flush":
+            assert pops[0][1:] == [0x000F0FF0, 0x000F0000]
+            assert pops[1][1:] == [0x0F000FF0, 0x0F000000]
         else:
             # An independent multiply issues after the last pair. With
             # read-ahead off, skip empty pairs and refill each further
             # live FP32 row via ADDRESS, READ, READ2 and CAPTURE.
             first = refs[0]
             rows = {index // 8 for index in first.expected_beats}
-            refill = 0 if rolling else 4 * (len(rows) - 1)
-            assert pops[1][0] - pops[0][0] == 4 + first.expect_steps() + refill
+            refill = 0 if rolling_cfg else 4 * (len(rows) - 1)
+            # Read-ahead on a two-beat register needs a head start.
+            setup = 4 + int(rolling_cfg and first.beat_width == 4)
+            assert pops[1][0] - pops[0][0] == setup + first.expect_steps() + refill
             assert flags == [0x10, 0]
             assert pops[0][1:] == [0xFF0F01, 0xFF0000]
             assert pops[1][1:] == [0xFF000F01, 0xFF000000]
-        for reg in (16, 17, 21, 22, 23, 24, 28) if case.endswith("flush") else (16, 17):
+        check_regs = (
+            (16, 17, 24, 25)
+            if case == "fp64_single_flush"
+            else (16, 17, 21, 22, 23, 24, 28)
+            if case.endswith("flush")
+            else (16, 17)
+        )
+        for reg in check_regs:
             val = await b.run_vtox_expect(enc_vfmv_fs(reg), sew=32, vl=8, tag=5)
             assert val == 0xFFFFFFFF00000000 | model.elem(reg, 0, 32), (
                 case,
@@ -266,6 +301,8 @@ async def mixed_retirement(dut: Any) -> None:
     dut.i_rst.value = 1
     Clock(dut.i_clk, 10, unit="ns").start(start_high=False)
     fp = dut.u_engine.u_fp_exec
+    lanes_cfg = read(fp.LANES)
+    rolling_cfg = bool(read(fp.Rolling))
     for seed in (1, 7, 37, 257):
         rng = random.Random(seed)
         b = VecUnitBench(dut)
@@ -382,7 +419,7 @@ async def mixed_retirement(dut: Any) -> None:
                     item, base, lanes = due.pop(t)
                     assert lanes == read(fp.lane_returns), where
                     width = geometry(item.op.name, item.op.sew)[1]
-                    for lane in range(2):
+                    for lane in range(lanes_cfg):
                         if lanes >> lane & 1:
                             idx = base + lane
                             assert (read(fp.lane_results) >> (64 * lane)) & (
@@ -412,7 +449,7 @@ async def mixed_retirement(dut: Any) -> None:
                             due[end] = (current, base, lanes)
                             promised[end + 1] = current
                             current.debt += 1
-                            for lane in range(2):
+                            for lane in range(lanes_cfg):
                                 if not lanes >> lane & 1:
                                     continue
                                 a, bval, c = current.operands[base + lane]
@@ -449,7 +486,7 @@ async def mixed_retirement(dut: Any) -> None:
                     )
                     assert read(dut.e_wr_mask) == pins[pop]["i_wr_mask"], where
                     current = Record(
-                        model, op, issued, t, rolling=bool(read(fp.Rolling))
+                        model, op, issued, t, rolling=rolling_cfg, lanes=lanes_cfg
                     )
                     pending.append(current)
                     issued += 1

@@ -32,7 +32,9 @@
 // arbitrary. Widening data and invalid are checked from raw source fields.
 module vec_fp_sum_formal #(
     parameter int unsigned DEPTH = 32,
-    parameter bit UNORDERED = 1'b0
+    parameter bit DIRECTED_COVER = 0,
+    parameter bit UNORDERED = 1'b0,
+    parameter int unsigned LANES = 2
 ) (
     input logic i_clk,
     i_rst,
@@ -44,9 +46,9 @@ module vec_fp_sum_formal #(
     input logic [4:0] i_vd,
     input logic i_beat,
     i_last,
-    input logic [1:0] i_active,
+    input logic [LANES-1:0] i_active,
     i_other_mask,
-    input logic [1:0][63:0] i_data,
+    input logic [LANES-1:0][63:0] i_data,
     input logic [63:0] i_seed,
     input logic i_take,
     // Clocks from a launch to its result, fixed during a sum.
@@ -60,10 +62,12 @@ module vec_fp_sum_formal #(
     input logic i_check_xor,
     input logic [5:0] i_watch_bit
 );
-  localparam int unsigned PtrBits = $clog2(DEPTH);
+  localparam int unsigned PtrBits  = $clog2(DEPTH);
   // Eight registers give up to four times the queue's beats when FP16 elements
   // are widened. Counts reach the additions of the longest sum.
-  typedef logic [PtrBits+3:0] count_t;
+  localparam int unsigned LaneBits = $clog2(LANES);
+  typedef logic [LaneBits-1:0] lane_t;
+  typedef logic [PtrBits+LaneBits+2:0] count_t;
   typedef logic [PtrBits-1:0] slot_t;
 
   logic free, ready, done, owner, double, launch, add_valid;
@@ -71,14 +75,17 @@ module vec_fp_sum_formal #(
   logic [63:0] result, a, b, add_result_in;
   logic [1:0] aw, dw;
   logic [2:0] rm;
-  // At open i_active[1] describes the length. Each following beat has
-  // two independent mask bits. The odd tail is outside both masks.
-  logic odd_q;
-  logic [1:0] in_range, active;
-  assign in_range = {!(UNORDERED && i_last && odd_q), 1'b1};
-  assign active   = i_open ? i_active : i_active & in_range;
+  // At open the descriptor gives the last lane index. Each following
+  // beat has LANES independent mask bits. Tail slots are outside both masks.
+  lane_t last_lane_q;
+  logic [LANES-1:0] in_range, active;
+  for (genvar k = 0; k < LANES; k++) begin : g_range
+    assign in_range[k] = !UNORDERED || !i_last || k <= int'(last_lane_q);
+  end
+  assign active = i_open ? i_active : i_active & in_range;
   vec_fp_sum #(
-      .DEPTH(DEPTH)
+      .DEPTH(DEPTH),
+      .LANES(LANES)
   ) dut (
       .i_clk,
       .i_rst,
@@ -143,16 +150,23 @@ module vec_fp_sum_formal #(
 
   // The selected beat
   logic [PtrBits+1:0] beat;
-  logic [1:0] active_q;
-  logic [1:0][63:0] value_q;
+  logic [LANES-1:0] active_q;
+  logic [LANES-1:0][63:0] value_q;
   count_t before_q;
 
   function automatic logic [3:0] ones(input logic [14:0] bits);
     ones = '0;
     for (int k = 0; k < 15; k++) ones += 4'(bits[k]);
   endfunction
-  function automatic count_t both(input logic [1:0] bits);
-    both = count_t'(bits[0]) + count_t'(bits[1]);
+  function automatic count_t popcount(input logic [LANES-1:0] bits);
+    popcount = '0;
+    for (int k = 0; k < int'(LANES); k++) popcount += count_t'(bits[k]);
+  endfunction
+  function automatic count_t prefix_pop(input logic [LANES-1:0] bits, input int unsigned upto);
+    prefix_pop = '0;
+    for (int k = 0; k < int'(LANES); k++) begin
+      if (k < int'(upto)) prefix_pop += count_t'(bits[k]);
+    end
   endfunction
 
   always_ff @(posedge i_clk) held_q <= {aw, dw, rm, a, b};
@@ -175,14 +189,14 @@ module vec_fp_sum_formal #(
     end
     if (i_open) begin
       {aw_q, dw_q, rm_q, owner_q, vd_q} <= {i_aw, i_dw, i_rm, i_owner, i_vd};
-      odd_q <= !i_active[1];
+      last_lane_q <= lane_t'(i_active);
       latency_q <= !UNORDERED ? i_latency : (i_dw == 3 ? 5 : i_dw == 2 ? 4 : 3);
       {last_q, any_q, flags_q} <= '0;
       {beats_q, actives_q, launches_q, returns_q} <= '0;
     end else begin
       if (push) begin
         beats_q <= beats_q + 1'b1;
-        actives_q <= actives_q + both(active);
+        actives_q <= actives_q + popcount(active);
         last_q <= i_last;
         any_q <= any_q || |active;
         if (beats_q == 0) seed_q <= i_seed;
@@ -200,6 +214,19 @@ module vec_fp_sum_formal #(
     else if (push && beats_q == 0) latest_q <= i_seed;
   end
 
+  // Only the four-lane unordered witness search uses a directed prefix.
+  // Open once, offer consecutive beats until the last one and hold the
+  // result. Masks, values, length, formats and a mid-flight reset stay free.
+  // All inductions keep the unrestricted interface below.
+  if (DIRECTED_COVER) begin : g_directed
+    logic second = 0;
+    always_ff @(posedge i_clk) begin
+      second <= !past_valid;
+      if (past_valid)
+        a_offer : assume (i_open == second && !i_take && i_beat == (open_q && !last_q));
+    end
+  end
+
   // The executor's side of the interface
   always_ff @(posedge i_clk) begin
     if (!past_valid) a_reset : assume (i_rst);
@@ -211,12 +238,13 @@ module vec_fp_sum_formal #(
     end
   end
 
-  count_t pops;
+  count_t pops, head_consumed;
   slot_t head_slot, beat_slot;
   logic seen, waits;
   count_t base_q[DEPTH];
   assign pops = beats_q - count_t'(dut.count_q);
   assign head_slot = slot_t'(pops);
+  assign head_consumed = prefix_pop(dut.active_q[head_slot], int'(dut.elem_q));
   assign beat_slot = slot_t'(beat);
   assign seen = beats_q > count_t'(beat);
   assign waits = seen && pops <= count_t'(beat);
@@ -234,20 +262,30 @@ module vec_fp_sum_formal #(
     always_ff @(posedge i_clk) begin
       if (check) begin
         n_turns :
-        assert (place > dut.count_q || dut.two_turns_q[s] == (UNORDERED || (&dut.active_q[s])));
+        assert (place > dut.count_q || dut.two_turns_q[s] == (UNORDERED || popcount(
+            dut.active_q[s]
+        ) > 1));
         s_chain :
-        assert (place >= dut.count_q || base_q[slot_t'(s+1)] == base_q[s] + both(dut.active_q[s]));
-        s_tail : assert (place != dut.count_q || actives_q == base_q[s] + both(dut.active_q[s]));
+        assert (place >= dut.count_q || base_q[slot_t'(s+1)] == base_q[s] + popcount(
+            dut.active_q[s]
+        ));
+        s_tail :
+        assert (place != dut.count_q || actives_q == base_q[s] + popcount(dut.active_q[s]));
         // Every waiting beat ends before the count so far, and one that is
         // older than the selected beat ends before that beat.
-        b_total : assert (place > dut.count_q || base_q[s] + both(dut.active_q[s]) <= actives_q);
+        b_total :
+        assert (place > dut.count_q || base_q[s] + popcount(dut.active_q[s]) <= actives_q);
         b_older :
-        assert (!waits || place >= beat_place || base_q[s] + both(dut.active_q[s]) <= before_q);
+        assert (!waits || place >= beat_place || base_q[s] + popcount(dut.active_q[s]) <= before_q);
       end
     end
   end
 
   if (!UNORDERED) begin : g_ordered
+    // A held element is one that has launched.
+    count_t taken;
+    assign taken = launches_q + count_t'(dut.a_valid_q && !dut.hold_q);
+
     // What the adder gets
     always_ff @(posedge i_clk) begin
       if (past_valid && !i_rst && launch) begin
@@ -255,12 +293,31 @@ module vec_fp_sum_formal #(
         p_controls : assert (aw == aw_q && dw == dw_q && rm == rm_q);
         p_turn : assert (flight_q == 0 || (add_valid && ones(flight_q) == 1));
         p_sum : assert (b == (add_valid ? i_add_result : latest_q));
-        p_element0 :
-        assert (beats_q <= count_t'(beat) || !active_q[0] ||
-            launches_q != before_q || a == value_q[0]);
-        p_element1 :
-        assert (beats_q <= count_t'(beat) || !active_q[1] ||
-            launches_q != before_q + count_t'(active_q[0]) || a == value_q[1]);
+      end
+    end
+    for (genvar lane = 0; lane < int'(LANES); lane++) begin : g_ord_lane
+      always_ff @(posedge i_clk) begin
+        if (past_valid && !i_rst && launch) begin
+          p_element :
+          assert (beats_q <= count_t'(beat) || !active_q[lane] ||
+              launches_q != before_q + prefix_pop(
+              active_q, lane
+          ) || a == value_q[lane]);
+        end
+        if (check) begin
+          d_value : assert (!waits || dut.data_q[beat_slot][lane] == value_q[lane]);
+          o_past :
+          assert (!seen || !active_q[lane] ||
+              (waits && !(beat_slot == head_slot && lane < int'(dut.elem_q))) ||
+              before_q + prefix_pop(
+              active_q, lane
+          ) < taken);
+          d_element :
+          assert (!seen || !active_q[lane] || !dut.a_valid_q || dut.hold_q ||
+              launches_q != before_q + prefix_pop(
+              active_q, lane
+          ) || dut.a_q == value_q[lane]);
+        end
       end
     end
 
@@ -296,10 +353,6 @@ module vec_fp_sum_formal #(
       end
     end
 
-    // A held element is one that has launched.
-    count_t taken;
-    assign taken = launches_q + count_t'(dut.a_valid_q && !dut.hold_q);
-
     always_ff @(posedge i_clk) begin
       if (past_valid && !i_rst) begin
         n_open :
@@ -317,7 +370,7 @@ module vec_fp_sum_formal #(
             owner == owner_q && vd == vd_q && latency_q >= 3 && dut.wide_q == wide);
         n_beats :
         assert (dut.first_q == (beats_q == 0) && dut.last_q == last_q &&
-            any_q == (actives_q != 0) && actives_q <= beats_q << 1 &&
+            any_q == (actives_q != 0) && actives_q <= (beats_q << LaneBits) &&
             (!last_q || (beats_q != 0 && !ready)) &&
             (!ready || dut.count_q != (PtrBits + 1)'(DEPTH)) &&
             beats_q <= longest - count_t'(!last_q));
@@ -333,33 +386,21 @@ module vec_fp_sum_formal #(
         ));
         n_flags : assert (dut.flags_q == flags_q && (returns_q != 0 || flags_q == 0));
         o_beat : assert (!waits || dut.active_q[beat_slot] == active_q);
-        d_value0 : assert (!waits || dut.data_q[beat_slot][0] == value_q[0]);
-        d_value1 : assert (!waits || dut.data_q[beat_slot][1] == value_q[1]);
         // b_q holds the running sum whenever no addition is in flight, and through
         // a widening one.
         n_turn :
         assert (ones(flight_q) <= 1 && dut.b_valid_q == (beats_q != 0 && (flight_q == 0 || wide)));
-        n_bound : assert (taken <= (pops << 1) + count_t'(dut.second_q));
+        n_bound : assert (taken <= (pops << LaneBits) + count_t'(dut.elem_q));
         d_sum : assert (!dut.b_valid_q || dut.b_q == latest_q);
         d_seed : assert (launches_q != 0 || beats_q == 0 || latest_q == seed_q);
-        n_split : assert (!dut.second_q || dut.count_q != 0);
-        o_second : assert (!dut.second_q || &dut.active_q[head_slot]);
+        n_split : assert (dut.elem_q == '0 || dut.count_q != 0);
+        o_second :
+        assert (dut.elem_q == '0 || (dut.active_q[head_slot][dut.elem_q] && head_consumed != 0));
         o_taken :
         assert (taken <= actives_q &&
-            taken == (dut.count_q == 0 ? actives_q : base_q[head_slot] + count_t'(dut.second_q)));
+            taken == (dut.count_q == 0 ? actives_q : base_q[head_slot] + head_consumed));
         n_window : assert (!dut.a_valid_q || beats_q != 0);
         o_before : assert (!waits || base_q[beat_slot] == before_q);
-        o_past0 :
-        assert (!seen || !active_q[0] || (waits && !(dut.second_q && beat_slot == head_slot)) ||
-            before_q < taken);
-        o_past1 :
-        assert (!seen || waits || !active_q[1] || before_q + count_t'(active_q[0]) < taken);
-        d_element0 :
-        assert (!seen || !active_q[0] || !dut.a_valid_q || dut.hold_q ||
-            launches_q != before_q || dut.a_q == value_q[0]);
-        d_element1 :
-        assert (!seen || !active_q[1] || !dut.a_valid_q || dut.hold_q ||
-            launches_q != before_q + count_t'(active_q[0]) || dut.a_q == value_q[1]);
       end
     end
 
@@ -377,7 +418,7 @@ module vec_fp_sum_formal #(
     end
   end else begin : g_unordered
     // A second copy sees the same descriptor and beat stream. In particular
-    // only the low bit of vl, carried on open, can shorten the last beat.
+    // only the last lane index, carried on open, can shorten the last beat.
     // Arbitrary arithmetic payloads cannot influence position selection.
     logic other_ready, other_free, other_done, other_add, other_valid;
     logic [4:0] other_flight_q;
@@ -388,7 +429,8 @@ module vec_fp_sum_formal #(
       else other_flight_q <= {other_flight_q[3:0], other_add};
     end
     vec_fp_sum #(
-        .DEPTH(DEPTH)
+        .DEPTH(DEPTH),
+        .LANES(LANES)
     ) peer (
         .i_clk,
         .i_rst,
@@ -426,22 +468,24 @@ module vec_fp_sum_formal #(
     // Label a leaf by its position (1..vl), the seed by zero, and an
     // internal node by its creation number in a separate namespace.
     // The labels follow physical FIFO slots, not active element counts.
-    typedef logic [PtrBits+4:0] tag_t;
+    typedef logic [PtrBits+LaneBits+3:0] tag_t;
     tag_t leaf_q[2], s1_q[2], s2_q[2], front_q[2], back_q[2], serial_q[2];
     tag_t ancestors_q[2][5], x_tag[2], left_tag[2], return_tag[2];
-    logic [1:0] turn, upper, fresh, merge, ret, load;
+    logic [1:0] turn, fresh, merge, ret, load;
+    lane_t selected[2];
     logic [1:0] used[2];
     count_t first_pos[2];
     assign turn = {peer.queued, dut.queued};
-    assign upper = {peer.second, dut.second};
+    assign selected[0] = dut.pick_idx;
+    assign selected[1] = peer.pick_idx;
     assign fresh = {peer.u_x_valid, dut.u_x_valid};
     assign merge = {peer.u_add, dut.u_add};
     assign ret = {peer.returning_q.valid, dut.returning_q.valid};
     assign load = {peer.seed_load, dut.seed_load};
     assign used[0] = dut.acc_cnt_q;
     assign used[1] = peer.acc_cnt_q;
-    assign first_pos[0] = (beats_q - count_t'(dut.count_q)) << 1;
-    assign first_pos[1] = (beats_q - count_t'(peer.count_q)) << 1;
+    assign first_pos[0] = (beats_q - count_t'(dut.count_q)) << LaneBits;
+    assign first_pos[1] = (beats_q - count_t'(peer.count_q)) << LaneBits;
     // Check that the physical slots carry the payloads of those labels.
     // Model the FIFO after removing the two children, before appending a
     // return. At most one old partial or arriving leaf can be left over.
@@ -462,8 +506,8 @@ module vec_fp_sum_formal #(
     assign arrival[1] = {peer.u_x_live, peer.u_x_data};
     assign answer[0] = {dut.returning_q.live, add_valid ? add_result_in : dut.returning_q.data};
     assign answer[1] = {peer.returning_q.live, other_valid ? i_peer_result : peer.returning_q.data};
-    assign read_leaf[0] = {dut.head_active[dut.second_q], dut.head[dut.second_q]};
-    assign read_leaf[1] = {peer.head_active[peer.second_q], peer.head[peer.second_q]};
+    assign read_leaf[0] = {dut.head_active[dut.elem_q], dut.head[dut.elem_q]};
+    assign read_leaf[1] = {peer.head_active[peer.elem_q], peer.head[peer.elem_q]};
     for (genvar m = 0; m < 2; m++) begin : g_tags
       value_t first;
       always_comb begin
@@ -486,7 +530,7 @@ module vec_fp_sum_formal #(
       always_ff @(posedge i_clk) begin
         if (i_open) serial_q[m] <= {1'b1, count_t'(0)};
         else if (merge[m]) serial_q[m] <= serial_q[m] + 1'b1;
-        if (turn[m]) leaf_q[m] <= tag_t'(first_pos[m]) + tag_t'(upper[m]) + 1'b1;
+        if (turn[m]) leaf_q[m] <= tag_t'(first_pos[m]) + tag_t'(selected[m]) + 1'b1;
         s1_q[m] <= leaf_q[m];
         s2_q[m] <= s1_q[m];
         ancestors_q[m][0] <= serial_q[m];
@@ -522,12 +566,12 @@ module vec_fp_sum_formal #(
       end
       if (check) begin
         n_geometry :
-        assert ({dut.first_q, dut.last_q, dut.drained_q, dut.odd_q, dut.wide_q, dut.o_add_dw,
-                 dut.wr_q, dut.rd_q, dut.second_q} ==
-                {peer.first_q, peer.last_q, peer.drained_q, peer.odd_q, peer.wide_q,
-                 peer.o_add_dw, peer.wr_q, peer.rd_q, peer.second_q});
+        assert ({dut.first_q, dut.last_q, dut.drained_q, dut.last_lane_q, dut.wide_q, dut.o_add_dw,
+                 dut.wr_q, dut.rd_q, dut.elem_q} ==
+                {peer.first_q, peer.last_q, peer.drained_q, peer.last_lane_q, peer.wide_q,
+                 peer.o_add_dw, peer.wr_q, peer.rd_q, peer.elem_q});
         n_route :
-        assert (upper[0] == dut.second_q && turn[0] == turn[1] && upper[0] == upper[1] &&
+        assert (selected[0] == dut.elem_q && turn[0] == turn[1] && selected[0] == selected[1] &&
             dut.pop == peer.pop &&
             fresh[0] == fresh[1] && load[0] == load[1] && merge[0] == merge[1]);
         n_labels :
@@ -602,6 +646,19 @@ module vec_fp_sum_formal #(
         (dut.acc1_live_q && dut.acc1_q[bit_pos_q]);
     assign flight_xor = ^(flight_q & flight_bit_q) ^ ^(pending_bit & pending_live & ~pending_add);
 
+    function automatic logic [LANES-1:0] invalid_lanes(
+        input logic [LANES-1:0] mask, input logic [LANES-1:0][63:0] data, input logic dbl);
+      for (int k = 0; k < LANES; k++) invalid_lanes[k] = mask[k] && snan(data[k], dbl);
+    endfunction
+
+    logic [LANES-1:0] source_bits, head_nv;
+    logic prior_head_nv;
+    assign head_nv = invalid_lanes(dut.active_q[head_slot], dut.data_q[head_slot], dw_q == 3);
+    assign prior_head_nv = wide && prefix_pop(head_nv, int'(dut.elem_q)) != 0;
+    for (genvar k = 0; k < LANES; k++) begin : g_source
+      assign source_bits[k] = active[k] && i_data[k][bit_pos_q];
+    end
+
     // Per-beat prefix of independently accepted widening exceptions.
     logic prior_nv[DEPTH], beat_nv[DEPTH];
     assign pending_nv = invalid_q || expected_inv || (live1_q && snan(raw1_q, dw_q == 3));
@@ -610,11 +667,7 @@ module vec_fp_sum_formal #(
     end
     for (genvar s = 0; s < int'(DEPTH); s++) begin : g_nv
       wire [PtrBits:0] place = {1'b0, slot_t'(s) - head_slot} + 1'b1;
-      assign beat_nv[s] = wide && ((dut.active_q[s][0] && snan(
-          dut.data_q[s][0], dw_q == 3
-      )) || (dut.active_q[s][1] && snan(
-          dut.data_q[s][1], dw_q == 3
-      )));
+      assign beat_nv[s] = wide && |invalid_lanes(dut.active_q[s], dut.data_q[s], dw_q == 3);
       always_ff @(posedge i_clk) begin
         if (check) begin
           s_nv_chain :
@@ -631,9 +684,10 @@ module vec_fp_sum_formal #(
           logic [PtrBits:0] pl;
           pl = {1'b0, slot_t'(s) - head_slot} + 1'b1;
           if (pl <= dut.count_q) begin
-            if (dut.active_q[s][0] && !(dut.second_q && slot_t'(s) == head_slot))
-              queue_xor ^= dut.data_q[s][0][bit_pos_q];
-            if (dut.active_q[s][1]) queue_xor ^= dut.data_q[s][1][bit_pos_q];
+            for (int k = 0; k < LANES; k++) begin
+              if (dut.active_q[s][k] && !(slot_t'(s) == head_slot && k < int'(dut.elem_q)))
+                queue_xor ^= dut.data_q[s][k][bit_pos_q];
+            end
           end
         end
       end
@@ -660,14 +714,9 @@ module vec_fp_sum_formal #(
         if (push && beats_q == 0) entered_xor_q <= i_seed[bit_pos_q];
         else if (enter) entered_xor_q <= entered_xor_q ^ dut.u_x_data[bit_pos_q];
         if (push) begin
-          input_nv_q <= input_nv_q || (wide && ((active[0] && snan(
-              i_data[0], dw_q == 3
-          )) || (active[1] && snan(
-              i_data[1], dw_q == 3
-          ))));
+          input_nv_q <= input_nv_q || (wide && |invalid_lanes(active, i_data, dw_q == 3));
           expected_xor_q <= expected_xor_q ^ (beats_q == 0 ? i_seed[bit_pos_q] : 1'b0) ^
-                            (active[0] ? i_data[0][bit_pos_q] : 1'b0) ^
-                            (active[1] ? i_data[1][bit_pos_q] : 1'b0);
+                            (^source_bits);
         end
       end
     end
@@ -678,7 +727,29 @@ module vec_fp_sum_formal #(
     assign outstanding = count_t'(dut.b_live_q) + count_t'(dut.acc1_live_q) + count_t'(ones(
         15'(pending_live)
     ));
-    assign positions = (pops << 1) + count_t'(dut.second_q) - count_t'(odd_q && dut.drained_q);
+    count_t turns, length;
+    assign turns = (pops << LaneBits) + count_t'(dut.elem_q);
+    assign length = (beats_q << LaneBits) - count_t'(~last_lane_q & lane_t'(LANES - 1));
+    assign positions = (last_q && turns > length) ? length : turns;
+
+    for (genvar lane = 0; lane < LANES; lane++) begin : g_unord_lane
+      always_ff @(posedge i_clk) begin
+        if (check) begin
+          d_value : assert (!waits || dut.data_q[beat_slot][lane] == value_q[lane]);
+          o_past :
+          assert (!seen || !active_q[lane] ||
+              (waits && !(beat_slot == head_slot && lane < int'(dut.elem_q))) ||
+              before_q + prefix_pop(
+              active_q, lane
+          ) < taken_u);
+          d_element :
+          assert (!seen || !active_q[lane] || !a_live || a_idx != before_q + prefix_pop(
+              active_q, lane
+          ) || dut.a_q == value_q[lane]);
+        end
+      end
+    end
+
     always_ff @(posedge i_clk) begin
       if (past_valid && !i_rst) begin
         p_free : assert (free == !open_q);
@@ -694,7 +765,7 @@ module vec_fp_sum_formal #(
         if (done) begin
           p_done : assert (open_q && last_q && !launch && returned == launches_q);
           p_count : assert (launches_q == actives_q);
-          p_nodes : assert (count_t'(serial_q[0]) == (beats_q << 1) - count_t'(odd_q));
+          p_nodes : assert (count_t'(serial_q[0]) == length);
           p_result :
           assert (!check_xor_q || (result[bit_pos_q] == entered_xor_q &&
               (DEPTH > 8 || wide || result[bit_pos_q] == expected_xor_q)));
@@ -709,12 +780,12 @@ module vec_fp_sum_formal #(
       end
       if (check) begin
         n_controls :
-        assert (aw == dw_q && dw == dw_q && rm == rm_q && dut.odd_q == odd_q &&
+        assert (aw == dw_q && dw == dw_q && rm == rm_q && dut.last_lane_q == last_lane_q &&
             owner == owner_q && vd == vd_q && dut.wide_q == wide &&
             latency_q == (dw_q == 3 ? 5 : dw_q == 2 ? 4 : 3));
         n_beats :
         assert (dut.first_q == (beats_q == 0) && dut.last_q == last_q &&
-            any_q == (actives_q != 0) && actives_q <= beats_q << 1 &&
+            any_q == (actives_q != 0) && actives_q <= beats_q << LaneBits &&
             (!last_q || (beats_q != 0 && !ready)) &&
             (!ready || dut.count_q != (PtrBits + 1)'(DEPTH)) &&
             beats_q <= longest - count_t'(!last_q));
@@ -755,23 +826,19 @@ module vec_fp_sum_formal #(
         assert (count_t'(serial_q[0]) + count_t'(dut.acc_cnt_q) + count_t'(dut.in_flight_q) +
             count_t'(dut.a_valid_q) + count_t'(dut.widen_s1_q) + count_t'(dut.widen_s2_q) ==
             positions + count_t'(beats_q != 0));
-        n_bound : assert (taken_u <= (pops << 1) + count_t'(dut.second_q));
-        n_split : assert (!dut.second_q || dut.count_q != 0);
-        o_second : assert (!dut.second_q || (dut.second && dut.pop && dut.two_turns));
+        n_bound : assert (taken_u <= turns);
+        n_split : assert (dut.elem_q == '0 || dut.count_q != 0);
+        o_second :
+        assert (dut.elem_q == '0 || (dut.pick_idx == dut.elem_q && dut.two_turns &&
+            dut.pop == (&dut.elem_q)));
         o_beat : assert (!waits || dut.active_q[beat_slot] == active_q);
-        d_value0 : assert (!waits || dut.data_q[beat_slot][0] == value_q[0]);
-        d_value1 : assert (!waits || dut.data_q[beat_slot][1] == value_q[1]);
         o_before : assert (!waits || base_q[beat_slot] == before_q);
         o_taken :
         assert (taken_u <= actives_q && taken_u == (dut.count_q == 0 ? actives_q :
-            base_q[head_slot] + count_t'(dut.second_q && dut.active_q[head_slot][0])));
-        o_past0 :
-        assert (!seen || !active_q[0] || (waits && !(dut.second_q && beat_slot == head_slot)) ||
-            before_q < taken_u);
-        o_past1 :
-        assert (!seen || waits || !active_q[1] || before_q + count_t'(active_q[0]) < taken_u);
+            base_q[head_slot] + head_consumed));
         o_tail :
-        assert (!odd_q || !last_q || dut.count_q == 0 || !dut.active_q[slot_t'(beats_q-1)][1]);
+        assert (!last_q || dut.count_q == 0 ||
+            (dut.active_q[slot_t'(beats_q-1)] >> (int'(last_lane_q) + 1)) == '0);
         d_empty_flags : assert (any_q || (flags_q == 5'd0 && !input_nv_q));
         d_window : assert (beats_q != 0 || (!entered_xor_q && !expected_xor_q));
         d_widen_inv :
@@ -789,17 +856,9 @@ module vec_fp_sum_formal #(
         )));
         d_nv_count :
         assert ((popped_nv_q || a_nv) == (dut.count_q == 0 ? input_nv_q :
-            (prior_nv[head_slot] || (wide && dut.second_q && dut.active_q[head_slot][0] &&
-             snan(
-            dut.data_q[head_slot][0], dw_q == 3
-        )))));
+            (prior_nv[head_slot] || prior_head_nv)));
         d_nv_pipe : assert (popped_nv_q == pending_nv);
         d_flags : assert (dut.flags_q == (flags_q | {invalid_q, 4'b0}));
-        d_element0 :
-        assert (!seen || !active_q[0] || !a_live || a_idx != before_q || dut.a_q == value_q[0]);
-        d_element1 :
-        assert (!seen || !active_q[1] || !a_live ||
-            a_idx != before_q + count_t'(active_q[0]) || dut.a_q == value_q[1]);
         d_seed :
         assert (any_q || beats_q == 0 || ((!dut.b_live_q || dut.b_q == seed_q) &&
             (!dut.acc1_live_q || dut.acc1_q == seed_q) &&
@@ -895,8 +954,8 @@ module vec_fp_sum_formal #(
         c_u_full : cover (i_beat && !ready && open_q && !last_q);
         c_u_copy : cover (check && merge[0] && !launch && other_add && right && !left);
         c_u_join :
-        cover (done && other_done && beats_q == 2 && odd_q && actives_q == 2 &&
-            dut.active_q[0] == 2'b10 && peer.active_q[0] == 2'b11 && peer.active_q[1][0]);
+        cover (done && other_done && beats_q == 2 && last_lane_q == '0 && actives_q == 2 &&
+            dut.active_q[0] == LANES'(2) && peer.active_q[0] == LANES'(3) && peer.active_q[1][0]);
       end
       c_u_reset : cover (past_valid && i_rst && ones(flight_q) >= 4'd2);
     end

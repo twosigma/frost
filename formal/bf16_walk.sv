@@ -138,6 +138,7 @@ module bf16_walk #(
   end
   vec_fp_exec #(
       .VLEN(256),
+      .LANES(2),
       .VRF_REG_DATA(REG_DATA),
       .REGISTERED_HAZARD(OWNERS)
   ) dut (

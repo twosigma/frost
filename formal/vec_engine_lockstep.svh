@@ -34,7 +34,8 @@
 //   scan. The caller tests use two current copies and check the
 //   initial mask scan separately. They cannot establish equivalence
 //   to older control. At VLEN 256 and 512 the engine assumes equal
-//   executor timing. The caller checks use two lanes at every width.
+//   executor timing for the four-lane DUT and the two-lane reference.
+//   The caller checks use two lanes at every width.
 // - u_int_exec: the engine shares completion, write enables, byte masks
 //   and payloads. int_exec{128,256,512}_prove uses STREAM_ISSUE=0.
 //   It checks matching cycles for the unchanged schedules. For reductions,
@@ -457,6 +458,7 @@ end
 
 // ---------------------------------------------------------------------------
 // 7. Inputs and launch conditions for the shared FP executor outputs
+// The caller configuration matches the engine only at VLEN 128.
 // ---------------------------------------------------------------------------
 always_comb begin
   if (seen) begin

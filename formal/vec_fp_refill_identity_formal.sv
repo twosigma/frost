@@ -83,6 +83,7 @@ module vec_fp_refill_identity_formal #(
 
   vec_fp_exec #(
       .VLEN(256),
+      .LANES(2),
       .VRF_REG_DATA(1),
       .PREDECODED_OVERLAP(1),
       .REGISTERED_HAZARD(1),

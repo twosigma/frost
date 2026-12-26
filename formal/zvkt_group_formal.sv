@@ -19,9 +19,9 @@
 // merge-mask data; scheduling must ignore these arbitrary independent values.
 module zvkt_group_formal #(
     parameter int unsigned VLEN = 256,
-    // The cover tasks read idle stand-ins for both FP lanes and the ordered-sum
+    // The cover tasks read idle stand-ins for all FP lanes and the ordered-sum
     // adder (zvkt_fp_idle_units.sv); the proofs use the real units and check
-    // that the idle FP executor leaves both lanes empty.
+    // that the idle FP executor leaves every lane empty.
     parameter bit IDLE_FP_UNITS = 1'b0
 ) (
     input logic i_clk
@@ -114,6 +114,16 @@ module zvkt_group_formal #(
     );
   end
   if (!IDLE_FP_UNITS) begin : gen_fp_lanes_empty
+    for (genvar c = 0; c < 2; c++) begin : gen_copy_empty
+      for (genvar l = 2; l < (VLEN >= 256 ? 4 : 2); l++) begin : gen_lite_empty
+        always_ff @(posedge i_clk) begin
+          if (started && !rst)
+            assert (!gen_copy[c].dut.u_fp_exec.g_lite_lane[l].u_lane.entry_valid_q &&
+                    gen_copy[c].dut.u_fp_exec.g_lite_lane[l].u_lane.select_valid_q == 0 &&
+                    !gen_copy[c].dut.u_fp_exec.g_lite_lane[l].u_lane.o_valid);
+        end
+      end
+    end
     always_ff @(posedge i_clk) begin
       if (started && !rst) begin
         assert (!gen_copy[0].dut.u_fp_exec.u_lane.entry_valid_q &&

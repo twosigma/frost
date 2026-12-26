@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Cycle and byte scoreboard for the real two-lane BF16 executor."""
+"""Cycle and byte scoreboard for the real two- or four-lane BF16 executor."""
 
 from dataclasses import replace
 from itertools import product
@@ -120,11 +120,10 @@ async def score_stream(dut: Any) -> None:
     """Compare pre-edge launches, flags, owners, register samples and actual W0 writes."""
     vlen = len(dut.o_wdata)
     size = vlen // 8
+    lanes = int(dut.LANES.value)
     registered = int(dut.VRF_REG_DATA.value)
-    rolling = bool(int(dut.Bf16Rolling.value))
-    # With BF16 read-ahead off, ordinary FP read-ahead applies only
-    # to widening conversions (vs1 selector 13).
-    widen_rolling = bool(int(dut.Rolling.value))
+    bf_rolling = bool(int(dut.Bf16Rolling.value))
+    fp_rolling = bool(int(dut.Rolling.value))
     for pin in (
         "valid",
         "prepare",
@@ -180,23 +179,34 @@ async def score_stream(dut: Any) -> None:
                     assert int(dut.context_id.value) == owner
                     expected = execute(word, image, check=softfloat)
                     assert not expected.trap
-                    advance = (
-                        (rolling or (op == WIDEN and widen_rolling))
+                    bw = 4 if (lanes == 4 and op in (VV, VF)) else 2
+                    uses_bf_roll = bf_rolling and image.start == 0 and image.vl > 8
+                    uses_fp_roll = (
+                        fp_rolling
+                        and not bf_rolling
+                        and op in (VV, VF, WIDEN)
                         and image.start == 0
                         and image.vl > 8
                     )
-                    first = (6 + 2 * registered) if image.start else (3 + registered)
+                    advance = uses_bf_roll or uses_fp_roll
+                    roll_short = uses_fp_roll and bw == 4
+                    first = (
+                        (6 + 2 * registered)
+                        if image.start
+                        else ((4 if roll_short else 3) + registered)
+                    )
                     last = cycle + 3 + registered
+                    start_aligned = image.start & ~(bw - 1)
                     for i in range(
-                        image.start & ~1, image.vl if image.start < image.vl else 0, 2
+                        start_aligned, image.vl if image.start < image.vl else 0, bw
                     ):
                         groups = (i * 4 // size) - (image.start * 4 // size)
-                        t = cycle + first + (i - (image.start & ~1)) // 2
+                        t = cycle + first + (i - start_aligned) // bw
                         if not advance:
                             t += groups * (3 + registered)
                         last = max(last, t)
                         active = addr = enable = data = results = flags = 0
-                        for lane in range(2):
+                        for lane in range(bw):
                             j = i + lane
                             if not image.active(j, vm):
                                 continue
@@ -240,7 +250,7 @@ async def score_stream(dut: Any) -> None:
             assert int(dut.lane_returns.value) == returns.get(cycle, (0, 0, 0, 0))[0]
             if cycle in returns:
                 active, results, flags, slot = returns[cycle]
-                for lane in range(2):
+                for lane in range(lanes):
                     if active >> lane & 1:
                         for bus, width, bits in (
                             (dut.lane_results, 64, results),
@@ -252,7 +262,10 @@ async def score_stream(dut: Any) -> None:
             assert int(dut.stream_result.value) == (cycle in returns)
             if cycle in returns:
                 _, _, flags, slot = returns[cycle]
-                assert int(dut.beat_flags.value) == ((flags & 31) | (flags >> 5))
+                expected_flags = 0
+                for lane in range(lanes):
+                    expected_flags |= (flags >> (5 * lane)) & 31
+                assert int(dut.beat_flags.value) == expected_flags
                 assert int(dut.head_context_q.value) == slot
             addresses = int(dut.o_raddr.value)
             reads = 0

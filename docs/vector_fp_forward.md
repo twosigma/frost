@@ -1,20 +1,26 @@
 # Rounded vector FP operand forwarding
 
-Rounded operand forwarding extends the two-lane instruction-overlap executor
-with tagged contexts, ordered reduction adders and registered context conflict
-tracking. It retains the arithmetic units, rounding sequence, two instruction
-owners, VRF ports and tagged return calendar.
+Rounded operand forwarding extends the two- or four-lane instruction-overlap
+executor with tagged contexts, ordered reduction adders and registered context
+conflict tracking. It retains the arithmetic units, rounding sequence, two
+instruction owners, VRF ports and tagged return calendar.
 
 Ordinary streaming instructions starting at element zero capture their first
 operand register group alongside the mask snapshot. The admission read already
 provides those addresses, including the optional VRF output register.
-With the read-ahead option enabled, two lanes, VLEN 256 and registered VRF data, independent elements of eligible
-multi-register operations use rolling snapshots. The penultimate step saves
-the last pair in the lane operand registers and captures the next group.
-The final step of the group extracts the first pair of the next group.
-A fully masked pair advances without a launch. The mask covers the whole
-instruction. Restarted streams and other operations use a separate read and
-capture sequence at register boundaries.
+With the read-ahead option enabled, two or four lanes (default four at
+`VLEN >= 256`), VLEN 256 and registered VRF data, independent elements of
+eligible multi-register operations use rolling snapshots. For multi-beat
+groups, the penultimate step saves the last beat in the lane operand registers
+and captures the next group, and the final step extracts the first beat of the
+next group. For single-beat groups under effective four-wide dispatch
+(`beat_width=4`: 4-lane FP64 FMA/misc and FP32-to-FP64 widening FMA/add/sub/mul),
+`roll_single` reads ahead by three words and extracts each arriving word
+directly; a conversion producing FP64 steps at `beat_width=2` on the two full
+lanes and therefore takes two beats per 256-bit register (`roll_short`). A
+fully masked beat advances without a launch. The mask covers the
+whole instruction. Restarted streams and other operations use a separate read
+and capture sequence at register boundaries.
 
 `FROST_VEC_FP_ROLLING` defaults to `1` on 256-bit vector cores (set it to `0`
 to disable read-ahead). The cocotb runner and synthesis build accept only an
@@ -26,11 +32,19 @@ fails elaboration of `cpu_ooo`. The engine requires predecoded overlap and
 registered conflict tracking.
 The option has no effect on dot capability or the five-read, two-write VRF.
 
-A destination word has eight, four or two pairs for FP16, FP32 or FP64.
-With four or eight pairs the first next-word request starts at the mask
-snapshot. Each successful swap requests the following word if present.
-With two pairs the reader requests words one and two at PRE2 and EXTRACT,
-then requests three words ahead at a crossing, always within the group.
+A 256-bit destination word spans 8, 4, or 2 beats at `beat_width=2` (FP16,
+FP32, or FP64, including conversions producing FP64), and 4, 2, or 1 beats at
+effective `beat_width=4` (4-lane FMA/misc).
+With four or eight beats per word the first next-word request starts at the
+mask snapshot, and each successful swap requests the following word if present.
+With two beats (`roll_short`: 2-lane FP64, 2-lane FP64-producing conversions,
+or 4-lane FP32 / FP16-to-FP32 widening) the reader requests words one and two
+at PRE2 and EXTRACT, then requests three words ahead at a crossing, always
+within the group.
+For eligible single-beat streams (`roll_single`: effective four-wide FP64 or
+FP32-to-FP64 widening, `last_pair == 0`) the reader requests words one, two and
+three at PRE, PRE2 and SNAP, then requests four words ahead at each crossing,
+always within the group.
 A widening source advances on every second destination word. The mask
 stays at v0 and each active bit uses the absolute element index.
 
@@ -43,13 +57,18 @@ enable combines those checks with the current step and the common
 route, row, owner and validity checks. The phase proof checks agreement
 of every copy and every slice enable. Acceptance and reset invalidate
 older tokens. A match one clock earlier gives no
-permission to swap. On mismatch, the old last pair still enters the
-operand registers. The snapshot holds, lookahead tokens clear and the
-next boundary goes through ADDRESS, READ, READ2, CAPTURE and EXTRACT.
-This fresh address also applies to equal widths. A stall on the first
-pair of a two-pair word cancels read-ahead the same way. A stalled
-last pair keeps a completed swap. Both cancellations last until the
-next instruction. Reduction feedback and boundary reads are unchanged.
+permission to swap. On mismatch on a multi-beat word, the old last beat still
+enters the operand registers; on a due `roll_single` step with
+`current_match=0`, the sole old beat is already in the operand registers and
+steps now while the next operand sample is discarded on the fresh-address path.
+The snapshot holds, lookahead tokens clear and the next boundary goes through
+ADDRESS, READ, READ2 and CAPTURE (entering STREAM directly when operands are
+ready, or through EXTRACT when needed).
+This fresh address also applies to equal widths. A stall on a due single-beat
+(`roll_single`) or short two-beat (`roll_short`) group cancels read-ahead the
+same way. A stalled final beat of a multi-beat group keeps a completed swap.
+Both cancellations last until the next instruction. Reduction feedback and
+boundary reads are unchanged.
 
 The producer releases its snapshots on its final step. Its context keeps
 all register reservations and flags until ordered completion, which can
@@ -98,7 +117,7 @@ The executor's `i_valid` is an issue pulse already qualified by `o_ready`, as
 checked by its interface assertion. The FSM selects the prepared or normal
 entry state once for that pulse, including admission beside a final broadcast.
 
-With two lanes, the default `FROST_VEC_SUM_UNIT=1` runs FP16, FP32 and FP64
+With two or four lanes, the default `FROST_VEC_SUM_UNIT=1` runs FP16, FP32 and FP64
 sums in their own unit. Setting it to `0` selects exclusive serial
 accumulation. A sum releases its source registers once its last operand beat is
 read, so an eligible younger load can write them while it accumulates. Sums with

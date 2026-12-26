@@ -709,6 +709,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       end
       vec_fp_exec #(
           .VLEN(VLEN),
+          .LANES(2),
           .VRF_REG_DATA(REG_DATA),
           .PREDECODED_OVERLAP(REG_DATA),
           .REGISTERED_HAZARD(REG_DATA)
@@ -736,6 +737,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       );
       vec_fp_exec #(
           .VLEN(VLEN),
+          .LANES(2),
           .VRF_REG_DATA(REG_DATA),
           .PREDECODED_OVERLAP(REG_DATA),
           .REGISTERED_HAZARD(REG_DATA)
@@ -912,9 +914,9 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     end else if (KIND == 4) begin : g_engine
       // Initialize every architectural byte through the external write port.
       // The memories, their selectors and the unowned pipeline data start free.
-      // The engine proof shares FP executor timing and qualified outputs.
-      // caller*_r1_prove checks the registered two-lane caller contract.
-      // No caller row compares a four-lane executor in lockstep.
+      // The registered caller checks two lanes. Engine induction shares
+      // FP outputs at VLEN 256 and 512, where the current executor has
+      // four lanes and the frozen one has two. Only VLEN 128 matches.
       logic [5:0] init;
       wire loading = init < 32;
       logic [VLEN-1:0] observed, observed_dut;

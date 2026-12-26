@@ -69,7 +69,8 @@ that order. For mixed-width groups, use the larger element width.
 | Ordinary multiply on the four-lane product path | Elements | 32/16/8/4 | 32/16/8/4 |
 | Widening multiply on the four-lane product path | Input elements at e8/e16/e32 | 16/8/4 | 16/8/4 |
 | Packed dot products on the four-lane product path | Byte products | 32 | 32 |
-| Streams on the two-lane FP executor | Elements | 2 | 2 |
+| FP arithmetic, comparisons and min/max reductions | Elements | 4 | 4 |
+| FP conversions, divides, square roots and estimates | Elements | 2 | 2 |
 | FP register broadcasts | Elements at e16/e32/e64 | 16/8/4 | 32/16/8 |
 | Serial integer and FP, ordered FP feedback, vector-index gathers and compress | Elements | 1 | 1 |
 | Integer divide and remainder | Collected elements | 1 | 1 |

@@ -136,7 +136,7 @@ module vec_fp_roll_unit_formal #(
   if (!LOCAL_CHECK) begin : g_trace
     logic [1:0] pops, completions;
     logic [ 5:0] beats;
-    wire  [ 7:0] second = vec_pkg::FpRolling ? 34 : 52;
+    wire  [ 7:0] second = vec_pkg::FpRolling ? 22 : 34;
     wire  [31:0] destinations = pops == 0 ? 32'h00ff0000 : 32'hff000000;
     always @(posedge clk) begin
       if (rst) begin
@@ -162,16 +162,16 @@ module vec_fp_roll_unit_formal #(
         p_turn : assert (!u.u_engine.u_fp_exec.roll_due || u.u_engine.u_fp_exec.current_match);
         p_we : assert (u.u_engine.rf_we == {1'b0, write});
         if (write) begin
-          assert (beats < 44 && u.u_engine.rf_waddr[0] ==
-              (beats < 24 ? 16 + (beats >> 2) : 24 + ((beats-24) >> 2)));
-          assert (u.u_engine.rf_wbe[0] == (32'hff << (8 * beats[1:0])));
+          assert (beats < 22 && u.u_engine.rf_waddr[0] ==
+              (beats < 12 ? 16 + (beats >> 1) : 24 + ((beats-12) >> 1)));
+          assert (u.u_engine.rf_wbe[0] == (32'h0000ffff << (16 * beats[0])));
         end
         if (done)
           assert (completions < 2 && u.u_engine.u_fp_exec.context_done_id == completions[0]);
-        if (t >= 140) assert (pops == 2 && completions == 2 && beats == 44 && idle && pending == 0);
+        if (t >= 140) assert (pops == 2 && completions == 2 && beats == 22 && idle && pending == 0);
         c_full : cover (flush && !partial && owners == 3);
         c_partial : cover (flush && partial && owners == 3);
-        c_drain : cover (flushed && idle && completions == 2 && beats == 44);
+        c_drain : cover (flushed && idle && completions == 2 && beats == 22);
         c_replace : cover (pop && u.push);
         if (vec_pkg::FpRolling) begin
           c_due : cover (flush && u.u_engine.u_fp_exec.roll_swap);

@@ -450,7 +450,7 @@ of `vec_fp_sum`. Vector and floating-point 3 runs eight executor tasks
 of `vec_fp_release`. The two bounded memory tasks of `vec_fp_release`
 (`memory_bmc` and `memory_cover`) remain local targets and pin
 `-DFROST_VEC_EARLY_LOAD=0`. `./scripts/frost.py formal --target vec_fp_sum`
-runs every task of the first, and `--target vec_fp_release` those of the second.
+runs the registered tasks of the first, and `--target vec_fp_release` those of the second.
 
 | Target | Tasks and depths | Scope |
 | --- | --- | --- |
@@ -459,7 +459,12 @@ runs every task of the first, and `--target vec_fp_release` those of the second.
 | `vec_fp_release` | `prove`, `wire_prove`, `rolling_prove` and `pair_prove` 3; `bmc` 16; `cover` 24; `rolling_cover` and `pair_cover` 40; `memory_bmc` 20; `memory_cover` 28 | With the unit, a finished instruction reserves only its destination. The first eight tasks check `vec_fp_exec` with free instructions, register masks, read routing, port grants, data and lane timing. While an instruction still has registers to read, it is the one unfinished owner and all of its registers stay reserved. After that its destination stays reserved until it leaves. No register is captured for a finished instruction. A request is accepted only when every earlier instruction has finished or finishes on that edge. `wire_prove` takes register data without the extra output register, `rolling_prove` reads register groups ahead and `pair_prove` waits for port grants, the last two at VLEN 256. `bmc` repeats the checks from reset, so that a fault in them gives a trace. The two memory tasks run `vec_fp_mem_overlap`'s queue configuration with contexts that release their sources: no vector load writes a register that an unfinished FP instruction reads or writes or that a finished one has yet to write, and no vector store reads a register with an FP write pending. |
 
 The `vec_fp_sum` checks hold by induction for sums of up to four times the queue
-depth in beats, which is the longest register group. With the full queue, the
+depth in beats. The four local `lanes4_*` tasks repeat both proofs and both
+covers with a four-beat queue and four lanes. The four-lane unordered cover
+allows 32 frames and searches a single sum offered in consecutive beats with
+the result held. It preserves all nine goals. No induction uses that schedule.
+The other tasks use two lanes.
+With the full queue, the
 checks are split into six groups. Each group assumes only groups before it, so
 the six tasks prove the unit only together.
 
@@ -474,6 +479,24 @@ destination width. The widening reference derives values and invalid from
 raw fields and checks that only active conversions contribute flags.
 The sum proof leaves addition arithmetic to `vec_ordered_add`. The executor
 benches check the beat schedule and compare results and flags with SoftFloat.
+
+### Local FP lane checks
+
+Use `--target` and `--task` together to run the 21 additional local checks.
+The four sum tasks above use a short queue. The others are listed here.
+
+- `vec_fp_lite_equiv` compares the reduced and full lane on supported
+  arithmetic with shared symbolic arithmetic results. The two proofs
+  check general and executor configurations. The executor-mode lane cover
+  has seven goals. Two caller proofs and a six-goal VLEN 256 caller cover
+  check when the four-lane executor may use each lane. They use abstract
+  results, legal dispatch, no sum unit, no BF16 and no paired port use.
+- `vec_fp_pair_queue_lanes4` checks order, byte enables and once-only
+  delivery with direct and registered output. Both have proof and cover.
+- `vec_fp_roll_lanes4` checks rolling control by induction, exercises the
+  FP32, widening FP32 and single-beat FP64 streams in three bounded tasks
+  and includes a cover task.
+- `vec_fp_modes` keeps `lanes2_prove` and `lanes2_cover` for two lanes.
 
 The executor tasks of `vec_fp_release` hold without a time bound. They assume
 only that a request is valid while the executor is ready. The memory tasks are
@@ -2746,7 +2769,9 @@ retires with a nonzero `vstart`, a mispredicted branch while a retired one
 enters the vector queue, and the traps of a conversion and a multiply-add at
 an unsupported element width. `drain_cover` retires the widening conversion,
 the narrowing conversion and the vector-vector multiply-add, and then finds
-the vector unit idle.
+the vector unit idle. `vec_pair_bf16` reaches a join with a packed dot and read-ahead swaps for both
+BF16 and non-BF16 FP operations in one program (via `bf_roll_take` at two lanes
+or BF16-qualified `roll_swap` at the default four lanes).
 
 `investigations/coherence_grant_line_history.sby` passes `-D GRANT_LINE_PROOF`
 when reading `coherence_store_buffer.sv`, matching `coherence_grant_line_history.sby`
@@ -5512,9 +5537,9 @@ local VLEN 128 tasks select the FP16 sum control path.
 
 CI groups the VLEN 256 and 512 caller proofs and covers in
 `Core and vector serial 5` with two workers. The one-frame induction
-limit is 3,000 seconds for `caller512_r0_prove` and 3,660 seconds for
-`caller512_r1_prove`. Both include the two-worker factor of 1.10 and
-the required 2.2 margin, rounded up to whole minutes.
+limit for both `caller512_r0_prove` and `caller512_r1_prove` is 3,720
+seconds. This covers a 1,525.497-second run with the two-worker factor
+of 1.10 and the required 2.2 margin, rounded up to a whole minute.
 
 Each of the six caller covers checks 24 goals in 256 frames. The driver
 starts with prepared adds, an overlapping broadcast and FMA write, all
@@ -5547,12 +5572,16 @@ also excludes the shortened FP schedules, compares and min/max
 reductions. Only the concrete engine covers can select the mask
 transaction exception.
 
-At VLEN 256 and 512, `engine256_prove` and `engine512_prove` assume
+The engine reference has two FP lanes. The current executor defaults
+to four lanes at VLEN 256 and 512. At these widths, `engine256_prove`
+and `engine512_prove` assume
 the same FP completion times, readiness, register masks, busy read
 addresses, valid flags and enabled writes on both sides.
 `caller256_r1_prove` and `caller512_r1_prove` check two lanes with
 registered reads. No caller row proves lockstep for the complete
 production configuration or for a four-lane executor at these widths.
+At VLEN 256 and 512 the default executor uses four lanes, while these
+caller checks keep two.
 
 The standalone integer tasks (`int_exec{128,256,512}_prove`) use
 `STREAM_ISSUE=0` and allowances of 1,500, 3,000 and 6,900 seconds.
@@ -5759,8 +5788,8 @@ both limits). A timeout leaves the task unresolved.
 | `bf16_lane_timing` | Conversions and single-precision multiply-adds in any mix: the lane accepts one in every clock and returns it nine clocks later |
 | `bf16_walk_v256` | Registered reads, alias snapshots, active pairs, byte scatter and ordinary or rolling group changes at m4 |
 | `bf16_owners_v256` | Registered queue lookahead, write debt, FIFO, both owners, flags, recycling and the connected CPU port checks |
-| `vec_fp_modes` | FP executor with shared read ports and both read-aheads enabled: at most one of the three redirects the register addresses |
-| `vec_pair_bf16` | The harness of `vec_pair_walk` with BF16 and both read-aheads enabled. An FP instruction that shares the read ports comes before (`pair_first_bmc`) or after (`pair_last_bmc`) a BF16 and an FP instruction that read ahead. |
+| `vec_fp_modes` | FP executor with shared read ports and read-ahead enabled: at most one mode (`dot_pair`, `roll`, `bf_roll`) redirects the register addresses |
+| `vec_pair_bf16` | The harness of `vec_pair_walk` with BF16, port sharing, and read-ahead enabled. An FP instruction that shares the read ports comes before (`pair_first_bmc`) or after (`pair_last_bmc`) BF16 and non-BF16 FP instructions that read ahead. |
 
 The execution harness uses an uninitialized byte image with synchronous
 old-data reads and applies W0 even at reset. The stress safety checks permit
@@ -5796,7 +5825,13 @@ none: it asserts that no FP16 operation is in flight.
 524-bit one. The `align` tasks compare the pipeline with the 66-bit sum at
 each of the 257 alignments of the addend.
 
-The safety tasks of `bf16_walk_v256` and `bf16_owners_v256` keep one 32-bit
+`bf16_walk_v256` and `bf16_owners_v256` select two lanes explicitly to
+exercise the dedicated BF16 read-ahead. This includes the rolling and
+stress tasks. At the four-lane default, the general read-ahead can handle
+BF16 widening and multiply-accumulate. The BF16 pair witnesses distinguish
+these swaps from the non-BF16 swaps by the instruction in flight.
+
+The safety tasks of both walk targets keep one 32-bit
 word of the register file, at an arbitrary place, and the mask bits in `v0`.
 Every other read returns arbitrary data. `bf16_lane_stub.sv` stands in for
 the lanes: its results are arbitrary, nine clocks after each launch.
@@ -5847,8 +5882,7 @@ the ports. `vec_pair_bf16` checks both for its programs.
 The `vec_pair_bf16` covers use fixed six-instruction programs in the two
 orders. `pair_first_cover` has 104 frames and `pair_last_cover` has 156.
 Each task must reach all nine covers. Its original program must show
-a join with a packed dot and both kinds of read-ahead. The first-pair
-program reaches eight covers and the last-pair program seven.
+a join with a packed dot and both kinds of read-ahead. The additional program exercises write contention.
 
 Both tasks can select the same second sequence at reset. Two more dots
 after a paired FMA force a deferred FP write (`c_deferred`), which

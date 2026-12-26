@@ -1059,7 +1059,7 @@ always_comb begin
         assert (dut.dw >= 2'd1 && dut.lane_kind_q == 3'd1 && dut.lane_op_q == dut.lane_op &&
                 dut.lane_latency == 5'd4 && dut.lane_readies == 2'b11 &&
                 dut.lane_readies_next == 2'b11 && dut.lane_ready_q == 2'b11);
-        assert (dut.mm_cnt_q <= 2'd3 && dut.mm_rem <= 2'd1 &&
+        assert (dut.mm_cnt_q <= 2'd3 && dut.g_redminmax.mm_rem <= 2'd1 &&
                 dut.mm_flt_q == mm_due_pop &&
                 (dut.mm_cnt_q != 2'd0 || dut.mm_flt_q != 4'd0));
       end else begin

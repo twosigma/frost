@@ -43,6 +43,7 @@ module vec_fp_handoff_formal #(
   wire [3:0][255:0] data = {v0, 768'd0};
   vec_fp_exec #(
       .VLEN(256),
+      .LANES(2),
       .VRF_REG_DATA(1),
       .PREDECODED_OVERLAP(1),
       .REGISTERED_HAZARD(1)

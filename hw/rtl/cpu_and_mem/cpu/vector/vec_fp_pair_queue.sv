@@ -15,36 +15,58 @@
  */
 
 // Four destination registers of one FP instruction that shares write port 0
-// with a packed dot. Each 64-bit beat enters its own bank of a small LUT RAM.
-// Beats arrive in element order, so bank 3 completes a register. Complete
-// registers leave whole and in order, one on each granted clock. One
-// instruction writes at most four registers and the next cannot start before
-// they have left, so the queue cannot overflow and applies no back-pressure.
-// REG_OUT=1 registers the output data and adds one clock to each register.
+// with a packed dot. Each 64-bit bank of a small LUT RAM stores one 64-bit
+// slice of each register. At LANES=2 (or 2-lane beats such as vfcvt.f.x.v when
+// i_beat_wide is low), beats enter one bank at a time and bank 3 completes a
+// register. At LANES=4 with i_beat_wide high, each 128-bit beat writes a pair
+// of adjacent banks (0+1 on bank 0, 2+3 on bank 2) and bank 2 completes a
+// register. Complete registers leave whole and in order, one on each granted
+// clock. One instruction writes at most four registers and the next cannot
+// start before they have left, so the queue cannot overflow and applies no
+// back-pressure. REG_OUT=1 registers the output data and adds one clock to
+// each register.
 module vec_fp_pair_queue #(
-    parameter bit REG_OUT = 1'b0
+    parameter bit REG_OUT = 1'b0,
+    parameter int unsigned LANES = 2
 ) (
-    input  logic         i_clk,
-    input  logic         i_rst,
+    input  logic                i_clk,
+    input  logic                i_rst,
     // A sharing instruction is accepted. The queue is empty on that edge.
-    input  logic         i_clear,
-    input  logic         i_beat,
-    input  logic [  1:0] i_beat_reg,
-    input  logic [  1:0] i_beat_bank,
-    input  logic [ 63:0] i_beat_data,
+    input  logic                i_clear,
+    input  logic                i_beat,
+    input  logic [         1:0] i_beat_reg,
+    input  logic [         1:0] i_beat_bank,
+    input  logic [32*LANES-1:0] i_beat_data,
     // Port 0 is free. o_pop marks the clock that writes the register.
-    input  logic         i_grant,
-    output logic         o_valid,
-    output logic [255:0] o_data,
-    output logic         o_pop
+    input  logic                i_grant,
+    output logic                o_valid,
+    output logic [       255:0] o_data,
+    output logic                o_pop,
+    // High for 4-lane (128-bit) beats when LANES == 4; low for 2-lane (64-bit)
+    // beats.
+    input  logic                i_beat_wide = 1'b0
 );
+  localparam bit FourLanes = (LANES == 4);
+  logic wide_beat;
+  assign wide_beat = FourLanes && i_beat_wide;
+
   // Registers completed and registers released.
   logic [2:0] done_q, head_q;
   logic [255:0] ram_data;
   for (genvar b = 0; b < 4; b++) begin : g_bank
     (* ram_style = "distributed" *) logic [63:0] mem[4];
+    logic write_bank;
+    logic [63:0] bank_data;
+    if (FourLanes && (b % 2 == 1)) begin : g_odd_wide
+      assign write_bank = i_beat &&
+          (wide_beat ? (i_beat_bank == 2'(b - 1)) : (i_beat_bank == 2'(b)));
+      assign bank_data = wide_beat ? i_beat_data[127:64] : i_beat_data[63:0];
+    end else begin : g_plain
+      assign write_bank = i_beat && (i_beat_bank == 2'(b));
+      assign bank_data  = i_beat_data[63:0];
+    end
     always_ff @(posedge i_clk) begin
-      if (i_beat && i_beat_bank == 2'(b)) mem[i_beat_reg] <= i_beat_data;
+      if (write_bank) mem[i_beat_reg] <= bank_data;
     end
     assign ram_data[64*b+:64] = mem[head_q[1:0]];
   end
@@ -78,12 +100,15 @@ module vec_fp_pair_queue #(
     assign o_data  = ram_data;
   end
 
+  logic beat_completes;
+  assign beat_completes = i_beat && (wide_beat ? (i_beat_bank == 2'd2) : (i_beat_bank == 2'd3));
   always_ff @(posedge i_clk) begin
     if (i_rst || i_clear) done_q <= '0;
-    else if (i_beat && i_beat_bank == 2'd3) done_q <= done_q + 3'd1;
+    else if (beat_completes) done_q <= done_q + 3'd1;
   end
 
 `ifndef SYNTHESIS
+  initial assert (LANES == 2 || LANES == 4);
   logic sim_reset_seen_q;
   initial sim_reset_seen_q = 1'b0;
   always @(posedge i_clk) begin
@@ -91,6 +116,7 @@ module vec_fp_pair_queue #(
     if (sim_reset_seen_q && !i_rst) begin
       p_queue_range : assert (done_q <= 3'd4 && head_q <= done_q);
       if (i_beat) p_beat_order : assert (!i_clear && done_q < 3'd4 && i_beat_reg == done_q[1:0]);
+      if (i_beat) p_beat_wide : assert (!i_beat_wide || (LANES == 4 && i_beat_bank[0] == 1'b0));
       if (i_clear) p_clear_empty : assert (head_q == done_q && !o_valid);
     end
   end

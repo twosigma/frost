@@ -31,6 +31,7 @@ $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt_multi.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate_multi.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc_multi.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_fma_lite_lane.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_pair_queue.sv

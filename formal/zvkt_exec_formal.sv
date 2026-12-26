@@ -859,6 +859,12 @@ module zvkt_exec_formal #(
             assert (gen_copy[c].gen_fp_slide.dut.u_ordered_sum.widen_valid_q == 0);
           end
         end
+        for (genvar l = 2; l < (VLEN >= 256 ? 4 : 2); l++) begin : gen_lite_empty
+          always_ff @(posedge i_clk) begin
+            if (started && !rst)
+              `ZVKT_LANE_EMPTY(gen_copy[c].gen_fp_slide.dut.g_lite_lane[l].u_lane);
+          end
+        end
         for (genvar d = 1; d <= 3; d++) begin : gen_adder_empty
           always_ff @(posedge i_clk) begin
             if (started && !rst)

@@ -1,0 +1,130 @@
+[tasks]
+lite_general_prove lite_general lane_prove
+lite_exec_prove lite_exec lane_prove
+lite_exec_cover lite_exec_cov
+caller256_lanes4_prove caller256 caller4_prove
+caller512_lanes4_prove caller512 caller4_prove
+caller256_lanes4_cover caller256_cov
+
+[options]
+lane_prove: mode prove
+lane_prove: depth 2
+lite_exec_cov: mode cover
+lite_exec_cov: depth 42
+lite_exec_cov: vcd_sim on
+caller4_prove: mode prove
+caller4_prove: depth 2
+caller256_cov: mode cover
+caller256_cov: depth 64
+caller256_cov: vcd_sim on
+timeout 600
+caller4_prove: timeout 1200
+
+[engines]
+lane_prove: smtbmc boolector
+lite_exec_cov: btor btormc
+caller4_prove: smtbmc --nopresat boolector -- --noincr
+caller256_cov: btor btormc
+
+[script]
+lite_general: read_slang --single-unit --top vec_fp_lite_equiv_formal -GKIND=0 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_ZFBFMIN=0 -DFROST_VECTOR_ZVFBFMIN=0 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_f2f_widen.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_lite_equiv_formal.sv
+lite_exec: read_slang --single-unit --top vec_fp_lite_equiv_formal -GKIND=1 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_ZFBFMIN=0 -DFROST_VECTOR_ZVFBFMIN=0 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_f2f_widen.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_lite_equiv_formal.sv
+lite_exec_cov: read_slang --single-unit --top vec_fp_lite_equiv_formal -GKIND=1 -GCOVER_MODE=1 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_ZFBFMIN=0 -DFROST_VECTOR_ZVFBFMIN=0 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_f2f_widen.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_lite_equiv_formal.sv
+caller256: read_slang --single-unit --top vec_fp_lite_equiv_formal -GKIND=2 -GVLEN=256 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_ZFBFMIN=0 -DFROST_VECTOR_ZVFBFMIN=0 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_f2f_widen.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_lite_equiv_formal.sv
+caller512: read_slang --single-unit --top vec_fp_lite_equiv_formal -GKIND=2 -GVLEN=512 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_ZFBFMIN=0 -DFROST_VECTOR_ZVFBFMIN=0 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_f2f_widen.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_lite_equiv_formal.sv
+caller256_cov: read_slang --single-unit --top vec_fp_lite_equiv_formal -GKIND=2 -GVLEN=256 -GCOVER_MODE=1 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_ZFBFMIN=0 -DFROST_VECTOR_ZVFBFMIN=0 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_f2f_widen.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_lite_equiv_formal.sv
+hierarchy -top vec_fp_lite_equiv_formal
+script free_undefined.ys
+# Compositional leaf abstraction for lane_prove: full and lite instantiate
+# identical vec_fd_fma, vec_fp_misc_multi and vec_f2f_widen modules. Drive
+# identical symbolic outputs into both copies while checking every leaf input.
+lane_prove: connect -nomap -set g_lane_miter.full.u_fd_fma.o_valid fd_valid_sym
+lane_prove: connect -nomap -set g_lane_miter.full.u_fd_fma.o_double fd_double_sym
+lane_prove: connect -nomap -set g_lane_miter.full.u_fd_fma.o_result fd_value[63:0]
+lane_prove: connect -nomap -set g_lane_miter.full.u_fd_fma.o_flags fd_value[68:64]
+lane_prove: connect -nomap -set g_lane_miter.lite.u_fd_fma.o_valid fd_valid_sym
+lane_prove: connect -nomap -set g_lane_miter.lite.u_fd_fma.o_double fd_double_sym
+lane_prove: connect -nomap -set g_lane_miter.lite.u_fd_fma.o_result fd_value[63:0]
+lane_prove: connect -nomap -set g_lane_miter.lite.u_fd_fma.o_flags fd_value[68:64]
+lane_prove: connect -nomap -set g_lane_miter.full.u_misc.o_valid misc_valid_sym
+lane_prove: connect -nomap -set g_lane_miter.full.u_misc.o_fmt misc_fmt_sym
+lane_prove: connect -nomap -set g_lane_miter.full.u_misc.o_result misc_value[63:0]
+lane_prove: connect -nomap -set g_lane_miter.full.u_misc.o_flags misc_value[68:64]
+lane_prove: connect -nomap -set g_lane_miter.lite.u_misc.o_valid misc_valid_sym
+lane_prove: connect -nomap -set g_lane_miter.lite.u_misc.o_fmt misc_fmt_sym
+lane_prove: connect -nomap -set g_lane_miter.lite.u_misc.o_result misc_value[63:0]
+lane_prove: connect -nomap -set g_lane_miter.lite.u_misc.o_flags misc_value[68:64]
+lane_prove: connect -nomap -set g_lane_miter.full.u_widen_a.o_result wa_value[63:0]
+lane_prove: connect -nomap -set g_lane_miter.full.u_widen_a.o_invalid wa_value[64]
+lane_prove: connect -nomap -set g_lane_miter.lite.u_widen_a.o_result wa_value[63:0]
+lane_prove: connect -nomap -set g_lane_miter.lite.u_widen_a.o_invalid wa_value[64]
+lane_prove: connect -nomap -set g_lane_miter.full.u_widen_b.o_result wb_value[63:0]
+lane_prove: connect -nomap -set g_lane_miter.full.u_widen_b.o_invalid wb_value[64]
+lane_prove: connect -nomap -set g_lane_miter.lite.u_widen_b.o_result wb_value[63:0]
+lane_prove: connect -nomap -set g_lane_miter.lite.u_widen_b.o_invalid wb_value[64]
+# Iterative units in full are reset to idle and never launched (i_valid==0
+# asserted above), so their o_valid is identically 0 across the domain.
+lane_prove: connect -nomap -set g_lane_miter.full.u_div.o_valid 1'b0
+lane_prove: connect -nomap -set g_lane_miter.full.u_estimate.o_valid 1'b0
+# For 4-lane caller contract checks, abstract lane/sum arithmetic payloads while
+# retaining all lane ready/valid/latency and executor control state machines.
+caller4_prove: connect -nomap -set g_caller4.dut.u_lane.o_result fd_value[63:0]
+caller4_prove: connect -nomap -set g_caller4.dut.u_lane.o_flags fd_value[68:64]
+caller4_prove: connect -nomap -set \g_caller4.dut.g_lane[1].u_lane.o_result fd_value[63:0]
+caller4_prove: connect -nomap -set \g_caller4.dut.g_lane[1].u_lane.o_flags fd_value[68:64]
+caller4_prove: connect -nomap -set \g_caller4.dut.g_lite_lane[2].u_lane.o_result fd_value[63:0]
+caller4_prove: connect -nomap -set \g_caller4.dut.g_lite_lane[2].u_lane.o_flags fd_value[68:64]
+caller4_prove: connect -nomap -set \g_caller4.dut.g_lite_lane[3].u_lane.o_result fd_value[63:0]
+caller4_prove: connect -nomap -set \g_caller4.dut.g_lite_lane[3].u_lane.o_flags fd_value[68:64]
+caller4_prove: connect -nomap -set g_caller4.dut.u_ordered_sum.o_result misc_value[63:0]
+caller4_prove: connect -nomap -set g_caller4.dut.u_ordered_sum.o_flags misc_value[68:64]
+caller256_cov: connect -nomap -set g_caller4.dut.u_lane.o_result fd_value[63:0]
+caller256_cov: connect -nomap -set g_caller4.dut.u_lane.o_flags fd_value[68:64]
+caller256_cov: connect -nomap -set \g_caller4.dut.g_lane[1].u_lane.o_result fd_value[63:0]
+caller256_cov: connect -nomap -set \g_caller4.dut.g_lane[1].u_lane.o_flags fd_value[68:64]
+caller256_cov: connect -nomap -set \g_caller4.dut.g_lite_lane[2].u_lane.o_result fd_value[63:0]
+caller256_cov: connect -nomap -set \g_caller4.dut.g_lite_lane[2].u_lane.o_flags fd_value[68:64]
+caller256_cov: connect -nomap -set \g_caller4.dut.g_lite_lane[3].u_lane.o_result fd_value[63:0]
+caller256_cov: connect -nomap -set \g_caller4.dut.g_lite_lane[3].u_lane.o_flags fd_value[68:64]
+caller256_cov: connect -nomap -set g_caller4.dut.u_ordered_sum.o_result misc_value[63:0]
+caller256_cov: connect -nomap -set g_caller4.dut.u_ordered_sum.o_flags misc_value[68:64]
+prep -top vec_fp_lite_equiv_formal -flatten
+memory_map -keepdc
+opt -fast -keepdc -purge
+lane_prove: select -assert-min 10 t:$check r:FLAVOR=assert %i
+lane_prove: select -assert-count 0 t:$check r:FLAVOR=cover %i
+caller4_prove: select -assert-min 10 t:$check r:FLAVOR=assert %i
+caller4_prove: select -assert-count 0 t:$check r:FLAVOR=cover %i
+lite_exec_cov: select -assert-count 7 t:$check r:FLAVOR=cover %i
+caller256_cov: select -assert-count 6 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_i2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f_widen.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fd_fma.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_format_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_i2f_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_fma_lite_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_sum.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+vec_fp_lite_equiv_formal.sv
+free_undefined.ys

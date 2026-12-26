@@ -406,48 +406,49 @@ async def overlapping_fp_load_war(dut: Any) -> None:
     line_99 = sum(f64_ninety_nine << (64 * i) for i in range(4))
     vtype = make_vtype(64, lmul_code=1)  # SEW=64, LMUL=2 (two registers per group)
     vl = 2 * (b.vlen // 64)
-    fp0 = enc_vfmacc_vv(vd=16, vs1=24, vs2=8)  # v16..17 += v24..25 * v8..9  (2.0)
-    fp1 = enc_vfmacc_vv(vd=20, vs1=28, vs2=12)  # v20..21 += v28..29 * v12..13 (12.0)
+    fp0 = enc_vfmacc_vv(vd=16, vs1=24, vs2=8)  # 2.0 per element
+    fp1 = enc_vfmacc_vv(vd=20, vs1=28, vs2=12)  # 12.0 per element
 
-    # Two overlapping LMUL=2 FP ops are followed by a unit-stride vector load
+    # Two overlapping FP ops are followed by a unit-stride vector load
     # targeting the older FP context's read-only source (v8..9), the younger FP
-    # context's read-only source (v12..13), or disjoint registers (v4..5).
+    # context's read-only source (v12..13), or disjoint registers (starting at v4).
     for case, load_vd in (
         ("older_source", 8),
         ("younger_source", 12),
         ("disjoint", 4),
     ):
         await b.reset()
-        for reg, value in (
+        # At VLEN 256 a register of doubles takes a single four-lane
+        # beat. Keep four beats live in the disjoint case so that the
+        # load can reach the write port before either owner retires.
+        groups = 4 if case == "disjoint" and b.vlen == 256 else 2
+        fp_type = make_vtype(64, lmul_code=2 if groups == 4 else 1)
+        for base, value in (
             (4, 0),
-            (5, 0),
             (8, f64_one),
-            (9, f64_one),
             (24, f64_two),
-            (25, f64_two),
             (16, 0),
-            (17, 0),
             (12, f64_three),
-            (13, f64_three),
             (28, f64_four),
-            (29, f64_four),
             (20, 0),
-            (21, 0),
         ):
-            await b.write_vreg_splat(reg, value, sew=64)
-        b.set_state(i_head_tag=0, i_rob_empty=0, i_vl=vl, i_vtype=vtype)
+            for reg in range(base, base + groups):
+                await b.write_vreg_splat(reg, value, sew=64)
+        b.set_state(
+            i_head_tag=0, i_rob_empty=0, i_vl=groups * (b.vlen // 64), i_vtype=fp_type
+        )
         await b.tick(
             i_alloc=1,
             i_alloc_tag=0,
             i_alloc_is_varith=1,
-            i_alloc_vtype=vtype,
+            i_alloc_vtype=fp_type,
             i_alloc_insn=fp0,
         )
         await b.tick(
             i_alloc=1,
             i_alloc_tag=1,
             i_alloc_is_varith=1,
-            i_alloc_vtype=vtype,
+            i_alloc_vtype=fp_type,
             i_alloc_insn=fp1,
         )
         await b.tick(
@@ -456,7 +457,7 @@ async def overlapping_fp_load_war(dut: Any) -> None:
             i_alloc_is_vmem=1,
             i_alloc_is_vload=1,
             i_alloc_vmt_idx=0,
-            i_alloc_vtype=vtype,
+            i_alloc_vtype=fp_type,
             i_alloc_insn=enc_vle64(load_vd),
         )
         await b.tick(i_commit_valid=1, i_commit_tag=0, i_head_tag=1)
@@ -534,19 +535,16 @@ async def overlapping_fp_load_war(dut: Any) -> None:
                 "disjoint load did not overlap two live FP contexts"
             )
 
-        # Verify every register of both LMUL=2 FP results and the loaded target.
-        for reg, expected in (
+        for base, expected in (
             (16, f64_two),
-            (17, f64_two),
             (20, f64_twelve),
-            (21, f64_twelve),
             (load_vd, f64_ninety_nine),
-            (load_vd + 1, f64_ninety_nine),
         ):
-            got = await b.run_vtox_expect(enc_vfmv_fs(reg), sew=64, vl=1, tag=4)
-            assert got == expected, (
-                f"{case}: v{reg} got {got:#x}, expected {expected:#x}"
-            )
+            for reg in range(base, base + groups):
+                got = await b.run_vtox_expect(enc_vfmv_fs(reg), sew=64, vl=1, tag=4)
+                assert got == expected, (
+                    f"{case}: v{reg} got {got:#x}, expected {expected:#x}"
+                )
 
     # A unit-stride vector load overlaps two independent FP contexts. A third FP
     # instruction waits on vmu_hazard_q before reading the load's destination.

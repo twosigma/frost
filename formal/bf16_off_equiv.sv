@@ -240,6 +240,7 @@ module bf16_off_equiv #(
       .*
   );
   vec_fp_exec #(
+      .LANES(2),
       .VRF_REG_DATA(REGISTERED),
       .REGISTERED_HAZARD(REGISTERED)
   ) dut (

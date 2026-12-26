@@ -1,0 +1,65 @@
+[tasks]
+lanes4_prove rolling prove_mode rolling_local4
+lanes4_single_bmc rolling bmc_mode rolling_walk4 rolling_shape1_l4
+lanes4_wide_single_bmc rolling bmc_mode rolling_walk4 rolling_shape3_l4
+lanes4_double_bmc rolling bmc_mode rolling_walk4 rolling_shape4_l4
+lanes4_cover rolling cover_mode rolling_trace4 rolling_witness4
+
+[options]
+prove_mode: mode prove
+bmc_mode: mode bmc
+cover_mode: mode cover
+lanes4_prove: depth 16
+lanes4_single_bmc: depth 160
+lanes4_wide_single_bmc: depth 160
+lanes4_double_bmc: depth 160
+lanes4_cover: depth 192
+timeout 600
+bmc_mode: timeout 3600
+lanes4_cover: timeout 3600
+
+[engines]
+bmc_mode: smtbmc --nopresat boolector
+prove_mode: smtbmc boolector
+cover_mode: smtbmc boolector
+
+[script]
+rolling_local4: read_slang --single-unit -GLOCAL_CHECK=1 -GLANES=4 --top vec_fp_roll_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+rolling_witness4: read_slang --single-unit -GLANES=4 --top vec_fp_roll_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+rolling_shape1_l4: read_slang --single-unit -GSHAPE=1 -GLANES=4 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+rolling_shape3_l4: read_slang --single-unit -GSHAPE=3 -GLANES=4 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+rolling_shape4_l4: read_slang --single-unit -GSHAPE=4 -GLANES=4 --top vec_fp_roll_walk_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=1 -DFROST_VEC_FP_TEST=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_roll_formal.sv
+bmc_mode: hierarchy -top vec_fp_roll_walk_formal
+prove_mode: hierarchy -top vec_fp_roll_formal
+cover_mode: hierarchy -top vec_fp_roll_formal
+script free_undefined.ys
+bmc_mode: prep -top vec_fp_roll_walk_formal -flatten
+prove_mode: prep -top vec_fp_roll_formal -flatten
+cover_mode: prep -top vec_fp_roll_formal -flatten
+rolling_local4: select -assert-count 18 t:$check r:FLAVOR=assert %i
+rolling_local4: select -assert-count 0 t:$check r:FLAVOR=cover %i
+rolling_local4: select -assert-count 0 t:$check r:FLAVOR=assume %i
+rolling_trace4: select -assert-count 40 t:$check r:FLAVOR=assert %i
+rolling_walk4: select -assert-count 160 t:$check r:FLAVOR=assert %i
+rolling_trace4: select -assert-count 13 t:$check r:FLAVOR=cover %i
+rolling_walk4: select -assert-count 32 t:$check r:FLAVOR=cover %i
+rolling_trace4: select -assert-count 0 t:$check r:FLAVOR=assume %i
+rolling_walk4: select -assert-count 0 t:$check r:FLAVOR=assume %i
+
+bmc_mode: memory_map -keepdc
+bmc_mode: opt -fast -keepdc
+
+cover_mode: memory_map -keepdc
+cover_mode: opt -fast -keepdc
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_sum.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+vec_fp_service_formal.sv
+vec_fp_service_latency.svh
+vec_fp_roll_formal.sv
+free_undefined.ys

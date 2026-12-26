@@ -51,7 +51,7 @@ def test_matrix_geometry(vlen: int) -> None:
             for op in ("fma_m8", "add", "mul"):
                 case = table[f"fp{sew}_{op}"]
                 assert case.width == sew and case.beats == case.groups * vlen // (
-                    2 * sew
+                    4 * sew
                 )
         assert table[f"vdiv_e{sew}"].beats == vlen // sew
     assert table["mask_half_e8"].divisor == 2

@@ -1,9 +1,12 @@
 # Vector floating-point lane expansion
 
 Design checkpoint based on `60f01300b22d0d765a7c31e78ba6da857feb6cdb`.
-This note records the original design and the results of the two-lane
-implementation. At that point the wider design and the unordered reduction tree
-were deferred.
+The original two-lane design is recorded below. At VLEN 256 and 512 the
+executor now has two full lanes and two reduced lanes for arithmetic and
+comparisons. Divide, square root, conversion and estimate instructions
+use the two full lanes. VLEN 128 keeps two lanes. The separate sum unit
+can take four source positions per beat and uses a fixed tree for
+unordered sums.
 
 ## Data movement
 
