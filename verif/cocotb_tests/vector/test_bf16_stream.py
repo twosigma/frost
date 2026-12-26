@@ -28,6 +28,7 @@ from models.bf16_ref import (
     MAC_CASES,
     VF,
     VV,
+    WIDEN,
     Image,
     arithmetic,
     box,
@@ -120,9 +121,10 @@ async def score_stream(dut: Any) -> None:
     vlen = len(dut.o_wdata)
     size = vlen // 8
     registered = int(dut.VRF_REG_DATA.value)
-    rolling = (
-        os.getenv("FROST_VECTOR_BF16_ROLLING") == "1" and vlen == 256 and registered
-    )
+    rolling = bool(int(dut.Bf16Rolling.value))
+    # With BF16 read-ahead off, ordinary FP read-ahead applies only
+    # to widening conversions (vs1 selector 13).
+    widen_rolling = bool(int(dut.Rolling.value))
     for pin in (
         "valid",
         "prepare",
@@ -178,7 +180,11 @@ async def score_stream(dut: Any) -> None:
                     assert int(dut.context_id.value) == owner
                     expected = execute(word, image, check=softfloat)
                     assert not expected.trap
-                    advance = rolling and image.start == 0 and image.vl > 8
+                    advance = (
+                        (rolling or (op == WIDEN and widen_rolling))
+                        and image.start == 0
+                        and image.vl > 8
+                    )
                     first = (6 + 2 * registered) if image.start else (3 + registered)
                     last = cycle + 3 + registered
                     for i in range(

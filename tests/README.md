@@ -9007,7 +9007,11 @@ Use the same wrapper locally for `bf16_scalar_equiv`, `bf16_convert_equiv`,
 `vec_bf16_mac`, `vec_bf16_widths`, `vec_bf16_vmu_v256` and
 `vec_bf16_stream_v256`. The last test has ordinary VLEN 128 and 512
 controls, plus `vec_bf16_stream_rolling_v256` and
-`vec_bf16_stream_unreg_v256`. Set `FROST_BF16_EXHAUSTIVE=1` for the long
+`vec_bf16_stream_unreg_v256`. With registered reads at VLEN 256, a
+widening conversion starting at element zero can use ordinary FP
+read-ahead beyond eight elements even when BF16 read-ahead is disabled.
+Narrowing and BF16 multiply-accumulate need the BF16 option for that
+schedule. Set `FROST_BF16_EXHAUSTIVE=1` for the long
 stream sweep. Conversion tests exhaust widening and sample narrowing.
 The executor checks writes and untouched bytes against an integer model.
 The VMU test checks both serialization of a whole-register load and a
