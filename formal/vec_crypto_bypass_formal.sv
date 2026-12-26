@@ -20,12 +20,13 @@
 // the physical core launch. This shadow is current by the next legal read.
 module vec_crypto_bypass_formal #(
     parameter int VLEN = 128,
-    parameter bit COVER_MODE = 0
+    parameter bit COVER_MODE = 0,
+    localparam int BypW = (VLEN == 128) ? 128 : 256
 ) (
     input logic clk,
-    input logic [127:0] raw_aes,
-    raw_gh,
+    input logic [BypW-1:0] raw_aes,
     other_aes,
+    input logic [127:0] raw_gh,
     other_gh,
     input logic [255:0] raw_sha,
     other_sha,
@@ -139,9 +140,10 @@ module vec_crypto_bypass_formal #(
   wire sha512 = kind == 3;
   wire sha256 = kind == 6;
   wire sha = sha512 || sha256;
-  wire dual = sha256 && (VLEN >= 256);
-  wire sha_256b = sha512 || dual;
   wire broadcast = kind == 4;
+  wire aes_op = kind == 0 || broadcast || kind == 5;
+  wire dual = (sha256 || aes_op) && (VLEN >= 256);
+  wire wide_256 = sha512 || dual;
   wire nodest = carry || (kind == 5);
   wire wide = sha512 || carry;
   wire split = sha512 && VLEN == 128;
@@ -289,7 +291,8 @@ module vec_crypto_bypass_formal #(
   wire w_d_lo_d = COVER_MODE ? 1'b1 : (watch_r == dest);
   wire w_d_hi_d = COVER_MODE ? 1'b1 : (split && (watch_r == (dest + 5'd1)));
   logic [2:0] w_a_lo, w_a_hi, w_b_lo, w_b_hi, w_d_lo, w_d_hi;
-  logic [127:0] aes, gh;
+  logic [BypW-1:0] aes;
+  logic [127:0] gh;
   logic [255:0] digest;
   logic [63:0] cl, cl_hi;
   logic [127:0] cl1;
@@ -354,8 +357,21 @@ module vec_crypto_bypass_formal #(
       .i_state(d[127:0]),
       .i_key(a[127:0]),
       .o_valid(),
-      .o_result(aes)
+      .o_result(aes[127:0])
   );
+  if (VLEN >= 256) begin : g_aes_ref_hi
+    gold_vec_aes_group aes_ref_hi (
+        .i_clk(clk),
+        .i_rst(rst),
+        .i_valid(read),
+        .i_op(kind == 5 ? vec_pkg::VA_KF1 : vec_pkg::VA_EM),
+        .i_rnd(kind == 5 ? 4'd1 : 4'd2),
+        .i_state(d[255:128]),
+        .i_key(broadcast ? a[127:0] : a[255:128]),
+        .o_valid(),
+        .o_result(aes[255:128])
+    );
+  end
   gold_vec_ghash_group #(
       .REG_INPUT(1'b0)
   ) gh_ref (
@@ -414,11 +430,26 @@ module vec_crypto_bypass_formal #(
   // Also prove the VIQ never issues to the non-crypto executors, VMU
   // or head MMU, so viq's internal crypto status tracks dut directly.
   if (!COVER_MODE) begin : g_products
-    wire match_aes = dut.u_aes.i_valid &&
-        dut.u_aes.i_op == (kind == 5 ? vec_pkg::VA_KF1 : vec_pkg::VA_EM) &&
-        dut.u_aes.i_rnd == (kind == 5 ? 4'd1 : 4'd2) &&
-        (!w_a_lo[1] || dut.u_aes.i_key == sa[1][127:0]) &&
-        (kind == 5 || !w_d_lo[1] || dut.u_aes.i_state == sd[1][127:0]);
+    logic match_aes;
+    if (VLEN == 128) begin : g_match_aes_128
+      assign match_aes = dut.u_aes.i_valid &&
+          dut.u_aes.i_op == (kind == 5 ? vec_pkg::VA_KF1 : vec_pkg::VA_EM) &&
+          dut.u_aes.i_rnd == (kind == 5 ? 4'd1 : 4'd2) &&
+          (!w_a_lo[1] || dut.u_aes.i_key == sa[1][127:0]) &&
+          (kind == 5 || !w_d_lo[1] || dut.u_aes.i_state == sd[1][127:0]);
+    end else begin : g_match_aes_wide
+      assign match_aes = dut.u_aes.i_valid && dut.g_aes_hi.u_aes_hi.i_valid &&
+          dut.u_aes.i_op == (kind == 5 ? vec_pkg::VA_KF1 : vec_pkg::VA_EM) &&
+          dut.u_aes.i_rnd == (kind == 5 ? 4'd1 : 4'd2) &&
+          dut.g_aes_hi.u_aes_hi.i_op == dut.u_aes.i_op &&
+          dut.g_aes_hi.u_aes_hi.i_rnd == dut.u_aes.i_rnd &&
+          (!w_a_lo[1] || dut.u_aes.i_key == sa[1][127:0]) &&
+          (kind == 5 || !w_d_lo[1] || dut.u_aes.i_state == sd[1][127:0]) &&
+          (!token_c1[1] ||
+           ((!w_a_lo[1] || dut.g_aes_hi.u_aes_hi.i_key ==
+             (broadcast ? sa[1][127:0] : sa[1][255:128])) &&
+            (kind == 5 || !w_d_lo[1] || dut.g_aes_hi.u_aes_hi.i_state == sd[1][255:128])));
+    end
     wire match_gh = dut.u_ghash.i_valid && !dut.u_ghash.i_gmul && !dut.u_ghash.i_carry &&
         (!w_d_lo[1] || dut.u_ghash.i_vd == sd[1][127:0]) &&
         (!w_a_lo[1] || dut.u_ghash.i_vs2 == sa[1][127:0]) &&
@@ -430,11 +461,11 @@ module vec_crypto_bypass_formal #(
         (!token_c1[1] ||
          ((!w_a_lo[1] || dut.u_ghash.i_a1 == sa[1][127:64]) &&
           (!w_b_lo[1] || dut.u_ghash.i_b1 == sb[1][127:64])));
-    wire sha_vd_lo = (split || !sha_256b) ?
+    wire sha_vd_lo = (split || !wide_256) ?
         dut.u_sha.i_vd[127:0] == sd[2][127:0] : dut.u_sha.i_vd == sd[2];
-    wire sha_va_lo = (split || !sha_256b) ?
+    wire sha_va_lo = (split || !wide_256) ?
         dut.u_sha.i_vs2[127:0] == sa[2][127:0] : dut.u_sha.i_vs2 == sa[2];
-    wire sha_vb_lo = (split || !sha_256b) ?
+    wire sha_vb_lo = (split || !wide_256) ?
         dut.u_sha.i_vs1[127:0] == sb[2][127:0] : dut.u_sha.i_vs1 == sb[2];
     wire match_sha = dut.u_sha.i_valid && dut.u_sha.i_op == vec_pkg::VS_MS &&
         dut.u_sha.i_sew64 == sha512 &&
@@ -442,7 +473,8 @@ module vec_crypto_bypass_formal #(
         (!w_a_lo[2] || sha_va_lo) && (!w_a_hi[2] || dut.u_sha.i_vs2[255:128] == sa[2][255:128]) &&
         (!w_b_lo[2] || sha_vb_lo) && (!w_b_hi[2] || dut.u_sha.i_vs1[255:128] == sb[2][255:128]);
     logic [3:0] aligned;
-    logic [127:0] ar_delay[3], gr_delay[3];
+    logic [BypW-1:0] ar_delay[3];
+    logic [127:0] gr_delay[3];
     logic [255:0] sr_delay[3];
     logic [127:0] cr_delay[4];
     always @(posedge clk) begin
@@ -453,7 +485,7 @@ module vec_crypto_bypass_formal #(
         assert (viq.is_vmem_q == '0);
       end
       if (!rst && token[1]) begin
-        if (kind == 0 || broadcast || kind == 5)
+        if (aes_op)
           assert (match_aes);
           else assert (!dut.u_aes.i_valid);
         if (kind == 1)
@@ -487,8 +519,7 @@ module vec_crypto_bypass_formal #(
       for (int i = 1; i < 4; i++) cr_delay[i] <= cr_delay[i-1];
     end
     (* keep *) wire [63:0] zero64 = 64'd0;
-    (* keep *)wire [127:0] ar = aligned[2] && (kind == 0 || broadcast || kind == 5) ?
-        ar_delay[1] : other_aes;
+    (* keep *) wire [BypW-1:0] ar = aligned[2] && aes_op ? ar_delay[1] : other_aes;
     (* keep *) wire [127:0] gr = aligned[2] && kind == 1 ? gr_delay[1] : other_gh;
     (* keep *) wire [255:0] sr = aligned[3] && sha ? sr_delay[2] : other_sha;
     (* keep *) wire [127:0] cr = aligned[2] && carry ? cr_delay[2] : {other_cl_hi, other_cl};
@@ -643,7 +674,7 @@ module vec_crypto_bypass_formal #(
             if (w_b_hi[2]) assert (dut.b_q[255:128] == sb[2][255:128]);
             if (w_d_lo[2]) assert (dut.d_q[127:0] == sd[2][127:0]);
             if (w_d_hi[2]) assert (dut.d_q[255:128] == sd[2][255:128]);
-          end else if (sha_256b) begin
+          end else if (wide_256) begin
             if (w_a_lo[2]) assert (dut.a_q == sa[2]);
             if (w_b_lo[2]) assert (dut.b_q == sb[2]);
             if (w_d_lo[2]) assert (dut.d_q == sd[2]);
@@ -654,7 +685,11 @@ module vec_crypto_bypass_formal #(
           end
         end else begin
           if (!broadcast && w_a_lo[2]) assert (dut.a_q[127:0] == sa[2][127:0]);
+          if (!broadcast && w_a_lo[2] && dual && token_c1[2])
+            assert (dut.a_q[255:128] == sa[2][255:128]);
           if (kind != 5 && w_d_lo[2]) assert (dut.d_q[127:0] == sd[2][127:0]);
+          if (kind != 5 && w_d_lo[2] && dual && token_c1[2])
+            assert (dut.d_q[255:128] == sd[2][255:128]);
           if (kind == 1 && w_b_lo[2]) assert (dut.b_q[127:0] == sb[2][127:0]);
         end
       end
@@ -678,7 +713,7 @@ module vec_crypto_bypass_formal #(
       cover (carry && !high && reverse && we);
       for (int ml = 0; ml < 4; ml++) cover (issued == 2 && we && lmul == ml);
       cover (kind == 0 && issued == 2 && we && separation >= 10);
-      if (VLEN > 128) cover (kind == 0 && read && bitpos != 0 && dest == 16);
+      if (VLEN > 128) cover (kind == 1 && read && bitpos != 0 && dest == 16);
       if (VLEN == 128) cover (upper && sha && we && wa[0]);
       cover (broadcast && issued == 2 && we);
       cover (key_hazard && issued == 2 && we && wa == 24);

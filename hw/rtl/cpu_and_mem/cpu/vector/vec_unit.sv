@@ -978,18 +978,22 @@ module vec_unit #(
   always_comb begin
     logic [31:0] insn;
     logic [15:0] vl, start;
-    logic [8:0] vtype;
+    logic [ 8:0] vtype;
     logic [63:0] unused_scalar;
-    logic [4:0] unused_rounding;
-    logic sha;
+    logic [ 4:0] unused_rounding;
+    logic sha, ghash, dual_aes;
     {insn, unused_scalar, vl, vtype, start, unused_rounding} = cpush_entry_q;
     crypto_push.carry = insn[6:0] == riscv_pkg::OPC_OP_V;
     crypto_push.wide = vtype[4:3] == 3;
     crypto_push.key = insn[31:26] == 6'h29;
     crypto_push.nodest = crypto_push.carry || (insn[31:26] == 6'h22);
     sha = !crypto_push.carry && (insn[31:26] >= 6'h2d);
-    crypto_push.dual = (VLEN >= 256) && sha && (vtype[4:3] == 2'd2);
-    crypto_push.s_mode = (sha && crypto_push.wide && (VLEN == 128)) ? 2'd2 : sha ? 2'd1 : 2'd0;
+    ghash = !crypto_push.carry &&
+        (insn[31:26] == 6'h2c || (insn[31:26] == 6'h28 && insn[19:15] == 5'd17));
+    dual_aes = (VLEN >= 256) && !crypto_push.carry && !sha && !ghash && (vtype[4:3] == 2'd2);
+    crypto_push.dual = (VLEN >= 256) && !crypto_push.carry && !ghash && (vtype[4:3] == 2'd2);
+    crypto_push.s_mode = (sha && crypto_push.wide && (VLEN == 128)) ? 2'd2 :
+        sha ? 2'd1 : dual_aes ? 2'd3 : 2'd0;
     crypto_push.lmul = vtype[2:0];
     crypto_push.valid = push_class[2] && start == 0 && vl != 0 && insn[25];
   end
@@ -1005,10 +1009,12 @@ module vec_unit #(
   // - read distances 8..10 for VLEN=128 split SHA-512 (o_wdata, prev_q, older_q).
   // Non-destructive forms (vclmul/vclmulh and vaeskf1.vi) do not read their
   // old destination, so only explicit sources conflict. The registered verdict
-  // is for the following edge, so block left >= 6 (S=4), left >= 5 (S=5
-  // non-split SHA-2), left >= 2 (S=8 VLEN=128 split SHA-512), and left >= 3
-  // (S=7) when a 128b/cycle AES/GHASH producer feeds a 256b/cycle dual SHA-256
-  // consumer so the upper 128b half never arrives before stage 3.
+  // is for the following edge, so block left >= 6 (S=4 for 128b->128b or
+  // 256b dual AES producer mode 2'd3 -> any consumer), left >= 5 (S=5
+  // non-split SHA-2, mode 2'd1), left >= 2 (S=8 VLEN=128 split SHA-512,
+  // mode 2'd2), and left >= 3 (S=7) when a 128b/cycle GHASH producer
+  // (mode 2'd0) feeds a 256b/cycle dual AES or SHA-256 consumer so the upper
+  // 128b half never arrives before stage 3.
   // This history gates only crypto RAWs. tail_wr independently protects
   // every draining destination against all other clients.
   // Aligned groups of equal LMUL either share their base or are
@@ -1031,6 +1037,7 @@ module vec_unit #(
       case (crypto_s_mode_q[i])
         2'd0:    min_left = crypto_next.dual ? 3'd3 : 3'd6;
         2'd1:    min_left = 3'd5;
+        2'd3:    min_left = 3'd6;
         default: min_left = 3'd2;
       endcase
       crypto_conflict[i] =

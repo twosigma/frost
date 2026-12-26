@@ -30,8 +30,8 @@ VECTOR = ROOT / "hw/rtl/cpu_and_mem/cpu/vector"
 # the unsigned byte-index fixes in gold_vec_int_exec.sv and gold_vec_engine.sv,
 # the four-stage crypto core pipeline sync in gold_vec_crypto_exec.sv and
 # gold_vec_ghash_group.sv, the widened non-split crypto bypass, the stage-3
-# AES/GHASH/Zvbc S=4 bypass + stage-4 SHA-2 S=5 bypass + dual-128b SHA-256 +
-# VLEN=128 split SHA-512 streaming, and 2-wide carry-less multiply in
+# AES/GHASH/Zvbc S=4 bypass + stage-4 SHA-2 S=5 bypass + dual-128b AES &
+# SHA-256 + VLEN=128 split SHA-512 streaming, and 2-wide carry-less multiply in
 # gold_vec_crypto_exec.sv).
 # CI can check these even in a shallow checkout.
 ORIGINALS = {
@@ -41,7 +41,7 @@ ORIGINALS = {
     "fp_shim": "d763cbea27f403ea3df49d6a20a4b5e68961b88d996ccbba69d43f1f14dd1cc6",
     "vec_aes_group": "9696c4582f8b447e413d6df19cf47916c91cea81ac9af08a635e2238927f4522",
     "vec_clmul_lane": "206ce1a012379b6b2edae95b57ee1880d34acddae98ede33bdb5e09b30da5efc",
-    "vec_crypto_exec": "0533d1f82780c64e307e7586dd07ba48d4a3a6728bfb2ad2f15eafcbefc919f0",
+    "vec_crypto_exec": "1fa812e2b41b996ec4129f8f224701ad3c5b9b55633db1aeecc4abfa9d4440d4",
     "vec_engine": "15aa4116b1920364a3c29410eb105dd095cb8c4aeb73b21279d0b73454d8c804",
     "vec_fd_fma": "ff0436ea8eaee3c078f07e0271c893bc83bd660597877a2da820324905be8e11",
     "vec_fp_exec": "5db63802e7ce57ce5bf399ccccd72a20493e9b3641beaa0875930fddaf0dee07",

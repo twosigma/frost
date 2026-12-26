@@ -15,11 +15,11 @@
  */
 
 // Committed crypto stream. One address per group (per aligned 64-bit pair
-// for Zvbc, per aligned 256-bit dual group for VLEN>=256 SHA-256), direct
-// extract-stage launch for AES/GHASH/Zvbc (stage-3 S=4 bypass), stage-4 S=5
-// bypass for non-split SHA-2, and one common ordered write port. The VIQ
-// qualifies replacement on the last address or during drain. See vec_unit for
-// the matching layout and minimum RAW separation checks.
+// for Zvbc, per aligned 256-bit dual group for VLEN>=256 AES and SHA-256),
+// direct extract-stage launch for AES/GHASH/Zvbc (stage-3 S=4 bypass),
+// stage-4 S=5 bypass for non-split SHA-2, and one common ordered write port.
+// The VIQ qualifies replacement on the last address or during drain. See
+// vec_unit for the matching layout and minimum RAW separation checks.
 module vec_crypto_exec #(
     parameter int unsigned VLEN = 256,
     parameter bit VRF_REG_DATA = 1'b0,
@@ -60,19 +60,20 @@ module vec_crypto_exec #(
   logic [63:0] scalar_q;
   logic first_q, pause_q, final_q, vstart_odd_q, vl_odd_q;
   logic [4:0] offset;
-  logic carry, split, in_dual_sha;
+  logic carry, split, in_ghash, in_dual;
   logic [15:0] vl_m1, start_idx, last_idx, next_idx;
   assign carry = i_insn[6:0] == 7'h57;
   assign split = VLEN == 128 && !carry && i_sew == 3;
-  assign in_dual_sha = (VLEN >= 256) && !carry && (i_insn[31:26] >= 6'h2d) && (i_sew == 2'd2);
+  assign in_ghash = !carry &&
+      (i_insn[31:26] == 6'h2c || (i_insn[31:26] == 6'h28 && i_insn[19:15] == 5'd17));
+  assign in_dual = (VLEN >= 256) && !carry && !in_ghash && (i_sew == 2'd2);
   assign offset = 5'(i_vstart >> (i_sew == 3 ? LaneBits : LaneBits + 1));
   assign vl_m1 = i_vl - 16'd1;
-  assign start_idx = carry ? {i_vstart[15:1], 1'b0} :
-      in_dual_sha ? {i_vstart[15:3], 3'b000} : i_vstart;
+  assign start_idx = carry ? {i_vstart[15:1], 1'b0} : in_dual ? {i_vstart[15:3], 3'b000} : i_vstart;
   assign last_idx = carry ? {vl_m1[15:1], 1'b0} :
-      in_dual_sha ? {vl_m1[15:3], 3'b000} : (i_vl - (split ? 16'd2 : 16'd4));
+      in_dual ? {vl_m1[15:3], 3'b000} : (i_vl - (split ? 16'd2 : 16'd4));
   logic [Drain+1:0] last_q;
-  logic clmul, scalar_key, sha, ghash, split_group, dual_sha;
+  logic clmul, scalar_key, sha, ghash, split_group, dual_op;
   logic [5:0] f6;
   logic [4:0] vs1;
   logic [1:0] word_q;
@@ -86,13 +87,13 @@ module vec_crypto_exec #(
   assign sha = !clmul && f6 >= 6'h2d;
   assign ghash = !clmul && (f6 == 6'h2c || (f6 == 6'h28 && vs1 == 17));
   assign split_group = VLEN == 128 && !clmul && sew_q == 3;
-  assign dual_sha = (VLEN >= 256) && sha && (sew_q == 2'd2);
+  assign dual_op = (VLEN >= 256) && !clmul && !ghash && (sew_q == 2'd2);
   assign word_q = split_group ? idx_q[1:0] : 2'd0;
   assign lane = sew_q == 3 ? idx_q[LaneBits-1:0] : idx_q[LaneBits:1];
-  assign next_reg = int'(lane) + (((!clmul && sew_q == 3) || dual_sha) ? 4 : 2) >= VLEN / 64;
+  assign next_reg = int'(lane) + (((!clmul && sew_q == 3) || dual_op) ? 4 : 2) >= VLEN / 64;
   assign o_raddr = raddr_q;
   assign read_fire = state == READ && !pause_q;
-  assign next_idx = idx_q + (dual_sha ? 16'd8 : (clmul || split_group) ? 16'd2 : 16'd4);
+  assign next_idx = idx_q + (dual_op ? 16'd8 : (clmul || split_group) ? 16'd2 : 16'd4);
   assign last_read = read_fire && final_q;
   assign o_final_read = last_read;
   assign o_stream_ready = VRF_REG_DATA &&
@@ -221,7 +222,8 @@ module vec_crypto_exec #(
   logic [2:0] aes_pipe_q, ghash_pipe_q, carry_pipe_q, sha_pipe_q;
   logic aes_valid_q, gv_q, cv4_q;
   logic av, sv, gv, cv;
-  logic [127:0] ar, gr, cr, s4_data, s4_align_q;
+  logic [BypW-1:0] ar, s4_data, s4_align_q;
+  logic [127:0] gr, cr, s4_lo;
   logic [255:0] sr;
   logic [255:0] s5_eg_data, result;
   logic [1:0] split_q;
@@ -232,8 +234,14 @@ module vec_crypto_exec #(
   logic launch, aes_launch, ghash_launch, carry_launch, sha_launch;
   logic [1:0] active;
   assign split_high = VLEN == 128 && split_q[1];
-  assign s4_data = av ? ar : gv ? gr : cr;
-  assign s5_eg_data = sv ? sr : {s4_align_q, s4_align_q};
+  assign s4_lo = av ? ar[127:0] : gv ? gr : cr;
+  if (VLEN == 128) begin : g_s4_128
+    assign s4_data = s4_lo;
+    assign s5_eg_data = sv ? sr : {s4_align_q, s4_align_q};
+  end else begin : g_s4_wide
+    assign s4_data = {av ? ar[255:128] : s4_lo, s4_lo};
+    assign s5_eg_data = sv ? sr : s4_align_q;
+  end
   assign result = s5_eg_data;
 
   always_comb begin
@@ -242,13 +250,13 @@ module vec_crypto_exec #(
     request.dest.carry = clmul;
     request.dest.wide = !clmul && sew_q == 3;
     request.dest.split = split_group;
-    request.dest.dual = dual_sha;
+    request.dest.dual = dual_op;
     request.first = first_q;
     request.high_half = word_q[1];
     request.key = scalar_key;
     request.masked = clmul && !insn_q[25];
-    request.in_range0 = !(clmul || dual_sha) || !(first_q && vstart_odd_q);
-    request.in_range1 = !(clmul || dual_sha) || !(final_q && vl_odd_q);
+    request.in_range0 = !(clmul || dual_op) || !(first_q && vstart_odd_q);
+    request.in_range1 = !(clmul || dual_op) || !(final_q && vl_odd_q);
     request.index = idx_q[LaneBits+2:0];
     request.rnd = vs1[3:0];
     request.ghash = ghash;
@@ -299,7 +307,7 @@ module vec_crypto_exec #(
   //   carry_q, sr);
   // - tap 4 covers distance 4 for stage-3 producers (ar, gr, cr).
   // For VLEN>=256 non-split element groups, bypass/bypass_hi match independent
-  // low/high 128-bit halves so 256b dual SHA-256 and 128b AES/GHASH streams
+  // low/high 128-bit halves so 256b dual AES/SHA-256 and 128b GHASH streams
   // forward across half boundaries without aliasing.
   logic [2:0][4:0] bypass, bypass_q[ReadStages];
   logic [2:0][4:0] bypass_hi, bypass_hi_q[ReadStages];
@@ -307,14 +315,14 @@ module vec_crypto_exec #(
   logic [2:0][BypW-1:0] byp_data;
   logic [2:0][127:0] group_data, low_q;
   logic [4:0] pen_addr, ret_addr;
-  logic [127:0] aes_key_in;
+  logic [127:0] aes_key_bcast, aes_key_in;
   assign pen_addr = penultimate.split ? (penultimate.addr - 5'd1) : penultimate.addr;
   assign ret_addr = retiring.split ? (retiring.addr - 5'd1) : retiring.addr;
   always_comb begin
     int unsigned cons_half;
     logic cons_256;
     cons_half = int'(lane) >> 1;
-    cons_256  = (VLEN >= 256) && !clmul && (dual_sha || sew_q == 2'd3);
+    cons_256  = (VLEN >= 256) && !clmul && (dual_op || sew_q == 2'd3);
     for (int p = 0; p < 3; p++) begin
       if (clmul) begin
         bypass[p][0] = write_active_q[0] && write_q.carry && write_q.addr == raddr_q[p] &&
@@ -406,13 +414,14 @@ module vec_crypto_exec #(
   end else begin : g_byp_wide
     always_comb begin
       logic use_hi128;
-      logic [127:0] tap0_lo, tap1_lo, tap2_lo, tap3_lo;
+      logic [127:0] tap0_lo, tap1_lo, tap2_lo, tap3_lo, tap4_lo;
       use_hi128 = !extract.dest.carry && !extract.dest.wide && !extract.dest.dual &&
           (((int'(extract.dest.lane) >> 1) & 1) != 0);
       tap0_lo = use_hi128 ? older_q[255:128] : older_q[127:0];
       tap1_lo = use_hi128 ? prev_q[255:128] : prev_q[127:0];
       tap2_lo = use_hi128 ? o_wdata[255:128] : o_wdata[127:0];
       tap3_lo = use_hi128 ? s5_eg_data[255:128] : s5_eg_data[127:0];
+      tap4_lo = (use_hi128 && av) ? ar[255:128] : s4_lo;
       for (int p = 0; p < 3; p++) begin
         logic [2:0] sel_w0, sel_w1, sel_hi;
         logic [127:0] vrf_lo, vrf_hi;
@@ -427,7 +436,7 @@ module vec_crypto_exec #(
           3'd2:    byp_data[p][63:0] = tap1_lo[63:0];
           3'd3:    byp_data[p][63:0] = tap2_lo[63:0];
           3'd4:    byp_data[p][63:0] = tap3_lo[63:0];
-          3'd5:    byp_data[p][63:0] = s4_data[63:0];
+          3'd5:    byp_data[p][63:0] = tap4_lo[63:0];
           default: byp_data[p][63:0] = vrf_lo[63:0];
         endcase
         case (sel_w1)
@@ -435,7 +444,7 @@ module vec_crypto_exec #(
           3'd2:    byp_data[p][127:64] = tap1_lo[127:64];
           3'd3:    byp_data[p][127:64] = tap2_lo[127:64];
           3'd4:    byp_data[p][127:64] = tap3_lo[127:64];
-          3'd5:    byp_data[p][127:64] = s4_data[127:64];
+          3'd5:    byp_data[p][127:64] = tap4_lo[127:64];
           default: byp_data[p][127:64] = vrf_lo[127:64];
         endcase
         case (sel_hi)
@@ -443,14 +452,15 @@ module vec_crypto_exec #(
           3'd2:    byp_data[p][255:128] = prev_q[255:128];
           3'd3:    byp_data[p][255:128] = o_wdata[255:128];
           3'd4:    byp_data[p][255:128] = s5_eg_data[255:128];
-          3'd5:    byp_data[p][255:128] = s4_data;
+          3'd5:    byp_data[p][255:128] = s4_data[255:128];
           default: byp_data[p][255:128] = vrf_hi;
         endcase
         group_data[p] = byp_data[p][127:0];
       end
     end
   end
-  assign aes_key_in = extract.key ? (extract.first ? i_rdata[0][127:0] : key_q) : group_data[0];
+  assign aes_key_bcast = extract.first ? i_rdata[0][127:0] : key_q;
+  assign aes_key_in = extract.key ? aes_key_bcast : group_data[0];
 
   always_ff @(posedge i_clk) begin
     read0_q <= request;
@@ -488,7 +498,8 @@ module vec_crypto_exec #(
   // AES and shared GHASH/Zvbc carry their own s0 input registers, so launch
   // directly from extraction to obtain stage-3 results (av/ar, gv/gr, cv/cr)
   // at valid_q[3] for S=4 bypass and realign to stage 4 (valid_q[4]) via
-  // aes_q/ghash_q/carry_q alongside SHA-2 (sv/sr, S=5 bypass).
+  // s4_align_q alongside SHA-2 (sv/sr, S=5 bypass). At VLEN>=256 a second
+  // AES group retires the upper 128-bit half in parallel.
   vec_aes_group u_aes (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -498,8 +509,23 @@ module vec_crypto_exec #(
       .i_state(group_data[2]),
       .i_key(aes_key_in),
       .o_valid(av),
-      .o_result(ar)
+      .o_result(ar[127:0])
   );
+  if (VLEN >= 256) begin : g_aes_hi
+    logic [127:0] aes_key_hi;
+    assign aes_key_hi = extract.key ? aes_key_bcast : byp_data[0][255:128];
+    vec_aes_group u_aes_hi (
+        .i_clk(i_clk),
+        .i_rst(i_rst),
+        .i_valid(aes_launch),
+        .i_op(extract.aes_op),
+        .i_rnd(extract.rnd),
+        .i_state(byp_data[2][255:128]),
+        .i_key(aes_key_hi),
+        .o_valid(),
+        .o_result(ar[255:128])
+    );
+  end
   vec_sha2_group #(
       .REG_INPUT(1'b0)
   ) u_sha (
@@ -624,7 +650,7 @@ module vec_crypto_exec #(
       end
       if (read_fire) begin
         assert (idx_q >= (clmul ? {start_check_q[15:1], 1'b0} :
-                          dual_sha ? {start_check_q[15:3], 3'b000} : start_check_q) &&
+                          dual_op ? {start_check_q[15:3], 3'b000} : start_check_q) &&
                 idx_q < vl_check_q);
         assert (clmul || idx_q + (split_group ? 16'd1 : 16'd3) < vl_check_q);
         assert (!scalar_key || raddr_q[2] != insn_q[24:20]);
