@@ -11,7 +11,7 @@ caller128_r1_prove caller128_r1 caller_prove
 caller128_r1_cover caller128_r1 caller_example directed
 caller128_fp16sum_r0_prove caller128_fp16sum_r0 caller_prove t600
 caller128_fp16sum_r1_prove caller128_fp16sum_r1 caller_prove t600
-int_exec128_prove int_exec128 int_exec_prove exec_prove t600 int_m2
+int_exec128_prove int_exec128 int_exec_prove exec_prove int_m2
 crypto_exec128_prove crypto_exec128 crypto_exec_prove exec_prove t600
 engine128_prove engine128 engine_prove exec_prove eng_l2
 engine128_cover engine128 engine_example directed
@@ -19,7 +19,7 @@ caller256_r0_prove caller256_r0 caller_prove
 caller256_r0_cover caller256_r0 caller_example directed
 caller256_r1_prove caller256_r1 caller_prove
 caller256_r1_cover caller256_r1 caller_example directed
-int_exec256_prove int_exec256 int_exec_prove exec_prove t600 int_m2 int_m4
+int_exec256_prove int_exec256 int_exec_prove exec_prove int_m2 int_m4
 crypto_exec256_prove crypto_exec256 crypto_exec_prove exec_prove t600
 engine256_prove engine256 engine_prove exec_prove eng_l2 eng_l4
 engine256_cover engine256 engine_example directed
@@ -27,7 +27,7 @@ caller512_r0_prove caller512_r0 caller_prove
 caller512_r0_cover caller512_r0 caller_example directed
 caller512_r1_prove caller512_r1 caller_prove
 caller512_r1_cover caller512_r1 caller_example directed
-int_exec512_prove int_exec512 int_exec_prove exec_prove t600 int_m2 int_m4
+int_exec512_prove int_exec512 int_exec_prove exec_prove int_m2 int_m4
 crypto_exec512_prove crypto_exec512 crypto_exec_prove exec_prove t600
 engine512_prove engine512 engine_prove exec_prove eng_l2 eng_l4 eng_l8
 engine512_cover engine512 engine_example directed
@@ -104,6 +104,11 @@ caller_example: timeout 2400
 engine_prove: timeout 2400
 engine128_cover: timeout 2400
 engine256_cover: timeout 2400
+# Each limit covers 2.2 times the completed duration with a 1.10
+# contention factor for two workers, rounded up to five minutes.
+int_exec128_prove: timeout 1200
+int_exec256_prove: timeout 2700
+int_exec512_prove: timeout 6300
 t600: timeout 600
 engine512_cover: timeout 2760
 
@@ -258,12 +263,10 @@ caller_prove: connect -nomap -set g_integration.g_caller.dut.u_ordered_sum.o_res
 caller_prove: connect -nomap -set g_integration.g_caller.dut.u_ordered_sum.o_flags g_integration.g_caller.g_contracts.ord_dut[68:64]
 # For engine_prove, keep all vec_engine control, mutual exclusion, VRF
 # address/write routing, fabric read register, and group-ALU pipeline
-# state machines concrete; share unmodified u_vrf read outputs and the
-# executor/lane boundaries checked by caller*_r1_prove, int_exec*_prove
-# (conditional on shared symbolic completion/enabled writes for group
-# multiplies, where int_exec*_prove checks control, addressing, occupancy,
-# progress, and no false forwarding with STREAM_ISSUE=0 rather than final
-# enabled multiply data), crypto_exec*_prove, and vec_int_lane_opt_equiv_prove.
+# state machines concrete. The engine assumes a common VRF response
+# and shared completion and enabled writes from child executors. The
+# integer control proof does not establish this for group products or
+# division. See vec_engine_lockstep.svh for the other boundary checks.
 engine_prove: connect -nomap -set g_integration.g_engine.gold.u_vrf.o_rdata g_integration.g_engine.g_contracts.vrf_gold
 engine_prove: connect -nomap -set g_integration.g_engine.dut.u_vrf.o_rdata g_integration.g_engine.g_contracts.vrf_dut
 engine_prove: connect -nomap -set g_integration.g_engine.gold.u_fp_exec.o_ready g_integration.g_engine.g_contracts.fp_ready_val
@@ -328,7 +331,7 @@ engine_prove: connect -nomap -set g_integration.g_engine.gold.e0_gmask_full g_in
 engine_prove: connect -nomap -set g_integration.g_engine.dut.e0_gmask_full g_integration.g_engine.g_contracts.eng_e0_mask_dut
 engine_prove: connect -nomap -set g_integration.g_engine.gold.mres_q g_integration.g_engine.g_contracts.mres_gold
 engine_prove: connect -nomap -set g_integration.g_engine.dut.mres_q g_integration.g_engine.g_contracts.mres_dut
-# Standalone u_int_exec equivalence obligations (see vec_int_exec_lockstep.svh).
+# Standalone integer control and data checks (see vec_int_exec_lockstep.svh).
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_mul.o_result g_integration.g_int_exec.g_contracts.int_mul_gold[63:0]
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_mul.o_wide g_integration.g_int_exec.g_contracts.int_mul_gold[191:64]
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_mul.o_result g_integration.g_int_exec.g_contracts.int_mul_dut[63:0]
@@ -445,6 +448,11 @@ directed: opt_clean
 # cover model. Preserve all undefined bits and sequential state.
 engine512_cover: opt -fast -noff -keepdc -purge
 select -assert-min 1 t:$check r:FLAVOR=assert %i
+# The integer prove tasks count cover cells at elaboration. Only a
+# manual cover run checks reachability of c_serial_first, c_pool_first
+# and (at VLEN 256 and 512) c_full_byte_beat.
+int_exec128_prove: select -assert-min 5 t:$check r:FLAVOR=cover %i
+int_m4: select -assert-count 6 t:$check r:FLAVOR=cover %i
 general_cover: select -assert-count 57 t:$check r:FLAVOR=cover %i
 specialized_cover: select -assert-count 56 t:$check r:FLAVOR=cover %i
 caller_example: select -assert-count 24 t:$check r:FLAVOR=cover %i
