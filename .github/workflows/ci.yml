@@ -2117,6 +2117,7 @@ jobs:
               or test_formal[vec_fp_lane_dead_ff_equiv_general_prove]
               or test_formal[vec_fp_lane_dead_ff_equiv_int_
               or test_formal[vec_fp_lane_dead_ff_equiv_specialized_
+              or test_formal[vec_sha2_
               or test_port4_rejects_capture_grant_theft
               or test_vec_vmu_mutations
               or test_vec_vmu_pipe_mutations

@@ -1,0 +1,27 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 1
+cover: mode cover
+cover: depth 10
+timeout 600
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --single-unit --top vec_sha2_dual32_equiv_formal -DSYNTHESIS vec_pkg.sv vec_sha2_group.sv vec_sha2_dual32_equiv_formal.sv
+hierarchy -top vec_sha2_dual32_equiv_formal
+script free_undefined.ys
+prep -top vec_sha2_dual32_equiv_formal -flatten
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-min 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_sha2_group.sv
+vec_sha2_dual32_equiv_formal.sv
+free_undefined.ys

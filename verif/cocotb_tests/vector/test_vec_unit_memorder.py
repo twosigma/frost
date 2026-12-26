@@ -1004,7 +1004,9 @@ async def test_crypto_handoff(dut: Any) -> None:
             await h.run([Op("vmacc", vd=0, vs2=16, vs1=24), *ops], lmul=lm)
             assert h.flushed and h.events["handoff"]
             assert h.events["key_read"] == 3
-            assert len(h.feed) == len(ops) * lm * h.vlen // 128
+            sha_div = 256 if h.vlen >= 256 else 128
+            exp_beats = 6 * (lm * h.vlen // 128) + 6 * (lm * h.vlen // sha_div)
+            assert len(h.feed) == exp_beats
             if lm == 4:
                 assert h.feed == list(range(h.feed[0], h.feed[0] + len(h.feed)))
             assert h.writes == [t + 5 for t in h.feed]
@@ -1163,7 +1165,7 @@ async def test_crypto_empty_issue(dut: Any) -> None:
         else:
             raise AssertionError("crypto stream did not drain")
         assert len(h.feed) == 3 and h.events.get("handoff") == 2
-        assert [t - h.feed[0] for t in h.feed] == [0, 2, 6], (vl, start, h.feed)
+        assert [t - h.feed[0] for t in h.feed] == [0, 2, 4], (vl, start, h.feed)
         assert h.writes == [t + 5 for t in h.feed]
 
     # Check WAW-only (vclmul and vaeskf1), 3-op WAW+RAW (vaesem -> vaeskf1 -> vaesem),
@@ -1225,10 +1227,10 @@ async def test_crypto_empty_issue(dut: Any) -> None:
         await run_crypto_spacing(64, full_cl, [vclmul(12, 16), vclmul(12, 18)], False)
         == expected_full_cl
     )
-    # 3. 3-op vclmul WAW+RAW (P1 vl=1 -> P2 vl=1 -> P3 reads v12): [0, 2, 8] (bypass 5'b00101).
+    # 3. 3-op vclmul WAW+RAW (P1 vl=1 -> P2 vl=1 -> P3 reads v12): [0, 2, 6] (bypass 5'b10100).
     assert await run_crypto_spacing(
         64, 1, [vclmul(12, 16), vclmul(12, 18), vclmul(24, 12)], False
-    ) == [0, 2, 8]
+    ) == [0, 2, 6]
 
     # 4. vaeskf1 WAW-only pair, 3-op vaesem -> vaeskf1 -> vaesem ([0, 2, 6], bypass 5'b10100),
     # and vaesem.vs scalar-key hazard waiting for full tail_wr drain.
@@ -1255,16 +1257,23 @@ async def test_crypto_empty_issue(dut: Any) -> None:
     def enc_vghsh_vv(vd: int, vs2: int, vs1: int) -> int:
         return 0xB2002077 | vs2 << 20 | vs1 << 15 | vd << 7
 
+    def enc_vsha2cl_vv(vd: int, vs2: int, vs1: int) -> int:
+        return 0xBE002077 | vs2 << 20 | vs1 << 15 | vd << 7
+
+    def enc_vsha2ch_vv(vd: int, vs2: int, vs1: int) -> int:
+        return 0xBA002077 | vs2 << 20 | vs1 << 15 | vd << 7
+
     async def run_queued_opve(
         words_after_vmacc: list[int],
         *,
+        vl_val: int = 4,
         expect_byp: tuple[int, int] | None = None,
     ) -> tuple[list[int], bool]:
         hq = CryptoHarness(dut, random.Random(733))
         bq = hq.bench
         await bq.reset()
         vt32 = make_vtype(32)
-        bq.set_state(i_vtype=vt32, i_vl=4, i_vstart=0, i_rob_empty=0)
+        bq.set_state(i_vtype=vt32, i_vl=vl_val, i_vstart=0, i_rob_empty=0)
         all_words = [enc_vmacc_vv(4, 16, 20), *words_after_vmacc]
         for tag, word in enumerate(all_words):
             await bq.tick(
@@ -1320,8 +1329,9 @@ async def test_crypto_empty_issue(dut: Any) -> None:
     assert feed_chain == [0, 4, 8], feed_chain
     assert saw_10001, "expected bypass_q[1][2] == 5'b10001 on 3-op S=4 AES round chain"
 
-    # Broadcast vaesem.vs RAW on vd (disjoint vs2) streams at S=4; AES->GHASH streams
-    # at S=4; GHASH->AES remains at S=6.
+    # Broadcast vaesem.vs RAW on vd (disjoint vs2) streams at S=4; AES->GHASH and
+    # GHASH->AES both stream at S=4; SHA-256 chains and SHA-256->AES stream at S=5;
+    # 128b AES -> 256b dual SHA-256 (VLEN>=256) interlocks at S=7.
     feed_vs_vd, _ = await run_queued_opve([enc_vaesem_vs(8, 16), enc_vaesem_vs(8, 20)])
     assert feed_vs_vd == [0, 4], feed_vs_vd
     feed_aes_gh, _ = await run_queued_opve(
@@ -1331,7 +1341,26 @@ async def test_crypto_empty_issue(dut: Any) -> None:
     feed_gh_aes, _ = await run_queued_opve(
         [enc_vghsh_vv(8, 16, 20), enc_vaesem_vv(12, 8)]
     )
-    assert feed_gh_aes == [0, 6], feed_gh_aes
+    assert feed_gh_aes == [0, 4], feed_gh_aes
+    feed_gh_waw, saw_gh_10100 = await run_queued_opve(
+        [enc_vghsh_vv(8, 16, 20), enc_vaeskf1(8, 20), enc_vghsh_vv(8, 24, 28)],
+        expect_byp=(2, 0b10100),
+    )
+    assert feed_gh_waw == [0, 2, 6], feed_gh_waw
+    assert saw_gh_10100, "expected bypass_q[1][2] == 5'b10100 on vghsh WAW+RAW"
+    feed_sha_sha, _ = await run_queued_opve(
+        [enc_vsha2cl_vv(8, 16, 20), enc_vsha2ch_vv(12, 8, 24)]
+    )
+    assert feed_sha_sha == [0, 5], feed_sha_sha
+    feed_sha_aes, _ = await run_queued_opve(
+        [enc_vsha2cl_vv(8, 16, 20), enc_vaesem_vv(12, 8)]
+    )
+    assert feed_sha_aes == [0, 5], feed_sha_aes
+    if len(dut.u_engine.u_crypto_exec.o_wdata) >= 256:
+        feed_aes_dual, _ = await run_queued_opve(
+            [enc_vaesem_vv(8, 16), enc_vsha2cl_vv(12, 8, 24)], vl_val=8
+        )
+        assert feed_aes_dual == [0, 1, 7], feed_aes_dual
 
 
 @cocotb.test()

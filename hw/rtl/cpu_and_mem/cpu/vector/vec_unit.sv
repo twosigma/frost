@@ -899,7 +899,8 @@ module vec_unit #(
   end
 
   typedef struct packed {
-    logic valid, carry, wide, key, nodest, aes;
+    logic valid, carry, wide, key, nodest, dual;
+    logic [1:0] s_mode;
     logic [2:0] lmul;
   } crypto_t;
   crypto_t crypto_push, crypto_next, crypto_owner_q;
@@ -977,16 +978,18 @@ module vec_unit #(
   always_comb begin
     logic [31:0] insn;
     logic [15:0] vl, start;
-    logic [ 8:0] vtype;
+    logic [8:0] vtype;
     logic [63:0] unused_scalar;
-    logic [ 4:0] unused_rounding;
+    logic [4:0] unused_rounding;
+    logic sha;
     {insn, unused_scalar, vl, vtype, start, unused_rounding} = cpush_entry_q;
     crypto_push.carry = insn[6:0] == riscv_pkg::OPC_OP_V;
     crypto_push.wide = vtype[4:3] == 3;
     crypto_push.key = insn[31:26] == 6'h29;
     crypto_push.nodest = crypto_push.carry || (insn[31:26] == 6'h22);
-    crypto_push.aes = !crypto_push.carry && (insn[31:26] < 6'h2c) &&
-        !(insn[31:26] == 6'h28 && insn[19:15] == 5'd17);
+    sha = !crypto_push.carry && (insn[31:26] >= 6'h2d);
+    crypto_push.dual = (VLEN >= 256) && sha && (vtype[4:3] == 2'd2);
+    crypto_push.s_mode = (sha && crypto_push.wide && (VLEN == 128)) ? 2'd2 : sha ? 2'd1 : 2'd0;
     crypto_push.lmul = vtype[2:0];
     crypto_push.valid = push_class[2] && start == 0 && vl != 0 && insn[25];
   end
@@ -995,13 +998,17 @@ module vec_unit #(
   // The first read follows issue by one clock, and writes eight clocks
   // after that read (ten for the high half of VLEN=128 split SHA-512).
   // The executor's bypass taps cover:
-  // - read distances 4..8 for AES producers (ar, aes_q, o_wdata, prev_q, older_q);
-  // - read distances 6..8 for non-AES non-split streams (o_wdata, prev_q, older_q);
+  // - read distances 4..8 for AES, GHASH, and Zvbc producers (ar/gr/cr,
+  //   aes_q/ghash_q/carry_q, o_wdata, prev_q, older_q);
+  // - read distances 5..8 for non-split SHA-2 producers (sr, o_wdata,
+  //   prev_q, older_q);
   // - read distances 8..10 for VLEN=128 split SHA-512 (o_wdata, prev_q, older_q).
   // Non-destructive forms (vclmul/vclmulh and vaeskf1.vi) do not read their
   // old destination, so only explicit sources conflict. The registered verdict
-  // is for the following edge, so block left >= 6 (AES S=4), left >= 4
-  // (non-AES non-split S=6), and left >= 2 (VLEN=128 split SHA-512 S=8).
+  // is for the following edge, so block left >= 6 (S=4), left >= 5 (S=5
+  // non-split SHA-2), left >= 2 (S=8 VLEN=128 split SHA-512), and left >= 3
+  // (S=7) when a 128b/cycle AES/GHASH producer feeds a 256b/cycle dual SHA-256
+  // consumer so the upper 128b half never arrives before stage 3.
   // This history gates only crypto RAWs. tail_wr independently protects
   // every draining destination against all other clients.
   // Aligned groups of equal LMUL either share their base or are
@@ -1016,14 +1023,19 @@ module vec_unit #(
   logic [1:0] crypto_slot_q;
   logic [4:0] crypto_vd_q[4];
   logic [2:0] crypto_left_q[4];
-  logic [3:0] crypto_aes_q;
+  logic [1:0] crypto_s_mode_q[4];
   logic [3:0] crypto_conflict;
   always_comb begin
     for (int i = 0; i < 4; i++) begin
+      logic [2:0] min_left;
+      case (crypto_s_mode_q[i])
+        2'd0:    min_left = crypto_next.dual ? 3'd3 : 3'd6;
+        2'd1:    min_left = 3'd5;
+        default: min_left = 3'd2;
+      endcase
       crypto_conflict[i] =
           (crypto_next.nodest ? head_src_mask_q[crypto_vd_q[i]] : e_rw_mask[crypto_vd_q[i]]) &&
-          (crypto_aes_q[i] ? (crypto_left_q[i][2] && crypto_left_q[i][1]) :
-           crypto_owner_split ? (|crypto_left_q[i][2:1]) : crypto_left_q[i][2]);
+          (crypto_left_q[i] >= min_left);
     end
   end
   always_ff @(posedge i_clk) begin
@@ -1031,8 +1043,10 @@ module vec_unit #(
     if (i_rst) begin
       crypto_owner_q <= '0;
       crypto_slot_q  <= '0;
-      crypto_aes_q   <= '0;
-      for (int i = 0; i < 4; i++) crypto_left_q[i] <= '0;
+      for (int i = 0; i < 4; i++) begin
+        crypto_left_q[i]   <= '0;
+        crypto_s_mode_q[i] <= '0;
+      end
     end else begin
       if (pop_crypto_exec) begin
         crypto_owner_q <= crypto_next;
@@ -1040,8 +1054,8 @@ module vec_unit #(
       end else if (Pair ? crypto_idle : eng_idle) crypto_owner_q <= '0;
       for (int i = 0; i < 4; i++) begin
         if (pop_crypto_exec && crypto_slot_q == 2'(i)) begin
-          crypto_vd_q[i]   <= e_insn[11:7];
-          crypto_aes_q[i]  <= crypto_next.aes;
+          crypto_vd_q[i] <= e_insn[11:7];
+          crypto_s_mode_q[i] <= crypto_next.s_mode;
           crypto_left_q[i] <= crypto_next.valid ? 3'd7 : 3'd0;
         end else if (crypto_left_q[i] != 0) crypto_left_q[i] <= crypto_left_q[i] - 1'b1;
       end

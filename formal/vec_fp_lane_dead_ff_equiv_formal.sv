@@ -718,12 +718,14 @@ module vec_fp_lane_dead_ff_equiv_formal #(
               assert (!(gold.u_crypto_exec.op_q.dest.carry && gold.u_crypto_exec.op_q.ghash));
             assert (gold.u_crypto_exec.valid_q == dut.u_crypto_exec.valid_q);
             assert (gold.u_crypto_exec.av == dut.u_crypto_exec.av);
-            assert (gold.u_crypto_exec.carry_valid_q == dut.u_crypto_exec.cv4);
+            assert (gold.u_crypto_exec.gv == dut.u_crypto_exec.gv);
+            assert (gold.u_crypto_exec.cv == dut.u_crypto_exec.cv);
+            assert (gold.u_crypto_exec.cv4_q == dut.u_crypto_exec.cv4_q);
             if (gold.u_crypto_exec.read_fire) assert (gold.rf_raddr == dut.rf_raddr);
             cover (gold.u_int_exec.u_mask.i_valid);
             cover (gold.u_int_exec.state == 29 && gold.rf_we[0]);
             cover (gold.u_crypto_exec.gv);
-            cover (dut.u_crypto_exec.cv4);
+            cover (dut.u_crypto_exec.cv);
             cover (gold.u_crypto_exec.av);
           end
           cover (issued && wrote && gold.o_idle);
@@ -838,7 +840,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         end
         if (seen) begin
           cover (gold.gv);
-          cover (dut.cv4);
+          cover (dut.cv);
           cover (gold.av);
         end
       end

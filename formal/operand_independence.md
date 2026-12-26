@@ -268,19 +268,22 @@ captured operands, then completes the empty operation without a write.
 
 In each copy the proof also shows that exactly one of the AES, SHA-2, GHASH
 and carry-less units holds each launched slot, from the unit's input through
-core return and the separate write register. SHA-2, GHASH and carry-less cores
-return at age four while `vec_aes_group` launches from extraction, returns at
-age three (`av`/`ar`) for direct four-cycle bypass, and realigns at age four
-(`aes_valid_q`/`aes_q`) before the write register commits (checked alongside
-owner invariants at ages zero through three across the induction window). A
-check at the write port alone would admit unreachable start states in which a
-unit returns a result for an empty slot.
+core return and the separate write register. SHA-2 returns at age four (`sv`/`sr`,
+supporting five-cycle RAW bypass), while `vec_aes_group` and `vec_ghash_shared`
+(serving both GHASH and carry-less multiplies) launch directly from extraction,
+return at age three (`av`/`ar`, `gv`/`gr`, `cv`/`cr`) for direct four-cycle
+bypass, and realign at age four through the shared 128-bit `s4_align_q` register
+(`aes_valid_q`/`gv_q`/`cv4_q`) before the write register commits (checked
+alongside owner invariants at ages zero through three across the induction
+window). A check at the write port alone would admit unreachable start states in
+which a unit returns a result for an empty slot.
 
 At VLEN 128, 256 and 512, streaming witnesses issue a legal producer first
 after reset and accept a legal same-width consumer on stream-ready across
-SEW32 groups (including distance-four direct AES stage-three bypass via `ar`),
-64-bit carry-less multiplies (`vclmul`/`vclmulh`), wide SEW64 SHA-512 groups
-at VLEN 256 and 512, and split SEW64 SHA-512 drain streaming at VLEN 128.
+SEW32 groups (including distance-four direct stage-three bypass via `ar`/`gr`/`cr`),
+64-bit carry-less multiplies (`vclmul`/`vclmulh`), dual-128b SHA-256 and wide
+SEW64 SHA-512 groups at VLEN 256 and 512 (distance-five bypass via `sr`), and
+split SEW64 SHA-512 drain streaming at VLEN 128.
 Both start at zero with the same LMUL, and the consumer's vector VS2 names
 the producer's destination. Each witness follows the consumer's first response
 through the registered VRF read pipeline, verifies the active VS2 bypass tap

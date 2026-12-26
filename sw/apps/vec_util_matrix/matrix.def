@@ -112,7 +112,7 @@ CASE(fp32_redmax,     C,  FP,32,8,1,64,1, F, FIRST(fp(32,1)),   vfredmax.vs v24,
 CASE(aes_e32_m2,      A2, CRYPTO,32,2,8,4,1, I, FIRST(aes[ref]),   vaesem.vv v24,v8)
 CASE(aes_e32_m4,      A1, CRYPTO,32,4,8,8,1, I, FIRST(aes[ref]),   vaesem.vv v24,v8)
 CASE(aes_gcm_m4,      A1, CRYPTO,32,4,8,16,1,I, FIRST(aes[ref]),   GCM)
-CASE(sha256_e32_m4,   A1, CRYPTO,32,4,8,8,1, I, FIRST(sha256[ref]),vsha2cl.vv v24,v8,v16)
+CASE(sha256_e32_m4,   A2, CRYPTO,32,4,8,4,1, I, FIRST(sha256[ref]),vsha2cl.vv v24,v8,v16)
 CASE(sha512_e64_m8,   A2, CRYPTO,64,8,8,8,1, I, FIRST(sha512[ref]),vsha2cl.vv v24,v8,v16)
 CASE(ghash_e32_m4,    A1, CRYPTO,32,4,8,8,1, I, FIRST(ghash[ref]), vghsh.vv v24,v8,v16)
 CASE(clmul_e64_m2,    A2, CRYPTO,64,2,8,4,1, I, SPLAT(64,1),      vclmul.vv v24,v8,v16)

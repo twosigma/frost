@@ -1,0 +1,5 @@
+{
+  "local-vec-sha2-dual32": {
+    "description": "Local single-worker SBY measurements in the pinned frost image while qualifying dual-128b packed SHA-256 arithmetic and four/five-cycle crypto RAW bypass atop 5c8d840fc34774de64c295501ad3896f49d43c62."
+  }
+}

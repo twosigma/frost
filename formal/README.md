@@ -5055,12 +5055,13 @@ cycle. The crypto shadow samples the VRF seed during reset only.
 
 The three two-op crypto bypass safety tasks retain their historical `_bmc`
 identifiers and prove every assertion by unbounded one-frame induction across
-e32 groups (including stage-three `ar` bypass at distance four and `aes_q` at
-distance five for AES producers), `vaeskf1.vi`, 256-bit SHA-512 (VLEN 256 and
-512), streaming split SHA-512 at distances eight through ten (VLEN 128), and
-dual-lane `vclmul`/`vclmulh` (with independent per-lane bypass via
-`bypass_hi`) with symbolic data, seed, register choice and issue
-schedule. In safety mode,
+e32 groups (including stage-three `ar`/`gr`/`cr` bypass at distance four and
+shared stage-four `s4_align_q` at distance five for AES, GHASH, and carry-less
+producers), `vaeskf1.vi`, dual-128b packed SHA-256 and 256-bit SHA-512 at
+distance five via stage-four `sr` (VLEN 256 and 512), streaming split SHA-512
+at distances eight through ten (VLEN 128), and dual-lane `vclmul`/`vclmulh`
+(with independent per-half/per-lane bypass via `bypass_hi`) with symbolic data,
+seed, register choice and issue schedule. In safety mode,
 the VRF tracks one universally quantified constant register alongside the
 concrete `v0` mask register, leaving reads of other registers unconstrained;
 any mismatch on any architectural register is preserved when the watched
@@ -5068,16 +5069,16 @@ register selects it. Each crypto core's valid chain, select and result
 registers stay concrete while completed payloads are shared only after exact
 launch pin checks, and non-crypto VIQ sub-units are proved never issued. The
 shadow merges byte strobes within the selected register and checks the second
-register of a split SHA write separately. The VLEN 256 safety proof passed in
-249 seconds locally.
+register of a split SHA write separately.
 The 35-frame `v256_waw_bmc` task (`vec_crypto_waw_formal.sv`) checks three
 back-to-back committed crypto instructions (`P1 -> P2(nodest) -> P3`) through
 the production VIQ and `vec_crypto_exec` at VLEN 256, proving youngest-wins
 five-tap bypass priority (`bypass_q[1][p] == 5'b10100`, `5'b10001`,
-`5'b00101`, `5'b00001`) and mixed-`vl` lane preservation (including intra-pair
-split and cross-beat `bypass_hi` selection) for both
-`vaesem -> vaeskf1 -> vaesem/vghsh` and `vclmul[h]` chains; it passed in 144
-seconds locally.
+`5'b00101`, `5'b00001`), mixed-`vl` lane preservation (including intra-pair
+split and cross-beat `bypass_hi` selection), and cross-op `256b` dual SHA-256
+`<->` `128b` AES/GHASH independent half-forwarding (including the seven-cycle
+`128b -> 256b` hazard interlock) across `vaesem -> vaeskf1 -> vaesem/vghsh`,
+`vclmul[h]`, and SHA-256 chains.
 For the 100-frame covers a 5-bit reset-time selector chooses dependent GHASH,
 AES, `vaeskf1.vi`, broadcast-key, SHA and carry-less operations with zero initial data.
 The GHASH examples exercise all three source ports at issue separations
@@ -5262,9 +5263,9 @@ during `PRE`, `PRE2`, and non-prepared `IDLE`), `u_int_exec`
 (`int_exec{128,256,512}_prove`, `STREAM_ISSUE=0`, 600-second allowance,
 `vec_int_exec_lockstep.svh`, discharging `u_mask` via
 `vec_mask_bit_equiv`), `u_crypto_exec` (`crypto_exec{128,256,512}_prove`,
-600-second allowance, `vec_crypto_exec_lockstep.svh`, discharging `u_aes`
-and `u_ghash`/`u_clmul` via `vec_aes_group_equiv` and
-`vec_ghash_karatsuba_equiv`), and `gen_lanes[*].u_lane`
+600-second allowance, `vec_crypto_exec_lockstep.svh`, discharging `u_aes`,
+`u_ghash`/`u_clmul`, and `u_sha` via `vec_aes_group_equiv`,
+`vec_ghash_karatsuba_equiv`, and `vec_sha2_dual32_equiv`), and `gen_lanes[*].u_lane`
 (`vec_int_lane_opt_equiv`). Both standalone executor proofs drive
 independent `i_rdata` before age 2 to prove registered VRF data is never
 sampled early. Unreachable compare-mask accumulator `mres_q` takes
@@ -5306,6 +5307,7 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_mask_bit_equiv` — One-bit scans, iota and ID versus the general SEW64 mask unit, including reseed and full length.
 - `vec_aes_group_equiv` — AES substitution, schedule, column transforms and four-stage ownership for every round encoding.
 - `vec_ghash_karatsuba_equiv` — Full carry-less products, Karatsuba before folding and both four- and five-stage return streams.
+- `vec_sha2_dual32_equiv` — Dual-128b packed SHA-256 carry-cut arithmetic and SHA-512 equivalence across both input-register modes.
 - `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results in single and double precision, excluding `FSQRT`, half precision, `pow2_div_hit` and `rem_zero_exit`.
 - `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO, excluding half-precision arithmetic, fast-path FP-to-integer / normal FP-to-FP conversions, `PIPE=1` `FSQRT`, `SHIM=1, PIPE=1` fast scalar FP operations (verified bit-exact in `fp_shim_fast_pipe_equiv`), and `SHIM=1, PIPE=1` divider early-out exits (`pow2_div_hit` and `rem_zero_exit`).
 - `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, general and executor lanes, both VRF latencies and complete vector engine writeback.
