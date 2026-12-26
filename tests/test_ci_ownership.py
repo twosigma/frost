@@ -222,6 +222,10 @@ LOCAL_GROUPS = {
     "Packed 4-bit kernel timing compares builds with and without dot and FP pairing": [
         "vec_dot4_q4_bench_v256",
     ],
+    "Quantized kernel measurements compare two vector widths and DDR latencies": [
+        "vec_dot_macs_v256",
+        "vec_dot_macs_v512",
+    ],
     "Vector bring-up, performance and unsplit crypto cases": [
         "vec_crypto_exec_test_v512",
         "vec_crypto_irq_gate_v256",

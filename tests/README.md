@@ -4848,6 +4848,13 @@ it fails if the kernel that `auto` selects takes more than 17/16 of the other's
 cycles on either timed matrix. `FROST_DOT_FP_PAIR` selects the hardware build
 and `FROST_Q4_KERNEL` the kernel to time.
 
+`vec_dot_macs_v256` and `vec_dot_macs_v512` are CLI-only. They report
+[useful MACs per cycle](../sw/README.md#useful-macs-per-cycle) for Q4_0
+and Q8_0 with Q8_0 activations. The same program runs at both widths.
+Code lives in BRAM. The matrices and results live in cached DDR. Each
+call checks every output against a scalar reference and verifies the
+multiply and packed dot counts. There is no speed threshold.
+
 The `vec_integer_test_v128`, `vec_integer_test_v256` and
 `vec_integer_test_v512` entries exercise 149 integer, fixed-point, mask and
 permutation instruction forms without vector memory, reading register images
