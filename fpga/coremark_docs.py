@@ -92,6 +92,11 @@ def documents(record: Record, root: Path) -> dict[Path, str]:
     record.check_complete()
     if (record.board, record.vector) != ("x3", True):
         raise ValueError("the README requires an X3 record")
+    for row in record.measurements:
+        if "-mcmodel=medany" not in shlex.split(row.flags) or (
+            row.variant.startswith("linux-") and "musl" not in row.compiler
+        ):
+            raise ValueError(f"{row.variant} differs from the guide's description")
     ranked = record.ranked()
     gcc = gcc_version(ranked[0].compiler)
     ratio = f"{record.ddr_mhz / record.cpu_mhz:.1f}"
