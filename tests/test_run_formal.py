@@ -1396,6 +1396,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherent_local_atomic", "sc_cover"): 3060,
     ("coherence_store_boundary", "cover_probe_kept_other"): 2880,
     ("store_wbuf", "bmc"): 2580,
+    ("vec_fixed_mul_div_equiv", "div_bmc"): 420,
+    ("vec_fixed_mul_div_equiv", "div_prove"): 180,
+    ("vec_fixed_mul_div_equiv", "div_cover"): 180,
     ("vec_fixed_mul_div_equiv", "w16_bmc"): 2520,
     ("vec_mixed_mac", "w8_mixed_bmc"): 180,
     ("vec_mixed_mac", "w8_mixed_cover"): 180,
@@ -5437,6 +5440,9 @@ FORMAL_TARGETS = [
             "w32_cover",
             "w64_bmc",
             "w64_cover",
+            "div_bmc",
+            "div_prove",
+            "div_cover",
         ),
     ),
     FormalTarget(
@@ -6249,6 +6255,9 @@ SBY_TASKS = [
     ("scalar64_cover", "scalar64 cover"),
     ("sqrt64_bmc", "sqrt64 integer oracle and digit induction"),
     ("sqrt64_cover", "sqrt64 cover"),
+    ("div_bmc", "divide and remainder transactions at every lane latency"),
+    ("div_prove", "radix-4 vector divider induction"),
+    ("div_cover", "vector divider completion"),
     ("w8_bmc", "w8 bmc"),
     ("w8_cover", "w8 cover"),
     ("w8_mixed_bmc", "SEW 8 mixed-sign widening multiply-accumulate"),
@@ -14339,6 +14348,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             for lane in ("widener", "general", "specialized")
             for mode in ("prove", "cover")
         ],
+        "vec_fixed_mul_div_equiv": [
+            f"w{width}_{mode}" for width in (8, 16, 32, 64) for mode in ("bmc", "cover")
+        ]
+        + ["div_bmc", "div_prove", "div_cover"],
         "vec_fp_lane_caller": [
             f"caller{vlen}_r{reg}_prove" for vlen in (128, 256, 512) for reg in (0, 1)
         ]

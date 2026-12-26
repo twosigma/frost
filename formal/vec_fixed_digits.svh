@@ -78,8 +78,10 @@ always_comb begin
   if (dot || W == 8) begin
     beat = `MUL.p8_comb;
   end else if (W == 64) begin
-    beat = {64'b0, quad[0][63:0]} + (128'($signed(quad[1])) << 64) +
-        (128'($signed(quad[2])) << 32) + (128'($signed(quad[3])) << 32);
+    logic signed [127:0] cross_a, cross_b;
+    cross_a = $signed(quad[2]);
+    cross_b = $signed(quad[3]);
+    beat = {quad[1][63:0], quad[0][63:0]} + ((cross_a + cross_b) << 32);
   end else begin
     for (int k = 0; k < 64 / W; k++) beat[2*W*k+:2*W] = (2 * W)'(quad[k]);
   end
@@ -91,7 +93,7 @@ always @(posedge clk) begin
     if (wide) second <= 1;
     if (second) products[255:128] <= beat;
     else products[127:0] <= beat;
-    if (DOT_PARTIALS) begin
+    if (dot && DOT_PARTIALS) begin
       for (int j = 0; j < 4; j++) begin
         assert ($signed(`MUL.sa_a8x[j]) == ext(a >> (8 * j), 8, f == 42 || f == 44));
         assert ($signed(`MUL.sa_a8y[j]) == ext(b >> (8 * j), 8, f == 44 || f == 46));
@@ -120,103 +122,21 @@ always @(posedge clk) begin
 end
 `undef MUL
 
-// Euclidean radix-4 division of the two magnitudes. Fast paths and
-// power-of-two divisors verify their algebraic identities directly;
-// general divisions verify the alignment preload and match every radix-4
-// step against two independent radix-2 restoring division steps. The
-// signed quotient, signed remainder and division by zero are checked at
-// retirement.
+// Only covers and directed mutation replays use the concrete divider
+// here. Share the step checks with the induction on the uncut lane.
 `define DIV dut.u_div
-localparam logic [2:0] DivIdle  = 3'd0;
-localparam logic [2:0] DivPrep  = 3'd1;
-localparam logic [2:0] DivAlign = 3'd2;
-localparam logic [2:0] DivRun   = 3'd3;
-localparam logic [2:0] DivSign  = 3'd4;
-wire signed [128:0] dividend = ext(a, W, f[0]);
-wire signed [128:0] divisor = ext(b, W, f[0]);
-wire [63:0] num = dividend < 0 ? -dividend : dividend;
-wire [63:0] den = divisor < 0 ? -divisor : divisor;
 logic [63:0] quo_mag, rem_mag;
-logic [ 6:0] left;
-wire  [63:0] clz_a_msb = 64'd1 << (6'd63 - `DIV.lz_dividend);
-wire  [63:0] clz_b_msb = 64'd1 << (6'd63 - `DIV.lz_divisor);
-wire  [ 6:0] pow2_k = 7'd64 - {1'b0, `DIV.align_shift_q};
-wire  [63:0] pow2_q = `DIV.align_shifted[127:64];
-wire  [63:0] pow2_r = num & `DIV.remainder_q;
-wire  [64:0] r2_num0 = {rem_mag, quo_mag[63]};
-wire  [64:0] r2_diff0 = r2_num0 - {1'b0, den};
-wire         r2_bit0 = !r2_diff0[64];
-wire  [63:0] r2_rem0 = r2_bit0 ? r2_diff0[63:0] : r2_num0[63:0];
-wire  [64:0] r2_num1 = {r2_rem0, quo_mag[62]};
-wire  [64:0] r2_diff1 = r2_num1 - {1'b0, den};
-wire         r2_bit1 = !r2_diff1[64];
-wire  [63:0] r2_rem1 = r2_bit1 ? r2_diff1[63:0] : r2_num1[63:0];
-always @(posedge clk) begin
-  if (rst) left <= 0;
-  else begin
-    assert (`DIV.state_q <= DivSign);
-    assert (`DIV.busy_q == (`DIV.state_q != DivIdle));
-    if (`DIV.i_valid) begin
+if (!PARTITION) begin : g_replay
+  wire signed [128:0] dividend = ext(a, W, f[0]);
+  wire signed [128:0] divisor = ext(b, W, f[0]);
+  wire [63:0] num = dividend < 0 ? -dividend : dividend;
+  wire [63:0] den = divisor < 0 ? -divisor : divisor;
+  `include "vec_fixed_div_steps.svh"
+  always @(posedge clk)
+    if (!rst && `DIV.i_valid) begin
       assert (divop && !`DIV.busy_q && left == 0);
       assert (`DIV.i_signed == f[0] && `DIV.i_rem == f[1]);
       assert (`DIV.i_a == dividend[63:0] && `DIV.i_b == divisor[63:0]);
-    end else if (`DIV.state_q == DivPrep) begin
-      assert (`DIV.dividend_q == dividend[63:0]);
-      assert (`DIV.dividend_mag_q == num && `DIV.d1_q == den);
-      if (den == 64'd0) begin
-        assert (`DIV.is_prep_done);
-        quo_mag <= '1;
-        rem_mag <= num;
-      end else if (num < den) begin
-        assert (`DIV.is_prep_done);
-        quo_mag <= 64'd0;
-        rem_mag <= num;
-      end else if (den == 64'd1) begin
-        assert (`DIV.is_prep_done);
-        quo_mag <= num;
-        rem_mag <= 64'd0;
-      end else if (num == den) begin
-        assert (`DIV.is_prep_done);
-        quo_mag <= 64'd1;
-        rem_mag <= 64'd0;
-      end else begin
-        assert (!`DIV.is_prep_done);
-        assert ((num & ~(clz_a_msb - 64'd1)) == clz_a_msb);
-        assert ((den & ~(clz_b_msb - 64'd1)) == clz_b_msb);
-      end
-    end else if (`DIV.state_q == DivAlign) begin
-      assert (`DIV.dividend_mag_q == num && `DIV.d1_q == den);
-      if (`DIV.pow2_q) begin
-        assert (pow2_k >= 7'd1 && pow2_k <= 7'd63);
-        assert (den == (64'd1 << pow2_k[5:0]));
-        assert (`DIV.remainder_q == (den - 64'd1));
-        assert (((pow2_q << pow2_k[5:0]) | pow2_r) == num && pow2_r < den);
-        quo_mag <= pow2_q;
-        rem_mag <= pow2_r;
-      end else begin
-        assert (`DIV.d2_q == {den, 1'b0});
-        assert (`DIV.d3_q == ({1'b0, den, 1'b0} + {2'b0, den}));
-        assert (`DIV.align_shift_q[0] == 1'b0);
-        assert ({1'b0, `DIV.align_shift_q} + ({2'b0, `DIV.steps_left_q} + 7'd1) * 7'd2 == 7'd64);
-        assert (`DIV.align_shifted[127:64] < den);
-        assert ((`DIV.align_shifted >> `DIV.align_shift_q) == {64'd0, num});
-        quo_mag <= `DIV.align_shifted[63:0];
-        rem_mag <= `DIV.align_shifted[127:64];
-        left    <= {2'b0, `DIV.steps_left_q} + 7'd1;
-      end
-    end else if (`DIV.state_q == DivRun) begin
-      assert (left != 0 && {2'b0, `DIV.steps_left_q} + 7'd1 == left);
-      assert (`DIV.d1_q == den && `DIV.quotient_q == quo_mag && `DIV.remainder_q == rem_mag);
-      assert (rem_mag < den);
-      assert (`DIV.q_digit == {r2_bit0, r2_bit1} && `DIV.next_remainder == r2_rem1);
-      assert (r2_rem1 < den);
-      quo_mag <= {quo_mag[61:0], r2_bit0, r2_bit1};
-      rem_mag <= r2_rem1;
-      left    <= left - 7'd1;
-    end else if (`DIV.state_q == DivSign) begin
-      assert (left == 0);
-      assert (`DIV.quotient_q == quo_mag && `DIV.remainder_q == rem_mag && rem_mag < den);
     end
-  end
 end
 `undef DIV
