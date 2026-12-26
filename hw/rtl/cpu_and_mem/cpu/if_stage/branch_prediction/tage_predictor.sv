@@ -112,7 +112,7 @@ module tage_predictor #(
     parameter bit USE_EXTERNAL_FOLD_INDEX = 1'b0,
     // Match the two halfwords of a word separately, by tag bit 0.
     parameter bit HALFWORD_KEY = riscv_pkg::TageHalfwordKey,
-    // Maximum number of longer-history tables allocated on one misprediction.
+    // Maximum number of longer-history tables allocated on one misprediction (0 to 4).
     parameter int unsigned ALLOC_MAX = 2,
     // When set, step an owned alternate tagged provider's counter when the
     // provider is owned, unuseful, and holds a weak counter.
@@ -153,6 +153,16 @@ module tage_predictor #(
     input logic                    i_train_mispredicted
 );
 
+  if (HIST1 == 0 || HIST1 > HIST2 || HIST2 > HIST3 || HIST3 > HIST4 ||
+      HIST4 > HIST_BITS) begin : gen_bad_history
+    $error("tage_predictor: requires 1 <= HIST1 <= HIST2 <= HIST3 <= HIST4 <= HIST_BITS");
+  end
+
+  if (ALLOC_MAX > 4) begin : gen_bad_alloc_max
+    $error("tage_predictor: ALLOC_MAX must be in 0..4");
+  end
+
+  localparam int AllocMax = int'(ALLOC_MAX);
   localparam int unsigned CtrBits = 3;
   localparam int unsigned UsefulBits = 2;
   localparam int unsigned EntryBits = 1 + TAG_BITS + CtrBits + UsefulBits;
@@ -620,7 +630,7 @@ module tage_predictor #(
     read_alloc = '0;
     for (int t = 0; t < TABLES; t++) begin
       if (i_train_mispredicted && read_above[t] && !read_provider[t] && !read_owned[t] &&
-          !read_useful[t] && (alloc_cnt < 3'(ALLOC_MAX))) begin
+          !read_useful[t] && (int'(alloc_cnt) < AllocMax)) begin
         read_alloc[t] = 1'b1;
         alloc_cnt     = alloc_cnt + 3'd1;
       end
@@ -709,8 +719,7 @@ module tage_predictor #(
 `ifndef SYNTHESIS
   initial begin
     if (EntryBits != $bits(entry_t)) $error("tage_predictor: EntryBits does not match entry_t");
-    if (TABLES != 4 || HIST4 > HIST_BITS)
-      $error("tage_predictor: expects four tables within HIST_BITS of history");
+    if (TABLES != 4) $error("tage_predictor: expects four tables");
     if (TAG_BITS < UseAltIdxBits) $error("tage_predictor: TAG_BITS must be at least UseAltIdxBits");
     if (LOOP_PRED_EN && (HIST1 != 6 || INDEX_BITS < 9 || TAG_BITS < 10))
       $error("tage_predictor: LOOP_PRED_EN requires HIST1==6, INDEX_BITS>=9, TAG_BITS>=10");
