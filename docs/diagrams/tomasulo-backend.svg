@@ -9,7 +9,7 @@
     store queue and the four-entry vector memory table (VMT) in parallel. Each
     station issues independently. INT issues up to two operations per cycle to
     two ALUs (with branches and JALR on pipe 0 and pipe 1 scanning the low eight
-    entries). MUL feeds integer and carry-less multiply, a radix-4 divider and
+    entries). MUL feeds integer and carry-less multiply, a radix-8 divider and
     vector configuration (vset* on CDB slot 5). FP feeds a seven-stage FMA pipeline
     (add, subtract, multiply and FMA with a 16-entry result FIFO and one-cycle
     early forward wakeup to FP RS), a radix-16 divider and an FP engine for
@@ -216,7 +216,7 @@
     <rect x="222" y="490" width="134" height="154" rx="10" class="execution"/>
     <text x="289" y="520" class="label">MUL / DIV</text>
     <text x="289" y="547" class="xs">MUL / CLMUL</text>
-    <text x="289" y="569" class="xs">Radix-4 div</text>
+    <text x="289" y="569" class="xs">Radix-8 div</text>
     <text x="289" y="595" class="xs">vset* (vec cfg)</text>
     <text x="289" y="622" class="xs accent-violet">Slots 1, 2, 5</text>
 

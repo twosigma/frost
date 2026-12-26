@@ -344,11 +344,11 @@ class _ExpectedCboInval:
     require_delayed_store: bool
 
 
-# Regression floor preserving the delayed-store requirement (>=120 RUN steps).
+# Regression floor preserving the delayed-store requirement (>=80 RUN steps).
 # Each delayed-store chain in cbo_pending_stores.S uses five dependent
-# divu / 3 steps starting from 2^64 - 1 (32+31+30+30+29 = 152 RUN steps cold,
-# and 120 even if the first divide hit the single-entry memo cache).
-_MIN_DELAY_RECURRENCE_STEPS = 120
+# divu / 3 steps starting from 2^64 - 1 (21+21+20+20+19 = 101 RUN steps cold,
+# and 80 even if the first divide hit the single-entry memo cache).
+_MIN_DELAY_RECURRENCE_STEPS = 80
 
 _EXPECTED_CBO_INVAL_CASES = (
     _ExpectedCboInval("3a", 0, 3, 3, 0, True, True, True),
@@ -381,7 +381,7 @@ def _divu_recurrence_steps(
     divisor: int | None,
     memo_key: tuple[int, int] | None = None,
 ) -> tuple[int, bool]:
-    """Return (radix-4 RUN steps, writes_memo) for unsigned DIVU in divider.sv.
+    """Return (radix-8 RUN steps, writes_memo) for unsigned DIVU in divider.sv.
 
     Unknown operands, division by zero, dividend < divisor, divisor == 1,
     dividend == divisor, single-entry memo hits, and power-of-two divisors take
@@ -403,7 +403,7 @@ def _divu_recurrence_steps(
         return 0, True
     lz_a = 64 - dividend.bit_length()
     lz_b = 64 - divisor.bit_length()
-    return ((lz_b - lz_a) >> 1) + 1, True
+    return ((lz_b - lz_a) // 3) + 1, True
 
 
 def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]:
@@ -1374,7 +1374,7 @@ def test_cbo_pending_stores_guard_rejects_short_divu_delay(mode: str) -> None:
         mutated.insert(first_divu, ".4byte 0x00400113 # addi x2, x0, 4")
     else:
         # Restoring x31 = -1 before each divide causes steps 2..5 to hit the
-        # single-entry memo cache (only 32 RUN steps total, below the 120 floor).
+        # single-entry memo cache (only 21 RUN steps total, below the 80 floor).
         repeated: list[str] = []
         for _ in range(5):
             repeated.append(".4byte 0xfff00f93 # addi x31, x0, -1")
