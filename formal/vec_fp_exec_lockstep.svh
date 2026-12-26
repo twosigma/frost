@@ -16,17 +16,11 @@
 
 // verilog_syntax: parse-as-module-body
 
-// Lockstep induction relation for candidate vec_fp_exec caller-contract and
-// VRF read-timing verification across all FP instructions (excluding pipelined
-// estimates and kind-2 radix-4 divide/root operations vfdiv/vfrdiv/vfsqrt).
-// specialized_prove discharges payload equivalence of gold_vec_fp_lane vs
-// vec_fp_lane(.EXECUTOR_ONLY(1)) under the launch domain checked here, and
-// vec_ordered_sum_equiv discharges the ordered sums under the held-input and
-// non-overlap widening contract checked here. Keep all FSMs, context/forward/
-// tag queues, hazard checks, ready prediction and every lane and ordered-sum
-// valid/ready/latency state machine concrete. Share only completed payloads
-// when return strobes match, after asserting identical launch pins and domain
-// legality.
+// In ordinary mode two copies of the current executor see independent
+// early reads and share completed payloads on matching returns. In
+// compare/min-max and FP16 sum modes only the DUT runs. Check the
+// control protocol against observed launches. This does not establish
+// that every required element launches or that operands are correct.
 wire lane0_ret_eq = gold.lane_returns[0] && dut.lane_returns[0];
 wire lane1_ret_eq = gold.lane_returns[1] && dut.lane_returns[1];
 wire ord_ret_eq = gold.ordered_valid && dut.ordered_valid;
@@ -56,6 +50,8 @@ endfunction
 
 // Active lane-control lockstep for both candidate lanes (u_lane and g_lane[1].u_lane).
 // Reuses the exact control/timing invariants verified in specialized_prove.
+// In compare/min-max mode only the DUT runs. The entry, two miscellaneous
+// stages and registered return account for every occupied calendar slot.
 wire lock_en = seen && !changed_mode;
 
 `define LANE_CTRL_LOCKSTEP(G_L, D_L, K_IDX) \
@@ -116,6 +112,19 @@ wire lock_en = seen && !changed_mode;
         assert (!G_L.result_valid && !D_L.result_valid); \
       if (G_L.wide_valid_q[1] && G_L.accept) \
         assert (G_L.entry_kind_q != 0 || G_L.widening); \
+    end else if (seen && changed_cmp_mm) begin \
+      assert (!exclusive[K_IDX] && !iter_out[K_IDX] && !iter_ret[K_IDX]); \
+      assert (D_L.u_div.state == 0 && !D_L.div_v); \
+      assert (due[K_IDX] == 66'({D_L.entry_valid_q, D_L.u_misc.s0_valid, \
+                                 D_L.misc_v, D_L.o_valid})); \
+      assert (remaining[K_IDX] == (due[K_IDX][3] ? 7'd3 : due[K_IDX][2] ? 7'd2 : \
+                                   due[K_IDX][1] ? 7'd1 : 7'd0)); \
+      if (D_L.entry_valid_q) assert (D_L.entry_kind_q == 1 && D_L.entry_dw_q != 0); \
+      assert (D_L.select_valid_q == 9'(due[K_IDX][2:1])); \
+      if (D_L.u_misc.s0_valid) \
+        assert (D_L.select_q[1][6:4] == 1 && D_L.select_q[1][1:0] == D_L.u_misc.fmt); \
+      if (D_L.misc_v) \
+        assert (D_L.select_q[0][6:4] == 1 && D_L.select_q[0][1:0] == D_L.misc_fmt); \
     end
 
 // Per-slot candidate lane control lockstep for both lanes (MetaDepth = 9).
@@ -900,7 +909,7 @@ always_comb begin
     assert (dst <= 5'd15 && !(dst inside {5'd9, 5'd10, 5'd11, 5'd12, 5'd13, 5'd14}));
     if (!REG_DATA) assert (dst != 5'd2 && dst != 5'd6);
     assert (dut.tag_count_q <= 6'd32 && dut.tag_tail_q == 5'(dut.tag_head_q + dut.tag_count_q));
-    assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q &&
+    assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q && !dut.mask_skip_q &&
             !dut.broadcast_pending_q && !dut.serial_we_q &&
             !dut.ordered_more_q && !dut.feedback_q && !dut.feedback_active_q &&
             dut.prefetch_age_q == 2'd0 &&
@@ -945,13 +954,13 @@ always_comb begin
                 dut.scalar_form == dut.scalar_form_d &&
                 dut.aw == dut.sew_q && dut.bw == dut.sew_q && dut.dw == dut.sew_q &&
                 dut.group_width == dut.sew_q);
-      end
-      if (dst >= 5'd4) begin
+        // PRE latches the lane decode. SNAP can enter STREAM directly.
         assert (dut.lane_kind_q == 3'd1 && dut.lane_op_q == dut.lane_op &&
                 dut.swap_ab_q == dut.swap_ab && !dut.dest_a_q &&
                 dut.lane_latency == 5'd4 && dut.lane_readies == 2'b11 &&
-                dut.lane_readies_next == 2'b11 && dut.lane_ready_q == 2'b11);
+                dut.lane_readies_next == 2'b11);
       end
+      if (dst >= 5'd4) assert (dut.lane_ready_q == 2'b11);
       if (dst == 5'd15) assert (dut.order_ok_q);
     end
 
@@ -967,6 +976,7 @@ always_comb begin
       if (!dut.cmp_reserved_q)
         assert (dut.tag_count_q == 6'd0 && dut.return_remaining_q == 5'd0 && beat_union == 66'd0);
       assert (dut.return_remaining_q == max_plus[4:0]);
+      if (dut.tag_count_q != 0) assert (dut.head_context_q == d_ctx);
       rank = 6'd0;
       for (int b = 0; b < 4; b++) begin
         if (beat_union[b]) begin
@@ -977,6 +987,8 @@ always_comb begin
       end
       assert (dut.tag_count_q == rank);
     end else if (dut.redminmax_q) begin
+      // The in-flight count alone would also allow a lane swap.
+      p_mm_launch : assert (dut.lane_launch == (dut.mm_active_q ? dut.mm_l_launch : 2'b00));
       assert (!dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
               !dut.stream_we_q && d_is_mm &&
               dut.tag_count_q == 6'd0 &&

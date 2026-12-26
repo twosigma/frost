@@ -101,6 +101,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fp_leaf_ieee_equiv", "scalar64_bmc"): 3540,
     ("vec_fp_lane_dead_ff_equiv", "caller128_fp16sum_r0_prove"): 600,
     ("vec_fp_lane_dead_ff_equiv", "caller128_fp16sum_r1_prove"): 600,
+    ("vec_fp_lane_dead_ff_equiv", "caller512_r0_prove"): 3000,
+    ("vec_fp_lane_dead_ff_equiv", "caller512_r1_prove"): 3660,
     ("vec_fp_lane_dead_ff_equiv", "int_exec128_prove"): 600,
     ("vec_fp_lane_dead_ff_equiv", "crypto_exec128_prove"): 600,
     ("vec_fp_lane_dead_ff_equiv", "int_exec256_prove"): 600,
@@ -5573,7 +5575,10 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_lane_dead_ff_equiv.sby",
-        "Widener invalid lemma, skew-matched general and executor lanes (excluding pipelined estimates and vfdiv/vfrdiv/vfsqrt), both VRF latencies and complete vector engine writeback.",
+        "Widener invalid lemma, skew-matched FP lanes, two-lane caller "
+        "checks at both VRF latencies, integer and crypto control, and engine "
+        "routing with shared completion and enabled writes. FP excludes "
+        "estimates, divide and square root",
         tasks=(
             "widener_prove",
             "widener_cover",

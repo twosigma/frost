@@ -543,15 +543,18 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     wire fp_fp16sum_changed = fp && word[14:12] == 3'd1 && i_aw == 2'd1 &&
         (fp_f6 == 6'h01 || fp_f6 == 6'h03);
     wire fp_sched_changed = fp_cmp_mm_changed || fp_fp16sum_changed;
-    localparam bit ChangedFp16Sum = (KIND == 3 && CALLER_LOCKSTEP && CHANGED_MODE);
-    // Latch symbolic cmp/redminmax mode on reset when CHANGED_MODE == 0.
-    logic changed_mode_q;
+    // At reset the caller proofs choose symbolically between lockstep and
+    // compare/min-max, or fix the FP16 sum mode with CHANGED_MODE. The
+    // directed cover selects each schedule with its first instruction.
+    logic changed_mode_q, cover_fp16sum_q;
     always @(posedge i_clk) begin
-      if (i_rst)
-        changed_mode_q <= (KIND == 3 && CALLER_LOCKSTEP && !CHANGED_MODE) ? raw_i_signed : 1'b0;
+      if (i_rst) begin
+        changed_mode_q  <= CALLER_LOCKSTEP ? raw_i_signed : fp_cmp_mm_changed;
+        cover_fp16sum_q <= fp_fp16sum_changed;
+      end
     end
-    wire changed_cmp_mm = (KIND == 3 && CALLER_LOCKSTEP && !CHANGED_MODE) && changed_mode_q;
-    wire changed_fp16sum = ChangedFp16Sum;
+    wire changed_cmp_mm = KIND == 3 && !CHANGED_MODE && changed_mode_q;
+    wire changed_fp16sum = KIND == 3 && (CALLER_LOCKSTEP ? CHANGED_MODE : cover_fp16sum_q);
     wire changed_mode = changed_cmp_mm || changed_fp16sum;
     always @(posedge i_clk)
       if (!i_rst && i_valid) begin
@@ -576,10 +579,10 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       // Registered VRF uses the split-issue production settings. A queued head
       // can be replaced by a push (A) or a pop (B). The two ports carry the
       // same symbolic next masks as only the selected pair is consumed.
-      // Under REG_DATA=1, VRF read data is registered and not valid until age 2
-      // (SNAP/CAPTURE); drive independent data into dut during PRE, PRE2,
-      // READ, READ2 (in changed_mode), and non-prepared IDLE so caller*_r1_prove
-      // proves i_rdata is never sampled early.
+      // Inject unrelated data before the registered read is valid.
+      // Comparison of the two copies can expose an early dependency.
+      // In changed modes the second copy is in reset, so independent
+      // checks are needed for any captured values.
       wire overlap = vec_pkg::vector_fp_overlap(word);
       wire [3:0][VLEN-1:0] caller_dut_rdata =
           (REG_DATA && (changed_mode ?
@@ -657,8 +660,6 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       logic [4:0] prev_dut_state_q;
       logic [3:0][4:0] prev_dut_raddr_q;
       wire [1:0] trk_launch = changed_mode ? dut.lane_launch : gold.lane_launch;
-      wire [2:0] trk_kind = changed_mode ? dut.lane_kind_q : gold.lane_kind_q;
-      wire [1:0] trk_dw = changed_mode ? dut.dw : gold.dw;
       wire [4:0] trk_lat = changed_mode ? dut.lane_latency : gold.lane_latency;
       // Frozen 24/37/66 kind-2 branch is unreachable while vfdiv/vfrdiv/vfsqrt
       // and pipelined estimates are excluded.
@@ -677,14 +678,16 @@ module vec_fp_lane_dead_ff_equiv_formal #(
             exclusive[k] <= 0;
             iter_out[k] <= 0;
             iter_ret[k] <= 0;
-          end else if (!changed_mode) begin
+          end else if (!changed_fp16sum) begin
+            // Compare and min/max launches use the DUT calendar while gold
+            // is held in reset. FP16 sums bypass the lanes entirely.
             due[k] <= due[k] >> 1;
             if (remaining[k] != 0) remaining[k] <= remaining[k] - 1'b1;
             iter_ret[k] <= iter_out[k];
             iter_out[k] <= exclusive[k] && due[k][2];
             if (due[k][2]) exclusive[k] <= 0;
             if (trk_launch[k]) begin
-              if (changed_mode) begin
+              if (changed_cmp_mm) begin
                 assert (dut.lane_readies[k]);
                 assert (!exclusive[k] && !iterative);
                 assert (dut.lane_kind_q == 3'd1 && dut.lane_latency == 5'd4 && dut.dw != 2'd0);
@@ -801,8 +804,9 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     end else if (KIND == 4) begin : g_engine
       // Initialize every architectural byte through the external write port.
       // The memories, their selectors and the unowned pipeline data start free.
-      // Match caller*_r1_prove's exact u_fp_exec configuration
-      // (VRF_REG_DATA=1, PREDECODED_OVERLAP=1, REGISTERED_HAZARD=1).
+      // The engine proof shares FP executor timing and qualified outputs.
+      // caller*_r1_prove checks the registered two-lane caller contract.
+      // No caller row compares a four-lane executor in lockstep.
       logic [5:0] init;
       wire loading = init < 32;
       logic [VLEN-1:0] observed, observed_dut;

@@ -5272,12 +5272,7 @@ shares these arbitrary products only after the sampling pins match and
 the lane delay has elapsed. Both folds, owner selection, carry result
 and return delays remain concrete.
 
-The caller comparison uses predecoded overlap and registered hazard checks
-with registered VRF data. It constrains the producer's next masks to the
-subsequent head and holds a prepared head stable through issue or withdrawal.
-FP reductions require zero `vstart`, matching RVV 1.0 and `dispatch`.
-The unregistered case computes hazards locally. The general lane accepts
-either wide operand. Only the specialized lane assumes narrow B on widening
+The general lane accepts either wide operand. Only the specialized lane assumes narrow B on widening
 arithmetic, an assertion at each of the two executor launch ports. Because an
 iterative unit raises `o_ready` one cycle before `vec_fp_lane.o_valid` fires,
 the iterative-overlap domain check inspects `due[65:2] == 0`. Accepted kind-2
@@ -5287,20 +5282,47 @@ frozen lane (`general_prove`, `specialized_prove`), two-lane FP executor
 dividers remain idle—because radix-4 `vec_fdivsqrt_multi` changed latency
 relative to frozen radix-2 `gold_vec_fp_lane`; the standalone unit theorem in
 `vec_fdivsqrt_multi_equiv` does not discharge lane launch, multi-lane
-alignment or engine writeback for these opcodes. The six caller proofs use
-one-frame lockstep induction (`vec_fp_exec_lockstep.svh`) across two
-reset-latched modes: exact cycle-for-cycle lockstep for unchanged operations
-(keeping all FSMs, context/forward/tag queues, hazard checks and
-lane/ordered-sum latency state machines concrete while sharing completed lane
-and ordered-sum payloads only after exact launch pin checks), and the full
-caller/launch/`REG_DATA=1` read-timing contract for the faster streamed FP
-compares (`vmfeq..vmfge`) and pipelined two-lane `vfredmin.vs`/`vfredmax.vs`
-schedules. The three engine proofs exclude those faster FP schedules from
-cycle-lockstep comparison against frozen `gold_vec_engine`.
-The six caller covers use a 256-frame sequence of prepared adds, an
-overlapping broadcast and FMA write, all four widening forms, a masked
-beat and a full tag wrap. The three engine covers seed all 32 registers,
-then issue scan, packed mask, narrowing shift, GHASH, carry-less multiply,
+alignment or engine writeback for these opcodes.
+
+The six caller inductions instantiate the current `vec_fp_exec` twice.
+With registered VRF data they enable predecoded overlap and registered
+hazards. Next masks must match the subsequent head. A prepared head
+stays stable through issue or withdrawal. The unregistered case computes
+hazards locally. Reductions start at element zero. Both use two lanes
+with the separate sum unit, read-ahead, dot pairing and BF16 disabled.
+
+A reset-latched bit selects the comparison. In ordinary mode both copies
+run the same schedule. They see independent data in early registered
+read phases. The proof checks control and launch pins and shares
+completed payloads on matching returns. Errors shared by both copies
+can escape.
+
+In streamed compare and min/max mode the instance named `gold` stays
+in reset. The assertions check DUT state, readiness, occupancy and
+addresses. A four-cycle history of each lane's launches predicts its
+returns. The proof matches this history to the entry, both miscellaneous
+stages and output, then to the comparison tags or min/max count in
+flight. For min/max it checks the launch bit of each lane against
+the active reduction's lane selection. Swapping lanes would preserve
+the count but fail this check. The initial operands and mask still
+need separate checks.
+Later reads, collapse operands, launch completeness, enabled data and
+accrued flags still need an independent transaction reference. Separate
+local VLEN 128 tasks select the FP16 sum control path.
+
+CI groups the VLEN 256 and 512 caller proofs and covers in
+`Core and vector serial 5` with two workers. The one-frame induction
+limit is 3,000 seconds for `caller512_r0_prove` and 3,660 seconds for
+`caller512_r1_prove`. Both include the two-worker factor of 1.10 and
+the required 2.2 margin, rounded up to whole minutes.
+
+Each of the six caller covers checks 24 goals in 256 frames. The driver
+starts with prepared adds, an overlapping broadcast and FMA write, all
+four widening forms, a masked beat and a full tag wrap. It waits for idle
+and resets before issuing an unmasked comparison and an 18-element
+minimum reduction. It waits for idle and resets again before issuing an
+ordered FP16 sum. The three engine covers seed all 32 registers, then
+issue scan, packed mask, narrowing shift, GHASH, carry-less multiply,
 AES and FP operations at idle boundaries. All nine use mapped memories
 and replay at most two witnesses at once. The 164-frame engine cover at
 VLEN 512 retains the 2,760-second allowance for its earlier
@@ -5315,12 +5337,24 @@ allowance) instantiate `gold_vec_engine` and `vec_engine` with
 predecoded `i_fp_overlap`, and use compositional one-frame lockstep induction
 (`vec_engine_lockstep.svh`). They keep all `vec_engine` control, mutual
 exclusion, VRF routing, registered read data and group-ALU pipeline state
-machines concrete while abstracting unmodified `u_vrf` and the four
-independently proved child boundaries after exact input-port and launch
-precondition checks: `u_fp_exec` (`caller{128,256,512}_r1_prove`, matching
-`VRF_REG_DATA=1, PREDECODED_OVERLAP=1, REGISTERED_HAZARD=1`, asserting
-`o_raddr` equality whenever `!o_idle`, and driving independent `i_rdata`
-during `PRE`, `PRE2`, and non-prepared `IDLE`), `u_int_exec`
+machines concrete. The proof checks the inputs and launch conditions
+around shared storage and child interfaces. It substitutes common
+completion and enabled writes for FP and integer instructions, and
+common FP flags. The reference engine contains
+`gold_vec_fp_exec` with the same masked-beat scan. The caller checks
+cannot establish equivalence to the earlier control. Engine admission
+also excludes the shortened FP schedules, compares and min/max
+reductions. Only the concrete engine covers can select the mask
+transaction exception.
+
+At VLEN 256 and 512, `engine256_prove` and `engine512_prove` assume
+the same FP completion times, readiness, register masks, busy read
+addresses, valid flags and enabled writes on both sides.
+`caller256_r1_prove` and `caller512_r1_prove` check two lanes with
+registered reads. No caller row proves lockstep for the complete
+production configuration or for a four-lane executor at these widths.
+
+Additional checks cover `u_int_exec`
 (`int_exec{128,256,512}_prove`, `STREAM_ISSUE=0`, 600-second allowance,
 `vec_int_exec_lockstep.svh`, keeping `dut.u_mask` (`vec_mask_unit`) and all
 slide/gather/compress datapaths concrete and uncut, checking standalone packed
@@ -5367,8 +5401,7 @@ completion schedule symbolic on a shared done strobe, it verifies
 `vec_engine`'s VRF routing, mutual exclusion, and writeback forwarding for any
 common symbolic completion latency. Unreachable compare-mask accumulator `mres_q` takes
 independent unconstrained inputs on gold and DUT. Production instantiates
-`vec_engine` with `SPLIT_ISSUE=1`; `vec_engine.sv` logic is unchanged,
-`caller*_r1_prove` matches the production FP parameters, `vec_crypto_bypass`
+`vec_engine` with `SPLIT_ISSUE=1`. The `vec_crypto_bypass` proof
 covers streamed crypto pairs through the production queue, and
 `vec_int_exec`'s `STREAM_ISSUE=1` streaming mode is outside this formal
 equivalence scope.
@@ -5409,7 +5442,7 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_sha2_dual32_equiv` — Dual-128b packed SHA-256 carry-cut arithmetic and SHA-512 equivalence across both input-register modes.
 - `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results in single and double precision, excluding `FSQRT`, half precision, `pow2_div_hit` and `rem_zero_exit`.
 - `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO, excluding half-precision arithmetic, fast-path FP-to-integer / normal FP-to-FP conversions, `PIPE=1` `FSQRT`, `SHIM=1, PIPE=1` fast scalar FP operations (verified bit-exact in `fp_shim_fast_pipe_equiv`), and `SHIM=1, PIPE=1` divider early-out exits (`pow2_div_hit` and `rem_zero_exit`).
-- `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, skew-matched general and executor lanes (excluding pipelined estimates and `vfdiv`/`vfrdiv`/`vfsqrt`), both VRF latencies and complete vector engine writeback.
+- `vec_fp_lane_dead_ff_equiv` checks widener invalid flags, skew-matched FP lanes, two-lane callers at both VRF latencies, integer and crypto control, and engine routing with shared completion and enabled writes. FP excludes estimates, divide and square root.
 - `fp16_fma_fold_equiv` — FP16 through the shared multiply-add pipeline versus `vec_fma`, FP16 in its scalar configuration versus the vector one, and unchanged FP32 and FP64 results in both.
 - `vec_f2f_widen_equiv` — One-stage FP16-to-FP32 and FP32-to-FP64 widening versus the `vec_f2f` converters.
 - `vec_ordered_sum_equiv` — Skew-matched shared ordered-sum conversion, request timing and invalid flag versus one converter per format, and both adders.
@@ -5420,14 +5453,9 @@ Direct FP16 multiply-add launches into the shared seven-stage pipeline on the
 same accept edge as the reference unit and returns eight cycles earlier.
 Widening arithmetic and widening `vfwcvt.f.f` read the entry register directly
 into `vec_f2f_widen` beside stage 0 and return seven cycles earlier than the
-frozen reference, with skew-matched shift queues proving bit-exact result and
-flag equivalence across all operations and non-tautological protocol readiness
-checking. The caller proofs (`caller*_prove` / `caller*_cover`) run candidate
-`vec_fp_exec` directly across all FP instructions (excluding estimates),
-verifying `REG_DATA=1` VRF read-timing safety alongside the full lane and
-ordered-sum caller contracts (including all four widening FMA forms, direct
-FP16 FMA, widening `vfwcvt.f.f`, and the widening ordered-sum held-input and
-non-overlap contract discharging `vec_ordered_sum_equiv`).
+frozen reference. The lane checks align these skewed results and flags
+on the accepted domain described above. `vec_ordered_sum_equiv` checks
+one request over 16 frames, with held inputs during widening.
 
 `fp16_fma_fold_equiv` has five parts. `half` follows one FP16 operation of any
 kind, rounding mode and operands through both units. It replaces the significand
@@ -5439,23 +5467,13 @@ before FP16. `scalar_fp16` shows in the same way that each stage of the scalar
 pipeline treats an FP16 operation on register values, boxed or not, as the
 vector configuration treats it on the lane's elements.
 
-`fp_engine_area_equiv` and `vec_fp_lane_dead_ff_equiv` compare against
-copies from before BF16. Every read in them sets the four BF16 switches to
-0, whatever the package defaults are. The copies have no half-precision
-arithmetic and use the iterative shifter for finite FP-to-integer and normal
-FP-to-FP conversions, so `fp_engine_area_equiv` excludes those launches
-while retaining special operands, `FCVTMOD.W.D`, and subnormal format
-conversions (including tininess after rounding). Because the frozen lane and
-engine snapshots predate pipelined estimates and pad-free widening/FP16
-execution, `vec_fp_lane_dead_ff_equiv` excludes estimates (`i_kind != 6`) in
-lane tasks while proving skew-matched equivalence for pad-free FP16 and
-widening ops, runs candidate `vec_fp_exec` in caller tasks across all
-non-estimate FP instructions (keeping FP16 and widening ops in scope), and
-excludes estimates (`!fp_estimate`) and pad-shortened ops (`!fp_pad_changed`)
-only in `engine*_prove` / `engine*_cover` cycle-lockstep tasks against
-`gold_vec_engine`. `vec_fp_estimate_multi_equiv`,
-`vec_fp_lane_dead_ff_equiv:{general_prove, specialized_prove,caller*_prove}`,
-and `vec_ordered_sum_equiv` cover those paths directly.
+The FP engine and vector lane configurations pin the four BF16 switches
+to zero. The scalar reference predates half-precision arithmetic and
+uses an iterative shifter for finite FP-to-integer and normal FP-to-FP
+conversions. `fp_engine_area_equiv` excludes those launches while
+retaining special operands, `FCVTMOD.W.D` and subnormal conversions.
+The standalone vector lanes use an earlier lane reference. The caller
+and engine checks have the different scopes described above.
 
 Scalar `cpu_ooo` proofs that disable the vector unit also pin the three vector
 BF16 switches to `0` and leave `FROST_ZFBFMIN` at the package default (`1`).
