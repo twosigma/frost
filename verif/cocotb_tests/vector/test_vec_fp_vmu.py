@@ -26,6 +26,7 @@ from .test_vec_unit_offhead import (
     VecUnitBench,
     enc_vfmv_fs,
     enc_vle32,
+    enc_vmv_xs,
     enc_vse32,
     make_vtype,
 )
@@ -795,16 +796,30 @@ if os.getenv("FROST_TEST_BF16"):
 
     @cocotb.test()
     async def narrow_high_source(dut: Any) -> None:
-        """At vl=1 a younger one-register load must still wait for v23."""
+        """Protect v23 until the older narrowing conversion releases its sources."""
         start_clock_in_reset(dut, 10)
         for whole in (True, False):
             await _check_high_source(dut, whole=whole)
+        # With vl=1 the sole pair can finish before the load descriptor
+        # arrives. Keep the reader live through that conflict as well.
+        await _check_high_source(dut, whole=False, full=True)
 
-    async def _check_high_source(dut: Any, *, whole: bool) -> None:
+    async def _check_high_source(dut: Any, *, whole: bool, full: bool = False) -> None:
         bench = VecUnitBench(dut)
         await bench.reset()
+        # Eight distinct FP32 inputs, each exactly representable in BF16.
+        values = [0x3F80 + 0x10 * i for i in range(8)]
+        for reg, value in enumerate(values, 16):
+            await bench.write_vreg_splat(reg, value << 16, sew=32)
+        for reg in range(8, 12):
+            await bench.write_vreg_splat(reg, 0, sew=16)
+        loaded = 0x1357
+        fp = dut.u_engine.u_fp_exec
+        release = has_sum_unit(fp)
+        early = vector_option(dut, "EARLY_LOAD")
+        vl = 4 * bench.vlen // 16 if full else 1
         vt = make_vtype(16, lmul_code=2)
-        bench.set_state(i_head_tag=0, i_rob_empty=0, i_vl=1, i_vtype=vt)
+        bench.set_state(i_head_tag=0, i_rob_empty=0, i_vl=vl, i_vtype=vt)
         await bench.tick(
             i_alloc=1,
             i_alloc_tag=0,
@@ -839,15 +854,20 @@ if os.getenv("FROST_TEST_BF16"):
             await bench.tick(
                 i_commit_valid=1, i_commit_tag=1, i_head_tag=2, i_vcfg_commit_valid=1
             )
-            bench.set_state(i_vtype=load_vt)
-        active = held = requested = False
+            bench.set_state(i_vtype=load_vt, i_vl=1)
+        pairs = (vl + 1) // 2
+        launched = registered = 0
+        target = 1 << 23
+        saw_desc = saw_conflict = requested = held_request = written = False
         response: list[int] = []
         commit_at = -1
         for cycle in range(200):
             pulses: dict[str, int] = {}
             if response:
                 pulses.update(
-                    i_lc_resp_valid=1, i_lc_resp_id=response.pop(0), i_lc_resp_data=0
+                    i_lc_resp_valid=1,
+                    i_lc_resp_id=response.pop(0),
+                    i_lc_resp_data=loaded,
                 )
             if cycle == commit_at:
                 pulses.update(
@@ -856,29 +876,52 @@ if os.getenv("FROST_TEST_BF16"):
                     i_head_tag=load_tag + 1,
                     i_rob_empty=1,
                 )
+            # tick samples the memory interface before the edge. The
+            # descriptor and reservation pins below are post-edge.
+            reserved = int(dut.arith_res_rd_q.value) & target
+            hold = int(dut.vmu_wb_hold.value)
             sample = await bench.tick(**pulses)
-            fp = dut.u_engine.u_fp_exec
             owners = int(fp.u_contexts.valid_q.value)
             desc = int(dut.vmem_desc_valid_q.value)
+            assert int(dut.arith_res_rd_q.value) == registered
+            assert int(dut.arith_res_wr_q.value) == registered & 0xF00
+            assert int(fp.o_wr_mask.value) == (0xF00 if owners else 0)
+            # The eight source registers are reserved even at vl=1.
+            # Only the four destinations remain after the last issue
+            # when source release is enabled. Memory sees this one clock later.
+            rw = 0
             if owners:
-                active = True
-                assert int(fp.o_rw_mask.value) == 0x00FF0F00
-                assert int(fp.o_wr_mask.value) == 0xF00
-                assert not sample["o_lc_req_valid"]
+                finished = launched == pairs
+                assert bool(int(fp.u_contexts.finished_q.value) & owners) == finished
+                rw = 0xF00 if release and finished else 0x00FF0F00
                 if whole:
-                    assert not desc
-                    held = True
-                elif desc:
-                    assert int(dut.arith_res_rd_q.value) & (1 << 23)
-                    assert not int(dut.arith_res_wr_q.value) & (1 << 23)
-                    assert int(dut.desc_arith_hazard.value)
-                    held = True
+                    assert not desc and not sample["o_lc_req_valid"]
+            assert int(fp.o_rw_mask.value) == rw
+            if int(fp.stream_launch.value):
+                assert owners and launched < pairs
+                launched += 1
             if desc:
-                assert int(dut.vmem_desc_mask_q.value) == 1 << 23
+                saw_desc = True
+                assert int(dut.vmem_desc_mask_q.value) == target
+                conflict = bool(registered & target)
+                assert bool(int(dut.desc_arith_hazard.value)) == conflict
+                if conflict:
+                    saw_conflict = True
+                    assert early or not int(dut.vmu_accept.value)
+            registered = rw
             if sample["o_lc_req_valid"]:
-                assert held
+                assert saw_desc and not requested
                 requested = True
                 response.append(sample["o_lc_req_id"])
+            if requested and reserved:
+                # An early load can fetch the data, but its register
+                # write has to wait through the last reserved cycle.
+                assert early and hold
+                held_request = True
+            if sample["vmu_xw_en"]:
+                assert requested and not written and not reserved
+                assert sample["vmu_xw_addr"] == 23
+                written = True
             if sample["comp"]["valid"]:
                 assert (
                     sample["comp"]["tag"] == load_tag
@@ -889,4 +932,46 @@ if os.getenv("FROST_TEST_BF16"):
                 break
         else:
             raise AssertionError("BF16 and younger load did not drain")
-        assert active and held and requested
+        assert launched == pairs and requested and written
+        assert saw_conflict == (not whole and (full or not release))
+        if full:
+            assert held_request == early
+
+        # Read the loaded word and the first converted element in each
+        # active destination through the integer result port.
+        got = await bench.run_vtox_expect(enc_vmv_xs(23), sew=16, vl=1, tag=4)
+        assert got == loaded, (whole, full, got)
+        for index in range(4 if full else 1):
+            got = await bench.run_vtox_expect(
+                enc_vmv_xs(8 + index), sew=16, vl=1, tag=4
+            )
+            assert got == values[2 * index], (index, got)
+        if full:
+            # vslidedown.vi v24, v11, 8 exposes the first result from
+            # v23, the element overwritten by the younger load.
+            offset = bench.vlen // 32
+            slide = (
+                (0x0F << 26)
+                | (1 << 25)
+                | (11 << 20)
+                | (offset << 15)
+                | (3 << 12)
+                | (24 << 7)
+                | 0x57
+            )
+            vt = make_vtype(16)
+            bench.set_state(i_head_tag=4, i_rob_empty=0, i_vl=1, i_vtype=vt)
+            await bench.tick(
+                i_alloc=1,
+                i_alloc_tag=4,
+                i_alloc_is_varith=1,
+                i_alloc_insn=slide,
+                i_alloc_vtype=vt,
+            )
+            await bench.tick()
+            await bench.tick(
+                i_commit_valid=1, i_commit_tag=4, i_head_tag=5, i_rob_empty=1
+            )
+            await bench.wait_idle()
+            got = await bench.run_vtox_expect(enc_vmv_xs(24), sew=16, vl=1, tag=5)
+            assert got == values[7], got
