@@ -930,8 +930,8 @@
     {
       "target": "vec_crypto_bypass",
       "task": "v256_cover",
-      "seconds": 1096.498,
-      "source": "local-fp-area-8240602482f9"
+      "seconds": 5242.31,
+      "source": "local-vec-crypto-paired-cover"
     },
     {
       "target": "vec_crypto_bypass",

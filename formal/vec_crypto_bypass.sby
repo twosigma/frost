@@ -28,7 +28,7 @@ v256_bmc: timeout 2400
 v256_waw_bmc: timeout 2400
 v512_bmc: timeout 2460
 v128_cover: timeout 3240
-v256_cover: timeout 2700
+v256_cover: timeout 12720
 v512_cover: timeout 3600
 
 [engines]
