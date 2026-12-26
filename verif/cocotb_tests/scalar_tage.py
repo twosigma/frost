@@ -36,6 +36,12 @@ CTR_WEAK_TAKEN = 4
 CTR_WEAK_NOT_TAKEN = 3
 CTR_MAX = 7
 USEFUL_MAX = 3
+USE_ALT_BITS = 4
+USE_ALT_IDX_BITS = 4
+USE_ALT_ENTRIES = 1 << USE_ALT_IDX_BITS
+USE_ALT_IDX_MASK = USE_ALT_ENTRIES - 1
+USE_ALT_MAX = (1 << (USE_ALT_BITS - 1)) - 1
+USE_ALT_MIN = -(1 << (USE_ALT_BITS - 1))
 
 Lookup = dict[str, int | bool]
 
@@ -125,18 +131,37 @@ class ScalarTage:
         *,
         alloc_max: int = 2,
         update_alt_on_weak: bool = True,
+        use_alt_on_na: bool = True,
+        read_use_alt: Callable[[int], int] | None = None,
     ) -> None:
         """Start with every row still to be read."""
         self.halfword_key = halfword_key
         self.alloc_max = alloc_max
         self.update_alt_on_weak = update_alt_on_weak
+        self.use_alt_on_na = use_alt_on_na
         self._read_row = read_row
+        self._read_use_alt = read_use_alt
         self.rows: dict[tuple[str, int, int, int], Row] = {}
+        self.use_alt: dict[int, int] = {}
         self._landing: dict[tuple[int, int, int], Row] = {}
         # The tables the last training allocated entries in (shortest first),
         # and the shortest of them if any allocated.
         self.allocated_tables: tuple[int, ...] = ()
         self.allocated: int | None = None
+        # Whether the last lookup overrode a weak provider with alt_tagged_taken.
+        self.last_used_alt: bool = False
+
+    def use_alt_counter(self, idx: int) -> int:
+        """Return signed use_alt_on_na counter in [-8, +7], reading on first use."""
+        if idx not in self.use_alt:
+            if self._read_use_alt is None:
+                self.use_alt[idx] = 0
+            else:
+                raw = self._read_use_alt(idx) & ((1 << USE_ALT_BITS) - 1)
+                self.use_alt[idx] = (
+                    raw - (1 << USE_ALT_BITS) if raw > USE_ALT_MAX else raw
+                )
+        return self.use_alt[idx]
 
     def row(self, copy: str, table: int, bank: int, index: int) -> Row:
         """Return a row, reading it on first use."""
@@ -149,18 +174,34 @@ class ScalarTage:
         """Look up the instruction that starts at pc, as saved for training."""
         result = word_keys(pc_word(pc), hist)
         bank = pc_word(pc) & 1
-        matches = []
+        matches: list[tuple[bool, bool]] = []
         for n in TABLES:
             if self.halfword_key and pc & 2:
                 result[f"tag{n}"] ^= 1
             row = self.row("lookup", n, bank, int(result[f"index{n}"]))
             result[f"hit{n}"] = bool(row.valid) and row.tag == result[f"tag{n}"]
             if result[f"hit{n}"]:
-                matches.append(row.ctr > CTR_WEAK_NOT_TAKEN)
+                weak_u0 = row.useful == 0 and row.ctr in (
+                    CTR_WEAK_NOT_TAKEN,
+                    CTR_WEAK_TAKEN,
+                )
+                matches.append((row.ctr > CTR_WEAK_NOT_TAKEN, weak_u0))
         # The longest match provides, and the next shorter one is the alternate.
-        result["taken"] = matches[-1] if matches else False
-        result["alt_tagged"] = len(matches) > 1
-        result["alt_tagged_taken"] = matches[-2] if len(matches) > 1 else False
+        raw_taken = matches[-1][0] if matches else False
+        prov_weak_u0 = matches[-1][1] if matches else False
+        alt_tagged = len(matches) > 1
+        alt_tagged_taken = matches[-2][0] if alt_tagged else False
+        use_alt_idx = int(result["tag1"]) & USE_ALT_IDX_MASK
+        override = (
+            self.use_alt_on_na
+            and prov_weak_u0
+            and alt_tagged
+            and self.use_alt_counter(use_alt_idx) >= 0
+        )
+        self.last_used_alt = override and (alt_tagged_taken != raw_taken)
+        result["taken"] = alt_tagged_taken if override else raw_taken
+        result["alt_tagged"] = alt_tagged
+        result["alt_tagged_taken"] = alt_tagged_taken
         return result
 
     def train(
@@ -186,17 +227,48 @@ class ScalarTage:
         provider = hits[-1] if hits else 0
         alt = hits[-2] if len(hits) > 1 else 0
         prov_weak_u0 = False
+        prov_owned = False
+        prov_ctr_taken = False
         if provider:
             row = rows[provider]
             if row.valid and row.tag == saved[f"tag{provider}"]:
+                prov_owned = True
+                prov_ctr_taken = row.ctr > CTR_WEAK_NOT_TAKEN
                 prov_weak_u0 = row.useful == 0 and row.ctr in (
                     CTR_WEAK_NOT_TAKEN,
                     CTR_WEAK_TAKEN,
                 )
+        raw_prov_taken = (
+            prov_ctr_taken
+            if (
+                self.use_alt_on_na
+                and prov_owned
+                and bool(saved["alt_tagged"])
+                and (bool(saved["taken"]) == alt_taken)
+            )
+            else bool(saved["taken"])
+        )
+        useful_update = raw_prov_taken != alt_taken
+        useful_value = raw_prov_taken == taken
+        if (
+            self.use_alt_on_na
+            and prov_weak_u0
+            and bool(saved["alt_tagged"])
+            and useful_update
+        ):
+            use_alt_idx = int(saved["tag1"]) & USE_ALT_IDX_MASK
+            cur_u = self.use_alt_counter(use_alt_idx)
+            if not useful_value:
+                self.use_alt[use_alt_idx] = min(cur_u + 1, USE_ALT_MAX)
+            else:
+                self.use_alt[use_alt_idx] = max(cur_u - 1, USE_ALT_MIN)
+        if provider:
+            row = rows[provider]
+            if prov_owned:
                 ctr = min(row.ctr + 1, CTR_MAX) if taken else max(row.ctr - 1, 0)
                 useful = row.useful
-                if bool(saved["taken"]) != alt_taken:
-                    if bool(saved["taken"]) == taken:
+                if useful_update:
+                    if useful_value:
                         useful = min(useful + 1, USEFUL_MAX)
                     else:
                         useful = max(useful - 1, 0)
@@ -255,3 +327,15 @@ def predictor_row_reader(predictor: Any) -> Callable[[str, int, int, int], int]:
         return int(ram[index].value)
 
     return read_row
+
+
+def predictor_use_alt_reader(predictor: Any) -> Callable[[int], int]:
+    """Return a read_use_alt for a tage_predictor instance."""
+
+    def read_use_alt(idx: int) -> int:
+        if not int(predictor.USE_ALT_ON_NA.value):
+            return 0
+        packed = int(predictor.use_alt_on_na_q.value)
+        return (packed >> (idx * USE_ALT_BITS)) & ((1 << USE_ALT_BITS) - 1)
+
+    return read_use_alt

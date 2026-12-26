@@ -442,7 +442,19 @@ periodic halving of every counter changed no workload by more than 0.04
 mispredictions per 1,000 instructions in the trace model, so there is none).
 When a newly allocated provider still holds the branch with zero usefulness and
 a weak counter (`UPDATE_ALT_ON_WEAK = 1`), the owned alternate tagged provider's
-counter also steps toward the outcome without changing its usefulness.
+counter also steps toward the outcome without changing its usefulness. A
+16-entry bank of 4-bit saturating signed `use_alt_on_na` counters (`[-8, +7]`,
+indexed by bits `[3:0]` of table 0's tag; `USE_ALT_ON_NA = 1`) tracks whether
+shorter tagged alternates outperform weak, unuseful providers: when the counter
+is non-negative and a tagged alternate hits, `select_match` emits the alternate
+direction. At training, when the saved direction equals the alternate and the
+provider still owns its entry, `tage_predictor` estimates the provider's own
+direction from the current training-copy counter (`read_entry[prov].ctr[2]`) so
+provider usefulness and `use_alt_on_na` update without widening the FTQ; if an
+intervening write (for example an older branch stepping an owned alternate via
+`UPDATE_ALT_ON_WEAK`) flipped `ctr[2]` between lookup and commit, this
+training-time estimate can mis-attribute usefulness or selector credit without
+affecting architectural correctness.
 
 Two branches can start in the two halfwords of one word. Fetched together,
 they look up with the same history, so if they shared entries, each would train

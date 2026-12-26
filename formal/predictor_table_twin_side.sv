@@ -39,14 +39,15 @@ module predictor_table_twin_side (
       .USE_EXTERNAL_FOLD_INDEX(1'b1),
       .HALFWORD_KEY(1'b1),
       .ALLOC_MAX(1),
-      .UPDATE_ALT_ON_WEAK(1'b0)
+      .UPDATE_ALT_ON_WEAK(1'b0),
+      .USE_ALT_ON_NA(1'b0)
   ) dut (
       .i_lookup_fold_index(fold),
       .o_bank0_upper(o.bank0_upper), .o_bank1_upper(o.bank1_upper),
 `else
   // The original has one entry per word, hashes (12, 24, 64, 128) history bits,
-  // allocates at most one table, and does not update the alternate counter on a
-  // weak provider.
+  // allocates at most one table, does not update the alternate counter on a
+  // weak provider, and does not override weak providers with use_alt_on_na.
   tage_predictor #(
       .HIST1(12),
       .HIST2(24),
@@ -55,7 +56,8 @@ module predictor_table_twin_side (
       .USE_EXTERNAL_FOLD_INDEX(1'b1),
       .HALFWORD_KEY(1'b0),
       .ALLOC_MAX(1),
-      .UPDATE_ALT_ON_WEAK(1'b0)
+      .UPDATE_ALT_ON_WEAK(1'b0),
+      .USE_ALT_ON_NA(1'b0)
   ) dut (
       .i_lookup_fold_index(fold), .o_bank0_upper(), .o_bank1_upper(),
 `endif

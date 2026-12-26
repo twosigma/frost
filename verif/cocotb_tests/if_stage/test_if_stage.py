@@ -41,6 +41,7 @@ from cocotb_tests.scalar_tage import (
     ScalarTage,
     pc_word,
     predictor_row_reader,
+    predictor_use_alt_reader,
     word_keys,
 )
 from config import XLEN
@@ -6053,6 +6054,8 @@ class _TageStream:
             predictor_row_reader(self.predictor),
             alloc_max=int(self.predictor.ALLOC_MAX.value),
             update_alt_on_weak=bool(int(self.predictor.UPDATE_ALT_ON_WEAK.value)),
+            use_alt_on_na=bool(int(self.predictor.USE_ALT_ON_NA.value)),
+            read_use_alt=predictor_use_alt_reader(self.predictor),
         )
         self.captures: list[dict[int, Lookup]] = []
         self.bases: list[int] = []  # each capture's first window word

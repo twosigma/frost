@@ -71,6 +71,11 @@ module tage_copy_convergence_formal #(
   // {valid, tag, 3-bit counter, 2-bit usefulness}, as tage_predictor's entry_t.
   localparam int unsigned EntryBits = 1 + riscv_pkg::TageTagBits + 3 + 2;
 
+  riscv_pkg::tage_lookup_t f_bank0;
+  riscv_pkg::tage_lookup_t f_bank1;
+  riscv_pkg::tage_match_t  f_bank0_upper;
+  riscv_pkg::tage_match_t  f_bank1_upper;
+
   tage_predictor dut (
       .i_clk,
       .i_lookup_word,
@@ -79,10 +84,10 @@ module tage_copy_convergence_formal #(
       .o_lookup_word(),
       .o_lookup_word_next(),
       .o_lookup_hist(),
-      .o_bank0(),
-      .o_bank1(),
-      .o_bank0_upper(),
-      .o_bank1_upper(),
+      .o_bank0(f_bank0),
+      .o_bank1(f_bank1),
+      .o_bank0_upper(f_bank0_upper),
+      .o_bank1_upper(f_bank1_upper),
       .i_train_valid,
       .i_train_lookup,
       .i_train_bank,
@@ -179,6 +184,177 @@ module tage_copy_convergence_formal #(
         c_writeback_converges :
         cover (write_watched && !reference_write_watched && (f_lookup[t] != f_train[t]));
       end
+    end
+  end
+
+  // Dynamic use_alt_on_na selector formal properties (default USE_ALT_ON_NA=1):
+  // verify saturating signed [-8, +7] counter update, post-flop override
+  // condition (useful==0 && ctr in {3,4} && alt_tagged && cnt>=0), and
+  // reconstructed raw_prov_taken usefulness training.
+  if (EQUAL_START) begin : gen_use_alt_formal
+    localparam int unsigned UseAltBits = 4;
+    localparam int unsigned UseAltEntries = 16;
+    localparam logic [UseAltBits-1:0] UseAltMax = 4'h7;
+    localparam logic [UseAltBits-1:0] UseAltMin = 4'h8;
+
+    logic [UseAltEntries-1:0][UseAltBits-1:0] f_ualt_prev_q;
+    logic [UseAltEntries-1:0][UseAltBits-1:0] f_ualt_expect_q;
+    logic f_ualt_inc_q;
+    logic f_ualt_dec_q;
+    logic f_ualt_sat_max_q;
+    logic f_ualt_sat_min_q;
+    logic f_train_prov_found;
+    logic f_train_prov_owned;
+    logic f_train_prov_ctr_taken;
+    logic f_train_prov_weak_u0;
+    logic f_train_raw_prov;
+    logic f_train_useful_upd;
+    logic f_train_useful_val;
+    logic f_train_ualt_en;
+    logic f_train_ualt_inc;
+    logic [3:0] f_train_ualt_idx;
+    logic [UseAltEntries-1:0][UseAltBits-1:0] f_ualt_next;
+    logic [EntryBits-1:0] f_tr_row_bits;
+    logic f_tr_valid;
+    logic [riscv_pkg::TageTagBits-1:0] f_tr_tag;
+    logic [2:0] f_tr_ctr;
+    logic [1:0] f_tr_u;
+    logic [UseAltBits-1:0] f_old_c;
+
+    always_comb begin
+      f_train_prov_found     = 1'b0;
+      f_train_prov_owned     = 1'b0;
+      f_train_prov_ctr_taken = 1'b0;
+      f_train_prov_weak_u0   = 1'b0;
+      f_tr_row_bits          = '0;
+      f_tr_valid             = 1'b0;
+      f_tr_tag               = '0;
+      f_tr_ctr               = '0;
+      f_tr_u                 = '0;
+      for (int t = Tables - 1; t >= 0; t--) begin
+        if (!f_train_prov_found && i_train_lookup.hit[t]) begin
+          f_tr_row_bits = dut.read_entry[t];
+          {f_tr_valid, f_tr_tag, f_tr_ctr, f_tr_u} = f_tr_row_bits;
+          f_train_prov_found = 1'b1;
+          f_train_prov_owned = f_tr_valid && (f_tr_tag == i_train_lookup.tag[t]);
+          f_train_prov_ctr_taken = f_tr_ctr[2];
+          f_train_prov_weak_u0 = f_train_prov_owned && (f_tr_u == 2'd0) &&
+              ((f_tr_ctr == 3'd3) || (f_tr_ctr == 3'd4));
+        end
+      end
+      f_train_raw_prov = (f_train_prov_owned && i_train_lookup.alt_tagged &&
+                          (i_train_lookup.taken == i_train_alt_taken)) ?
+                         f_train_prov_ctr_taken : i_train_lookup.taken;
+      f_train_useful_upd = f_train_raw_prov != i_train_alt_taken;
+      f_train_useful_val = f_train_raw_prov == i_train_taken;
+      f_train_ualt_en = i_train_valid && f_train_prov_weak_u0 && i_train_lookup.alt_tagged &&
+                        f_train_useful_upd;
+      f_train_ualt_inc = !f_train_useful_val;
+      f_train_ualt_idx = i_train_lookup.tag[0][3:0];
+      f_old_c = dut.use_alt_on_na_q[f_train_ualt_idx];
+      f_ualt_next = dut.use_alt_on_na_q;
+      if (f_train_ualt_en) begin
+        if (f_train_ualt_inc)
+          f_ualt_next[f_train_ualt_idx] = (f_old_c == UseAltMax) ? f_old_c : f_old_c + 4'd1;
+        else f_ualt_next[f_train_ualt_idx] = (f_old_c == UseAltMin) ? f_old_c : f_old_c - 4'd1;
+      end
+    end
+
+    always_ff @(posedge i_clk) begin
+      f_ualt_prev_q <= dut.use_alt_on_na_q;
+      f_ualt_expect_q <= f_ualt_next;
+      f_ualt_inc_q <= f_train_ualt_en && f_train_ualt_inc;
+      f_ualt_dec_q <= f_train_ualt_en && !f_train_ualt_inc;
+      f_ualt_sat_max_q <= f_train_ualt_en && f_train_ualt_inc && (f_old_c == UseAltMax);
+      f_ualt_sat_min_q <= f_train_ualt_en && !f_train_ualt_inc && (f_old_c == UseAltMin);
+    end
+
+    // Reference lookup selection for both banks and both halfwords.
+    logic [1:0][1:0] f_exp_taken;
+    logic [1:0][1:0] f_got_taken;
+    logic f_b0_overrode;
+    logic f_b0_suppressed;
+    logic f_lk_prov_hit, f_lk_alt_hit, f_lk_raw_tk, f_lk_alt_tk, f_lk_weak_u0;
+    logic [3:0] f_lk_u_idx;
+    logic [EntryBits-1:0] f_lk_row_bits;
+    logic f_lk_valid;
+    logic [riscv_pkg::TageTagBits-1:0] f_lk_tag, f_lk_want_tag;
+    logic [2:0] f_lk_ctr;
+    logic [1:0] f_lk_u;
+    assign f_got_taken[0][0] = f_bank0.taken;
+    assign f_got_taken[0][1] = f_bank0_upper.taken;
+    assign f_got_taken[1][0] = f_bank1.taken;
+    assign f_got_taken[1][1] = f_bank1_upper.taken;
+    always_comb begin
+      f_exp_taken     = '0;
+      f_b0_overrode   = 1'b0;
+      f_b0_suppressed = 1'b0;
+      f_lk_prov_hit   = 1'b0;
+      f_lk_alt_hit    = 1'b0;
+      f_lk_raw_tk     = 1'b0;
+      f_lk_alt_tk     = 1'b0;
+      f_lk_weak_u0    = 1'b0;
+      f_lk_u_idx      = '0;
+      f_lk_row_bits   = '0;
+      f_lk_valid      = 1'b0;
+      f_lk_tag        = '0;
+      f_lk_want_tag   = '0;
+      f_lk_ctr        = '0;
+      f_lk_u          = '0;
+      for (int b = 0; b < 2; b++) begin
+        for (int h = 0; h < 2; h++) begin
+          f_lk_prov_hit = 1'b0;
+          f_lk_alt_hit  = 1'b0;
+          f_lk_raw_tk   = 1'b0;
+          f_lk_alt_tk   = 1'b0;
+          f_lk_weak_u0  = 1'b0;
+          for (int t = Tables - 1; t >= 0; t--) begin
+            f_lk_row_bits = dut.lookup_entry_q[t][b];
+            {f_lk_valid, f_lk_tag, f_lk_ctr, f_lk_u} = f_lk_row_bits;
+            f_lk_want_tag = dut.lookup_tag_q[t][b] ^ riscv_pkg::TageTagBits'(h);
+            if (f_lk_valid && (f_lk_tag == f_lk_want_tag)) begin
+              if (!f_lk_prov_hit) begin
+                f_lk_prov_hit = 1'b1;
+                f_lk_raw_tk   = f_lk_ctr[2];
+                f_lk_weak_u0  = (f_lk_u == 2'd0) && ((f_lk_ctr == 3'd3) || (f_lk_ctr == 3'd4));
+              end else if (!f_lk_alt_hit) begin
+                f_lk_alt_hit = 1'b1;
+                f_lk_alt_tk  = f_lk_ctr[2];
+              end
+            end
+          end
+          f_lk_u_idx = dut.lookup_tag_q[0][b][3:0] ^ 4'(h);
+          if (f_lk_prov_hit && f_lk_weak_u0 && f_lk_alt_hit &&
+              dut.use_alt_allow_presented[f_lk_u_idx]) begin
+            f_exp_taken[b][h] = f_lk_alt_tk;
+            if ((b == 0) && (h == 0) && (f_lk_alt_tk != f_lk_raw_tk)) f_b0_overrode = 1'b1;
+          end else begin
+            f_exp_taken[b][h] = f_lk_raw_tk;
+            if ((b == 0) && (h == 0) && f_lk_prov_hit && f_lk_weak_u0 && f_lk_alt_hit &&
+                (f_lk_alt_tk != f_lk_raw_tk) && !dut.use_alt_allow_presented[f_lk_u_idx])
+              f_b0_suppressed = 1'b1;
+          end
+        end
+      end
+    end
+
+    always_comb begin
+      p_use_alt_override_exact : assert (f_got_taken == f_exp_taken);
+      p_use_alt_raw_prov_training :
+      assert ((dut.read_useful_update == f_train_useful_upd) &&
+              (dut.read_useful_value == f_train_useful_val));
+      if (f_past_valid) begin
+        p_use_alt_next_exact : assert (dut.use_alt_on_na_q == f_ualt_expect_q);
+        p_use_alt_sat_hold :
+        assert (!(f_ualt_sat_max_q || f_ualt_sat_min_q) || (dut.use_alt_on_na_q == f_ualt_prev_q));
+        c_use_alt_inc : cover (f_ualt_inc_q);
+        c_use_alt_dec_suppress : cover (f_ualt_dec_q && f_b0_suppressed);
+      end
+      c_use_alt_override : cover (f_b0_overrode);
+      c_use_alt_raw_prov_useful_up :
+      cover (i_train_valid && f_train_prov_weak_u0 && i_train_lookup.alt_tagged &&
+             (i_train_lookup.taken == i_train_alt_taken) &&
+             f_train_useful_upd && f_train_useful_val);
     end
   end
 
