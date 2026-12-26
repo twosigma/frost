@@ -10,10 +10,10 @@
         "dma_test_engine_wide": 180
       },
       "local_seconds": {
-        "line_port_axi_bridge_wide": 12.284,
+        "line_port_axi_bridge_wide": 13,
         "frost_cache_wide_addr": 24.721,
-        "dma_test_engine_wide_64g": 3.205,
-        "dma_test_engine_wide": 15.82
+        "dma_test_engine_wide_64g": 16,
+        "dma_test_engine_wide": 16
       }
     },
     "2/Fault, translation and packet": {
@@ -34,10 +34,12 @@
       "setup_seconds": 600,
       "startup_seconds": 0,
       "case_seconds": {
-        "dma_test_engine_wide_2g": 180
+        "dma_test_engine_wide_2g": 180,
+        "dma_test_engine_wide_min_2g": 180
       },
       "local_seconds": {
-        "dma_test_engine_wide_2g": 13.822
+        "dma_test_engine_wide_2g": 15,
+        "dma_test_engine_wide_min_2g": 14
       }
     },
     "4/Fault, translation and packet": {
@@ -61,7 +63,7 @@
         "dma_test_engine_wide_4g": 180
       },
       "local_seconds": {
-        "dma_test_engine_wide_4g": 14.728
+        "dma_test_engine_wide_4g": 15
       }
     },
     "8/Fault, translation and packet": {
@@ -85,7 +87,7 @@
         "dma_test_engine_wide_8g": 180
       },
       "local_seconds": {
-        "dma_test_engine_wide_8g": 13.966
+        "dma_test_engine_wide_8g": 15
       }
     },
     "16/Fault, translation and packet": {
@@ -109,7 +111,7 @@
         "dma_test_engine_wide_16g": 180
       },
       "local_seconds": {
-        "dma_test_engine_wide_16g": 13.685
+        "dma_test_engine_wide_16g": 16
       }
     },
     "32/Fault, translation and packet": {
@@ -133,7 +135,7 @@
         "dma_test_engine_wide_32g": 180
       },
       "local_seconds": {
-        "dma_test_engine_wide_32g": 14.235
+        "dma_test_engine_wide_32g": 15
       }
     }
   },
