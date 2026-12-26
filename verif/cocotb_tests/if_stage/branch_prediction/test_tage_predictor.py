@@ -15,6 +15,7 @@
 """Unit tests for the tagged direction predictor (tage_predictor)."""
 
 from collections import Counter
+from collections.abc import Mapping
 import random
 from typing import Any
 
@@ -30,8 +31,11 @@ from cocotb_tests.cpu_structs import (
 )
 from cocotb_tests.scalar_tage import (
     CTR_WEAK_NOT_TAKEN,
+    CTR_WEAK_TAKEN,
     TABLE_HIST_BITS,
     TABLES,
+    USE_ALT_BITS,
+    USE_ALT_IDX_MASK,
     WORD_BITS,
     WORD_MASK,
     Lookup,
@@ -39,6 +43,7 @@ from cocotb_tests.scalar_tage import (
     ScalarTage,
     pc_word as _word,
     predictor_row_reader,
+    predictor_use_alt_reader,
     word_keys as _expected_keys,
 )
 from utils.packed_structs import pack_struct, unpack_struct
@@ -343,16 +348,18 @@ async def test_counters_saturate_in_both_directions(dut: Any) -> None:
     for _ in range(6):
         await _train(dut, entry, 0, taken=True, mispredicted=False)
 
-    # 7 needs four not-taken outcomes to predict not-taken.
+    # 7 needs four not-taken outcomes to predict not-taken. Keep alt_taken
+    # aligned with entry["taken"] during the downward sweep so usefulness stays
+    # non-zero (isolating 3-bit counter saturation from weak-u0 use_alt_on_na).
     for step in range(4):
-        await _train(dut, entry, 0, taken=False, mispredicted=False)
+        await _train(dut, entry, 0, taken=False, mispredicted=False, alt_taken=True)
         result = await _lookup_word(dut, PC_A, hist)
         assert result["taken"] == (step < 3), step
 
     for _ in range(6):
-        await _train(dut, entry, 0, taken=False, mispredicted=False)
+        await _train(dut, entry, 0, taken=False, mispredicted=False, alt_taken=True)
     for step in range(4):
-        await _train(dut, entry, 0, taken=True, mispredicted=False)
+        await _train(dut, entry, 0, taken=True, mispredicted=False, alt_taken=False)
         result = await _lookup_word(dut, PC_A, hist)
         assert result["taken"] == (step == 3), step
 
@@ -640,7 +647,7 @@ async def test_lookup_only_t2_entry_is_replaced_by_its_first_training(dut: Any) 
 
     index4 = int(t12["index4"])
     dut.gen_bank[0].gen_table[3].u_lookup_copy.ram[index4].value = _entry(
-        valid=True, tag=int(t12["tag4"]), ctr=CTR_WEAK_NOT_TAKEN, useful=0
+        valid=True, tag=int(t12["tag4"]), ctr=CTR_WEAK_NOT_TAKEN - 1, useful=0
     )
     planted = await _lookup_word(dut, PC_A, hist)
     assert planted["hit1"] and planted["hit2"] and planted["hit4"]
@@ -698,7 +705,226 @@ def _scalar_model(dut: Any) -> ScalarTage:
         predictor_row_reader(dut),
         alloc_max=int(dut.ALLOC_MAX.value),
         update_alt_on_weak=bool(int(dut.UPDATE_ALT_ON_WEAK.value)),
+        use_alt_on_na=bool(int(dut.USE_ALT_ON_NA.value)),
+        read_use_alt=predictor_use_alt_reader(dut),
     )
+
+
+def _peek_use_alt(dut: Any, idx: int) -> int:
+    """Return the signed 4-bit use_alt_on_na counter for idx."""
+    raw = predictor_use_alt_reader(dut)(idx)
+    return raw - (1 << USE_ALT_BITS) if raw >= (1 << (USE_ALT_BITS - 1)) else raw
+
+
+async def _poke_use_alt_many(dut: Any, updates: Mapping[int, int]) -> None:
+    """Atomically set signed 4-bit use_alt_on_na entries in one deposit and verify read-back."""
+    mask = (1 << USE_ALT_BITS) - 1
+    cur = int(dut.use_alt_on_na_q.value)
+    for idx, signed_val in updates.items():
+        shift = idx * USE_ALT_BITS
+        cur = (cur & ~(mask << shift)) | ((signed_val & mask) << shift)
+    dut.use_alt_on_na_q.value = cur
+    await Timer(1, unit="ps")
+    for idx, signed_val in updates.items():
+        assert _peek_use_alt(dut, idx) == signed_val, (idx, signed_val)
+
+
+@cocotb.test()
+async def test_use_alt_on_na_overrides_weak_u0_provider_and_trains_raw_prov(
+    dut: Any,
+) -> None:
+    """Weak u=0 provider uses alt_tagged when counter >= 0, while training raw provider."""
+    await _setup_test(dut)
+    hist = _fresh_hist(dut, PC_A)
+    keys = _expected_keys(_word(PC_A), hist)
+    uidx = int(keys["tag1"]) & USE_ALT_IDX_MASK
+    await _poke_use_alt_many(dut, {uidx: 0})
+
+    # Plant T2 (alt, strongly taken ctr=6, u=2) and T3 (provider, weak not-taken ctr=3, u=0).
+    _poke(dut, 2, 0, keys["index2"], tag=keys["tag2"], ctr=6, useful=2)
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=CTR_WEAK_NOT_TAKEN, useful=0)
+
+    overridden = await _lookup_word(dut, PC_A, hist)
+    assert overridden["hit2"] and overridden["hit3"] and overridden["alt_tagged"]
+    assert overridden["alt_tagged_taken"]
+    # Counter == 0 (>= 0): weak u=0 provider T3 (not-taken) is overridden by T2 (taken).
+    assert overridden["taken"]
+
+    # Weak taken (ctr=4, u=0) provider T3 is likewise overridden by not-taken T2 (ctr=1).
+    _poke(dut, 2, 0, keys["index2"], tag=keys["tag2"], ctr=1, useful=2)
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=CTR_WEAK_TAKEN, useful=0)
+    overridden_nt = await _lookup_word(dut, PC_A, hist)
+    assert overridden_nt["alt_tagged"] and not overridden_nt["alt_tagged_taken"]
+    assert not overridden_nt["taken"]
+
+    # Restore strongly taken T2 and check non-weak (ctr=2, u=0) provider T3 is NOT overridden.
+    _poke(dut, 2, 0, keys["index2"], tag=keys["tag2"], ctr=6, useful=2)
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=2, useful=0)
+    strong = await _lookup_word(dut, PC_A, hist)
+    assert not strong["taken"]
+
+    # Useful provider (ctr=3, u=1) is NOT overridden even with counter >= 0.
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=CTR_WEAK_NOT_TAKEN, useful=1)
+    useful_prov = await _lookup_word(dut, PC_A, hist)
+    assert not useful_prov["taken"]
+
+    # Restore weak u=0 provider (ctr=3, u=0), get overridden lookup (taken=True == alt_taken),
+    # and train with outcome=False (raw provider T3 WAS right, alt T2 was wrong).
+    # Reconstructed raw_prov_taken must increment T3.useful (0 -> 1), decrement T3.ctr (3 -> 2),
+    # and decrement use_alt_on_na (0 -> -1).
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=CTR_WEAK_NOT_TAKEN, useful=0)
+    saved = await _lookup_word(dut, PC_A, hist)
+    assert saved["taken"] and saved["alt_tagged_taken"]
+    await _train(dut, saved, 0, taken=False, mispredicted=False, alt_taken=True)
+    assert _peek_ctr(dut, 3, 0, keys["index3"]) == 2
+    assert _peek_useful(dut, 3, 0, keys["index3"]) == 1
+    assert _peek_use_alt(dut, uidx) == -1
+
+    # With counter == -1 (< 0), a weak u=0 provider is NO LONGER overridden.
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=CTR_WEAK_NOT_TAKEN, useful=0)
+    no_override = await _lookup_word(dut, PC_A, hist)
+    assert no_override["hit2"] and no_override["hit3"] and not no_override["hit4"]
+    assert not no_override["taken"]
+    assert no_override["alt_tagged_taken"]
+
+
+@cocotb.test()
+async def test_use_alt_on_na_saturation_bounds_and_halfword_indexing(dut: Any) -> None:
+    """use_alt_on_na saturates at [+7, -8] and indexes upper halfwords by tag0[0]^1."""
+    await _setup_test(dut)
+    halfword_key = bool(int(dut.HALFWORD_KEY.value))
+    hist = _fresh_hist(dut, PC_A)
+    keys = _expected_keys(_word(PC_A), hist)
+    uidx_lo = int(keys["tag1"]) & USE_ALT_IDX_MASK
+    uidx_hi = uidx_lo ^ int(halfword_key)
+    # Deliberately preload a negative (-8) lower counter before resetting the
+    # pair in one packed deposit so the test is independent of random startup.
+    await _poke_use_alt_many(dut, {uidx_lo: -8})
+    await _poke_use_alt_many(dut, {uidx_lo: 0, uidx_hi: 0})
+
+    _poke(dut, 2, 0, keys["index2"], tag=keys["tag2"], ctr=6, useful=2)
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=CTR_WEAK_NOT_TAKEN, useful=0)
+    saved = await _lookup_word(dut, PC_A, hist)
+
+    # Ten alt-right trainings saturate at +7 (never wrap to -8).
+    for _ in range(10):
+        _poke(
+            dut,
+            3,
+            0,
+            keys["index3"],
+            tag=keys["tag3"],
+            ctr=CTR_WEAK_NOT_TAKEN,
+            useful=0,
+        )
+        await _train(dut, saved, 0, taken=True, mispredicted=False, alt_taken=True)
+    assert _peek_use_alt(dut, uidx_lo) == 7
+    if halfword_key:
+        assert _peek_use_alt(dut, uidx_hi) == 0
+
+    # Eight provider-right trainings move +7 -> -1 (disabling override on step 8).
+    for step in range(8):
+        _poke(
+            dut,
+            3,
+            0,
+            keys["index3"],
+            tag=keys["tag3"],
+            ctr=CTR_WEAK_NOT_TAKEN,
+            useful=0,
+        )
+        await _train(dut, saved, 0, taken=False, mispredicted=False, alt_taken=True)
+        assert _peek_use_alt(dut, uidx_lo) == 6 - step
+    assert _peek_use_alt(dut, uidx_lo) == -1
+
+    # Ten more provider-right trainings saturate at -8 (never wrap to +7).
+    for _ in range(10):
+        _poke(
+            dut,
+            3,
+            0,
+            keys["index3"],
+            tag=keys["tag3"],
+            ctr=CTR_WEAK_NOT_TAKEN,
+            useful=0,
+        )
+        await _train(dut, saved, 0, taken=False, mispredicted=False, alt_taken=True)
+    assert _peek_use_alt(dut, uidx_lo) == -8
+
+    # Eight alt-right trainings move -8 -> 0 (re-enabling override).
+    for _ in range(8):
+        _poke(
+            dut,
+            3,
+            0,
+            keys["index3"],
+            tag=keys["tag3"],
+            ctr=CTR_WEAK_NOT_TAKEN,
+            useful=0,
+        )
+        await _train(dut, saved, 0, taken=True, mispredicted=False, alt_taken=True)
+    assert _peek_use_alt(dut, uidx_lo) == 0
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=CTR_WEAK_NOT_TAKEN, useful=0)
+    re_enabled = await _lookup_word(dut, PC_A, hist)
+    assert re_enabled["hit2"] and re_enabled["hit3"] and not re_enabled["hit4"]
+    assert re_enabled["taken"]
+
+    # Check upper halfword uses uidx_hi independently when HALFWORD_KEY=1.
+    if halfword_key:
+        await _poke_use_alt_many(dut, {uidx_lo: -5, uidx_hi: 3})
+        _poke(dut, 2, 0, keys["index2"], tag=keys["tag2"] ^ 1, ctr=6, useful=2)
+        _poke(
+            dut,
+            3,
+            0,
+            keys["index3"],
+            tag=keys["tag3"] ^ 1,
+            ctr=CTR_WEAK_NOT_TAKEN,
+            useful=0,
+        )
+        await _lookup(dut, PC_A, hist)
+        upper = _start_lookup(dut, PC_A + 2)
+        assert upper["hit2"] and upper["hit3"] and not upper["hit4"]
+        assert upper["taken"] and upper["alt_tagged"] and upper["alt_tagged_taken"]
+
+        # Flip the signs: positive lower counter must not override upper when uidx_hi < 0.
+        await _poke_use_alt_many(dut, {uidx_lo: 3, uidx_hi: -5})
+        await _lookup(dut, PC_A, hist)
+        upper_no_override = _start_lookup(dut, PC_A + 2)
+        assert (
+            upper_no_override["hit2"]
+            and upper_no_override["hit3"]
+            and not upper_no_override["hit4"]
+        )
+        assert not upper_no_override["taken"] and upper_no_override["alt_tagged_taken"]
+
+
+@cocotb.test()
+async def test_use_alt_on_na_capture_low_holds_override_decision(dut: Any) -> None:
+    """Holding i_lookup_capture low freezes the override decision across trainings."""
+    await _setup_test(dut)
+    hist = _fresh_hist(dut, PC_A)
+    keys = _expected_keys(_word(PC_A), hist)
+    uidx = int(keys["tag1"]) & USE_ALT_IDX_MASK
+    await _poke_use_alt_many(dut, {uidx: 0})
+
+    _poke(dut, 2, 0, keys["index2"], tag=keys["tag2"], ctr=6, useful=2)
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=CTR_WEAK_NOT_TAKEN, useful=0)
+    held = await _lookup_word(dut, PC_A, hist)
+    assert held["hit2"] and held["hit3"] and not held["hit4"]
+    assert held["taken"] and held["alt_tagged_taken"]
+
+    # While capture is low, train counter 0 -> -1 (without allocating T4) and
+    # confirm the held output stays overridden to taken.
+    await _train(dut, held, 0, taken=False, mispredicted=False, alt_taken=True)
+    assert _peek_use_alt(dut, uidx) == -1
+    assert _bank(dut, 0) == held
+
+    # Capturing a fresh lookup with weak u=0 provider now observes counter == -1.
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=CTR_WEAK_NOT_TAKEN, useful=0)
+    fresh = await _lookup_word(dut, PC_A, hist)
+    assert fresh["hit2"] and fresh["hit3"] and not fresh["hit4"]
+    assert not fresh["taken"] and fresh["alt_tagged_taken"]
 
 
 def _matches(lookup: Lookup) -> list[int]:
@@ -818,7 +1044,12 @@ async def test_training_matches_a_scalar_predictor(dut: Any) -> None:
         dut.i_lookup_hist.value = hist
         dut.i_lookup_capture.value = 1
         starts = [pc + offset for offset in (0, 2, 4, 6)]
-        expected = [model.lookup(start, hist) for start in starts]
+        expected = []
+        for start in starts:
+            lk = model.lookup(start, hist)
+            if model.last_used_alt:
+                seen["use_alt override", (start >> 1) & 1] += 1
+            expected.append(lk)
         model.land()
 
         request: tuple[int, Lookup, dict[int, Row]] | None = None
@@ -893,6 +1124,7 @@ async def test_training_matches_a_scalar_predictor(dut: Any) -> None:
             "allocated after a miss",
             "dual allocation",
             "weak provider alt update",
+            "use_alt override",
             "provided by its own entry",
             "lost provider",
         ):

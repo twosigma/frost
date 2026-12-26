@@ -55,6 +55,16 @@
  *   - The provider's counter moves toward the outcome if its tag still
  *     matches. Its usefulness counts up when the provider was right and the
  *     alternate wrong, and down in the opposite case.
+ *   - With USE_ALT_ON_NA set, a 16-entry bank of 4-bit saturating signed
+ *     counters (range [-8, +7], indexed by bits [3:0] of table 0's tag) tracks
+ *     whether a tagged alternate outperforms newly allocated weak providers.
+ *     When the provider has zero usefulness, holds a weak counter (3 or 4),
+ *     has a shorter tagged alternate, and its counter is non-negative, the
+ *     prediction takes the tagged alternate's direction instead.
+ *   - Training reconstructs the provider's own direction from its owned
+ *     training-copy counter whenever an override could have hidden a
+ *     provider/alternate disagreement, so both provider usefulness and the
+ *     use_alt_on_na counter train against the provider's own direction.
  *   - With UPDATE_ALT_ON_WEAK set, when the provider still holds the branch,
  *     has zero usefulness, and holds a weak counter, the alternate tagged
  *     provider (if any and still owned) also moves its counter toward the
@@ -95,7 +105,10 @@ module tage_predictor #(
     parameter int unsigned ALLOC_MAX = 2,
     // When set, step an owned alternate tagged provider's counter when the
     // provider is owned, unuseful, and holds a weak counter.
-    parameter bit UPDATE_ALT_ON_WEAK = 1'b1
+    parameter bit UPDATE_ALT_ON_WEAK = 1'b1,
+    // When set, override a weak, unuseful provider with its tagged alternate
+    // while the saturating signed use_alt_on_na counter is non-negative.
+    parameter bit USE_ALT_ON_NA = 1'b1
 ) (
     input logic i_clk,
 
@@ -131,6 +144,11 @@ module tage_predictor #(
   localparam int unsigned EntryBits = 1 + TAG_BITS + CtrBits + UsefulBits;
   localparam logic [CtrBits-1:0] CtrWeakTaken = {1'b1, {(CtrBits - 1) {1'b0}}};
   localparam logic [CtrBits-1:0] CtrWeakNotTaken = {1'b0, {(CtrBits - 1) {1'b1}}};
+  localparam int unsigned UseAltBits = 4;
+  localparam int unsigned UseAltIdxBits = 4;
+  localparam int unsigned UseAltEntries = 1 << UseAltIdxBits;
+  localparam logic [UseAltBits-1:0] UseAltMax = {1'b0, {(UseAltBits - 1) {1'b1}}};
+  localparam logic [UseAltBits-1:0] UseAltMin = {1'b1, {(UseAltBits - 1) {1'b0}}};
 
   typedef struct packed {
     logic                  valid;
@@ -172,6 +190,12 @@ module tage_predictor #(
                                                       input logic taken);
     if (taken) counter_step = (&ctr) ? ctr : ctr + 1'b1;
     else counter_step = (ctr == '0) ? ctr : ctr - 1'b1;
+  endfunction
+
+  function automatic logic [UseAltBits-1:0] use_alt_step(input logic [UseAltBits-1:0] ctr,
+                                                         input logic inc);
+    if (inc) use_alt_step = (ctr == UseAltMax) ? ctr : ctr + UseAltBits'(1);
+    else use_alt_step = (ctr == UseAltMin) ? ctr : ctr - UseAltBits'(1);
   endfunction
 
   // ===========================================================================
@@ -291,23 +315,32 @@ module tage_predictor #(
   // The provider is the longest matching table and the alternate the next
   // shorter match; with no shorter match the consumer supplies the BTB and
   // bimodal direction as the alternate.
-  function automatic riscv_pkg::tage_match_t select_match(input logic [TABLES-1:0] hit,
-                                                          input logic [TABLES-1:0] ctr_taken);
+  logic [UseAltEntries-1:0] use_alt_allow_presented;
+
+  function automatic riscv_pkg::tage_match_t select_match(
+      input logic [TABLES-1:0] hit, input logic [TABLES-1:0] ctr_taken,
+      input logic [TABLES-1:0] weak_u0, input logic use_alt_allow);
     riscv_pkg::tage_match_t result;
     logic provider_found;
+    logic prov_use_alt;
     result = '0;
     result.hit = hit;
     provider_found = 1'b0;
+    prov_use_alt = 1'b0;
     for (int t = TABLES - 1; t >= 0; t--) begin
       if (hit[t]) begin
         if (!provider_found) begin
           provider_found = 1'b1;
           result.taken   = ctr_taken[t];
+          prov_use_alt   = weak_u0[t] && use_alt_allow;
         end else if (!result.alt_tagged) begin
           result.alt_tagged       = 1'b1;
           result.alt_tagged_taken = ctr_taken[t];
         end
       end
+    end
+    if (USE_ALT_ON_NA && prov_use_alt && result.alt_tagged) begin
+      result.taken = result.alt_tagged_taken;
     end
     select_match = result;
   endfunction
@@ -320,6 +353,8 @@ module tage_predictor #(
     logic [TABLES-1:0] hit_upper;
     /* verilator lint_on UNUSEDSIGNAL */
     logic [TABLES-1:0] ctr_taken;
+    logic [TABLES-1:0] weak_u0;
+    logic [UseAltIdxBits-1:0] use_alt_idx_word;
     riscv_pkg::tage_match_t match_word;
     riscv_pkg::tage_match_t match_upper;
     riscv_pkg::tage_lookup_t result;
@@ -337,12 +372,21 @@ module tage_predictor #(
         assign hit[t] = entry.valid && (entry.tag == lookup_tag_q[t][b]);
       end
       assign ctr_taken[t] = entry.ctr[CtrBits-1];
+      assign weak_u0[t] = (entry.useful == '0) &&
+          ((entry.ctr == CtrWeakTaken) || (entry.ctr == CtrWeakNotTaken));
     end
-    assign match_word = select_match(hit, ctr_taken);
+    assign use_alt_idx_word = lookup_tag_q[0][b][UseAltIdxBits-1:0];
+    assign match_word = select_match(
+        hit, ctr_taken, weak_u0, use_alt_allow_presented[use_alt_idx_word]
+    );
     // Without the key the upper halfword's matches are the word's own, so it
     // takes that selection instead of running the selector again.
     if (HALFWORD_KEY) begin : gen_upper_select
-      assign match_upper = select_match(hit_upper, ctr_taken);
+      logic [UseAltIdxBits-1:0] use_alt_idx_upper;
+      assign use_alt_idx_upper = lookup_tag_q[0][b][UseAltIdxBits-1:0] ^ UseAltIdxBits'(1);
+      assign match_upper = select_match(
+          hit_upper, ctr_taken, weak_u0, use_alt_allow_presented[use_alt_idx_upper]
+      );
     end else begin : gen_upper_word
       assign match_upper = match_word;
     end
@@ -378,7 +422,11 @@ module tage_predictor #(
   logic [TABLES-1:0] read_alt;
   logic [TABLES-1:0] read_above;
   logic [TABLES-1:0] read_owned;
+  logic [TABLES-1:0] read_ctr_taken;
   logic [TABLES-1:0] read_weak_u0;
+  logic read_prov_owned;
+  logic read_prov_ctr_taken;
+  logic read_raw_prov_taken;
   logic read_useful_update;
   logic read_useful_value;
   logic read_found;
@@ -391,23 +439,26 @@ module tage_predictor #(
                            i_train_bank ? train_entry[t][1] : train_entry[t][0];
     assign read_entry_s = read_entry[t];
     assign read_owned[t] = read_entry_s.valid && (read_entry_s.tag == i_train_lookup.tag[t]);
+    assign read_ctr_taken[t] = read_entry_s.ctr[CtrBits-1];
     assign read_weak_u0[t] = read_owned[t] && (read_entry_s.useful == '0) &&
         ((read_entry_s.ctr == CtrWeakTaken) || (read_entry_s.ctr == CtrWeakNotTaken));
   end
-  assign read_useful_update = i_train_lookup.taken != i_train_alt_taken;
-  assign read_useful_value  = i_train_lookup.taken == i_train_taken;
   always_comb begin
-    read_provider     = '0;
-    read_alt          = '0;
-    read_above        = '0;
-    read_found        = 1'b0;
-    read_alt_found    = 1'b0;
-    read_prov_weak_u0 = 1'b0;
+    read_provider       = '0;
+    read_alt            = '0;
+    read_above          = '0;
+    read_found          = 1'b0;
+    read_alt_found      = 1'b0;
+    read_prov_owned     = 1'b0;
+    read_prov_ctr_taken = 1'b0;
+    read_prov_weak_u0   = 1'b0;
     for (int t = TABLES - 1; t >= 0; t--) begin
       if (!read_found && i_train_lookup.hit[t]) begin
-        read_provider[t]  = 1'b1;
-        read_found        = 1'b1;
-        read_prov_weak_u0 = read_weak_u0[t];
+        read_provider[t]    = 1'b1;
+        read_found          = 1'b1;
+        read_prov_owned     = read_owned[t];
+        read_prov_ctr_taken = read_ctr_taken[t];
+        read_prov_weak_u0   = read_weak_u0[t];
       end else if (!read_found) begin
         read_above[t] = 1'b1;
       end else if (!read_alt_found && i_train_lookup.hit[t]) begin
@@ -415,6 +466,38 @@ module tage_predictor #(
         read_alt_found = 1'b1;
       end
     end
+  end
+  // When USE_ALT_ON_NA overrides a weak provider with its tagged alternate,
+  // i_train_lookup.taken carries alt_tagged_taken. Reconstruct the provider's
+  // own direction from the owned training-copy counter whenever an override
+  // could have hidden raw_prov_taken != alt_taken.
+  assign read_raw_prov_taken = (USE_ALT_ON_NA && read_prov_owned && i_train_lookup.alt_tagged &&
+                                (i_train_lookup.taken == i_train_alt_taken)) ?
+                               read_prov_ctr_taken : i_train_lookup.taken;
+  assign read_useful_update = read_raw_prov_taken != i_train_alt_taken;
+  assign read_useful_value = read_raw_prov_taken == i_train_taken;
+
+  logic [UseAltEntries-1:0][UseAltBits-1:0] use_alt_on_na_q = RandomStart ? 'x : '0;
+
+  if (USE_ALT_ON_NA) begin : gen_use_alt
+    logic [UseAltEntries-1:0] use_alt_allow_live;
+    logic [UseAltEntries-1:0] use_alt_allow_fresh_q;
+    logic [UseAltEntries-1:0] use_alt_allow_held_q;
+    for (genvar u = 0; u < UseAltEntries; u++) begin : gen_sign
+      assign use_alt_allow_live[u] = !use_alt_on_na_q[u][UseAltBits-1];
+    end
+    always_ff @(posedge i_clk) begin
+      use_alt_allow_fresh_q <= use_alt_allow_live;
+      use_alt_allow_held_q  <= use_alt_allow_presented;
+      if (i_train_valid && read_prov_weak_u0 && i_train_lookup.alt_tagged &&
+          read_useful_update) begin
+        use_alt_on_na_q[i_train_lookup.tag[0][UseAltIdxBits-1:0]] <= use_alt_step(
+            use_alt_on_na_q[i_train_lookup.tag[0][UseAltIdxBits-1:0]], !read_useful_value);
+      end
+    end
+    assign use_alt_allow_presented = capture_q ? use_alt_allow_fresh_q : use_alt_allow_held_q;
+  end else begin : gen_no_use_alt
+    assign use_alt_allow_presented = '0;
   end
 
   // Precompute allocation, usefulness decay, write enables, and updated entries
@@ -529,6 +612,7 @@ module tage_predictor #(
     if (EntryBits != $bits(entry_t)) $error("tage_predictor: EntryBits does not match entry_t");
     if (TABLES != 4 || HIST4 > HIST_BITS)
       $error("tage_predictor: expects four tables within HIST_BITS of history");
+    if (TAG_BITS < UseAltIdxBits) $error("tage_predictor: TAG_BITS must be at least UseAltIdxBits");
   end
 `ifndef FORMAL
   // Defining-expression checks on registered training qualifiers (active in
@@ -540,30 +624,39 @@ module tage_predictor #(
   logic [TABLES-1:0] ref_alt;
   logic [TABLES-1:0] ref_above;
   logic [TABLES-1:0] ref_owned;
+  logic [TABLES-1:0] ref_ctr_taken;
   logic [TABLES-1:0] ref_weak_u0;
   logic [TABLES-1:0] ref_alt_upd;
   logic ref_found;
   logic ref_alt_found;
+  logic ref_prov_owned;
+  logic ref_prov_ctr_taken;
   logic ref_prov_weak_u0;
+  logic ref_raw_prov_taken;
   always_comb begin
-    ref_provider     = '0;
-    ref_alt          = '0;
-    ref_above        = '0;
-    ref_found        = 1'b0;
-    ref_alt_found    = 1'b0;
-    ref_prov_weak_u0 = 1'b0;
+    ref_provider       = '0;
+    ref_alt            = '0;
+    ref_above          = '0;
+    ref_found          = 1'b0;
+    ref_alt_found      = 1'b0;
+    ref_prov_owned     = 1'b0;
+    ref_prov_ctr_taken = 1'b0;
+    ref_prov_weak_u0   = 1'b0;
     for (int t = 0; t < TABLES; t++) begin
       entry_t cur_s;
       cur_s = cur[t];
       ref_owned[t] = cur_s.valid && (cur_s.tag == train_lookup_q.tag[t]);
+      ref_ctr_taken[t] = cur_s.ctr[CtrBits-1];
       ref_weak_u0[t] = ref_owned[t] && (cur_s.useful == '0) &&
           ((cur_s.ctr == CtrWeakTaken) || (cur_s.ctr == CtrWeakNotTaken));
     end
     for (int t = TABLES - 1; t >= 0; t--) begin
       if (!ref_found && train_lookup_q.hit[t]) begin
-        ref_provider[t]  = 1'b1;
-        ref_found        = 1'b1;
-        ref_prov_weak_u0 = ref_weak_u0[t];
+        ref_provider[t]    = 1'b1;
+        ref_found          = 1'b1;
+        ref_prov_owned     = ref_owned[t];
+        ref_prov_ctr_taken = ref_ctr_taken[t];
+        ref_prov_weak_u0   = ref_weak_u0[t];
       end else if (!ref_found) begin
         ref_above[t] = 1'b1;
       end else if (!ref_alt_found && train_lookup_q.hit[t]) begin
@@ -571,6 +664,9 @@ module tage_predictor #(
         ref_alt_found = 1'b1;
       end
     end
+    ref_raw_prov_taken = (USE_ALT_ON_NA && ref_prov_owned && train_lookup_q.alt_tagged &&
+                          (train_lookup_q.taken == train_alt_taken_sim_q)) ?
+                         ref_prov_ctr_taken : train_lookup_q.taken;
     for (int t = 0; t < TABLES; t++) begin
       ref_alt_upd[t] = UPDATE_ALT_ON_WEAK && ref_alt[t] && ref_owned[t] && ref_prov_weak_u0;
     end
@@ -592,6 +688,7 @@ module tage_predictor #(
               ref_above,
               ref_owned,
               ref_alt_upd,
+              ref_raw_prov_taken,
               train_lookup_q.taken,
               train_alt_taken_sim_q,
               train_taken_q
@@ -607,9 +704,8 @@ module tage_predictor #(
               ((provider & useful_down) == '0) && ((alt_upd & alloc) == '0) &&
               ((alt_upd & useful_down) == '0) && ((alloc & useful_down) == '0));
       p_train_useful_update_matches :
-      assert (useful_update == (train_lookup_q.taken != train_alt_taken_sim_q));
-      p_train_useful_value_matches :
-      assert (useful_value == (train_lookup_q.taken == train_taken_q));
+      assert (useful_update == (ref_raw_prov_taken != train_alt_taken_sim_q));
+      p_train_useful_value_matches : assert (useful_value == (ref_raw_prov_taken == train_taken_q));
     end
   end
 `endif
