@@ -84,12 +84,13 @@ Zvfbfmin, Zvfbfwma, Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng,
 Zvknha, Zvknhb, Zvkt, `zvqdotq`, Zvl32b, Zvl64b, Zvl128b and Zvl256b. Both
 `riscv,isa` and `riscv,isa-extensions` list the draft packed dot products
 under the current name `Zvdot4a8i` and the former name `Zvqdotq`. Generated
-trees list length guarantees up to the selected VLEN and omit both dot-product
-names when advertisement is disabled. The scalar and vector trees both list
-`svpbmt` and Zfbfmin.
-The default vector tree lists all three BF16
-extensions at VLEN 128, 256 and 512. At VLEN 256, switching off BF16
-read-ahead leaves the extension list unchanged.
+trees omit both dot-product names when advertisement is disabled. They list
+Zvl32b, Zvl64b and Zvl128b, and include Zvl256b and Zvl512b up to the
+selected VLEN. The scalar and vector trees both list `svpbmt` and Zfbfmin.
+
+The default vector trees list all three BF16 extensions at VLEN 128, 256
+and 512. BF16 read-ahead requires VLEN 256 and a two-lane FP executor.
+At VLEN 256, switching off BF16 read-ahead leaves the extension list unchanged.
 
 ### Cluster memory in SLR1
 

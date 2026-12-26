@@ -41,29 +41,29 @@ which preserves full workload coverage across all 77 workloads at each width.
 
 The warmed [baseline](baseline.json) (schema version 3) re-measures all 77
 workloads at each width with predictor and cache warming before timed samples.
-On main, against the prior `known_slower.json` counts (`95`: `37/30/28`), warmed
-measurements dropped `dot_su8_n64` (`349` vs `309`) and `dot_u8_n64` (`350` vs
-`311`) at VLEN 128 and `dot_i32_vmacc_n64` (`344` vs `342`) and
+In the historical warmed comparison, the exception list dropped
+`dot_su8_n64` (`349` vs `309`) and `dot_u8_n64` (`350` vs `311`) at VLEN 128
+and `dot_i32_vmacc_n64` (`344` vs `342`) and
 `dot_i32_wrap_n64` (`344` vs `340`) at VLEN 512, while `dot_i8_n64` at VLEN 128
 (`286` vs `309`), `memcpy_m8_word_256` at VLEN 256 (`168` vs `169`) and VLEN
 512 (`168` vs `169`), and `dot_i32_n64` (`290` vs `365`) and
 `dot_i32_vwmacc_n64` (`290` vs `349`) at VLEN 512 moved into the losing set once
-cold scalar penalties were removed (`96` total: `36`, `31` and `29` at VLEN 128,
-256 and 512). In that comparison, warmed `memset_256` beat scalar at all three widths with the
+cold scalar penalties were removed. In that comparison, warmed
+`memset_256` beat scalar at all three widths with the
 vector memory pipeline (`128` vs `115` at VLEN 256 and `128` vs `113` at VLEN
 512 on main; pipelined sector production with streaming store gather removes
 `memset_256` at VLEN 128 as well).
 
 The [baseline](baseline.json) retains the 53 original workloads and the
 24 short-string workloads admitted with strict wins under the warmed schema-3
-snapshot (`96` losses on main: `36`, `31` and `29` by VLEN). The
-[known-slower list](known_slower.json) can only shrink; recoveries leave in the
-same change.
+snapshot. The [known-slower list](known_slower.json) gives the current
+exceptions at each VLEN. The list can only shrink against that baseline.
+Remove an exception in the change that makes the vector workload beat scalar.
 With the vector floating-point datapath and the vector memory changes
 (overlapped admission, load-to-store forwarding, and pipelined sector
-production with streaming store gather), plus checked cached-sector runs,
-the set retained 57 entries (`22/20/15` by VLEN). Reusing ordinary decode
-across aligned operand registers and overlapping admission recovers
+production with streaming store gather), cached-sector runs recovered
+additional pairs. Reusing ordinary decode across aligned operand registers
+and overlapping admission recovers
 `dot_i8_n64` at VLEN 128 (267 vector cycles against 286 scalar) and
 `dot_f32_ord_n64` at VLEN 512 (486 against 487). Streaming whole-register
 moves through the group ALU recovers `layernorm_f32_n64` at VLEN 512
@@ -74,8 +74,8 @@ at VLEN 128 and 256. Both beat 287 scalar cycles at each width. Widening
 `v0`/`v8` and `v16`/`v24` register groups in `.vstr_early.fp.saxpy`
 (preserving the original `.text` layout) recovers `saxpy_f32_n64` across
 all three widths (`274`, `288`, and `272` vector cycles against `364`
-scalar at VLEN 128, 256, and 512), leaving 48 entries (`18/17/13` by
-VLEN). Enabling early retired vector loads (`FROST_VEC_EARLY_LOAD`),
+scalar at VLEN 128, 256, and 512). Enabling early retired vector loads
+(`FROST_VEC_EARLY_LOAD`),
 stride-8 word load spans (`FROST_VEC_STRIDE_SPAN`), and faster memory
 context turnaround (`FROST_VEC_FAST_TURN`) by default recovers 14 more
 pairs: `dot_i16_wrap_n64` at VLEN 128; `dot_i32_n64`, `dot_i32_vwmul_n64`,
@@ -84,7 +84,7 @@ VLEN 256; and `dot_i32_n64`, `dot_i32_vwmul_n64`, `dot_i32_vwmacc_n64`,
 `dot_f64_fma_n64`, `sum_i32_n64`, `max_i32_n64` and `stride2_i32_n64` at
 VLEN 512. Widening the integer reduction pipeline to 128/256 bits with SEW
 early exit further accelerates `sum_i32_n64` and `max_i32_n64`.
-That left 34 entries (`17/11/6` by VLEN). Widening `sum_v` and
+Widening `sum_v` and
 `max_v` to dual 32-word e32/m8 strips, `stride_v` to e32/m8 (disjoint
 register groups at VLEN 128), and `mac_i16_v` to a single e16/m8 strip,
 together with an aligned 256-byte prefix in `set_v` and store-before-load
@@ -92,7 +92,7 @@ first-byte hit handling in `strchr_v`, recovers `sum_i32_n64`,
 `max_i32_n64`, and `stride2_i32_n64` at VLEN 128 and `stride2_i32_n64`
 at VLEN 256. The FP sum unit recovers `dot_f32_ord_n64` at VLEN 256 and
 `dot_f64_ord_n64` at VLEN 512. The unordered sum path also recovers
-`layernorm_f32_n64` at VLEN 256. The list has 27 entries (`14/8/5` by VLEN).
+`layernorm_f32_n64` at VLEN 256.
 Sector runs recover
 `strlen_255`, `strcpy_255`, `strchr_miss_255` and `strchr_last_255` at every
 VLEN. The earlier pipeline also dropped `memset_256` at VLEN 128 beyond the

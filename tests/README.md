@@ -426,9 +426,11 @@ FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb rva23_u_exec
 The `bindings` table under `rva23_u_edge` in
 [`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json) maps each
 family to direct sites, named companions and their required observations.
-Collect each on its own route. The BRAM vector profile requires VLEN 256,
-1 GiB of backing, 16 results and 12 illegal groups. For IRQs either run the
-full sweep or keep both masks `0x038` and `0x1c7`. SM denials leave Zvksg
+Collect each on its own route. The BRAM vector profile checks the X3's
+advertised VLEN 256, including the exact `vlenb` and VLMAX at each element
+width. The profile uses 1 GiB of backing and requires 16 results and 12
+illegal groups. For IRQs either run the full sweep or keep both masks
+`0x038` and `0x1c7`. SM denials leave Zvksg
 partial. Timing and broad vector crosses still require separate evidence.
 
 `rva23_u_edge` compares the first trap and both closers for each phase.

@@ -238,7 +238,8 @@ FROST_VEC_FP_ROLLING=0 ./fpga/build/build.py x3 --start-at opt
 ```
 
 The generated tree lists each enabled BF16 extension in both ISA
-properties. The default VLEN 256 vector build uses BF16 read-ahead.
+properties. BF16 read-ahead requires VLEN 256 and a two-lane FP executor.
+The default VLEN 256 vector build enables it with Zvfbfmin.
 Setting `FROST_VECTOR_BF16_ROLLING=0` changes only the read schedule.
 Use the same switches for the build and packaging.
 

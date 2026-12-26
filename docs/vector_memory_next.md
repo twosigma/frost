@@ -69,11 +69,10 @@ data accesses to the authorized path.
 ## Measurements needed before implementation
 
 Use the tracked [paired benchmark contract](../sw/apps/vec_perf_bench/README.md)
-and [workload source](../sw/apps/vec_perf_bench/workloads.c). The pinned suite
-contains 53 workloads at each width, or 159 comparisons. Its
-`known_slower.json` contains 114 exceptions, with 42, 37 and 35 at VLEN 128,
-256 and 512. Use the integrated baseline's exception list for new comparisons.
-The archived `baseline.json` records the initial ratchet measurements.
+and [workload source](../sw/apps/vec_perf_bench/workloads.c). The
+[exception list](../sw/apps/vec_perf_bench/known_slower.json) gives the
+current scalar comparisons that the vector path is allowed to lose, by
+VLEN. The archived `baseline.json` records the initial ratchet measurements.
 
 Each paired measurement warms both implementations, uses the same compiled
 measurement function, and charges a final `fence rw,rw`. Setup and drain are
