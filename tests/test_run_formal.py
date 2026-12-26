@@ -4465,6 +4465,19 @@ FORMAL_TARGETS = [
         tasks=("bmc_width8", "prove_width64", "cover_width8"),
     ),
     FormalTarget(
+        "divider_reach.sby",
+        "64-bit radix-16 digit arithmetic, quotient updates, steps, memo, kills and reset recovery",
+        tasks=(
+            "digit_select_prove",
+            "digits_0_3_prove",
+            "digits_4_7_prove",
+            "digits_8_11_prove",
+            "digits_12_15_prove",
+            "prove",
+            "cover",
+        ),
+    ),
+    FormalTarget(
         "reservation_station.sby",
         "RS dispatch, wakeup, issue, and flush at defaults and with eight-entry INT "
         "features",
@@ -10701,6 +10714,23 @@ SBY_TASKS = [
     ("bmc_width8", "Bounded checking against a reference model at 8 bits"),
     ("cover_width8", "Cover checking at 8 bits"),
     ("prove_width64", "Unbounded invariant proof at 64 bits"),
+    ("digit_select_prove", "Exactly one radix-16 trial selects the quotient digit"),
+    (
+        "digits_0_3_prove",
+        "Division identity and remainder bound for digits 0 through 3",
+    ),
+    (
+        "digits_4_7_prove",
+        "Division identity and remainder bound for digits 4 through 7",
+    ),
+    (
+        "digits_8_11_prove",
+        "Division identity and remainder bound for digits 8 through 11",
+    ),
+    (
+        "digits_12_15_prove",
+        "Division identity and remainder bound for digits 12 through 15",
+    ),
     ("bmc_256", "Bounded checking with a 256-entry L0 cache"),
     ("prove_256", "Unbounded k-induction proof with a 256-entry L0 cache"),
     ("cover_256", "Cover checking with a 256-entry L0 cache"),
@@ -11669,11 +11699,6 @@ LOCAL_FORMAL_TARGETS.extend(
             "rob_retire_successor_reach.sby",
             "Two live older entries at early redirect through recovered branch and first redirected retirement",
             tasks=("bmc", "cover"),
-        ),
-        FormalTarget(
-            "divider_reach.sby",
-            "64-bit radix-8 digit arithmetic, maximum recurrence, fast exits, kills and reset recovery",
-            tasks=("prove", "cover"),
         ),
         FormalTarget(
             "ptw_reach.sby",
@@ -14341,13 +14366,12 @@ def test_formal_cli_rejects_empty_selection(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_reach_targets_are_local(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The reachability variants must stay out of default and task-only runs."""
+    """Only the divider's reachability variant belongs in the CI selection."""
     expected = frozenset(
         {
             "axi_coherent_bridge_reach",
             "axi_mux_reach",
             "coherent_local_owners_reach",
-            "divider_reach",
             "l2tlb_reach",
             "mul_adapter_grant_reach",
             "pd_history_legacy_reach",
@@ -14358,13 +14382,51 @@ def test_reach_targets_are_local(monkeypatch: pytest.MonkeyPatch) -> None:
         }
     )
     assert expected == {
-        t.name for t in all_formal_targets() if t.name.endswith("_reach")
+        t.name for t in LOCAL_FORMAL_TARGETS if t.name.endswith("_reach")
     }
-    assert expected <= {t.name for t in LOCAL_FORMAL_TARGETS}
+    assert {"divider_reach"} == {
+        t.name for t in FORMAL_TARGETS if t.name.endswith("_reach")
+    }
     monkeypatch.setattr(sys, "argv", ["test_run_formal.py", "--task", "bmc_geometry"])
     with pytest.raises(SystemExit) as local_error:
         main()
     assert local_error.value.code == 2
+
+
+def test_divider_reach_step_lemmas() -> None:
+    """Every lemma used with the 30 inline assertions has an independent proof."""
+    target = next(t for t in FORMAL_TARGETS if t.name == "divider_reach")
+    path = Path(__file__).resolve().parents[1] / FORMAL_DIR / target.sby_file
+    source = sby_config.source(path)
+    lemmas = {"digit_select_prove": "step_select"}
+    for low in range(0, 16, 4):
+        group = f"digits_{low}_{low + 3}"
+        lemmas[f"{group}_prove"] = f"step_{group}"
+    assert set(target.tasks) == {"prove", "cover", *lemmas}
+    assert source.task("cover").options == {"mode": "cover", "depth": "40"}
+    proof = source.task("prove")
+    assert proof.options == {"mode": "prove", "depth": "6"}
+    script = proof.sections(path.parent)["[script]"]
+    shared = script[:-3]
+    assert not any(line.startswith("chformal ") for line in shared)
+    assert "select -assert-count 35 t:$check r:FLAVOR=assert %i" in shared
+    assert "select -assert-count 5 c:step_* t:$check %i r:FLAVOR=assert %i" in shared
+    assert "select -assert-count 1 t:$check r:FLAVOR=assume %i" in shared
+    assert script[-3:] == [
+        "chformal -assert2assume c:step_*",
+        "select -assert-count 6 t:$check r:FLAVOR=assume %i",
+        "select -assert-count 30 t:$check r:FLAVOR=assert %i",
+    ]
+    for name, label in lemmas.items():
+        task = source.task(name)
+        assert task.options == proof.options
+        assert task.sections(path.parent)["[script]"] == [
+            *shared,
+            f"select -set goal c:{label}",
+            "select -assert-count 1 @goal c:step_* %i",
+            "chformal -assert -remove t:$check r:FLAVOR=assert %i @goal %d",
+            "select -assert-count 1 t:$check r:FLAVOR=assert %i",
+        ]
 
 
 def formal_task_timeout_s(target: str, task: str) -> int:
@@ -14833,6 +14895,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "coherence_l1d_return",
         "data_mem_response_mux",
         "decode_targets",
+        "divider_reach",
         "eth10g_stop_fault",
         "fetch_owner_hold",
         "fetch_owner_lead",

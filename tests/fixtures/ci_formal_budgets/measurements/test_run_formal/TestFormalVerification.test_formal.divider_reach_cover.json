@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[divider_reach_cover]": {
+    "seconds": 23.059,
+    "source": "local-divider-reach",
+    "memory_peak_bytes": 267108352,
+    "memory_source": "local-divider-reach"
+  }
+}

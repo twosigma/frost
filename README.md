@@ -415,8 +415,8 @@ none of the strings.
   dependent instruction can issue through the registered result bus after
   six cycles for `MUL`, eight for `MULH*`, and three for both `MULW` and
   carry-less products. An eligible integer ALU consumer can issue one cycle
-  sooner for each. Disabling `MUL_LOW_EARLY` adds two cycles for `MUL`. The radix-8
-  divider takes up to 24 cycles, or 14 for W forms. A load result can wake
+  sooner for each. Disabling `MUL_LOW_EARLY` adds two cycles for `MUL`. The radix-16
+  divider takes up to 19 cycles, or 11 for W forms. A load result can wake
   dependent integer, multiply, memory, and floating-point operations a cycle
   before the common data bus broadcasts it.
 - Half-, single-, and double-precision floating point on four paths. A

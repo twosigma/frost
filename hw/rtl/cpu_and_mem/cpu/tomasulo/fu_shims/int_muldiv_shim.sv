@@ -33,9 +33,9 @@
  *     MULW_TWO_STAGE=0)
  *   CLMUL, CLMULH, CLMULR -> carry-less multiplier (1 cycle, 2 with
  *     CL_TWO_STAGE=1)
- *   DIV, DIVU, REM, REMU and their W forms -> radix-8 divider, one
+ *   DIV, DIVU, REM, REMU and their W forms -> radix-16 divider, one
  *     operation at a time, with three setup cycles and leading-zero skipping.
- *     Full-width results take at most ceil(XLEN/3) + 3 cycles, W forms ceil(XLEN/6) + 3.
+ *     Full-width results take at most XLEN/4 + 3 cycles, W forms XLEN/8 + 3.
  * SHORT_WORD_OPS=0 sends MULW through the full-width multiplier, so
  * MULW_TWO_STAGE has no effect. Otherwise MULW_TWO_STAGE=1 computes MULW from
  * a 17x17 product and two 15x15 products.
@@ -571,7 +571,7 @@ module int_muldiv_shim #(
       (mul_is_cl && mul_trk_valid[ClMulInsert-1] && !mul_trk_flushed[ClMulInsert-1]);
 
   // ---------------------------------------------------------------------------
-  // Divider path: one radix-8 divider, one operation at a time
+  // Divider path: one radix-16 divider, one operation at a time
   // ---------------------------------------------------------------------------
   logic div_is_signed, div_is_w, div_is_rem;
   assign div_is_signed = (i_rs_issue.op == riscv_pkg::DIV) || (i_rs_issue.op == riscv_pkg::REM) ||
