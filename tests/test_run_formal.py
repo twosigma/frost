@@ -3735,7 +3735,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_int_idle.sby",
         "The vector integer executor stays idle until it accepts an instruction and "
-        "offers a handoff only while busy",
+        "offers a handoff only while busy. The last reduction read schedules a "
+        "write at the selected element width even across a stream handoff",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
