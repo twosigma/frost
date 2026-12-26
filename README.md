@@ -9,7 +9,7 @@ VCU118 defaults to scalar. Its optional `--vector` build accepts `--vlen`
 128, 256, or 512 and defaults to 256. The AMD Alveo X3522PV configuration boots
 Debian 13 with Debian's unmodified riscv64 kernel, mounting its root filesystem
 over NFS through its own 10 Gigabit Ethernet NIC. [CoreMark®](#coremark) scores
-5.07 to 5.14 CoreMark/MHz with plain `-O3` under Linux and up to 6.68 with a
+5.04 to 5.13 CoreMark/MHz with plain `-O3` under Linux and up to 6.68 with a
 CoreMark profile on bare metal.
 
 [![FROST architecture: two-wide out-of-order CPU, Sv39 translation, X3 cache hierarchy, and system peripherals](docs/diagrams/frost-architecture.svg)](docs/diagrams/frost-architecture.svg)
@@ -77,29 +77,30 @@ The diagram shows the X3 configuration; click it for the full-size version.
 | 5.98 | Bare metal, DDR with the MMU on | Tuned flags and a CoreMark profile |
 | 5.95 | Bare metal, on-chip memory | Tuned flags, no profile |
 | 5.73 | Debian Linux | Tuned flags and a CoreMark profile |
-| 5.68 | Bare metal, DDR with the MMU on | Tuned flags, no profile |
+| 5.67 | Bare metal, DDR with the MMU on | Tuned flags, no profile |
 | 5.53 | Bare metal, on-chip memory | Plain `-O3` |
-| 5.42 | Debian Linux | Tuned flags, no profile |
-| 5.30 | Bare metal, DDR with the MMU on | Plain `-O3` |
-| 5.14 | Debian Linux | Plain `-O3`, compressed instructions |
-| 5.07 | Debian Linux | Plain `-O3` |
+| 5.45 | Debian Linux | Tuned flags, no profile |
+| 5.32 | Bare metal, DDR with the MMU on | Plain `-O3` |
+| 5.13 | Debian Linux | Plain `-O3`, compressed instructions |
+| 5.04 | Debian Linux | Plain `-O3` |
 
 These are single-threaded CoreMark® 1.0 scores on one X3 hardware build, all
 compiled with GCC 16.2.0, without compressed instructions unless the row says
-so. For an optimized Linux application, the closest comparison is 5.14 if it
-uses compressed instructions and 5.07 if it does not. Both builds run from DDR
+so. For an optimized Linux application, the closest comparison is 5.13 if it
+uses compressed instructions and 5.04 if it does not. Both builds run from DDR
 with virtual memory and use GCC's `-O3` without CoreMark-specific tuning or a
-profile. The compressed build also uses a different code model. CoreMark works
-on 2,000 bytes of data, so programs with more code or data can behave
-differently.
+profile. CoreMark works on 2,000 bytes of data, so programs with more code
+or data can behave differently.
 
 The tuned builds enable loop unrolling and change how GCC inlines functions and
 schedules instructions. The profiled builds also use branch counts from
 CoreMark's separate training data. The table leaves out the bare-metal DDR runs
-with the MMU off and the separate `COREMARK_PGO=0` tuning. The
-[CoreMark guide](sw/apps/coremark/README.md#benchmark-results) lists all
-17 measured builds, down to 5.03, with compiler settings, both data sets and
-memory placement. CoreMark is a registered trademark of the Standard Performance
+with the MMU off. The [CoreMark guide](sw/apps/coremark/README.md#benchmark-results)
+lists every configuration, both data sets and the memory placement. The
+[record](sw/apps/coremark/scores.json) includes build flags, executable hashes
+and elapsed times.
+
+CoreMark is a registered trademark of the Standard Performance
 Evaluation Corporation (SPEC).
 
 ## Quick Start
