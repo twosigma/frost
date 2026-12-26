@@ -55,6 +55,8 @@ env:
   # cocotb builds (tests/Makefile) and FROST_NATIVE_CXX controls native builds
   # (hw/sim/native/Makefile). Set either to g++ to roll back to GCC.
   FROST_SIM_CXX: clang++
+  # Opt in to both image construction and use only for hosted comparisons.
+  FROST_VERILATOR_PREBUILT_RT: "0"
   FROST_NATIVE_CXX: clang++
   # Run audited coverage-off scalar benchmarks on prebuilt frost-native models.
   # Set to "0" to roll back all migrated rows to cocotb Vtop.
@@ -91,6 +93,7 @@ jobs:
           tags: frost-dev:latest
           build-args: |
             VERILATOR_VERSION=${{ env.VERILATOR_VERSION }}
+            FROST_VERILATOR_PREBUILT_RT=${{ env.FROST_VERILATOR_PREBUILT_RT }}
             YOSYS_VERSION=${{ env.YOSYS_VERSION }}
             SBY_VERSION=${{ env.SBY_VERSION }}
           outputs: type=docker,dest=/tmp/frost-dev.tar
@@ -495,7 +498,7 @@ jobs:
           FROST_DDR_MODEL_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
           FROST_RANDOM_START_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
         run: |
-          docker run --rm --env-file=.ci-profile.env -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_SIM_CXX -e FROST_CI_PROFILE -e FROST_VERILATOR_EXTRA_ARGS -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS -e FROST_ARCH_SIM_TIMEOUT_SEC \
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --env-file=.ci-profile.env -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_SIM_CXX -e FROST_VERILATOR_PREBUILT_RT -e FROST_CI_PROFILE -e FROST_VERILATOR_EXTRA_ARGS -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS -e FROST_ARCH_SIM_TIMEOUT_SEC \
             -v ${{ github.workspace }}:/workspace frost-dev:latest \
             python3 tests/test_arch_compliance.py --extensions ${{ matrix.extensions }} \
               --outcomes architecture.jsonl \
@@ -584,7 +587,7 @@ jobs:
           FROST_DDR_MODEL_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
           FROST_RANDOM_START_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
         run: |
-          docker run --rm --env-file=.ci-profile.env -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_SIM_CXX -e FROST_CI_PROFILE -e FROST_VERILATOR_EXTRA_ARGS -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS \
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --env-file=.ci-profile.env -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_SIM_CXX -e FROST_VERILATOR_PREBUILT_RT -e FROST_CI_PROFILE -e FROST_VERILATOR_EXTRA_ARGS -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS \
             -v ${{ github.workspace }}:/workspace frost-dev:latest \
             python3 tests/test_riscv_tests.py --suites ${{ matrix.suites }} \
               --outcomes architecture.jsonl \
@@ -596,7 +599,7 @@ jobs:
           FROST_DDR_MODEL_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
           FROST_RANDOM_START_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
         run: |
-          docker run --rm --env-file=.ci-profile.env -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_SIM_CXX -e FROST_CI_PROFILE -e FROST_VERILATOR_EXTRA_ARGS -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_VERILATOR_THREADS \
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --env-file=.ci-profile.env -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_SIM_CXX -e FROST_VERILATOR_PREBUILT_RT -e FROST_CI_PROFILE -e FROST_VERILATOR_EXTRA_ARGS -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_VERILATOR_THREADS \
             -v ${{ github.workspace }}:/workspace frost-dev:latest \
             python3 tests/test_riscv_tests.py --benchmarks ${{ matrix.benchmarks }} \
               --mem-config ${{ matrix.mem_config }}
@@ -607,7 +610,7 @@ jobs:
           FROST_DDR_MODEL_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
           FROST_RANDOM_START_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
         run: |
-          docker run --rm --env-file=.ci-profile.env -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_SIM_CXX -e FROST_CI_PROFILE -e FROST_VERILATOR_EXTRA_ARGS -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS \
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --env-file=.ci-profile.env -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_SIM_CXX -e FROST_VERILATOR_PREBUILT_RT -e FROST_CI_PROFILE -e FROST_VERILATOR_EXTRA_ARGS -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS \
             -v ${{ github.workspace }}:/workspace frost-dev:latest \
             python3 tests/test_riscv_torture.py --all \
               --mem-config ${{ matrix.mem_config }} ${{ matrix.paged && '--paged' || '' }}

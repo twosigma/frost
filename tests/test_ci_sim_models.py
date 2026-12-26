@@ -84,6 +84,7 @@ RAW_DOCKER_CONSUMERS = (
 def _unset_compiler(monkeypatch: pytest.MonkeyPatch) -> None:
     """Resolve the compiler from what each test sets, not the caller's shell."""
     monkeypatch.delenv("FROST_SIM_CXX", raising=False)
+    monkeypatch.delenv(models.RUNTIME_SWITCH, raising=False)
     monkeypatch.delenv("FROST_NATIVE_CXX", raising=False)
     monkeypatch.delenv("CXX", raising=False)
 
@@ -2031,7 +2032,7 @@ def test_model_settings_preserve_assertion_overrides() -> None:
 
 
 def _assert_makefile_frost_vars_covered() -> None:
-    """Fail if tests/Makefile reads any FROST_* build knob missing from MAKEFILE_BUILD_VARIABLES."""
+    """Fail if tests/Makefile reads any FROST_* build knob missing from model settings."""
     makefile_text = (models.TESTS / "Makefile").read_text(encoding="utf-8")
     referenced = {
         match.group(1)
@@ -2046,7 +2047,10 @@ def _assert_makefile_frost_vars_covered() -> None:
         for match in re.finditer(r"^(FROST_[A-Z0-9_]+)\s*\?=", line)
     )
     missing = (
-        referenced - set(models.MAKEFILE_BUILD_VARIABLES) - _NON_KEY_MAKEFILE_FROST_VARS
+        referenced
+        - set(models.MAKEFILE_BUILD_VARIABLES)
+        - {models.RUNTIME_SWITCH}
+        - _NON_KEY_MAKEFILE_FROST_VARS
     )
     assert not missing, (
         f"tests/Makefile uses FROST_* variables missing from "
@@ -4535,3 +4539,38 @@ def test_failed_publish_and_reporting_preserve_launch(
     monkeypatch.setattr(models, "cache_event", broken_sink)
     assert runner.run_simulation().returncode == 0
     assert steps == ["build", "publish", "local_model_save", "launch"]
+
+
+def test_image_runtime_signatures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Planner, producer, local runner and reuse keys agree on the image opt-in."""
+    import ci_sim_reuse as reuse
+
+    switch = models.RUNTIME_SWITCH
+    repo = _make_mini_repo(tmp_path)
+    helper = repo / "tests/verilator_runtime.py"
+    helper.write_text("version = 1\n")
+    base = {"FROST_SIM_CXX": "clang++", "FROST_COVERAGE": "1"}
+    off = {**base, switch: "0"}
+    on = {**base, switch: "1"}
+    assert reuse.behaviour(base) == reuse.behaviour(off) != reuse.behaviour(on)
+    for top in ("frost", "cdb_arbiter"):
+        default = models.settings(top, base)
+        assert default == models.settings(top, off)
+        enabled = models.settings(top, on)
+        assert enabled == {**default, switch: "1"}
+        assert models.group(default) != models.group(enabled)
+    key = models.group(enabled)
+    model = {"key": key, "config": enabled}
+    before = models.model_cache_key(model, "tools", env=on, root=repo)
+    helper.write_text("version = 2\n")
+    assert before != models.model_cache_key(model, "tools", env=on, root=repo)
+    command = {"build": ["CXX=clang++", "LINK=clang++"]}
+    with pytest.raises(ValueError, match="runtime selection"):
+        models._validate_cached_model_compiler(key, model, command)
+    command["build"].append(f"{switch}=1")
+    models._validate_cached_model_compiler(key, model, command)
+    monkeypatch.setenv(switch, "1")
+    assert models.settings("cdb_arbiter", base) == enabled
+    assert models.settings("cdb_arbiter", off) == default

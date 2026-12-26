@@ -1183,12 +1183,34 @@ ifeq ($(TOPLEVEL),reorder_buffer)
 	EXTRA_ARGS += -GDrainWindowCheck=0
 endif
 
+# Opt in only for clean image builds. Include the choice in the producer
+# and consumer command even when the image cannot supply the objects.
+FROST_VERILATOR_PREBUILT_RT ?= 0
+ifeq ($(FROST_VERILATOR_PREBUILT_RT),1)
+BUILD_ARGS += FROST_VERILATOR_PREBUILT_RT=1
+endif
+
 CUSTOM_COMPILE_DEPS += $(ROOT)/tests/Makefile
 ifneq ($(strip $(FROST_SIM_IMPORT)),)
 CUSTOM_COMPILE_DEPS += $(addprefix $(FROST_SIM_IMPORT)/,manifest.json Vtop Vtop__verFiles.dat)
 endif
 
 include $(shell cocotb-config --makefiles)/Makefile.sim
+
+# Only the generated submake can use the image objects. On rollback, let
+# the helper discard any prior copies before invoking the original rules.
+ifeq ($(strip $(FROST_SIM_IMPORT)),)
+ifneq ($(filter 1,$(FROST_VERILATOR_PREBUILT_RT))$(wildcard $(SIM_BUILD)/.frost-rt.mk),)
+$(SIM_BUILD)/Vtop: private MAKE := /usr/local/bin/python3 -I $(ROOT)/tests/verilator_runtime.py $(MAKE)
+$(SIM_BUILD)/Vtop: $(ROOT)/tests/verilator_runtime.py
+ifeq ($(FROST_VERILATOR_PREBUILT_RT),1)
+$(SIM_BUILD)/Vtop: $(wildcard /opt/frost-verilator-rt/v2/*)
+else
+.PHONY: runtime-rollback
+$(SIM_BUILD)/Vtop: runtime-rollback
+endif
+endif
+endif
 
 # Intercept only verilation. The cocotb makefiles run the program and check
 # its results through the same recipes for a local or downloaded executable.

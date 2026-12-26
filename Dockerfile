@@ -450,6 +450,143 @@ RUN g++ -std=c++17 -O2 -I/usr/local/include -L/usr/local/lib \
 # for the native host-package and target-rootfs installs at container runtime.
 RUN update-alternatives --install /usr/bin/install install /usr/bin/gnuinstall 100
 
+# Only the fixed coverage/VPI ABI is eligible. Build outside the checkout
+# with the same inputs for the image and the isolated qualification run.
+ARG FROST_VERILATOR_PREBUILT_RT=0
+RUN <<'FROST_RT'
+set -eu
+[ "$FROST_VERILATOR_PREBUILT_RT" = 1 ] || exit 0
+# Archive owners can coincide with the UID that runs the build.
+if [ "$(id -u)" = 0 ]; then
+    chown root:root /usr/local/bin /usr/local/share
+    find /usr/local/include -type d -exec chown root:root {} +
+    find /opt/llvm ! -uid 0 -exec chown -h root:root {} +
+    chmod 0755 /usr/local/bin /usr/local/share /usr/local/include
+fi
+env -i PATH=/opt/llvm/bin:/usr/bin:/bin LC_ALL=C /usr/local/bin/python3 -I - <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+base = Path("/opt/frost-verilator-rt")
+cwd = base / "empty"
+cwd.mkdir(mode=0o555, parents=True)
+out = base / "v2"
+out.mkdir()
+# The compiler cannot populate its working directory or the include trees.
+credentials = {}
+if os.getuid() == 0:
+    os.chown(out, 65534, 65534)
+    credentials = dict(user=65534, group=65534, extra_groups=[])
+
+inc = Path("/usr/local/share/verilator/include")
+driver = Path("/opt/llvm/bin/clang++")
+resource = "/opt/llvm/lib/clang/23"
+env = {"PATH": "/opt/llvm/bin:/usr/bin:/bin", "LC_ALL": "C"}
+flags = [
+    "--no-default-config", "--gcc-toolchain=/opt/gcc", "-resource-dir=" + resource,
+    "--target=x86_64-unknown-linux-gnu", "-march=x86-64", "--sysroot=/",
+    "-stdlib=libstdc++", "-Os", f"-I{inc}", f"-I{inc}/vltstd",
+    "-DVERILATOR=1", "-DVM_COVERAGE=1", "-DVM_SC=0", "-DVM_TIMING=0",
+    "-DVM_TRACE=0", "-DVM_TRACE_FST=0", "-DVM_TRACE_VCD=0", "-DVM_TRACE_SAIF=0",
+    "-DVM_VPI=1", "-faligned-new", "-fcf-protection=none", "-Wno-bool-operation",
+    "-Wno-int-in-bool-context", "-Wno-shadow", "-Wno-sign-compare",
+    "-Wno-subobject-linkage", "-Wno-tautological-compare", "-Wno-uninitialized",
+    "-Wno-unused-but-set-parameter", "-Wno-unused-but-set-variable",
+    "-Wno-unused-parameter", "-Wno-unused-variable", "-Wno-unknown-warning-option",
+    "-Wno-parentheses-equality", "-std=gnu++17",
+]
+# Measure the isolated driver's effective search order, including system paths.
+probe = subprocess.run(
+    [driver, *flags, "-v", "-E", "-x", "c++", "/dev/null", "-o", "/dev/null"],
+    check=True, cwd=cwd, env=env, **credentials, stderr=subprocess.PIPE, text=True,
+).stderr
+target, = re.findall(r"^Target: (.+)$", probe, re.M)
+gcc, = re.findall(r"^Selected GCC installation: (.+)$", probe, re.M)
+builtin, = re.findall(r" -resource-dir (\S+)", probe)
+start = probe.index("#include <...> search starts here:\n")
+search = probe[start:probe.index("End of search list.", start)].splitlines()[1:]
+if builtin != resource or target != "x86_64-unknown-linux-gnu" or not search:
+    raise ValueError(probe)
+manifest = {
+    "schema": 2, "cwd": str(cwd), "env": env, "driver": str(driver),
+    "resource": builtin, "target": target, "gcc": gcc,
+    "search": [name.strip() for name in search], "flags": flags,
+    "abi": "Verilator 5.054 / Clang 23.1.4 / libstdc++ 16.2.0 / x86_64-linux-gnu",
+    "inputs": {str(p): digest(p) for p in (
+        driver, driver.with_name("clang++.cfg"), inc / "verilated.mk",
+        Path("/usr/local/bin/verilator"), Path("/usr/local/bin/verilator_bin"),
+        Path("/usr/bin/make"),
+    )},
+    "objects": {},
+}
+roots = [inc, Path(resource), Path("/opt/gcc"), Path("/usr/include"), Path("/usr/local/include")]
+for suffix in ("", "_dpi", "_vpi", "_cov", "_covergroup", "_threads"):
+    name = "verilated" + suffix
+    src, obj, dep = inc / (name + ".cpp"), out / (name + ".o"), out / (name + ".d")
+    args = ["-MD", "-MF", str(dep), "-c", "-o", str(obj), str(src)]
+    subprocess.run([driver, *flags, *args], check=True, cwd=cwd, env=env, **credentials)
+    files = sorted(set(dep.read_text().replace("\\\n", " ").split()[1:]))
+    if str(src) not in files:
+        raise ValueError(src)
+    for path in files:
+        p = Path(path)
+        if not any(p.resolve(strict=True).is_relative_to(root) for root in roots):
+            raise ValueError(path)
+        manifest["inputs"][path] = digest(p)
+    manifest["objects"][obj.name] = {"args": args, "files": files, "sha256": digest(obj)}
+    dep.unlink()
+# Pin each spelling and link hop, including ancestors traversed before "..".
+paths = manifest["paths"] = {}
+def pin(path):
+    name = str(path)
+    if name in paths:
+        return
+    real = path.resolve(strict=True)
+    link = os.readlink(path) if path.is_symlink() else None
+    paths[name] = [str(real), link]
+    pin(path.parent)
+    pin(real)
+    if link:
+        pin(path.parent / link)
+
+# Include probes can observe names without reading a file. Visit even directories
+# reached through symlinks, once per real path.
+directories = manifest["directories"] = {}
+def inventory(path):
+    pin(path)
+    path = path.resolve(strict=True)
+    if str(path) in directories:
+        return
+    entries = list(os.scandir(path))
+    names = sorted((e.name, e.is_symlink(), e.is_dir()) for e in entries)
+    directories[str(path)] = hashlib.sha256(json.dumps(names).encode()).hexdigest()
+    for entry in entries:
+        if entry.is_symlink():
+            pin(Path(entry.path))
+        if entry.is_dir():
+            inventory(Path(entry.path))
+
+for name in manifest["search"]:
+    inventory(Path(name))
+(out / "manifest.json").touch()
+for path in [cwd, Path(gcc), Path(resource), *out.iterdir(), *map(Path, manifest["inputs"])]:
+    pin(path)
+(out / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+for path in [*out.iterdir(), out]:
+    if os.getuid() == 0:
+        os.chown(path, 0, 0)
+    path.chmod(0o555 if path == out else 0o444)
+PY
+FROST_RT
+
 # Use the bind-mounted repository as the workspace.
 WORKDIR /workspace
 

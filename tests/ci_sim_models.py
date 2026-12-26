@@ -61,6 +61,9 @@ SOURCE_SUFFIXES = (
     ".hh",
     ".hpp",
 )
+# This image-wide switch applies to producers and consumers, independently
+# of architecture profile settings.
+RUNTIME_SWITCH = "FROST_VERILATOR_PREBUILT_RT"
 CACHE_SCHEMA = "verilator-sim-model-cache-v2"
 CACHE_META_FILE = "cache-meta.json"
 CACHE_SLOTS = 5
@@ -502,6 +505,8 @@ def settings(top: str, env: Mapping[str, str]) -> dict[str, str]:
     # The compiler is part of every configuration, unit tops included, whether
     # it was named or defaulted.
     config["FROST_SIM_CXX"] = simulation_compiler(env)
+    if env.get(RUNTIME_SWITCH, os.environ.get(RUNTIME_SWITCH)) == "1":
+        config[RUNTIME_SWITCH] = "1"
     return dict(
         config,
         TOPLEVEL=top,
@@ -663,6 +668,8 @@ def source_digest(record: Path, command: dict) -> str:
         (TESTS / "Makefile").resolve(),
         (ROOT / "hw/sim/fix_verilator_mtask_ids.py").resolve(),
     }
+    if f"{RUNTIME_SWITCH}=1" in command["build"]:
+        files.add((TESTS / "verilator_runtime.py").resolve())
     for line in record.read_text().splitlines():
         if line.startswith("S "):
             raw = Path(line.rsplit('"', 2)[1])
@@ -719,7 +726,8 @@ def _build_env(config: dict[str, str], directory: Path) -> dict[str, str]:
     env = {
         key: value
         for key, value in os.environ.items()
-        if key not in MAKEFILE_BUILD_VARIABLES
+        if key != RUNTIME_SWITCH
+        and key not in MAKEFILE_BUILD_VARIABLES
         and key
         not in (
             "FROST_RANDOM_START",
@@ -1254,6 +1262,8 @@ def verilator_cache_inputs(
             # Native RVV or non-cocotb model: keep full hw/ conservatively.
             need_full_hw = True
             continue
+        if config.get(RUNTIME_SWITCH) == "1":
+            files.add(tests_dir / "verilator_runtime.py")
         top = str(config.get("TOPLEVEL", ""))
         extra = str(config.get("FROST_VERILATOR_EXTRA_ARGS", ""))
         # Match tests/Makefile's substring semantics on FROST_SRAM_MACROS.
@@ -1440,6 +1450,10 @@ def bundle_cache_key(
         "models": normalized,
         "files": ci_reuse.canonical_digest(file_hashes),
     }
+    if env_map.get(RUNTIME_SWITCH) == "1" and any(
+        "config" in model for model in normalized
+    ):
+        payload[RUNTIME_SWITCH] = "1"
     # Per-model FROST_VERILATOR_THREADS is hashed inside payload["models"].
     # Retain an explicit caller-level override only for cocotb bundles;
     # native and RVV models encode thread counts directly in their spec.
@@ -1541,6 +1555,8 @@ def _local_keys(models: list[dict], tools_id: str, version: str) -> list[str]:
     # to each descriptor, even if the worker requests a different count.
     env = {k: os.environ[k] for k in CACHE_COMPILER_ENV_VARS if k in os.environ}
     env["VERILATOR_VERSION"] = version
+    if os.environ.get(RUNTIME_SWITCH) == "1":
+        env[RUNTIME_SWITCH] = "1"
     return [model_cache_key(model, tools_id, env=env) for model in models]
 
 
@@ -1881,6 +1897,11 @@ def _validate_cached_model_compiler(
         isinstance(token, str) for token in build_tokens
     ):
         raise ValueError(f"{key}: cached build arguments must be a list of strings")
+    modes = [
+        token for token in build_tokens if token.lstrip().startswith(RUNTIME_SWITCH)
+    ]
+    if modes != ([f"{RUNTIME_SWITCH}=1"] if config.get(RUNTIME_SWITCH) == "1" else []):
+        raise ValueError(f"{key}: cached runtime selection differs")
     cxx_tokens = [token for token in build_tokens if _MAKE_CXX_ASSIGN_RE.match(token)]
     link_tokens = [token for token in build_tokens if _MAKE_LINK_ASSIGN_RE.match(token)]
     if cxx_tokens != [f"CXX={wanted}"] or link_tokens != [f"LINK={wanted}"]:

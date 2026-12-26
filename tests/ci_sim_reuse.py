@@ -93,7 +93,12 @@ from ci_reuse import (
     environment_origin,
     write_output,
 )
-from ci_sim_models import CACHE_COMPILER_ENV_VARS, CACHE_FULL_TREES, CACHE_SLOTS
+from ci_sim_models import (
+    CACHE_COMPILER_ENV_VARS,
+    CACHE_FULL_TREES,
+    CACHE_SLOTS,
+    RUNTIME_SWITCH,
+)
 
 # Bump SCHEMA when the meaning of a key or a record changes. Bump SALT to make
 # every key new, for example after a change to an input the key leaves out.
@@ -1867,6 +1872,7 @@ def behaviour(environment: Mapping[str, str]) -> dict[str, str]:
         for name, value in sorted(environment.items())
         if (name in names or name.startswith(BEHAVIOUR_PREFIXES))
         and name not in RUN_VARIABLES
+        and (name != RUNTIME_SWITCH or value == "1")
     }
 
 

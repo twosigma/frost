@@ -679,3 +679,36 @@ def test_ci_streaming_load_image_action_and_permissions() -> None:
         }, name
         streamed.add(name)
     assert _STREAMED_CI_IMAGE_JOBS <= streamed
+
+
+def test_runtime_build_and_consumer_opt_in() -> None:
+    """Both workflows use one default-off switch without extending the build context."""
+    key = "FROST_VERILATOR_PREBUILT_RT"
+    for name in ("ci", "multi-config-sweep"):
+        workflow = yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())
+        assert workflow["env"][key] == "0"
+        steps = [
+            step for job in workflow["jobs"].values() for step in job.get("steps", [])
+        ]
+        assert any(
+            f"{key}=${{{{ env.{key} }}}}" in step.get("with", {}).get("build-args", "")
+            for step in steps
+        )
+        direct = [
+            line
+            for step in steps
+            for line in step.get("run", "").splitlines()
+            if "docker run " in line and "-e FROST_SIM_CXX " in line
+        ]
+        assert len(direct) == {"ci": 5, "multi-config-sweep": 4}[name]
+        for line in direct:
+            assert f"-e {key} " in line
+            assert '--user "$(id -u):$(id -g)" -e HOME=/tmp ' in line
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    assert f"ARG {key}=0" in dockerfile
+    assert "COPY tests" not in dockerfile
+    recipe = dockerfile.split("RUN <<'FROST_RT'\n")[1].split("\nFROST_RT\n")[0]
+    assert "--no-default-config" in recipe
+    assert all(
+        name not in recipe for name in ("-I.", "VM_PREFIX_INCLUDE", "/workspace")
+    )
