@@ -1030,6 +1030,20 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("tomasulo_wrapper", "cover_b2b_reopen"): 6300,
     ("tomasulo_wrapper", "fp_repair_bmc_depth6"): 2940,
     ("coherent_rs_control", "coh_rs_control_int_prove"): 150,
+    ("coherent_rs_control", "coh_rs_control_int_age_prove"): 180,
+    ("rs_issue_clear", "bmc16_age"): 120,
+    ("rs_age_branch_selector", "age_order_d4_prove"): 90,
+    ("rs_age_branch_selector", "age_order_d8_prove"): 90,
+    ("rs_age_branch_selector", "age_order_d16_prove"): 90,
+    ("rs_age_branch_selector", "sel_equiv_d4_b2b0_prove"): 120,
+    ("rs_age_branch_selector", "sel_equiv_d8_b2b0_prove"): 120,
+    ("rs_age_branch_selector", "sel_equiv_d16_b2b0_prove"): 120,
+    ("rs_age_branch_selector", "sel_equiv_d16_b2b1_prove"): 120,
+    ("rs_age_branch_selector", "sel_equiv_d16_presplit_prove"): 120,
+    ("rs_age_branch_selector", "sel_p1_d16_b2b0_prove"): 120,
+    ("rs_age_branch_selector", "sel_p1_d16_b2b1_prove"): 120,
+    ("rs_age_branch_selector", "sel_p1_d16_presplit_prove"): 120,
+    ("rs_age_branch_selector", "cover"): 90,
     ("rs_mem_onehot", "select_prove"): 1800,
     ("rs_mem_onehot", "raw_bmc"): 1800,
     ("rs_mem_onehot", "raw_export_bmc"): 1800,
@@ -2272,9 +2286,31 @@ FORMAL_TARGETS = [
         tasks=(
             "coh_rs_control_prove",
             "coh_rs_control_int_prove",
+            "coh_rs_control_int_age_prove",
             "coh_rs_control_window_prove",
             "coh_rs_control_partial_prove",
             "coh_rs_control_mul_prove",
+        ),
+    ),
+    FormalTarget(
+        "rs_age_branch_selector.sby",
+        "Compositional proof of the oldest-first branch-first INT_RS selector and "
+        "lower-triangular age matrix: reset-rooted transitivity induction, full-width "
+        "equivalence of the USE_POP1/FAST_VALID selector against a golden reference under "
+        "exhaustive all-triples transitivity, and integrated covers.",
+        tasks=(
+            "age_order_d4_prove",
+            "age_order_d8_prove",
+            "age_order_d16_prove",
+            "sel_equiv_d4_b2b0_prove",
+            "sel_equiv_d8_b2b0_prove",
+            "sel_equiv_d16_b2b0_prove",
+            "sel_equiv_d16_b2b1_prove",
+            "sel_equiv_d16_presplit_prove",
+            "sel_p1_d16_b2b0_prove",
+            "sel_p1_d16_b2b1_prove",
+            "sel_p1_d16_presplit_prove",
+            "cover",
         ),
     ),
     FormalTarget(
@@ -3210,7 +3246,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rs_issue_clear.sby",
         "RS second-issue entry clearing matches the reference across station sizes",
-        tasks=("bmc", "bmc4", "bmc8", "bmc16", "bmc32"),
+        tasks=("bmc", "bmc4", "bmc8", "bmc16", "bmc16_age", "bmc32"),
     ),
     FormalTarget(
         "rs_dispatch_defer.sby",
@@ -4419,7 +4455,15 @@ FORMAL_TARGETS = [
         "rs_stage2_payload_equiv.sby",
         "Occupied reservation-station stage2 and stage2b payloads loaded on FU readiness equal "
         "issue-fire capture across all four station configurations",
-        tasks=("int_prove", "mul_prove", "mem_prove", "fp_prove", "int_cover"),
+        tasks=(
+            "int_prove",
+            "int_age_prove",
+            "mul_prove",
+            "mem_prove",
+            "fp_prove",
+            "int_cover",
+            "int_age_cover",
+        ),
     ),
     FormalTarget(
         "store_completion_cofactor.sby",
@@ -4449,7 +4493,16 @@ FORMAL_TARGETS = [
         "Back-to-back wakeup: INT_RS with both ALU shims (lane copies, one wakeup per woken source, "
         "the forwarded word taken by every consumer and by the unit), and MEM_RS and MUL_RS "
         "on INT_RS's lanes (one wakeup per woken source, the captured word)",
-        tasks=("bmc", "cover", "mem_bmc", "mem_cover", "mul_bmc", "mul_cover"),
+        tasks=(
+            "bmc",
+            "cover",
+            "bmc_age_p1",
+            "cover_age_p1",
+            "mem_bmc",
+            "mem_cover",
+            "mul_bmc",
+            "mul_cover",
+        ),
     ),
     FormalTarget(
         "rs_primary_payload.sby",
@@ -5844,6 +5897,23 @@ LOCAL_FORMAL_TARGETS.extend(
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("age_order_d4_prove", "age_order d4 prove"),
+    ("age_order_d8_prove", "age_order d8 prove"),
+    ("age_order_d16_prove", "age_order d16 prove"),
+    ("sel_equiv_d4_b2b0_prove", "sel_equiv d4 b2b0 prove"),
+    ("sel_equiv_d8_b2b0_prove", "sel_equiv d8 b2b0 prove"),
+    ("sel_equiv_d16_b2b0_prove", "sel_equiv d16 b2b0 prove"),
+    ("sel_equiv_d16_b2b1_prove", "sel_equiv d16 b2b1 prove"),
+    ("sel_equiv_d16_presplit_prove", "sel_equiv d16 presplit prove"),
+    ("sel_p1_d16_b2b0_prove", "sel_p1 d16 b2b0 prove"),
+    ("sel_p1_d16_b2b1_prove", "sel_p1 d16 b2b1 prove"),
+    ("sel_p1_d16_presplit_prove", "sel_p1 d16 presplit prove"),
+    ("coh_rs_control_int_age_prove", "coh_rs_control int_age prove"),
+    ("bmc16_age", "bmc16 age"),
+    ("int_age_prove", "int age prove"),
+    ("int_age_cover", "int age cover"),
+    ("bmc_age_p1", "bmc age p1"),
+    ("cover_age_p1", "cover age p1"),
     ("mixed_prove", "mixed prove"),
     ("mixed_cover", "mixed cover"),
     ("half_prove", "half prove"),

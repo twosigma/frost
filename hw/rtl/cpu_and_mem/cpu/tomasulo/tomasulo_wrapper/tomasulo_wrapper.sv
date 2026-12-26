@@ -3348,7 +3348,8 @@ module tomasulo_wrapper #(
       .BROADCAST_FREE_SOURCE_VALUES(1'b1),
       // Separate issue-time CDB tag matches from resident-value writes for timing.
       // Shadow tags may differ in unused entries but must match in every valid entry.
-      .ISSUE2_WINDOW(riscv_pkg::IntRsIssue2Window),
+      .ISSUE2_WINDOW(INT_RS_DEPTH),
+      .AGE_BRANCH_SCHED(1'b1),
       .ISSUE_CDB_TAG_SHADOW(1'b1),
       .ISSUE_CDB_META_ANCHORS(1'b1),
       .ISSUE_CDB_TAG_BANKS(IntRsTagBanks),
@@ -3363,6 +3364,7 @@ module tomasulo_wrapper #(
       // results, so a dependent operation issues in the next cycle. Export
       // the lanes to MEM_RS and MUL_RS.
       .B2B_WAKEUP(INT_B2B_WAKEUP),
+      .B2B_PORT1(INT_B2B_WAKEUP),
       .B2B_REGISTER_ADMISSION(1'b1),
       .B2B_LANE_EXPORTS(IntB2bExports),
       // Keep the branch PC, link address, and predicted target in a ROB-tag-indexed

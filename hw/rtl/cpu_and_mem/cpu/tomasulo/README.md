@@ -242,13 +242,17 @@ SFENCE.VMA and `sinval.vma` use MEM_RS to deliver their operands to the ROB.
 FP activity overlapping at least two resident MEM_RS entries, one of them an FP
 store, uses normal CDB wakeup, including the 16-cycle reopening delay. In the
 wrapper, `MEM_RS_FP_STORE_SCOPE=0` drops the FP-store condition, and
-`MEM_RS_FP_COOLDOWN_SHORT=1` shortens the delay to 4 cycles. Stations select the
+`MEM_RS_FP_COOLDOWN_SHORT=1` shortens the delay to 4 cycles. INT_RS selects oldest-first with branch priority on port 0 (`AGE_BRANCH_SCHED=1`)
+and oldest remaining ready non-branch across all entries on port 1
+(`ISSUE2_WINDOW=INT_RS_DEPTH`), with back-to-back integer wakeup enabled on both
+issue ports (`B2B_PORT1=INT_B2B_WAKEUP`). MUL_RS, MEM_RS and FP_RS select the
 lowest-index ready entry; MEM_RS enables `ONEHOT_INDEX_ISSUE=1` to export one-hot
 pre-issue candidates to the LQ (see the wrapper's
 [memory issue selection](tomasulo_wrapper/README.md#memory-issue-selection)).
 
-`INT_RS_DEPTH` must be a power of two from 2 to 32. The INT RS's second issue
-port considers only the lowest eight entries (`riscv_pkg::IntRsIssue2Window`).
+`INT_RS_DEPTH` must be a power of two from 2 to 32. Under `AGE_BRANCH_SCHED=1`,
+the INT RS's second issue port considers all `INT_RS_DEPTH` entries (legacy
+lowest-index configurations cap port 1 at `riscv_pkg::IntRsIssue2Window`).
 
 Mixed INT/FP instructions such as FCVT.W.S, FMV.X.W, and FLW with an INT base
 read each source from the RAT that matches that source slot.

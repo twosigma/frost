@@ -16,17 +16,19 @@
 
 /*
  * Parameterized reservation station. The wrapper's instances use these depths:
- *   INT_RS=16 (riscv_pkg::IntRsDepth; port 1 considers only the lowest 8),
+ *   INT_RS=16 (riscv_pkg::IntRsDepth),
  *   MUL_RS=4, MEM_RS=8, FP_RS=6 (riscv_pkg::FpRsDepth)
  *
  * Sources wake from either CDB lane or from done repair. A CDB match in the
  * dispatch cycle is delivered one cycle later from registered lane values,
  * keeping live CDB data and compares off the dispatch writes. Optional
  * allocation-indexed repair avoids comparing repair tags against every
- * resident entry. Port 0 issues the lowest ready index; DUAL_ISSUE (INT_RS)
- * adds port 1, which issues the lowest ready non-branch entry other than port
- * 0's pick, with its own payload storage and stage2 register. Optional src3
- * supports FMA. Partial and full flushes clear validity.
+ * resident entry. Port 0 issues the lowest ready index by default, or the
+ * oldest ready branch (else oldest ready entry) when AGE_BRANCH_SCHED is set;
+ * DUAL_ISSUE (INT_RS) adds port 1, which issues the lowest (or oldest, under
+ * AGE_BRANCH_SCHED) ready non-branch entry other than port 0's pick, with its
+ * own payload storage and stage2 register. Optional src3 supports FMA. Partial
+ * and full flushes clear validity.
  *
  * Control and source fields stay in FFs for parallel wakeup and flush scans.
  * Dispatch payloads have two write ports and are read at issue. Coherent INT
@@ -106,6 +108,10 @@ module reservation_station #(
     // selects the whole station. Port 0 sees every entry. Lowest-free
     // allocation fills the window first.
     parameter int unsigned ISSUE2_WINDOW = 0,
+    // INT only: schedule oldest ready branch on port 0 (else oldest ready
+    // entry) and oldest other ready nonbranch on port 1 using a triangular
+    // age matrix. Requires DUAL_ISSUE and full-depth port-1 window.
+    parameter bit AGE_BRANCH_SCHED = 1'b0,
     // Enable same-cycle issue bypass from CDB lane 1, like lane 0. When
     // disabled, lane 1 wakes dependents through registered capture a cycle later.
     parameter bit LANE1_ISSUE_BYPASS = 1'b1,
@@ -150,13 +156,17 @@ module reservation_station #(
     // (lane 0 for port 0, lane 1 for port 1) that writes the CDB wakes its
     // consumers for issue in the same cycle, and an entry issued on it
     // captures that lane's ALU result (i_b2b_value or i_b2b_value_2), which
-    // the ALU computes from the stage-2 payload in that cycle. Only port 0
-    // issues on a wake. The wake changes no resident state: an entry that does
-    // not issue waits for the CDB broadcast. INT_RS reads the lanes from its
-    // own stage-2 registers, which requires PREPARE_ISSUE_CONTROLS,
+    // the ALU computes from the stage-2 payload in that cycle. Port 0 always
+    // issues on a wake; port 1 also issues on a wake when B2B_PORT1 is set.
+    // The wake changes no resident state: an entry that does not issue waits
+    // for the CDB broadcast. INT_RS reads the lanes from its own stage-2
+    // registers, which requires PREPARE_ISSUE_CONTROLS,
     // CAPTURE_PRIMARY_EFFECTIVE_OPERANDS, DUAL_ISSUE and
     // TRACK_INT_WRITEBACK_HINT. Both forms require HAS_SRC3 and FWD_WAKE off.
     parameter bit B2B_WAKEUP = 1'b0,
+    // INT only, with B2B_WAKEUP: allow port 1 to wake and capture operands
+    // from both back-to-back ALU lanes.
+    parameter bit B2B_PORT1 = 1'b0,
     // Register admission with the producer packet using next cycle's guard.
     // External lanes receive the producer's already-qualified register copies.
     parameter bit B2B_REGISTER_ADMISSION = 1'b0,
@@ -949,7 +959,7 @@ module reservation_station #(
   logic stage2b_valid;
   // B2B_WAKEUP: the lane matches of port 1's winner's sources, {src2 lane 1,
   // src2 lane 0, src1 lane 1, src1 lane 0}, which are clear whenever port 1
-  // issues; and stage2b's accept and flush terms.
+  // issues with B2B_PORT1=0; and stage2b's accept and flush terms.
   logic [3:0] issue2_b2b_sel;
   logic stage2b_accept_any;
   logic b2b_lane_1_next_hint;
@@ -957,6 +967,25 @@ module reservation_station #(
   logic stage2b_flush_any;
   logic stage2b_head_query_match;
   logic [(2**$clog2(DEPTH))-1:0] issue_sel_2_ohread;
+
+  // Age-branch scheduling controls (tied to zero when AGE_BRANCH_SCHED=0).
+  localparam int unsigned AgeTriBits = (DEPTH > 1) ? ((DEPTH * (DEPTH - 1)) / 2) : 1;
+  localparam int unsigned AgeNumGroups = (DEPTH + 3) / 4;
+  localparam int unsigned AgeGroupIdxWidth = (AgeNumGroups > 1) ? $clog2(AgeNumGroups) : 1;
+  localparam int unsigned AgeIdxWidth = (DEPTH > 1) ? $clog2(DEPTH) : 1;
+  logic [1:0] issue_valid_case;
+  logic [AgeTriBits-1:0] age_tri;
+  logic [DEPTH-1:0] age_p0_oh_choice[4];
+  logic [3:0] age_p0_valid_choice;
+  logic [AgeNumGroups*2-1:0] age_p0_pick_choice[4];
+  logic [AgeGroupIdxWidth-1:0] age_p0_gidx_choice[4];
+  logic [3:0] age_p1_valid_choice;
+  logic [AgeIdxWidth-1:0] age_p1_idx_choice[4];
+  logic [DEPTH-1:0] age_p1_oh_choice[4];
+  logic [DEPTH-1:0] age_p0_oh_live;
+  logic age_p1_valid_live;
+  logic [AgeIdxWidth-1:0] age_p1_idx_live;
+  logic [DEPTH-1:0] age_p1_oh_live;
 
   // ===========================================================================
   // Payload storage: dispatch-only fields, read at issue
@@ -1100,13 +1129,32 @@ module reservation_station #(
   logic [PayloadGroupIdxWidth-1:0] payload_group_idx;
   (* keep = "true" *) logic [PayloadDepth-1:0] primary_issue_onehot;
   if (CAPTURE_PRIMARY_EFFECTIVE_OPERANDS) begin : gen_primary_payload_grouped
-    for (genvar entry = 0; entry < int'(PayloadDepth); entry++) begin : gen_select
-      if (entry == 0) begin : gen_zero
-        assign primary_issue_onehot[entry] = entry_ready[0] || !any_ready;
-      end else if (entry < int'(DEPTH)) begin : gen_entry
-        assign primary_issue_onehot[entry] = entry_ready[entry] && !(|entry_ready[entry-1:0]);
-      end else begin : gen_padding
-        assign primary_issue_onehot[entry] = 1'b0;
+    if (AGE_BRANCH_SCHED && PREPARE_ISSUE_CONTROLS) begin : gen_age_primary_mask
+      (* keep = "true" *) logic [PayloadDepth-1:0] p0_mask_choice[4];
+      for (genvar valids = 0; valids < 4; valids++) begin : gen_valids
+        for (genvar entry = 0; entry < int'(PayloadDepth); entry++) begin : gen_bit
+          if (entry == 0) begin : gen_zero
+            assign p0_mask_choice[valids][entry] =
+                age_p0_oh_choice[valids][0] || !age_p0_valid_choice[valids];
+          end else if (entry < int'(DEPTH)) begin : gen_entry
+            assign p0_mask_choice[valids][entry] = age_p0_oh_choice[valids][entry];
+          end else begin : gen_padding
+            assign p0_mask_choice[valids][entry] = 1'b0;
+          end
+        end
+      end
+      assign primary_issue_onehot = issue_valid_case[1] ?
+          (issue_valid_case[0] ? p0_mask_choice[3] : p0_mask_choice[2]) :
+          (issue_valid_case[0] ? p0_mask_choice[1] : p0_mask_choice[0]);
+    end else begin : gen_select
+      for (genvar entry = 0; entry < int'(PayloadDepth); entry++) begin : gen_entry_sel
+        if (entry == 0) begin : gen_zero
+          assign primary_issue_onehot[entry] = entry_ready[0] || !any_ready;
+        end else if (entry < int'(DEPTH)) begin : gen_entry
+          assign primary_issue_onehot[entry] = entry_ready[entry] && !(|entry_ready[entry-1:0]);
+        end else begin : gen_padding
+          assign primary_issue_onehot[entry] = 1'b0;
+        end
       end
     end
 `ifdef COHERENT_RS_CONTROL_LOCAL_PROOF
@@ -1517,6 +1565,34 @@ module reservation_station #(
     free_found   = |none_free_below;
     // Index zero in one_free_below is only the not-found fallback.
     free_found_2 = |one_free_below[DEPTH-1:1];
+  end
+
+  // Strict lower-triangular age matrix for AGE_BRANCH_SCHED: age_tri[i*(i-1)/2 + j] == 1
+  // iff entry j is strictly older than entry i (0 <= j < i < DEPTH). Generated strictly
+  // inside if (AGE_BRANCH_SCHED) so disabled stations keep zero age registers.
+  if (AGE_BRANCH_SCHED) begin : gen_age_tri
+    wire [DEPTH-1:0] age_d1_oh = {DEPTH{dispatch_fire && !i_flush_all && !i_flush_en}} &
+        (PREPARE_ISSUE_CONTROLS ? coherent_alloc1_target : index_to_onehot(free_idx));
+    wire [DEPTH-1:0] age_d2_oh = {DEPTH{dispatch_fire_2 && !i_flush_all && !i_flush_en}} &
+        (PREPARE_ISSUE_CONTROLS ? coherent_alloc2_target : index_to_onehot(alloc_idx_2));
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n) begin
+        age_tri <= '0;
+      end else begin
+        // Slot 2 has priority over slot 1 (strictly younger on 2-wide alloc).
+        // Dead rows are masked by rs_valid in readiness, so no flush clears are needed.
+        for (int i = 1; i < int'(DEPTH); i++) begin
+          for (int j = 0; j < i; j++) begin
+            if (age_d2_oh[i]) age_tri[(i*(i-1))/2+j] <= 1'b1;
+            else if (age_d2_oh[j]) age_tri[(i*(i-1))/2+j] <= 1'b0;
+            else if (age_d1_oh[i]) age_tri[(i*(i-1))/2+j] <= 1'b1;
+            else if (age_d1_oh[j]) age_tri[(i*(i-1))/2+j] <= 1'b0;
+          end
+        end
+      end
+    end
+  end else begin : gen_no_age_tri
+    assign age_tri = '0;
   end
 
 `ifdef RS_ALLOC_LOCAL_PROOF
@@ -2029,21 +2105,13 @@ module reservation_station #(
       (i_divider_busy || (stage2_valid && stage2_is_divide));
 
   // --- Ready check per entry ---
-  // entry_ready counts the back-to-back lanes. entry_ready_port1 leaves them
-  // out: port 1 issues only its entries, other than port 0's pick, the
-  // lowest entry of entry_ready. Without B2B_WAKEUP the two are equal.
+  // entry_ready_unranked counts the back-to-back lanes. entry_ready_port1
+  // includes them when B2B_PORT1 is set and leaves them out otherwise.
+  // entry_ready holds the port-0 one-hot winner when AGE_BRANCH_SCHED is set,
+  // else select_lowest_ready(entry_ready_unranked).
   logic [DEPTH-1:0] entry_ready_port1;
   always_comb begin
     for (int i = 0; i < DEPTH; i++) begin
-      entry_ready_port1[i] = rs_valid[i] && !(rs_is_divide[i] && divide_blocked) &&
-          (rs_src1_ready[i] || src1_cdb_bypass[i] || src1_cdb_bypass_l1[i] ||
-           src1_fwd_wake[i] || (src1_repair_sel[i] != 3'd0))
-      // Stores need src2 data even when the address uses an immediate.
-      // Dispatch marks unused operands ready, so always require src2 readiness.
-      && (rs_src2_ready[i] || src2_cdb_bypass[i] || src2_cdb_bypass_l1[i] ||
-          src2_fwd_wake[i] || (src2_repair_sel[i] != 3'd0)) &&
-          (rs_src3_ready[i] || src3_cdb_bypass[i] || src3_cdb_bypass_l1[i] ||
-           src3_fwd_wake[i] || (src3_repair_sel[i] != 3'd0));
       entry_ready_unranked[i] = rs_valid[i] && !(rs_is_divide[i] && divide_blocked) &&
           (rs_src1_ready[i] || src1_cdb_bypass[i] || src1_cdb_bypass_l1[i] ||
            src1_fwd_wake[i] || src1_b2b_0[i] || src1_b2b_1[i] || (src1_repair_sel[i] != 3'd0))
@@ -2051,15 +2119,26 @@ module reservation_station #(
           src2_fwd_wake[i] || src2_b2b_0[i] || src2_b2b_1[i] || (src2_repair_sel[i] != 3'd0)) &&
           (rs_src3_ready[i] || src3_cdb_bypass[i] || src3_cdb_bypass_l1[i] ||
            src3_fwd_wake[i] || (src3_repair_sel[i] != 3'd0));
+      entry_ready_port1[i] = B2B_PORT1 ? entry_ready_unranked[i] :
+          (rs_valid[i] && !(rs_is_divide[i] && divide_blocked) &&
+           (rs_src1_ready[i] || src1_cdb_bypass[i] || src1_cdb_bypass_l1[i] ||
+            src1_fwd_wake[i] || (src1_repair_sel[i] != 3'd0))
+      // Stores need src2 data even when the address uses an immediate.
+      // Dispatch marks unused operands ready, so always require src2 readiness.
+      && (rs_src2_ready[i] || src2_cdb_bypass[i] || src2_cdb_bypass_l1[i] ||
+          src2_fwd_wake[i] || (src2_repair_sel[i] != 3'd0)) &&
+          (rs_src3_ready[i] || src3_cdb_bypass[i] || src3_cdb_bypass_l1[i] ||
+           src3_fwd_wake[i] || (src3_repair_sel[i] != 3'd0)));
     end
   end
 
-  assign entry_ready = select_lowest_ready(entry_ready_unranked);
+  assign entry_ready =
+      AGE_BRANCH_SCHED ? age_p0_oh_live : select_lowest_ready(entry_ready_unranked);
 
   // Prepare readiness for both CDB validity bits before choosing a payload:
   // issue_ready_choice for port 1, and issue_ready_choice_b2b, which also
   // counts the back-to-back lanes, for port 0.
-  wire [1:0] issue_valid_case = {issue_cdb_2_valid, issue_cdb_valid};
+  assign issue_valid_case = {issue_cdb_2_valid, issue_cdb_valid};
   (* keep = "true" *) logic [DEPTH-1:0] issue_ready_choice[4];
   (* keep = "true" *) logic [DEPTH-1:0] issue_ready_choice_b2b[4];
   if (PREPARE_ISSUE_CONTROLS) begin : gen_issue_ready_choices
@@ -2084,12 +2163,13 @@ module reservation_station #(
             (LANE1_ISSUE_BYPASS && Valid1 &&
              !rs_src3_ready[entry] && !src3_cdb_pend[entry] &&
              rs_src3_tag[entry] == entry_cdb_2_tag[entry]);
-        assign issue_ready_choice[valids][entry] = base &&
-            (rs_src1_ready[entry] || src1_rep || src1_cdb_v) &&
-            (rs_src2_ready[entry] || src2_rep || src2_cdb_v) && src3_ok;
         assign issue_ready_choice_b2b[valids][entry] = base &&
             (src1_b2b_or_ready[entry] || src1_rep || src1_cdb_v) &&
             (src2_b2b_or_ready[entry] || src2_rep || src2_cdb_v) && src3_ok;
+        assign issue_ready_choice[valids][entry] = B2B_PORT1 ?
+            issue_ready_choice_b2b[valids][entry] :
+            (base && (rs_src1_ready[entry] || src1_rep || src1_cdb_v) &&
+             (rs_src2_ready[entry] || src2_rep || src2_cdb_v) && src3_ok);
       end
     end
 `ifdef COHERENT_RS_CONTROL_LOCAL_PROOF
@@ -2100,7 +2180,8 @@ module reservation_station #(
 `else
     always @(posedge i_clk) begin
 `endif
-      p_primary_readiness_exact : assert (issue_ready_choice_b2b[issue_valid_case] == entry_ready);
+      p_primary_readiness_exact :
+      assert (issue_ready_choice_b2b[issue_valid_case] == entry_ready_unranked);
       p_port1_readiness_exact : assert (issue_ready_choice[issue_valid_case] == entry_ready_port1);
     end
 `endif
@@ -2108,7 +2189,8 @@ module reservation_station #(
 `ifndef FORMAL
 `ifndef COHERENT_RS_CONTROL_LOCAL_PROOF
     always @(posedge i_clk) begin
-      p_primary_readiness_exact : assert (issue_ready_choice_b2b[issue_valid_case] == entry_ready);
+      p_primary_readiness_exact :
+      assert (issue_ready_choice_b2b[issue_valid_case] == entry_ready_unranked);
       p_port1_readiness_exact : assert (issue_ready_choice[issue_valid_case] == entry_ready_port1);
     end
 `endif
@@ -2117,8 +2199,168 @@ module reservation_station #(
   end else begin : gen_issue_ready_direct
     for (genvar valids = 0; valids < 4; valids++) begin : gen_valid_choice
       assign issue_ready_choice[valids] = entry_ready_port1;
-      assign issue_ready_choice_b2b[valids] = entry_ready;
+      assign issue_ready_choice_b2b[valids] = entry_ready_unranked;
     end
+  end
+
+  if (AGE_BRANCH_SCHED) begin : gen_age_branch_sched
+    if (PREPARE_ISSUE_CONTROLS) begin : gen_cofac
+      (* keep = "true" *) logic [DEPTH-1:0] r_br_choice[4];
+      (* keep = "true" *) logic [DEPTH-1:0] r_alu0_choice[4];
+      for (genvar valids = 0; valids < 4; valids++) begin : gen_valid_choice
+        localparam bit Valid0 = (valids & 1) != 0;
+        localparam bit Valid1 = (valids & 2) != 0;
+        for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_split
+          wire base = rs_valid[entry] && !(rs_is_divide[entry] && divide_blocked);
+          wire src1_cdb_v = (Valid0 && Valid1) ? src1_cdb_both[entry] :
+              Valid0 ? src1_cdb0_match[entry] :
+              Valid1 ? src1_cdb1_match[entry] : 1'b0;
+          wire src2_cdb_v = (Valid0 && Valid1) ? src2_cdb_both[entry] :
+              Valid0 ? src2_cdb0_match[entry] :
+              Valid1 ? src2_cdb1_match[entry] : 1'b0;
+          wire src1_rep = ISSUE_REPAIR_BYPASS && !ALLOC_INDEXED_REPAIR &&
+              (src1_repair_sel[entry] != 3'd0);
+          wire src2_rep = ISSUE_REPAIR_BYPASS && !ALLOC_INDEXED_REPAIR &&
+              (src2_repair_sel[entry] != 3'd0);
+          wire src3_ok = !HAS_SRC3 || rs_src3_ready[entry] || (src3_repair_sel[entry] != 3'd0) ||
+              (Valid0 && !rs_src3_ready[entry] && !src3_cdb_pend[entry] &&
+               rs_src3_tag[entry] == entry_cdb_tag[entry]) ||
+              (LANE1_ISSUE_BYPASS && Valid1 &&
+               !rs_src3_ready[entry] && !src3_cdb_pend[entry] &&
+               rs_src3_tag[entry] == entry_cdb_2_tag[entry]);
+          assign r_br_choice[valids][entry] = base && rs_is_branch_class[entry] &&
+              (src1_b2b_or_ready[entry] || src1_rep || src1_cdb_v) &&
+              (src2_b2b_or_ready[entry] || src2_rep || src2_cdb_v) && src3_ok;
+          assign r_alu0_choice[valids][entry] = base && !rs_is_branch_class[entry] &&
+              (src1_b2b_or_ready[entry] || src1_rep || src1_cdb_v) &&
+              (src2_b2b_or_ready[entry] || src2_rep || src2_cdb_v) && src3_ok;
+        end
+        rs_age_branch_selector #(
+            .DEPTH(DEPTH),
+            .B2B_PORT1(B2B_PORT1),
+            .USE_POP1(1'b1),
+            .FAST_VALID(1'b1),
+            .PRE_SPLIT(1'b1)
+        ) u_age_br_sel (
+            .i_ready_p0(issue_ready_choice_b2b[valids]),
+            .i_ready_p1(issue_ready_choice[valids]),
+            .i_r_br_pre(r_br_choice[valids]),
+            .i_r_alu0_pre(r_alu0_choice[valids]),
+            .i_branch_class(rs_is_branch_class),
+            .i_age_tri(age_tri),
+            .o_p0_oh(age_p0_oh_choice[valids]),
+            .o_p0_valid(age_p0_valid_choice[valids]),
+            .o_p0_group_pick(age_p0_pick_choice[valids]),
+            .o_p0_group_idx(age_p0_gidx_choice[valids]),
+            .o_p1_valid(age_p1_valid_choice[valids]),
+            .o_p1_idx(age_p1_idx_choice[valids]),
+            .o_p1_oh(age_p1_oh_choice[valids])
+        );
+      end
+      assign age_p0_oh_live    = age_p0_oh_choice[issue_valid_case];
+      assign age_p1_valid_live = age_p1_valid_choice[issue_valid_case];
+      assign age_p1_idx_live   = age_p1_idx_choice[issue_valid_case];
+      assign age_p1_oh_live    = age_p1_oh_choice[issue_valid_case];
+    end else begin : gen_direct
+      for (genvar valids = 0; valids < 4; valids++) begin : gen_unused_choice
+        assign age_p0_oh_choice[valids]    = '0;
+        assign age_p0_valid_choice[valids] = 1'b0;
+        assign age_p0_pick_choice[valids]  = '0;
+        assign age_p0_gidx_choice[valids]  = '0;
+        assign age_p1_valid_choice[valids] = 1'b0;
+        assign age_p1_idx_choice[valids]   = '0;
+        assign age_p1_oh_choice[valids]    = '0;
+      end
+      logic age_direct_p0_valid_unused;
+      logic [AgeNumGroups*2-1:0] age_direct_p0_pick_unused;
+      logic [AgeGroupIdxWidth-1:0] age_direct_p0_gidx_unused;
+      rs_age_branch_selector #(
+          .DEPTH(DEPTH),
+          .B2B_PORT1(B2B_PORT1),
+          .USE_POP1(1'b1),
+          .FAST_VALID(1'b1),
+          .PRE_SPLIT(1'b0)
+      ) u_age_br_sel (
+          .i_ready_p0(entry_ready_unranked),
+          .i_ready_p1(entry_ready_port1),
+          .i_r_br_pre('0),
+          .i_r_alu0_pre('0),
+          .i_branch_class(rs_is_branch_class),
+          .i_age_tri(age_tri),
+          .o_p0_oh(age_p0_oh_live),
+          .o_p0_valid(age_direct_p0_valid_unused),
+          .o_p0_group_pick(age_direct_p0_pick_unused),
+          .o_p0_group_idx(age_direct_p0_gidx_unused),
+          .o_p1_valid(age_p1_valid_live),
+          .o_p1_idx(age_p1_idx_live),
+          .o_p1_oh(age_p1_oh_live)
+      );
+    end
+`ifdef FORMAL
+`ifdef COHERENT_RS_CONTROL_LOCAL_PROOF
+`define FROST_RS_AGE_ASSUME_TRANSITIVE
+`endif
+`ifdef RS_ISSUE_CLEAR_LOCAL_PROOF
+`define FROST_RS_AGE_ASSUME_TRANSITIVE
+`endif
+`ifdef FROST_RS_AGE_ASSUME_TRANSITIVE
+`undef FROST_RS_AGE_ASSUME_TRANSITIVE
+    // Unreset local proofs start from arbitrary age_tri; assume strict
+    // transitivity over all unordered live triples 0 <= i < j < k < DEPTH
+    // (discharged inductively from reset by formal/rs_age_branch_selector.sby).
+    // Vectorized per pair (i, j) with k > j so Yosys elaborates without a
+    // 560-iteration procedural loop.
+    logic [DEPTH-1:0] f_age_older[DEPTH];
+    for (genvar gi = 0; gi < int'(DEPTH); gi++) begin : gen_f_age_older_row
+      for (genvar gj = 0; gj < int'(DEPTH); gj++) begin : gen_f_age_older_col
+        if (gi == gj) assign f_age_older[gi][gj] = 1'b0;
+        else if (gi > gj) assign f_age_older[gi][gj] = age_tri[(gi*(gi-1))/2+gj];
+        else assign f_age_older[gi][gj] = ~age_tri[(gj*(gj-1))/2+gi];
+      end
+    end
+    logic [AgeTriBits-1:0] f_age_pair_trans_ok;
+    for (genvar gj = 1; gj < int'(DEPTH); gj++) begin : gen_f_age_trans_j
+      localparam logic [DEPTH-1:0] HiMaskK =
+          (gj + 1 < int'(DEPTH)) ? ~((DEPTH'(1) << (gj + 1)) - DEPTH'(1)) : '0;
+      for (genvar gi = 0; gi < gj; gi++) begin : gen_f_age_trans_i
+        wire [DEPTH-1:0] hi_k = rs_valid & HiMaskK;
+        wire ij_older = age_tri[(gj*(gj-1))/2+gi];
+        wire cyc_fwd = ij_older && |(hi_k & f_age_older[gi] & ~f_age_older[gj]);
+        wire cyc_rev = !ij_older && |(hi_k & f_age_older[gj] & ~f_age_older[gi]);
+        assign f_age_pair_trans_ok[(gj*(gj-1))/2+gi] =
+            !(rs_valid[gi] && rs_valid[gj]) || !(cyc_fwd || cyc_rev);
+      end
+    end
+    wire f_age_tri_transitive = &f_age_pair_trans_ok;
+    // formal/rs_age_branch_selector.sby (sel_equiv_d16_presplit_prove +
+    // sel_p1_d16_presplit_prove) proves unconditionally from f_age_tri_transitive
+    // alone (zero extra assumes) that o_p0_valid == |o_p0_oh and o_p1_valid ==
+    // |o_p1_oh for every subset of rs_valid. Conjoining those discharged
+    // consequences inside this single assume keeps the exact 560-triple contract
+    // without forcing unreset local proofs to re-prove GT_16.
+    wire f_age_selector_valid_conseq =
+        (!PREPARE_ISSUE_CONTROLS ||
+         (age_p0_valid_choice[issue_valid_case] == (|age_p0_oh_live))) &&
+        (age_p1_valid_live == (|age_p1_oh_live));
+    always_comb begin
+      a_age_tri_transitive : assume (f_age_tri_transitive && f_age_selector_valid_conseq);
+    end
+`endif
+`endif
+  end else begin : gen_no_age_branch_sched
+    for (genvar valids = 0; valids < 4; valids++) begin : gen_unused_choice
+      assign age_p0_oh_choice[valids]    = '0;
+      assign age_p0_valid_choice[valids] = 1'b0;
+      assign age_p0_pick_choice[valids]  = '0;
+      assign age_p0_gidx_choice[valids]  = '0;
+      assign age_p1_valid_choice[valids] = 1'b0;
+      assign age_p1_idx_choice[valids]   = '0;
+      assign age_p1_oh_choice[valids]    = '0;
+    end
+    assign age_p0_oh_live    = '0;
+    assign age_p1_valid_live = 1'b0;
+    assign age_p1_idx_live   = '0;
+    assign age_p1_oh_live    = '0;
   end
 
   // --- Issue selection (priority encoder: lowest ready index) ---
@@ -2220,7 +2462,8 @@ module reservation_station #(
           logic [3:0] g_s1_c0, g_s1_c1, g_s2_c0, g_s2_c1;
           for (genvar j = 0; j < 4; j++) begin : gen_entry
             if (4 * g + j < DEPTH) begin : gen_in_range
-              assign ready_bits[j] = issue_ready_choice_b2b[valids][4*g+j];
+              assign ready_bits[j] = AGE_BRANCH_SCHED ?
+                  age_p0_oh_choice[valids][4*g+j] : issue_ready_choice_b2b[valids][4*g+j];
               assign g_s1_b0[j] = src1_b2b_0[4*g+j];
               assign g_s1_b1[j] = src1_b2b_1[4*g+j];
               assign g_s2_b0[j] = src2_b2b_0[4*g+j];
@@ -2241,9 +2484,17 @@ module reservation_station #(
               assign g_s2_c1[j] = 1'b0;
             end
           end
-          wire [1:0] g_pick = ready_bits[0] ? 2'd0 : ready_bits[1] ? 2'd1 :
-              ready_bits[2] ? 2'd2 : ready_bits[3] ? 2'd3 : 2'd0;
-          assign pick_choice[valids][2*g+:2] = g_pick;
+          if (AGE_BRANCH_SCHED) begin : gen_age_pick
+            if (g < NumGroups) begin : gen_live_group
+              assign pick_choice[valids][2*g+:2] = age_p0_pick_choice[valids][2*g+:2];
+            end else begin : gen_pad_group
+              assign pick_choice[valids][2*g+:2] = 2'd0;
+            end
+          end else begin : gen_lowest_pick
+            wire [1:0] g_pick = ready_bits[0] ? 2'd0 : ready_bits[1] ? 2'd1 :
+                ready_bits[2] ? 2'd2 : ready_bits[3] ? 2'd3 : 2'd0;
+            assign pick_choice[valids][2*g+:2] = g_pick;
+          end
           assign group_any_choice[valids][g] = |ready_bits;
           assign group_b2b_choice[valids][4*g+:4] = {
             g_s2_b1[pick_choice[valids][2*g+:2]],
@@ -2258,18 +2509,33 @@ module reservation_station #(
             g_s1_c0[pick_choice[valids][2*g+:2]]
           };
         end
-        assign any_ready_choice[valids] = |group_any_choice[valids];
-        always_comb begin
-          group_idx_choice[valids] = '0;
-          for (int g = int'(NumGroupSlots) - 1; g >= 0; g--) begin
-            if (group_any_choice[valids][g]) group_idx_choice[valids] = GroupIdxWidth'(g);
+        if (AGE_BRANCH_SCHED) begin : gen_age_group_idx
+          assign any_ready_choice[valids] = age_p0_valid_choice[valids];
+          assign group_idx_choice[valids] = age_p0_gidx_choice[valids];
+          always_comb begin
+            win_b2b_choice[valids] = '0;
+            win_bypass_choice[valids] = '0;
+            for (int g = 0; g < int'(NumGroupSlots); g++) begin
+              if (group_idx_choice[valids] == GroupIdxWidth'(g)) begin
+                win_b2b_choice[valids] = group_b2b_choice[valids][4*g+:4];
+                win_bypass_choice[valids] = group_bypass_choice[valids][4*g+:4];
+              end
+            end
           end
-          win_b2b_choice[valids] = '0;
-          win_bypass_choice[valids] = '0;
-          for (int g = 0; g < int'(NumGroupSlots); g++) begin
-            if (group_idx_choice[valids] == GroupIdxWidth'(g)) begin
-              win_b2b_choice[valids] = group_b2b_choice[valids][4*g+:4];
-              win_bypass_choice[valids] = group_bypass_choice[valids][4*g+:4];
+        end else begin : gen_lowest_group_idx
+          assign any_ready_choice[valids] = |group_any_choice[valids];
+          always_comb begin
+            group_idx_choice[valids] = '0;
+            for (int g = int'(NumGroupSlots) - 1; g >= 0; g--) begin
+              if (group_any_choice[valids][g]) group_idx_choice[valids] = GroupIdxWidth'(g);
+            end
+            win_b2b_choice[valids] = '0;
+            win_bypass_choice[valids] = '0;
+            for (int g = 0; g < int'(NumGroupSlots); g++) begin
+              if (group_idx_choice[valids] == GroupIdxWidth'(g)) begin
+                win_b2b_choice[valids] = group_b2b_choice[valids][4*g+:4];
+                win_bypass_choice[valids] = group_bypass_choice[valids][4*g+:4];
+              end
             end
           end
         end
@@ -3112,13 +3378,14 @@ module reservation_station #(
   // ===========================================================================
   generate
     if (DUAL_ISSUE) begin : gen_issue2
-      // Port 1 excludes port 0's lowest-ready pick even when port 0 is blocked.
-      // If the window contains any ready entry, its lowest is also the global
-      // lowest; otherwise port 1 stays idle. Port 0's selector is independent.
-      // With B2B_WAKEUP, port 1 picks from the readiness without the
-      // back-to-back lanes, so it never issues an entry ready only through a
-      // lane, and excludes the lowest entry of port 0's readiness, with the
-      // lanes, which is port 0's pick (LOWER_READY).
+      // Port 1 excludes port 0's pick even when port 0 is blocked. With
+      // AGE_BRANCH_SCHED, the shared age-branch selector supplies port 1's
+      // oldest other ready nonbranch across the whole station. Without
+      // AGE_BRANCH_SCHED, if the window contains any ready entry its lowest
+      // is also the global lowest; otherwise port 1 stays idle. With
+      // B2B_WAKEUP and !B2B_PORT1, port 1 picks from readiness without the
+      // back-to-back lanes and excludes port 0's lane-inclusive pick
+      // (LOWER_READY). With B2B_PORT1, port 1 includes both lanes.
       localparam int unsigned Issue2Window =
           (ISSUE2_WINDOW == 0 || ISSUE2_WINDOW > DEPTH) ? DEPTH : ISSUE2_WINDOW;
       logic [$clog2(Issue2Window)-1:0] issue_idx_2_window;
@@ -3126,6 +3393,9 @@ module reservation_station #(
       logic coherent_issue2_use_imm;
       logic [ReorderBufferTagWidth-1:0] coherent_issue2_rob_tag;
       logic coherent_issue2_writes_cdb_hint;
+      logic [3:0] coherent_issue2_b2b_lo;
+      logic [3:0] coherent_issue2_b2b_hi;
+      logic coherent_shift_uses_imm;
       if (PREPARE_ISSUE_CONTROLS) begin : gen_coherent_second_selector
         wire [1:0] live_case = {issue_cdb_2_valid, issue_cdb_valid};
         (* keep = "true" *) logic [Issue2Window-1:0] ready_choice[4];
@@ -3150,17 +3420,52 @@ module reservation_station #(
               tag_choice[valids] |= rs_rob_tag[entry] &
                   {ReorderBufferTagWidth{onehot_choice[valids][entry]}};
           end
-          coherent_rs_issue2_selector #(
-              .DEPTH(Issue2Window),
-              .LOWER_READY(B2B_WAKEUP)
-          ) selector (
-              .i_ready(ready_choice[valids]),
-              .i_lower_ready(lower_choice[valids]),
-              .i_branch_class(rs_is_branch_class[Issue2Window-1:0]),
-              .o_issue_2_valid(valid_choice[valids]),
-              .o_issue_2_idx(index_choice[valids]),
-              .o_issue_2_onehot(onehot_choice[valids])
-          );
+          if (AGE_BRANCH_SCHED) begin : gen_age_p1_choice
+            assign valid_choice[valids]  = age_p1_valid_choice[valids];
+            assign index_choice[valids]  = $clog2(Issue2Window)'(age_p1_idx_choice[valids]);
+            assign onehot_choice[valids] = age_p1_oh_choice[valids][Issue2Window-1:0];
+          end else begin : gen_lowest_p1_choice
+            coherent_rs_issue2_selector #(
+                .DEPTH(Issue2Window),
+                .LOWER_READY(B2B_WAKEUP && !B2B_PORT1)
+            ) selector (
+                .i_ready(ready_choice[valids]),
+                .i_lower_ready(lower_choice[valids]),
+                .i_branch_class(rs_is_branch_class[Issue2Window-1:0]),
+                .o_issue_2_valid(valid_choice[valids]),
+                .o_issue_2_idx(index_choice[valids]),
+                .o_issue_2_onehot(onehot_choice[valids])
+            );
+          end
+        end
+        if (B2B_PORT1) begin : gen_coherent_issue2_b2b
+          (* keep = "true" *) logic [3:0] issue2_b2b_choice[4];
+          (* keep = "true" *) logic [3:0] shift_uses_imm_choice;
+          (* keep = "true", dont_touch = "true" *) logic [3:0] b2b_lo;
+          (* keep = "true", dont_touch = "true" *) logic [3:0] b2b_hi;
+          for (genvar valids = 0; valids < 4; valids++) begin : gen_b2b_choice
+            assign issue2_b2b_choice[valids] = {
+              |(src2_b2b_1[Issue2Window-1:0] & onehot_choice[valids]),
+              |(src2_b2b_0[Issue2Window-1:0] & onehot_choice[valids]),
+              |(src1_b2b_1[Issue2Window-1:0] & onehot_choice[valids]),
+              |(src1_b2b_0[Issue2Window-1:0] & onehot_choice[valids])
+            };
+            assign shift_uses_imm_choice[valids] =
+                |(rs_shift_uses_imm[Issue2Window-1:0] & onehot_choice[valids]);
+          end
+          assign b2b_lo = live_case[1] ?
+              (live_case[0] ? issue2_b2b_choice[3] : issue2_b2b_choice[2]) :
+              (live_case[0] ? issue2_b2b_choice[1] : issue2_b2b_choice[0]);
+          assign b2b_hi = live_case[1] ?
+              (live_case[0] ? issue2_b2b_choice[3] : issue2_b2b_choice[2]) :
+              (live_case[0] ? issue2_b2b_choice[1] : issue2_b2b_choice[0]);
+          assign coherent_issue2_b2b_lo  = b2b_lo;
+          assign coherent_issue2_b2b_hi  = b2b_hi;
+          assign coherent_shift_uses_imm = shift_uses_imm_choice[live_case];
+        end else begin : gen_no_coherent_issue2_b2b
+          assign coherent_issue2_b2b_lo  = '0;
+          assign coherent_issue2_b2b_hi  = '0;
+          assign coherent_shift_uses_imm = 1'b0;
         end
         assign coherent_issue2_use_imm = use_imm_choice[live_case];
         assign coherent_issue2_rob_tag = tag_choice[live_case];
@@ -3172,17 +3477,53 @@ module reservation_station #(
         logic f_valid;
         logic [$clog2(Issue2Window)-1:0] f_index;
         logic [Issue2Window-1:0] f_onehot;
-        rs_issue2_selector #(
-            .DEPTH(Issue2Window),
-            .LOWER_READY(B2B_WAKEUP)
-        ) formal_selector (
-            .i_ready(entry_ready_port1[Issue2Window-1:0]),
-            .i_lower_ready(entry_ready[Issue2Window-1:0]),
-            .i_branch_class(rs_is_branch_class[Issue2Window-1:0]),
-            .o_issue_2_valid(f_valid),
-            .o_issue_2_idx(f_index),
-            .o_issue_2_onehot(f_onehot)
-        );
+        if (AGE_BRANCH_SCHED) begin : gen_formal_age_ref
+          logic [AgeIdxWidth-1:0] f_age_idx;
+          logic [DEPTH-1:0] f_age_oh;
+          logic [DEPTH-1:0] f_age_p0_oh_unused;
+          logic f_age_p0_valid_unused;
+          logic [AgeNumGroups*2-1:0] f_age_p0_pick_unused;
+          logic [AgeGroupIdxWidth-1:0] f_age_p0_gidx_unused;
+          // Compare the 4-way CDB-cofactored PRE_SPLIT=1 selector against a
+          // live-readiness PRE_SPLIT=0 instance; formal/rs_age_branch_selector.sby
+          // separately proves USE_POP1=1, FAST_VALID=1, PRE_SPLIT=0/1 against
+          // the textbook golden reference under exhaustive transitivity.
+          rs_age_branch_selector #(
+              .DEPTH(DEPTH),
+              .B2B_PORT1(B2B_PORT1),
+              .USE_POP1(1'b1),
+              .FAST_VALID(1'b1),
+              .PRE_SPLIT(1'b0)
+          ) formal_selector (
+              .i_ready_p0(entry_ready_unranked),
+              .i_ready_p1(entry_ready_port1),
+              .i_r_br_pre('0),
+              .i_r_alu0_pre('0),
+              .i_branch_class(rs_is_branch_class),
+              .i_age_tri(age_tri),
+              .o_p0_oh(f_age_p0_oh_unused),
+              .o_p0_valid(f_age_p0_valid_unused),
+              .o_p0_group_pick(f_age_p0_pick_unused),
+              .o_p0_group_idx(f_age_p0_gidx_unused),
+              .o_p1_valid(f_valid),
+              .o_p1_idx(f_age_idx),
+              .o_p1_oh(f_age_oh)
+          );
+          assign f_index  = $clog2(Issue2Window)'(f_age_idx);
+          assign f_onehot = f_age_oh[Issue2Window-1:0];
+        end else begin : gen_formal_lowest_ref
+          rs_issue2_selector #(
+              .DEPTH(Issue2Window),
+              .LOWER_READY(B2B_WAKEUP && !B2B_PORT1)
+          ) formal_selector (
+              .i_ready(entry_ready_port1[Issue2Window-1:0]),
+              .i_lower_ready(entry_ready_unranked[Issue2Window-1:0]),
+              .i_branch_class(rs_is_branch_class[Issue2Window-1:0]),
+              .o_issue_2_valid(f_valid),
+              .o_issue_2_idx(f_index),
+              .o_issue_2_onehot(f_onehot)
+          );
+        end
 `ifdef FORMAL
         always_comb begin
 `elsif SYNTHESIS
@@ -3192,7 +3533,8 @@ module reservation_station #(
 `endif
           p_ready_choice_exact :
           assert (ready_choice[live_case] == entry_ready_port1[Issue2Window-1:0]);
-          p_lower_choice_exact : assert (lower_choice[live_case] == entry_ready[Issue2Window-1:0]);
+          p_lower_choice_exact :
+          assert (lower_choice[live_case] == entry_ready_unranked[Issue2Window-1:0]);
           p_issue_valid_exact : assert (any_ready_2 == f_valid);
           p_issue_index_exact : assert (issue_idx_2_window == f_index);
           p_issue_onehot_exact : assert (issue_sel_2_window == f_onehot);
@@ -3203,26 +3545,60 @@ module reservation_station #(
         logic reference_valid;
         logic [$clog2(Issue2Window)-1:0] reference_index;
         logic [Issue2Window-1:0] reference_onehot;
-        rs_issue2_selector #(
-            .DEPTH(Issue2Window),
-            .LOWER_READY(B2B_WAKEUP)
-        ) reference_selector (
-            .i_ready(entry_ready_port1[Issue2Window-1:0]),
-            .i_lower_ready(entry_ready[Issue2Window-1:0]),
-            .i_branch_class(rs_is_branch_class[Issue2Window-1:0]),
-            .o_issue_2_valid(reference_valid),
-            .o_issue_2_idx(reference_index),
-            .o_issue_2_onehot(reference_onehot)
-        );
+        if (AGE_BRANCH_SCHED) begin : gen_sim_age_ref
+          logic [AgeIdxWidth-1:0] ref_age_idx;
+          logic [DEPTH-1:0] ref_age_oh;
+          logic [DEPTH-1:0] ref_age_p0_oh_unused;
+          logic ref_age_p0_valid_unused;
+          logic [AgeNumGroups*2-1:0] ref_age_p0_pick_unused;
+          logic [AgeGroupIdxWidth-1:0] ref_age_p0_gidx_unused;
+          rs_age_branch_selector #(
+              .DEPTH(DEPTH),
+              .B2B_PORT1(B2B_PORT1),
+              .USE_POP1(1'b0),
+              .FAST_VALID(1'b0),
+              .PRE_SPLIT(1'b0)
+          ) reference_selector (
+              .i_ready_p0(entry_ready_unranked),
+              .i_ready_p1(entry_ready_port1),
+              .i_r_br_pre('0),
+              .i_r_alu0_pre('0),
+              .i_branch_class(rs_is_branch_class),
+              .i_age_tri(age_tri),
+              .o_p0_oh(ref_age_p0_oh_unused),
+              .o_p0_valid(ref_age_p0_valid_unused),
+              .o_p0_group_pick(ref_age_p0_pick_unused),
+              .o_p0_group_idx(ref_age_p0_gidx_unused),
+              .o_p1_valid(reference_valid),
+              .o_p1_idx(ref_age_idx),
+              .o_p1_oh(ref_age_oh)
+          );
+          assign reference_index  = $clog2(Issue2Window)'(ref_age_idx);
+          assign reference_onehot = ref_age_oh[Issue2Window-1:0];
+        end else begin : gen_sim_lowest_ref
+          rs_issue2_selector #(
+              .DEPTH(Issue2Window),
+              .LOWER_READY(B2B_WAKEUP && !B2B_PORT1)
+          ) reference_selector (
+              .i_ready(entry_ready_port1[Issue2Window-1:0]),
+              .i_lower_ready(entry_ready_unranked[Issue2Window-1:0]),
+              .i_branch_class(rs_is_branch_class[Issue2Window-1:0]),
+              .o_issue_2_valid(reference_valid),
+              .o_issue_2_idx(reference_index),
+              .o_issue_2_onehot(reference_onehot)
+          );
+        end
         always @(posedge i_clk) begin
 `ifndef COHERENT_RS_CONTROL_LOCAL_PROOF
           p_ready_choice_exact :
           assert (ready_choice[live_case] == entry_ready_port1[Issue2Window-1:0]);
-          p_lower_choice_exact : assert (lower_choice[live_case] == entry_ready[Issue2Window-1:0]);
+          p_lower_choice_exact :
+          assert (lower_choice[live_case] == entry_ready_unranked[Issue2Window-1:0]);
 `endif
           if (reset_seen_q && !$isunknown(
-                  {live_case, entry_ready_port1[Issue2Window-1:0], entry_ready[Issue2Window-1:0],
-                   rs_is_branch_class[Issue2Window-1:0]}
+                  {live_case, entry_ready_port1[Issue2Window-1:0],
+                   entry_ready_unranked[Issue2Window-1:0], rs_is_branch_class[Issue2Window-1:0],
+                   age_tri}
               ))
             p_issue_selection_exact :
             assert (
@@ -3235,17 +3611,26 @@ module reservation_station #(
         assign coherent_issue2_use_imm = 1'b0;
         assign coherent_issue2_rob_tag = '0;
         assign coherent_issue2_writes_cdb_hint = 1'b0;
-        rs_issue2_selector #(
-            .DEPTH(Issue2Window),
-            .LOWER_READY(B2B_WAKEUP)
-        ) u_issue2_selector (
-            .i_ready         (entry_ready_port1[Issue2Window-1:0]),
-            .i_lower_ready   (entry_ready[Issue2Window-1:0]),
-            .i_branch_class  (rs_is_branch_class[Issue2Window-1:0]),
-            .o_issue_2_valid (any_ready_2),
-            .o_issue_2_idx   (issue_idx_2_window),
-            .o_issue_2_onehot(issue_sel_2_window)
-        );
+        assign coherent_issue2_b2b_lo = '0;
+        assign coherent_issue2_b2b_hi = '0;
+        assign coherent_shift_uses_imm = 1'b0;
+        if (AGE_BRANCH_SCHED) begin : gen_age_p1_direct
+          assign any_ready_2        = age_p1_valid_live;
+          assign issue_idx_2_window = $clog2(Issue2Window)'(age_p1_idx_live);
+          assign issue_sel_2_window = age_p1_oh_live[Issue2Window-1:0];
+        end else begin : gen_lowest_p1_direct
+          rs_issue2_selector #(
+              .DEPTH(Issue2Window),
+              .LOWER_READY(B2B_WAKEUP && !B2B_PORT1)
+          ) u_issue2_selector (
+              .i_ready         (entry_ready_port1[Issue2Window-1:0]),
+              .i_lower_ready   (entry_ready_unranked[Issue2Window-1:0]),
+              .i_branch_class  (rs_is_branch_class[Issue2Window-1:0]),
+              .o_issue_2_valid (any_ready_2),
+              .o_issue_2_idx   (issue_idx_2_window),
+              .o_issue_2_onehot(issue_sel_2_window)
+          );
+        end
       end
       assign issue_idx_2 = $clog2(DEPTH)'(issue_idx_2_window);
       always_comb begin
@@ -3420,19 +3805,26 @@ module reservation_station #(
 `endif
 
       // Resolve each entry's CDB bypass before the one-hot operand read. Lane 0
-      // wins duplicate matches. The selected bypass flags serve only the
-      // simulation reference.
+      // wins duplicate matches. With B2B_PORT1, apply the back-to-back ALU
+      // result at the final post-select mux stage, parameterized on FLEN.
+      localparam int unsigned Port1HalfFlen = FLEN / 2;
+      (* keep = "true" *) logic [FLEN-1:0] issue2_src1_non_b2b;
+      (* keep = "true" *) logic [FLEN-1:0] issue2_src2_non_b2b;
+      wire [3:0] issue2_b2b_mux_lo = PREPARE_ISSUE_CONTROLS ?
+          coherent_issue2_b2b_lo : issue2_b2b_sel;
+      wire [3:0] issue2_b2b_mux_hi = PREPARE_ISSUE_CONTROLS ?
+          coherent_issue2_b2b_hi : issue2_b2b_sel;
       always_comb begin
-        issue2_src1_value_effective = '0;
-        issue2_src2_value_effective = '0;
+        issue2_src1_non_b2b = '0;
+        issue2_src2_non_b2b = '0;
         issue2_src3_value_effective = '0;
         for (int i = 0; i < DEPTH; i++) begin
-          issue2_src1_value_effective |= (src1_cdb_bypass[i] ? i_cdb.value :
+          issue2_src1_non_b2b |= (src1_cdb_bypass[i] ? i_cdb.value :
               src1_cdb_bypass_l1[i] ? i_cdb_2.value :
               (src1_repair_sel[i] != 3'd0) ? repair_value_for_sel(
               src1_repair_sel[i]
           ) : rs_src1_value[i]) & {FLEN{issue_sel_2[i]}};
-          issue2_src2_value_effective |= (src2_cdb_bypass[i] ? i_cdb.value :
+          issue2_src2_non_b2b |= (src2_cdb_bypass[i] ? i_cdb.value :
               src2_cdb_bypass_l1[i] ? i_cdb_2.value :
               (src2_repair_sel[i] != 3'd0) ? repair_value_for_sel(
               src2_repair_sel[i]
@@ -3444,6 +3836,27 @@ module reservation_station #(
                 rs_src3_value[i]) & {FLEN{issue_sel_2[i]}};
           end
         end
+      end
+      if (B2B_PORT1) begin : gen_issue2_b2b_postmux
+        assign issue2_src1_value_effective[Port1HalfFlen-1:0] =
+            issue2_b2b_mux_lo[0] ? i_b2b_value[Port1HalfFlen-1:0] :
+            issue2_b2b_mux_lo[1] ? i_b2b_value_2[Port1HalfFlen-1:0] :
+            issue2_src1_non_b2b[Port1HalfFlen-1:0];
+        assign issue2_src1_value_effective[FLEN-1:Port1HalfFlen] =
+            issue2_b2b_mux_hi[0] ? i_b2b_value[FLEN-1:Port1HalfFlen] :
+            issue2_b2b_mux_hi[1] ? i_b2b_value_2[FLEN-1:Port1HalfFlen] :
+            issue2_src1_non_b2b[FLEN-1:Port1HalfFlen];
+        assign issue2_src2_value_effective[Port1HalfFlen-1:0] =
+            issue2_b2b_mux_lo[2] ? i_b2b_value[Port1HalfFlen-1:0] :
+            issue2_b2b_mux_lo[3] ? i_b2b_value_2[Port1HalfFlen-1:0] :
+            issue2_src2_non_b2b[Port1HalfFlen-1:0];
+        assign issue2_src2_value_effective[FLEN-1:Port1HalfFlen] =
+            issue2_b2b_mux_hi[2] ? i_b2b_value[FLEN-1:Port1HalfFlen] :
+            issue2_b2b_mux_hi[3] ? i_b2b_value_2[FLEN-1:Port1HalfFlen] :
+            issue2_src2_non_b2b[FLEN-1:Port1HalfFlen];
+      end else begin : gen_issue2_no_b2b_postmux
+        assign issue2_src1_value_effective = issue2_src1_non_b2b;
+        assign issue2_src2_value_effective = issue2_src2_non_b2b;
       end
 
       always_comb begin
@@ -3488,11 +3901,12 @@ module reservation_station #(
         end
       end
 
-      // The shift amount and second operand use the same live CDB priority
-      // and capture/hold lifetime.
+      // The shift amount and second operand use the same live CDB / B2B
+      // priority and capture/hold lifetime.
       logic [5:0] coherent_shift_amount;
       if (PREPARE_ISSUE_CONTROLS) begin : gen_coherent_shift_amount
         logic [5:0] shift_choice[DEPTH];
+        (* keep = "true" *) logic [5:0] coherent_shift_non_b2b;
         for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_entry
           logic [FLEN-1:0] operand;
           assign operand = src2_cdb_bypass[entry] ? i_cdb.value :
@@ -3504,10 +3918,18 @@ module reservation_station #(
               rs_shift_imm[entry] : operand[5:0];
         end
         always_comb begin
-          coherent_shift_amount = '0;
+          coherent_shift_non_b2b = '0;
           for (int entry = 0; entry < DEPTH; entry++) begin
-            coherent_shift_amount |= shift_choice[entry] & {6{issue_sel_2[entry]}};
+            coherent_shift_non_b2b |= shift_choice[entry] & {6{issue_sel_2[entry]}};
           end
+        end
+        if (B2B_PORT1) begin : gen_shift_b2b_postmux
+          assign coherent_shift_amount = coherent_shift_uses_imm ? coherent_shift_non_b2b :
+              issue2_b2b_mux_lo[2] ? i_b2b_value[5:0] :
+              issue2_b2b_mux_lo[3] ? i_b2b_value_2[5:0] :
+              coherent_shift_non_b2b;
+        end else begin : gen_shift_no_b2b
+          assign coherent_shift_amount = coherent_shift_non_b2b;
         end
 `ifdef COHERENT_RS_CONTROL_LOCAL_PROOF
         always_comb begin
@@ -3560,6 +3982,15 @@ module reservation_station #(
         p_coherent_clear_mask_exact :
         assert (coherent_issue2_clear_mask == ({DEPTH{issue_fire_2}} & issue_sel_2));
       end
+      if (PREPARE_ISSUE_CONTROLS && B2B_PORT1) begin : gen_coherent_issue2_b2b_proof
+        always_comb begin
+          p_coherent_issue2_b2b_exact :
+          assert (coherent_issue2_b2b_lo == issue2_b2b_sel &&
+                  coherent_issue2_b2b_hi == issue2_b2b_sel);
+          p_coherent_shift_uses_imm_exact :
+          assert (coherent_shift_uses_imm == issue2_shift_uses_imm_selected);
+        end
+      end
 `endif
 `ifndef SYNTHESIS
       always @(posedge i_clk) begin
@@ -3588,10 +4019,10 @@ module reservation_station #(
         end
       end
 
-      // B2B_WAKEUP: port 1 issues no entry on a back-to-back wake (its
-      // selectors pick from the readiness without the lanes), so its winner's
-      // sources match no lane and its operands come from the CDB, resident or
-      // repair values. The lane matches of the winner are kept for checks.
+      // B2B_WAKEUP: lane matches of port 1's selected winner. When B2B_PORT1
+      // is disabled, port 1 picks from readiness without the lanes so these
+      // bits stay clear whenever port 1 issues; when B2B_PORT1 is enabled,
+      // they drive port 1's post-select B2B operand/shift muxes and checks.
       assign issue2_b2b_sel = {
         |(src2_b2b_1 & issue_sel_2),
         |(src2_b2b_0 & issue_sel_2),
@@ -3817,9 +4248,13 @@ module reservation_station #(
               assert (!(issue2_src2_cdb_bypass_selected && issue2_src2_cdb_bypass_l1_selected))
               else $error("RS: issue-2 src2 matched both CDB lanes");
             end
-            stage2b_src1_value_oracle_q <= issue2_src1_cdb_bypass_selected ? i_cdb.value :
+            stage2b_src1_value_oracle_q <= (B2B_PORT1 && issue2_b2b_sel[0]) ? i_b2b_value :
+                (B2B_PORT1 && issue2_b2b_sel[1]) ? i_b2b_value_2 :
+                issue2_src1_cdb_bypass_selected ? i_cdb.value :
                 issue2_src1_cdb_bypass_l1_selected ? i_cdb_2.value : issue2_src1_value_selected;
-            stage2b_src2_value_oracle_q <= issue2_src2_cdb_bypass_selected ? i_cdb.value :
+            stage2b_src2_value_oracle_q <= (B2B_PORT1 && issue2_b2b_sel[2]) ? i_b2b_value :
+                (B2B_PORT1 && issue2_b2b_sel[3]) ? i_b2b_value_2 :
+                issue2_src2_cdb_bypass_selected ? i_cdb.value :
                 issue2_src2_cdb_bypass_l1_selected ? i_cdb_2.value : issue2_src2_value_selected;
             if (HAS_SRC3) begin
               if (reset_seen_q) begin
@@ -4027,7 +4462,7 @@ module reservation_station #(
       // Port-1 discipline: never a branch-class entry, never port 0's entry.
       always_ff @(posedge i_clk) begin
         if (reset_seen_q && i_rst_n && issue_fire_2) begin
-          assert (rs_valid[issue_idx_2] && entry_ready[issue_idx_2])
+          assert (rs_valid[issue_idx_2] && entry_ready_port1[issue_idx_2])
           else $error("issue2 fired a non-ready entry");
           assert (!rs_is_branch_class[issue_idx_2])
           else $error("issue2 fired a branch-class entry");
@@ -5242,6 +5677,14 @@ module reservation_station #(
       $error("B2B_EXTERNAL_LANES requires a single-issue station without src3 or FWD_WAKE");
     if (B2B_LANE_EXPORTS != 0 && (!B2B_WAKEUP || B2B_EXTERNAL_LANES))
       $error("B2B_LANE_EXPORTS requires B2B_WAKEUP with internal lanes");
+    if (AGE_BRANCH_SCHED && (!DUAL_ISSUE || !CAPTURE_PRIMARY_EFFECTIVE_OPERANDS ||
+                             ONEHOT_INDEX_ISSUE || PREISSUE_VALID_COFACTOR ||
+                             DIVIDE_ISSUE_GATE || FWD_WAKE || HAS_SRC3))
+      $error("AGE_BRANCH_SCHED requires the dual-issue INT station form");
+    if (AGE_BRANCH_SCHED && (ISSUE2_WINDOW != 0) && (ISSUE2_WINDOW < DEPTH))
+      $error("AGE_BRANCH_SCHED requires full-depth port-1 window (ISSUE2_WINDOW == 0 or >= DEPTH)");
+    if (B2B_PORT1 && (!B2B_WAKEUP || !DUAL_ISSUE || B2B_EXTERNAL_LANES))
+      $error("B2B_PORT1 requires B2B_WAKEUP with internal lanes on a dual-issue station");
   end
 
   // B2B_WAKEUP: each lane's register copies equal the stage-2 state they
@@ -5258,8 +5701,8 @@ module reservation_station #(
         if (stage2b_valid)
           p_b2b_lane_1_tag_copy : assert (b2b_tag_bank_1[bank] == o_issue_2.rob_tag);
       end
-      // Port 1 issues no entry on a lane wake.
-      if (issue_fire_2) p_b2b_port1_no_lane_sim : assert (issue2_b2b_sel == '0);
+      // Without B2B_PORT1, port 1 issues no entry on a lane wake.
+      if (issue_fire_2 && !B2B_PORT1) p_b2b_port1_no_lane_sim : assert (issue2_b2b_sel == '0);
       for (int i = 0; i < DEPTH; i++) begin
         if (rs_valid[i]) begin
           p_b2b_src1_one_lane :
@@ -5882,12 +6325,16 @@ module reservation_station #(
       end
     end
 
-    // Port 0's issues on each lane this cycle. Port 1 issues on no lane.
+    // Port 0's (and, with B2B_PORT1, port 1's) issues on each lane this cycle.
     wire port0_lane0 = issue_fire && (issue_src1_b2b_0 || issue_src2_b2b_0);
     wire port0_lane1 = issue_fire && (issue_src1_b2b_1 || issue_src2_b2b_1);
-    always_comb begin
-      if (i_rst_n && f_past_valid && issue_fire_2)
-        p_b2b_port1_no_lane : assert (issue2_b2b_sel == '0);
+    wire port1_lane0 = B2B_PORT1 && issue_fire_2 && (issue2_b2b_sel[0] || issue2_b2b_sel[2]);
+    wire port1_lane1 = B2B_PORT1 && issue_fire_2 && (issue2_b2b_sel[1] || issue2_b2b_sel[3]);
+    if (!B2B_PORT1) begin : gen_b2b_port1_no_lane
+      always_comb begin
+        if (i_rst_n && f_past_valid && issue_fire_2)
+          p_b2b_port1_no_lane : assert (issue2_b2b_sel == '0);
+      end
     end
 
     // The watched producer in either stage-2 register, and the packet fields
@@ -5895,8 +6342,8 @@ module reservation_station #(
     (* anyconst *) logic [ReorderBufferTagWidth-1:0] f_watched;
     wire held_0 = stage2_valid && stage2_rob_tag == f_watched;
     wire held_1 = stage2b_valid && stage2b_tag == f_watched;
-    wire capture_0 = port0_lane0 && held_0;
-    wire capture_1 = port0_lane1 && held_1;
+    wire capture_0 = (port0_lane0 || port1_lane0) && held_0;
+    wire capture_1 = (port0_lane1 || port1_lane1) && held_1;
     wire take_0 = held_0 && stage2_accept;
     wire take_1 = held_1 && stage2b_accept_any;
     wire removed = (held_0 && stage2_should_flush) || (held_1 && stage2b_flush_any);
@@ -5955,6 +6402,25 @@ module reservation_station #(
         if (f_port0_wake_q[1]) p_b2b_port0_src1_lane1 : assert (stage2_src1_value == f_word_1_q);
         if (f_port0_wake_q[2]) p_b2b_port0_src2_lane0 : assert (stage2_src2_value == f_word_0_q);
         if (f_port0_wake_q[3]) p_b2b_port0_src2_lane1 : assert (stage2_src2_value == f_word_1_q);
+      end
+    end
+
+    if (B2B_PORT1) begin : gen_b2b_port1_proof
+      logic [3:0] f_port1_wake_q;
+      always @(posedge i_clk) begin
+        f_port1_wake_q <= (i_rst_n && issue_fire_2) ? issue2_b2b_sel : '0;
+        if (i_rst_n && f_past_valid) begin
+          if (f_port1_wake_q[0])
+            p_b2b_port1_src1_lane0 : assert (o_issue_2.src1_value == f_word_0_q);
+          if (f_port1_wake_q[1])
+            p_b2b_port1_src1_lane1 : assert (o_issue_2.src1_value == f_word_1_q);
+          if (f_port1_wake_q[2])
+            p_b2b_port1_src2_lane0 : assert (o_issue_2.src2_value == f_word_0_q);
+          if (f_port1_wake_q[3])
+            p_b2b_port1_src2_lane1 : assert (o_issue_2.src2_value == f_word_1_q);
+          c_b2b_port1_lane0 : cover (port1_lane0);
+          c_b2b_port1_lane1 : cover (port1_lane1);
+        end
       end
     end
 

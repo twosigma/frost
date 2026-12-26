@@ -449,6 +449,7 @@
     "return_address_stack": 17,
     "rob_link_value_ram": 26,
     "rob_link_value_ram_onehot": 17,
+    "rs_age_branch_b2b": 26,
     "rs_issue2_selector": 16,
     "rs_issue2_shamt": 34,
     "rs_reserve_one": 15,
@@ -3098,7 +3099,7 @@
     "Unit Tests E": 2319,
     "Unit Tests F": 6660,
     "Unit Tests G": 2361,
-    "Unit Tests H": 2390,
+    "Unit Tests H": 2446,
     "Unit Tests I": 2768,
     "Unit Tests J": 4491
   },
@@ -3142,6 +3143,7 @@
     "l0_cached_store_aliases": 6500000000,
     "l0_cached_store_vector": 6500000000,
     "perf_vector_and_store_accounting": 7000000000,
+    "rs_age_branch_b2b": 1500000000,
     "vec_dot_fp_all": 3800000000,
     "vec_dot_fp_pair": 3800000000,
     "x3_wave1_combo": 6500000000

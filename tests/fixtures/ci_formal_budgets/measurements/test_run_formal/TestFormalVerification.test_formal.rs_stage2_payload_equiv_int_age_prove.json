@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_stage2_payload_equiv_int_age_prove]": {
+    "seconds": 39.83,
+    "source": "local-int-rs-age-branch-b2b",
+    "memory_peak_bytes": 390720001
+  }
+}

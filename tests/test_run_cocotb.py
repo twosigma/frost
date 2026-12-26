@@ -4974,6 +4974,35 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GCAPTURE_PRIMARY_EFFECTIVE_OPERANDS=1",
         ),
     ),
+    "rs_age_branch_b2b": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.reservation_station.test_rs_age_branch_b2b",
+        hdl_toplevel_module="reservation_station",
+        description=(
+            "16-entry INT_RS oldest-first branch-first scheduling, 2-wide allocation order "
+            "across partial flush, and port-1 back-to-back ALU wakeup"
+        ),
+        unit_shard="h",
+        verilator_extra_args=(
+            "--assert",
+            "-GDEPTH=16",
+            "-GDUAL_ISSUE=1",
+            "-GISSUE2_WINDOW=16",
+            "-GAGE_BRANCH_SCHED=1",
+            "-GB2B_WAKEUP=1",
+            "-GB2B_PORT1=1",
+            "-GPREPARE_ISSUE_CONTROLS=1",
+            "-GTAG_INDEXED_BRANCH_PAYLOAD=1",
+            "-GHAS_SRC3=0",
+            "-GALLOC_INDEXED_REPAIR=1",
+            "-GDISPATCH_REPAIR_BYPASS=0",
+            "-GISSUE_REPAIR_BYPASS=0",
+            "-GSPECULATIVE_DATA_WRITES=1",
+            "-GBROADCAST_FREE_SOURCE_VALUES=1",
+            "-GISSUE_CDB_TAG_SHADOW=1",
+            "-GTRACK_INT_WRITEBACK_HINT=1",
+            "-GCAPTURE_PRIMARY_EFFECTIVE_OPERANDS=1",
+        ),
+    ),
     "cdb_arbiter": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.cdb_arbiter.test_cdb_arbiter",
         hdl_toplevel_module="cdb_arbiter",

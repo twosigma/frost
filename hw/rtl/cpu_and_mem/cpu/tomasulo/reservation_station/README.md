@@ -119,8 +119,11 @@ live CDB, repair, and dispatch writes.
 
 ## Issue
 
-A station's issue port (port 0 on INT_RS) takes the lowest-index ready
-entry. When `ONEHOT_INDEX_ISSUE` is enabled (MEM_RS in the core), each row's
+MUL_RS, MEM_RS and FP_RS select the lowest-index ready entry; INT_RS enables
+`AGE_BRANCH_SCHED=1` to schedule oldest-first with branch priority on port 0
+and oldest remaining ready non-branch across all entries on port 1 (see
+[dual issue](#dual-issue-int_rs)). When `ONEHOT_INDEX_ISSUE` is enabled (MEM_RS
+in the core), each row's
 mask excludes rows that have a lower-index ready row, producing a one-hot
 lowest-index winner for both issue selection and every pre-issue candidate so
 the payload encoder and LQ (`PREISSUE_READY_ONEHOT=1`) avoid another priority
@@ -130,9 +133,13 @@ Readiness diagnostics and the contention counter still count every eligible
 row, independently of selection priority.
 
 Index is not age: allocation reuses the lowest free entry, so a younger
-instruction can sit below an older one. INT_RS finds that entry in two
+instruction can sit below an older one. Without `AGE_BRANCH_SCHED`, INT_RS
+finds the lowest-index ready entry in two
 levels, the lowest ready entry in each group of four and then the lowest
 group that has one, which gives the same index as a serial priority encoder.
+With `AGE_BRANCH_SCHED=1`, `rs_age_branch_selector` supplies the folded four-entry
+group pick and group index for the oldest ready branch (or oldest ready non-branch
+when no branch is ready).
 The same group winner selects the resident value and its forwarding flags.
 The selected operand prefers lane 0, then lane 1, then CDB or resident/repair
 data. Coincident CDB matches retain the existing bitwise OR of their values.
@@ -254,50 +261,47 @@ root or conversion.
 
 ## Dual issue (INT_RS)
 
-INT_RS uses `DUAL_ISSUE=1`. Its second issue port
-(`o_issue_2`, `i_fu_ready_2`) has its own selector, payload storage and
-stage-2 register. Port 1 feeds ALU2.
+INT_RS uses `DUAL_ISSUE=1`, `AGE_BRANCH_SCHED=1`, `ISSUE2_WINDOW=INT_RS_DEPTH`,
+and `B2B_PORT1=INT_B2B_WAKEUP`. Its second issue port
+(`o_issue_2`, `i_fu_ready_2`) has its own payload storage and stage-2 register
+and shares the four-way CDB-cofactored `rs_age_branch_selector` with port 0.
+Port 1 feeds ALU2.
 
-- Port 1 issues the lowest-index ready entry that is not a branch and is not
-  port 0's pick. It excludes port 0's pick even when port 0 is stalled, so the
-  two ports never take the same entry. It never issues an entry that is ready
-  only through a [back-to-back lane](#back-to-back-wakeup), but still excludes
-  port 0's pick when that is such an entry.
+- With `AGE_BRANCH_SCHED=1`, a strict lower-triangular age matrix (`age_tri`,
+  `DEPTH * (DEPTH - 1) / 2` flip-flops, 120 for 16 entries) records allocation
+  order on 0/1/2-wide dispatches (slot 2 younger than slot 1) without clearing
+  on flush. Port 0 selects the oldest ready branch-class entry, or the oldest
+  ready non-branch entry when no branch is ready. Port 1 selects the oldest
+  ready non-branch entry across all `DEPTH` entries other than port 0's pick
+  (so entry 0 can issue on port 1 when a higher-index branch or older entry
+  takes port 0). With `B2B_PORT1=1`, both port 0 and port 1 wake from both
+  back-to-back ALU lanes and capture forwarded operands through a post-select
+  bypass mux and shift-amount override.
+- Without `AGE_BRANCH_SCHED` (legacy lowest-index mode), port 1 issues the
+  lowest-index ready entry below `ISSUE2_WINDOW` (eight entries by default)
+  that is not a branch and is not port 0's pick; with `B2B_PORT1=0`, port 1
+  excludes back-to-back-only entries while still excluding port 0's
+  lane-inclusive pick (`LOWER_READY`).
 - Conditional branches and JALR issue only on port 0, which has the only path
   into branch resolution and the ROB's branch update.
-- Port 1 considers only entries below `ISSUE2_WINDOW`, which is eight
-  (`riscv_pkg::IntRsIssue2Window`); port 0 sees all 16. Allocation fills the
-  lowest free entries first, so most ready work sits inside the window.
+- Both modes exclude port 0's pick from port 1 even when port 0 is stalled, so
+  the two ports never take the same entry.
 
-The window does not break the exclusion. Inside the window, "port 0's pick" is
-the lowest ready entry there, which equals port 0's real pick whenever the
-window holds a ready entry; when it holds none, port 1 has nothing to issue.
-With back-to-back wakeup, port 1's selector picks from the readiness without
-the lanes and excludes the lowest entry of port 0's readiness, with the lanes
-(`LOWER_READY`), which is port 0's real pick.
+`rs_age_branch_selector` (in [`coherent_rs_issue2_selector.sv`](coherent_rs_issue2_selector.sv))
+computes port 0's oldest branch, port 0's oldest non-branch, folded four-entry
+group pick and index, and port 1's second-oldest non-branch (`popcount(older & ready) == 1`)
+in parallel via shared 3-input triple reductions for each of the four CDB-valid
+combinations (`PREPARE_ISSUE_CONTROLS=1`, `PRE_SPLIT=1`). Live CDB validity
+selects the prepared outputs in one final mux level.
 
+In legacy lowest-index mode (`AGE_BRANCH_SCHED=0`),
 [`rs_issue2_selector.sv`](rs_issue2_selector.sv) computes port 1's pick with a
-balanced tree. Each subtree reports whether it holds a ready entry, its first
-ready non-branch entry, and its first ready non-branch entry other than its
-own first ready entry. Merging pairs of subtrees gives the serial answer in
-log2(window) levels. The INT station uses
-`coherent_rs_issue2_selector`. An entry is eligible when it is ready, has no
-branch class and has a ready entry at a lower index. A one-hot mask isolates
-the lowest eligible entry with `mask & (~mask + 1)` at the window width.
-The index is encoded from the selected mask. Availability uses a balanced tree of ready-entry, non-branch and pair
-flags. A pair has a ready entry followed by a ready non-branch entry.
-Each leaf computes these flags from two adjacent entries. An unpaired entry
-contributes readiness and non-branch presence; padding contributes zero.
-Each merge combines pairs within either child and pairs across the children.
-With `LOWER_READY`, both selectors take a second vector, `i_lower_ready`, a
-superset of `i_ready`: the entry below must be ready in it, and its lowest
-entry is the one excluded.
-Readiness and selection are computed for all four CDB-valid
-combinations before the live valid bits select the result.
-The primary port computes each four-entry group's payload index from these
-same readiness combinations. Live CDB validity selects the prepared index.
-Each combination also selects the immediate-use bit and ROB tag before live
-CDB validity. In the INT form with internal lanes, every valid nonbranch row
+balanced tree, and `coherent_rs_issue2_selector` computes it with prefix
+eligibility and `mask & (~mask + 1)` isolation for each of the four CDB-valid
+combinations.
+Each combination also selects the immediate-use bit and ROB tag (plus port-1
+back-to-back lane flags and shift-immediate decode when `B2B_PORT1=1`) before
+live CDB validity. In the INT form with internal lanes, every valid nonbranch row
 has its writeback hint set, so port 1 uses each combination's presence result
 as its selected hint, which is zero when nothing is selected. Other station
 configurations select the hint with the winner mask.
@@ -314,13 +318,14 @@ each entry before winner selection. The entry chooses its immediate or
 effective second operand. The occupancy count selects among the four issue
 outcomes after dispatch arithmetic; flush selects the surviving-entry count.
 
-Port 1's stage-2 register captures each operand's final value at issue (CDB
-lane 0, then lane 1, then the resident or repair value), so ALU2 reads its
-operands straight from flip-flops. Port 1 also registers a six-bit shift amount,
-`o_issue_shift_amount_2`: the immediate's low six bits for an immediate shift,
-otherwise the low six bits of the final src2 value, decoded by
-`riscv_pkg::projected_shift_controls` as in the ALU. ALU2 shifts by this
-amount; port 0's ALU derives its own.
+Port 1's stage-2 register captures each operand's final value at issue (back-to-back
+ALU lane 0, back-to-back ALU lane 1 when `B2B_PORT1=1`, CDB lane 0, CDB lane 1,
+then the resident or repair value), so ALU2 reads its operands straight from
+flip-flops. Port 1 also registers a six-bit shift amount, `o_issue_shift_amount_2`:
+the immediate's low six bits for an immediate shift, otherwise the low six bits
+of the final src2 value (including any post-select back-to-back ALU result when
+`B2B_PORT1=1`), decoded by `riscv_pkg::projected_shift_controls` as in the ALU.
+ALU2 shifts by this amount; port 0's ALU derives its own.
 
 ## Back-to-back wakeup
 
@@ -355,8 +360,9 @@ tag counts as ready, and an entry issued on it captures that lane's ALU result (
 packet, `i_b2b_value_2` for port 1's) as its operand on the same edge. An ALU
 operation, a load or store (address base or store data) or a multiply that
 depends on a single-cycle integer operation issues in the cycle after its
-producer, whichever port the producer used. In INT_RS only port 0 issues an
-entry on a lane wake (see [dual issue](#dual-issue-int_rs)).
+producer, whichever port the producer used. In INT_RS, port 0 always accepts
+lane wakes and port 1 also accepts them when `B2B_PORT1=1` (the wrapper default
+whenever `INT_B2B_WAKEUP=1`; see [dual issue](#dual-issue-int_rs)).
 
 - The ALU computes its result from the stage-2 payload, which does not change
   while the unit holds the packet, so a lane has no ready term: the result is
@@ -496,7 +502,9 @@ issued while another entry was also ready; the wrapper exports it for MEM_RS.
 | `DUAL_ISSUE` | 0 | 1 on INT | Second issue port |
 | `B2B_REGISTER_ADMISSION` | 0 | 1 on INT/MEM/MUL | Qualify producer validity at its register edge; external consumers use admitted lane copies |
 | `ONEHOT_INDEX_ISSUE` | 0 | 1 on MEM | Produce a one-hot lowest-index ready winner for issue and pre-issue candidates; requires the generic single-issue selector |
-| `ISSUE2_WINDOW` | 0 (all entries) | 8 on INT | Port 1 considers only entries below this index |
+| `ISSUE2_WINDOW` | 0 (all entries) | `INT_RS_DEPTH` on INT | Port 1 considers only entries below this index; `AGE_BRANCH_SCHED=1` requires full-depth `ISSUE2_WINDOW == DEPTH` (or `0`) |
+| `AGE_BRANCH_SCHED` | 0 | 1 on INT | Oldest-first, branch-first dual-issue scheduling via a lower-triangular age matrix (`age_tri`) and `rs_age_branch_selector`; requires `DUAL_ISSUE=1`, `ONEHOT_INDEX_ISSUE=0`, and full-depth `ISSUE2_WINDOW` |
+| `B2B_PORT1` | 0 | `INT_B2B_WAKEUP` on INT | Allow port 1 to wake and capture operands and variable shift amounts from both back-to-back ALU lanes; requires `DUAL_ISSUE=1` and `B2B_WAKEUP=1` |
 | `LANE1_ISSUE_BYPASS` | 1 | Default everywhere | CDB lane 1 feeds the same-cycle issue bypass; off, a lane-1 result wakes consumers a cycle later |
 | `DISPATCH_CDB_2_VIEW` | 0 | `CL_PRODUCT_WAKEUP` on INT | Dispatch compares its sources with `i_dispatch_cdb_2_valid` and `i_dispatch_cdb_2_tag` instead of `i_cdb_2`, so an early completion on lane 1 is neither matched nor deferred at dispatch |
 | `TAG_INDEXED_BRANCH_PAYLOAD` | 0 | 1 on INT | Branch side RAM; off, port 0 drives `pc`, `link_addr`, and `predicted_target` to zero |
@@ -573,19 +581,30 @@ station does:
   with no issue delay or validity masking of idle output payloads. Its covers
   include lane consumers, stalls, deferred delivery, both flush kinds, full
   windows and row reuse. See the formal guide for the reset and dispatch contract.
+- `rs_age_branch_selector` (formal) compositionally proves strict transitivity
+  of `age_tri` from reset across 0/1/2-wide allocations, issues, and flushes,
+  and proves unbounded equivalence of `rs_age_branch_selector` (`USE_POP1=1`,
+  `FAST_VALID=1`, `B2B_PORT1=0/1`, `PRE_SPLIT=0/1`) against a golden reference
+  at up to 16 entries, with covers for branch preemption, oldest-first ordering,
+  2-wide allocation order, and partial-flush preservation. The `rs_age_branch_b2b`
+  cocotb bench exercises the same four behaviors and port-1 back-to-back wakeup
+  (both lanes, both sources, and variable/immediate shifts) on the 16-entry
+  INT_RS configuration.
 - `rs_b2b_wakeup` (formal) builds INT_RS with back-to-back wakeup and the two
   ALU shims that compute its forwarded results, with four entries for the
-  bounded check and eight for the covers. It checks the lane copies, the
+  bounded checks (`bmc`, `bmc_age_p1`) and eight for the covers (`cover`,
+  `cover_age_p1`). It checks the lane copies, the
   exported ones included, that a source a lane wakes matches no other lane or
-  CDB lane, that port 1 issues
-  no entry on a lane, that each port-0 issue captures the woken ALU result,
+  CDB lane, that port 1 issues no entry on a lane when `B2B_PORT1=0` or captures
+  the woken lane result on both sources when `B2B_PORT1=1`, that each port-0
+  issue captures the woken ALU result,
   and that a producer whose result a consumer took stays in its stage-2
   register, with the packet its ALU read, until the unit takes it or a flush
-  removes it, so the unit takes the same result. Covers reach a port-0 issue
-  on each lane, a capture from a held producer, and three dependent operations
-  issued in consecutive cycles. Its `mem_*` and `mul_*` tasks build MEM_RS and
-  MUL_RS with the lanes, words, and early-wakeup admission on free inputs,
-  and check the same
+  removes it, so the unit takes the same result. Covers reach port-0 and port-1
+  issues on each lane, a capture from a held producer, and three dependent
+  operations issued in consecutive cycles. Its `mem_*` and `mul_*` tasks build
+  MEM_RS and MUL_RS with the lanes, words, and early-wakeup admission on free
+  inputs, and check the same
   one-wakeup rule and that an entry issued on a lane presents that lane's
   word.
   The `tomasulo_b2b_wakeup` bench checks the issue cycles in the wrapper (see

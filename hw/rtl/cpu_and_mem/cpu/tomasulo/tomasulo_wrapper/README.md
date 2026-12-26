@@ -52,9 +52,9 @@ adapter wiring.
 | `SPLIT_RS_DISPATCH` | 0 | 1: per-station dispatch packets for both slots, as the CPU uses. 0: the single-slot `i_rs_dispatch` bus, decoded by `rs_type`, for wrapper benches |
 | `ENABLE_DISPATCH_DONE_REPAIR` | 0 | Answers dispatch's done-repair queries from the ROB (see the [reservation station](../reservation_station/README.md#done-repair)) |
 | `ROB_SHARED_LINK_BANK` | 0 | Shares the ROB value memories' allocation link bank when dispatch allocates at most one branch per pair. Enabled by `cpu_ooo` |
-| `INT_RS_DEPTH` | 16 (`riscv_pkg::IntRsDepth`) | INT_RS entries: a power of two from 2 to 32, the ROB depth. It changes only INT_RS and the width of its occupancy count; port 1's window stays at eight entries, or the whole station if smaller |
+| `INT_RS_DEPTH` | 16 (`riscv_pkg::IntRsDepth`) | INT_RS entries: a power of two from 2 to 32, the ROB depth. It changes only INT_RS and the width of its occupancy count; with `AGE_BRANCH_SCHED=1`, port 1 scans all `INT_RS_DEPTH` entries |
 | `EARLY_LOAD_WAKEUP` | 1 (`riscv_pkg::EarlyLoadWakeup`) | [Early load wakeup](#early-load-wakeup) |
-| `INT_B2B_WAKEUP` | 1 | INT_RS [back-to-back wakeup](#back-to-back-integer-issue): while the FP admission guard permits it, a dependent ALU operation can issue on port 0 in the cycle after its producer |
+| `INT_B2B_WAKEUP` | 1 | INT_RS [back-to-back wakeup](#back-to-back-integer-issue): while the FP admission guard permits it, dependent ALU operations can issue on both port 0 and port 1 (`B2B_PORT1=INT_B2B_WAKEUP`) in the cycle after their producers |
 | `MEM_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MEM_RS wakes from INT_RS's stage-2 registers: a load or store can issue in the cycle after the ALU operation that computes its address base or store data |
 | `MUL_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MUL_RS wakes from INT_RS's stage-2 registers: a multiply can issue in the cycle after the ALU operations it reads |
 | `MEM_RS_FP_STORE_SCOPE` | 1 (`riscv_pkg::MemRsFpStoreScope`) | 1: FP work closes the admission guard only while MEM_RS holds at least two operations and one of them is an FP store. 0: any two operations close it |
@@ -742,8 +742,9 @@ top-level and cache counter blocks. See the
   a flush drops, dispatch in and around the grant cycle, stalls and recovery
   holds, flushes in every cycle from issue past the broadcast, and random
   programs checked against a reference. `tomasulo_b2b_wakeup` covers back-to-back
-  integer issue: a five-operation chain on consecutive cycles, port 0 woken
-  by producers on either port, port 1 issuing the entry beside port 0's lane
+  integer issue: a five-operation chain on consecutive cycles, both port 0 and
+  port 1 woken by producers on either ALU port (including variable shifts on
+  port 1), port 1 issuing the entry beside port 0's lane
   wake, loads, stores and multiplies that issue the cycle after their
   producers (a multiply on both lanes at once), a load that issues on the
   result of a producer port 0 holds, and partial flushes in the cycle a

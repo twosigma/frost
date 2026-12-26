@@ -1,0 +1,454 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Unit tests for AGE_BRANCH_SCHED and B2B_PORT1 on 16-entry dual-issue INT_RS."""
+
+from typing import Any
+
+import cocotb
+from cocotb.clock import Clock
+
+from .rs_interface import RSInterface, unpack_rs_issue
+from ..fu_shims.fp_shim_interface import _parse_instr_op_enum
+
+OPS = _parse_instr_op_enum()
+
+
+def read_issue2(dut: Any) -> dict:
+    """Unpack o_issue_2."""
+    return unpack_rs_issue(int(dut.o_issue_2.value))
+
+
+async def setup_rs(dut: Any) -> RSInterface:
+    """Start clock, reset DUT, and initialize B2B inputs."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    iface = RSInterface(dut)
+    await iface.reset_dut()
+    dut.i_b2b_allow.value = 1
+    dut.i_b2b_allow_next.value = 1
+    dut.i_b2b_value.value = 0
+    dut.i_b2b_value_2.value = 0
+    return iface
+
+
+@cocotb.test()
+async def test_branch_at_entry15_and_entry0_on_port1(dut: Any) -> None:
+    """A ready branch at entry 15 preempts entry 0 on port 0 while entry 0 issues on port 1."""
+    iface = await setup_rs(dut)
+    dut.i_fu_ready.value = 0
+    dut.i_fu_ready_2.value = 0
+
+    # Entry 0: oldest ready ALU.
+    iface.drive_dispatch(
+        rob_tag=1,
+        op=OPS["ADD"],
+        src1_ready=True,
+        src1_value=0x1111,
+        src2_ready=True,
+        src2_value=0x2222,
+    )
+    await iface.step()
+    iface.clear_dispatch()
+
+    # Entries 1..14: unready ALUs parked on tag 31.
+    for idx in range(1, 15):
+        iface.drive_dispatch(
+            rob_tag=idx + 1,
+            op=OPS["ADD"],
+            src1_ready=False,
+            src1_tag=31,
+            src2_ready=True,
+            src2_value=idx,
+        )
+        await iface.step()
+        iface.clear_dispatch()
+
+    # Entry 15: youngest ready branch.
+    iface.drive_dispatch(
+        rob_tag=16,
+        op=OPS["BEQ"],
+        src1_ready=True,
+        src1_value=0xAAAA,
+        src2_ready=True,
+        src2_value=0xAAAA,
+    )
+    await iface.step()
+    iface.clear_dispatch()
+    assert iface.count == 16
+
+    # Release both issue ports: branch at entry 15 takes port 0; ALU at entry 0 takes port 1.
+    dut.i_fu_ready.value = 1
+    dut.i_fu_ready_2.value = 1
+    await iface.step()
+
+    p0 = iface.read_issue()
+    p1 = read_issue2(dut)
+    assert p0["valid"] and p0["rob_tag"] == 16 and p0["is_branch_class"], p0
+    assert p1["valid"] and p1["rob_tag"] == 1 and not p1["is_branch_class"], p1
+    assert p1["src1_value"] == 0x1111 and p1["src2_value"] == 0x2222, p1
+    assert iface.count == 14
+
+
+@cocotb.test()
+async def test_oldest_beats_lowest_index(dut: Any) -> None:
+    """Older ready entries at high indices beat younger ready entries at low indices."""
+    iface = await setup_rs(dut)
+    dut.i_fu_ready.value = 0
+    dut.i_fu_ready_2.value = 0
+
+    # Fill entries 0..11 with ready ALUs, then entries 12 and 13 with unready ALUs.
+    for idx in range(12):
+        iface.drive_dispatch(
+            rob_tag=idx + 1,
+            op=OPS["ADD"],
+            src1_ready=True,
+            src1_value=idx,
+            src2_ready=True,
+            src2_value=1,
+        )
+        await iface.step()
+        iface.clear_dispatch()
+
+    for idx, tag in ((12, 13), (13, 14)):
+        iface.drive_dispatch(
+            rob_tag=tag,
+            op=OPS["XOR"],
+            src1_ready=False,
+            src1_tag=30,
+            src2_ready=True,
+            src2_value=0x100 + idx,
+        )
+        await iface.step()
+        iface.clear_dispatch()
+
+    assert iface.count == 14
+
+    # Drain the 12 ready entries (entries 0..11) so entries 12 and 13 remain oldest.
+    dut.i_fu_ready.value = 1
+    dut.i_fu_ready_2.value = 1
+    for _ in range(7):
+        await iface.step()
+    assert iface.count == 2
+
+    # Park new younger ready entries in low slots 0 and 1.
+    dut.i_fu_ready.value = 0
+    dut.i_fu_ready_2.value = 0
+    await iface.step()
+    iface.drive_dispatch(
+        rob_tag=15,
+        op=OPS["SUB"],
+        src1_ready=True,
+        src1_value=0x5000,
+        src2_ready=True,
+        src2_value=0x10,
+    )
+    iface.drive_dispatch_2(
+        intent_1=True,
+        rob_tag=16,
+        op=OPS["OR"],
+        src1_ready=True,
+        src1_value=0x6000,
+        src2_ready=True,
+        src2_value=0x20,
+    )
+    await iface.step()
+    iface.clear_dispatch()
+    iface.clear_dispatch_2()
+    assert iface.count == 4
+
+    # Wake old entries 12 and 13 via CDB while enabling both ports.
+    iface.drive_cdb(tag=30, value=0xDEAD_BEEF)
+    dut.i_fu_ready.value = 1
+    dut.i_fu_ready_2.value = 1
+    await iface.step()
+    iface.clear_cdb()
+
+    p0 = iface.read_issue()
+    p1 = read_issue2(dut)
+    assert p0["valid"] and p0["rob_tag"] == 13 and p0["src1_value"] == 0xDEAD_BEEF, p0
+    assert p1["valid"] and p1["rob_tag"] == 14 and p1["src1_value"] == 0xDEAD_BEEF, p1
+
+    # Younger entries at slots 0 and 1 issue on the following cycle.
+    await iface.step()
+    p0_next = iface.read_issue()
+    p1_next = read_issue2(dut)
+    assert p0_next["valid"] and p0_next["rob_tag"] == 15, p0_next
+    assert p1_next["valid"] and p1_next["rob_tag"] == 16, p1_next
+    assert iface.empty
+
+
+@cocotb.test()
+async def test_two_wide_alloc_order_and_partial_flush(dut: Any) -> None:
+    """Simultaneous 2-wide dispatch orders slot 1 before slot 2; partial flush keeps order."""
+    iface = await setup_rs(dut)
+    dut.i_fu_ready.value = 0
+    dut.i_fu_ready_2.value = 0
+
+    # Part 1: 2-wide dispatch assigns slot 1 strictly older than slot 2.
+    iface.drive_dispatch(
+        rob_tag=1,
+        op=OPS["ADD"],
+        src1_ready=True,
+        src1_value=0x10,
+        src2_ready=True,
+        src2_value=0x20,
+    )
+    iface.drive_dispatch_2(
+        intent_1=True,
+        rob_tag=2,
+        op=OPS["SUB"],
+        src1_ready=True,
+        src1_value=0x30,
+        src2_ready=True,
+        src2_value=0x40,
+    )
+    await iface.step()
+    iface.clear_dispatch()
+    iface.clear_dispatch_2()
+
+    dut.i_fu_ready.value = 1
+    dut.i_fu_ready_2.value = 1
+    await iface.step()
+    p0 = iface.read_issue()
+    p1 = read_issue2(dut)
+    assert p0["valid"] and p0["rob_tag"] == 1, p0
+    assert p1["valid"] and p1["rob_tag"] == 2, p1
+    assert iface.empty
+
+    # Part 2: partial flush removes younger entries without clearing age_tri;
+    # older surviving entry at high slot 6 still beats younger surviving entry at slot 0.
+    await iface.reset_dut()
+    dut.i_b2b_allow.value = 1
+    dut.i_b2b_allow_next.value = 1
+    dut.i_fu_ready.value = 0
+    dut.i_fu_ready_2.value = 0
+
+    # Fill slots 0..5 with ready filler entries, then slot 6 with older survivor (tag 7).
+    for idx in range(6):
+        iface.drive_dispatch(
+            rob_tag=idx + 1,
+            op=OPS["ADD"],
+            src1_ready=True,
+            src2_ready=True,
+        )
+        await iface.step()
+        iface.clear_dispatch()
+
+    iface.drive_dispatch(
+        rob_tag=7,
+        op=OPS["ADD"],
+        src1_ready=False,
+        src1_tag=29,
+        src2_ready=True,
+        src2_value=0x77,
+    )
+    await iface.step()
+    iface.clear_dispatch()
+
+    # Drain slots 0..5 so slot 6 (tag 7) stays resident as the oldest entry.
+    dut.i_fu_ready.value = 1
+    dut.i_fu_ready_2.value = 1
+    for _ in range(4):
+        await iface.step()
+    assert iface.count == 1
+
+    # Dispatch younger survivor (tag 8) into slot 0, and doomed entries (tags 9, 10) into slots 1, 2.
+    dut.i_fu_ready.value = 0
+    dut.i_fu_ready_2.value = 0
+    await iface.step()
+    iface.drive_dispatch(
+        rob_tag=8,
+        op=OPS["XOR"],
+        src1_ready=False,
+        src1_tag=29,
+        src2_ready=True,
+        src2_value=0x88,
+    )
+    iface.drive_dispatch_2(
+        intent_1=True,
+        rob_tag=9,
+        op=OPS["ADD"],
+        src1_ready=False,
+        src1_tag=29,
+        src2_ready=True,
+    )
+    await iface.step()
+    iface.clear_dispatch()
+    iface.clear_dispatch_2()
+    iface.drive_dispatch(
+        rob_tag=10,
+        op=OPS["ADD"],
+        src1_ready=False,
+        src1_tag=29,
+        src2_ready=True,
+    )
+    await iface.step()
+    iface.clear_dispatch()
+    assert iface.count == 4
+
+    # Partial flush with head=1, flush_tag=8 kills tags 9 and 10, keeping 7 (slot 6) and 8 (slot 0).
+    iface.drive_partial_flush(flush_tag=8, head_tag=1)
+    await iface.step()
+    iface.clear_partial_flush()
+    assert iface.count == 2
+
+    # Wake both survivors and release both ports: tag 7 (slot 6) must beat tag 8 (slot 0).
+    iface.drive_cdb(tag=29, value=0x1234)
+    dut.i_fu_ready.value = 1
+    dut.i_fu_ready_2.value = 1
+    await iface.step()
+    iface.clear_cdb()
+
+    p0 = iface.read_issue()
+    p1 = read_issue2(dut)
+    assert p0["valid"] and p0["rob_tag"] == 7 and p0["src2_value"] == 0x77, p0
+    assert p1["valid"] and p1["rob_tag"] == 8 and p1["src2_value"] == 0x88, p1
+    assert iface.empty
+
+
+@cocotb.test()
+async def test_port1_b2b_wakeup_both_lanes_src1_src2_and_shifts(dut: Any) -> None:
+    """Port 1 wakes from both ALU0 and ALU1 lanes on src1, src2, and variable/imm shifts."""
+    iface = await setup_rs(dut)
+
+    val_lane0 = 0x1122_3344_5566_771B  # low 6 bits = 0x1B = 27
+    val_lane1 = 0xAABB_CCDD_EEFF_002D  # low 6 bits = 0x2D = 45
+    const_a = 0xCAFE_BABE_0000_0005
+    const_b = 0x0123_4567_89AB_CD07
+
+    cases = (
+        # (op_name, src1_lane, src2_lane, imm_val, expected_shamt_from_imm)
+        ("ADD", 0, None, 0, False),
+        ("ADD", 1, None, 0, False),
+        ("ADD", None, 0, 0, False),
+        ("ADD", None, 1, 0, False),
+        ("SLL", None, 0, 12, False),
+        ("SRL", None, 1, 12, False),
+        ("SRA", 0, 1, 12, False),
+        ("SLLI", 1, None, 19, True),
+    )
+
+    for op_name, s1_lane, s2_lane, imm_val, shamt_from_imm in cases:
+        await iface.reset_dut()
+        dut.i_b2b_allow.value = 1
+        dut.i_b2b_allow_next.value = 1
+        dut.i_b2b_value.value = 0
+        dut.i_b2b_value_2.value = 0
+        dut.i_fu_ready.value = 0
+        dut.i_fu_ready_2.value = 0
+
+        # Dispatch two producers (tag 2 -> port 0 lane 0, tag 3 -> port 1 lane 1).
+        iface.drive_dispatch(
+            rob_tag=2,
+            op=OPS["ADD"],
+            src1_ready=True,
+            src1_value=1,
+            src2_ready=True,
+            src2_value=2,
+        )
+        iface.drive_dispatch_2(
+            intent_1=True,
+            rob_tag=3,
+            op=OPS["XOR"],
+            src1_ready=True,
+            src1_value=3,
+            src2_ready=True,
+            src2_value=4,
+        )
+        await iface.step()
+        iface.clear_dispatch()
+        iface.clear_dispatch_2()
+
+        # Dispatch two consumers: tag 4 takes port 0 (ready now or woken on lane 0),
+        # tag 5 takes port 1 (woken via B2B on requested lane/source).
+        p0_tag_src = 2 if s1_lane != 0 else 3
+        s1_tag = 2 if s1_lane == 0 else (3 if s1_lane == 1 else 0)
+        s2_tag = 2 if s2_lane == 0 else (3 if s2_lane == 1 else 0)
+
+        iface.drive_dispatch(
+            rob_tag=4,
+            op=OPS["ADD"],
+            src1_ready=False,
+            src1_tag=p0_tag_src,
+            src2_ready=True,
+            src2_value=0x99,
+        )
+        iface.drive_dispatch_2(
+            intent_1=True,
+            rob_tag=5,
+            op=OPS[op_name],
+            src1_ready=(s1_lane is None),
+            src1_tag=s1_tag,
+            src1_value=const_a,
+            src2_ready=(s2_lane is None),
+            src2_tag=s2_tag,
+            src2_value=const_b,
+            imm=imm_val,
+            use_imm=shamt_from_imm,
+        )
+        await iface.step()
+        iface.clear_dispatch()
+        iface.clear_dispatch_2()
+        assert iface.count == 4
+
+        # Cycle 1: issue both producers (tag 2 -> stage2/lane 0, tag 3 -> stage2b/lane 1).
+        dut.i_fu_ready.value = 1
+        dut.i_fu_ready_2.value = 1
+        await iface.step()
+        prod0 = iface.read_issue()
+        prod1 = read_issue2(dut)
+        assert prod0["valid"] and prod0["rob_tag"] == 2, prod0
+        assert prod1["valid"] and prod1["rob_tag"] == 3, prod1
+
+        # Cycle 2: drive ALU results onto i_b2b_value / i_b2b_value_2. Both consumers
+        # wake back-to-back and issue together (tag 4 -> port 0, tag 5 -> port 1).
+        dut.i_b2b_value.value = val_lane0
+        dut.i_b2b_value_2.value = val_lane1
+        await iface.step()
+
+        cons0 = iface.read_issue()
+        cons1 = read_issue2(dut)
+        assert cons0["valid"] and cons0["rob_tag"] == 4, (op_name, cons0)
+        assert (
+            cons1["valid"] and cons1["rob_tag"] == 5 and cons1["op"] == OPS[op_name]
+        ), (
+            op_name,
+            cons1,
+        )
+
+        exp_s1 = val_lane0 if s1_lane == 0 else (val_lane1 if s1_lane == 1 else const_a)
+        exp_s2 = val_lane0 if s2_lane == 0 else (val_lane1 if s2_lane == 1 else const_b)
+        assert cons1["src1_value"] == exp_s1, (
+            op_name,
+            s1_lane,
+            cons1["src1_value"],
+            exp_s1,
+        )
+        assert cons1["src2_value"] == exp_s2, (
+            op_name,
+            s2_lane,
+            cons1["src2_value"],
+            exp_s2,
+        )
+
+        if op_name in {"SLL", "SRL", "SRA", "SLLI", "SRLI", "SRAI"}:
+            exp_shamt = (imm_val & 0x3F) if shamt_from_imm else (exp_s2 & 0x3F)
+            assert int(dut.o_issue_shift_amount_2.value) == exp_shamt, (
+                op_name,
+                s1_lane,
+                s2_lane,
+                int(dut.o_issue_shift_amount_2.value),
+                exp_shamt,
+            )
+        assert iface.empty
