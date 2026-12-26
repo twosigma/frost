@@ -3025,6 +3025,21 @@
         "vec_fp_overlap_reg_v512": 602423296,
         "vec_fp_overlap_sum_v512": 545533952
       }
+    },
+    {
+      "base_commit": "ac1db3a45f8e71f018dadf4f9590a41717c30e19",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean runs with FROST_RANDOM_START_SEED=1 on a shared host with eight build jobs. Includes simulator compilation and all tests. The container peak includes file cache. Keep hosted scheduling estimates separate.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/integration/test_cpu_top_frontend.py": "32010926b2cd85d63c931d8bec0d6c86d3f71c0041da3c18c66bb5ba5691b747",
+        "verif/cocotb_tests/integration/cpu_top_boundary.vlt": "1ed4ffe2a98ab800cd962922d68ae015eb9314df5f18b407738bfae12c607e22"
+      },
+      "measured_seconds": {
+        "cpu_top_boundary": 473.67
+      },
+      "container_memory_peak_bytes": {
+        "cpu_top_boundary": 2432413696
+      }
     }
   ],
   "hosted_measurements": [
