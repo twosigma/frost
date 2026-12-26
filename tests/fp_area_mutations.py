@@ -165,6 +165,12 @@ class Mutation:
         elif self.target == "fp_div_unit_opt_equiv":
             # Both probes observe the first radix digit or its successor.
             depth = 8
+        elif self.name == "half-integer-limit":
+            # The private replay adds one assumption for its directed input.
+            check = "select -assert-count 4 t:$check r:FLAVOR=assume %i"
+            if text.count(check) != 1:
+                raise ValueError(f"{self.name} expected one assumption-count guard")
+            text = text.replace(check, check.replace("count 4", "count 5"))
         elif self.target == "vec_mask_bit_equiv":
             depth = 12
         else:
@@ -219,6 +225,13 @@ class Mutation:
             return """always @(posedge i_clk) begin
     assume (i_a == 64'h8000000000000000 && i_b == 64'h8000000000000000);
     assume (i_vd == 128'h10000000000000000 && i_vs2 == i_vd && i_vs1 == 0);
+  end"""
+        if self.name == "half-integer-limit":
+            # RNE rounds 65584 to a nonzero fraction at the mutant's overflow
+            # exponent, so the boxed value differs even when both flags match.
+            return """always @(posedge i_clk) begin
+    if (age == 0)
+      assume (i_op == FCVT_S_W && i_half && i_rm == 0 && i_src1 == 64'd65584);
   end"""
         if self.target == "fp_engine_area_equiv":
             # Inexact root, nonzero integer, negative modular result and a
