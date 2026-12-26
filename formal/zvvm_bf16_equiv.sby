@@ -1,0 +1,114 @@
+[tasks]
+zvvm_bf16_dsp_prove dsp_prove dsp_cfg
+zvvm_bf16_dsp_cover dsp_cover dsp_cfg
+zvvm_bf16_lane_lo_prove lane_prove lane_lo
+zvvm_bf16_lane_lo_cover lane_cover lane_lo
+zvvm_bf16_lane_hi_prove lane_prove lane_hi
+zvvm_bf16_lane_hi_cover lane_cover lane_hi
+zvvm_bf16_exec_v128_bmc exec_bmc exec_v128
+zvvm_bf16_exec_v128_cover exec_cover exec_v128
+zvvm_bf16_exec_v256_m0_lm0_bmc exec_bmc exec_v256 exec_v256_d37 exec_v256_m0_lm0
+zvvm_bf16_exec_v256_m0_lm1_ab0_bmc exec_bmc exec_v256 exec_v256_d53 exec_v256_m0_lm1_ab0
+zvvm_bf16_exec_v256_m0_lm1_ab1_bmc exec_bmc exec_v256 exec_v256_d53 exec_v256_m0_lm1_ab1
+zvvm_bf16_exec_v256_m0_lm2_bmc exec_bmc exec_v256 exec_v256_d46 exec_v256_m0_lm2
+zvvm_bf16_exec_v256_m1_bmc exec_bmc exec_v256 exec_v256_d53 exec_v256_m1
+zvvm_bf16_exec_v256_m2_bmc exec_bmc exec_v256 exec_v256_d53 exec_v256_m2
+zvvm_bf16_exec_v256_m3_lm0_bmc exec_bmc exec_v256 exec_v256_d37 exec_v256_m3_lm0
+zvvm_bf16_exec_v256_m3_lm1_bmc exec_bmc exec_v256 exec_v256_d53 exec_v256_m3_lm1
+zvvm_bf16_exec_v256_m3_lm2_bmc exec_bmc exec_v256 exec_v256_d46 exec_v256_m3_lm2
+zvvm_bf16_exec_v256_cover exec_cover exec_v256 exec_v256_d53 exec_v256_all
+zvvm_bf16_dual_bmc dual_bmc dual_cfg
+zvvm_bf16_dual_cover dual_cover dual_cfg
+
+[options]
+dsp_prove: mode prove
+dsp_prove: depth 4
+dsp_cover: mode cover
+dsp_cover: depth 6
+lane_prove: mode prove
+lane_prove: depth 5
+lane_cover: mode cover
+lane_cover: depth 10
+exec_bmc: mode bmc
+exec_cover: mode cover
+exec_v128: depth 46
+exec_v256_d37: depth 37
+exec_v256_d46: depth 46
+exec_v256_d53: depth 53
+dual_bmc: mode bmc
+dual_cover: mode cover
+dual_cfg: depth 45
+vcd_sim on
+dsp_prove: timeout 420
+dsp_cover: timeout 300
+lane_prove: timeout 420
+lane_cover: timeout 300
+exec_v128: timeout 300
+exec_v256: timeout 780
+dual_cfg: timeout 300
+
+[engines]
+dsp_prove: smtbmc boolector
+dsp_cover: smtbmc boolector
+lane_prove: smtbmc --nopresat boolector -- --noincr
+lane_cover: smtbmc boolector
+exec_bmc: btor btormc
+exec_cover: btor btormc
+dual_bmc: btor btormc
+dual_cover: btor btormc
+
+[script]
+dsp_cfg: read_slang --single-unit --top zvvm_bf16_dsp_formal -DSYNTHESIS fp_pipe_lzc.sv vec_matrix_bf16_pair.sv zvvm_bf16_equiv.sv
+lane_lo: read_slang --single-unit --top zvvm_bf16_equiv -DSYNTHESIS -GCHECK_HI=0 fp_pipe_lzc.sv vec_matrix_bf16_pair.sv zvvm_bf16_equiv.sv
+lane_hi: read_slang --single-unit --top zvvm_bf16_equiv -DSYNTHESIS -GCHECK_HI=1 fp_pipe_lzc.sv vec_matrix_bf16_pair.sv zvvm_bf16_equiv.sv
+exec_v128: read_slang --single-unit --top zvvm_bf16_exec_formal -DSYNTHESIS -GVLEN=128 fp_pipe_lzc.sv vec_ordered_add.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_bf16_equiv.sv
+exec_v256_m0_lm0: read_slang --single-unit --top zvvm_bf16_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_MODE=0 -GCHECK_LMUL=0 fp_pipe_lzc.sv vec_ordered_add.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_bf16_equiv.sv
+exec_v256_m0_lm1_ab0: read_slang --single-unit --top zvvm_bf16_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_MODE=0 -GCHECK_LMUL=1 -GCHECK_SAME_AB=0 fp_pipe_lzc.sv vec_ordered_add.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_bf16_equiv.sv
+exec_v256_m0_lm1_ab1: read_slang --single-unit --top zvvm_bf16_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_MODE=0 -GCHECK_LMUL=1 -GCHECK_SAME_AB=1 fp_pipe_lzc.sv vec_ordered_add.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_bf16_equiv.sv
+exec_v256_m0_lm2: read_slang --single-unit --top zvvm_bf16_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_MODE=0 -GCHECK_LMUL=2 fp_pipe_lzc.sv vec_ordered_add.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_bf16_equiv.sv
+exec_v256_m1: read_slang --single-unit --top zvvm_bf16_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_MODE=1 fp_pipe_lzc.sv vec_ordered_add.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_bf16_equiv.sv
+exec_v256_m2: read_slang --single-unit --top zvvm_bf16_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_MODE=2 fp_pipe_lzc.sv vec_ordered_add.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_bf16_equiv.sv
+exec_v256_m3_lm0: read_slang --single-unit --top zvvm_bf16_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_MODE=3 -GCHECK_LMUL=0 fp_pipe_lzc.sv vec_ordered_add.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_bf16_equiv.sv
+exec_v256_m3_lm1: read_slang --single-unit --top zvvm_bf16_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_MODE=3 -GCHECK_LMUL=1 fp_pipe_lzc.sv vec_ordered_add.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_bf16_equiv.sv
+exec_v256_m3_lm2: read_slang --single-unit --top zvvm_bf16_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_MODE=3 -GCHECK_LMUL=2 fp_pipe_lzc.sv vec_ordered_add.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_bf16_equiv.sv
+exec_v256_all: read_slang --single-unit --top zvvm_bf16_exec_formal -DSYNTHESIS -GVLEN=256 fp_pipe_lzc.sv vec_ordered_add.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_bf16_equiv.sv
+dual_cfg: read_slang --single-unit --top zvvm_mx_dual_formal -DSYNTHESIS fp_pipe_lzc.sv vec_ordered_add.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_bf16_equiv.sv
+dsp_cfg: hierarchy -top zvvm_bf16_dsp_formal
+lane_lo: hierarchy -top zvvm_bf16_equiv
+lane_hi: hierarchy -top zvvm_bf16_equiv
+exec_v128: hierarchy -top zvvm_bf16_exec_formal
+exec_v256: hierarchy -top zvvm_bf16_exec_formal
+dual_cfg: hierarchy -top zvvm_mx_dual_formal
+script free_undefined.ys
+dsp_cfg: prep -top zvvm_bf16_dsp_formal -flatten
+lane_lo: prep -top zvvm_bf16_equiv -flatten
+lane_hi: prep -top zvvm_bf16_equiv -flatten
+exec_v128: prep -top zvvm_bf16_exec_formal -flatten
+exec_v256: prep -top zvvm_bf16_exec_formal -flatten
+dual_cfg: prep -top zvvm_mx_dual_formal -flatten
+exec_bmc: memory_map -keepdc
+exec_bmc: opt -keepdc
+exec_cover: memory_map -keepdc
+exec_cover: opt -keepdc
+dual_bmc: memory_map -keepdc
+dual_bmc: opt -keepdc
+dual_cover: memory_map -keepdc
+dual_cover: opt -keepdc
+dsp_prove: select -assert-none t:$check r:FLAVOR=assume %i
+lane_prove: select -assert-none t:$check r:FLAVOR=assume %i
+exec_bmc: select -assert-none t:$check r:FLAVOR=assume %i
+dual_bmc: select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-min 2 t:$check r:FLAVOR=assert %i
+dsp_cover: select -assert-min 4 t:$check r:FLAVOR=cover %i
+lane_cover: select -assert-min 4 t:$check r:FLAVOR=cover %i
+exec_cover: select -assert-min 4 t:$check r:FLAVOR=cover %i
+dual_cover: select -assert-min 4 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_bf16_pair.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_int_reduce.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv
+zvvm_bf16_equiv.sv
+free_undefined.ys

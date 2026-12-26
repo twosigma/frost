@@ -36,6 +36,7 @@
 `undef SYNTHESIS
 `include "vec_int_exec.sv"
 `include "vec_fp_exec.sv"
+`include "vec_matrix_bf16_pair.sv"
 `include "vec_matrix_int_reduce.sv"
 `include "vec_matrix_exec.sv"
 `include "vec_engine.sv"

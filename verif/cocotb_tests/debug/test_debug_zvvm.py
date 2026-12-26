@@ -49,7 +49,6 @@ from cocotb_tests.debug.test_debug_vector import (
     li,
     slli,
     store,
-    vsetvli,
 )
 
 from cocotb_tests.vector.test_vec_unit_offhead import enc_vmv_vx, enc_vmv_xs
@@ -75,7 +74,8 @@ def switch_context() -> list[int]:
         csrwi(CSR_VSTART, 0),
         csrr(29, CSR_VL),
         csrr(30, CSR_VTYPE),
-        vsetvli(31, 0, 0),
+        # The register form also clears both saved alternate format bits.
+        vsetvl(29, 0),
         vsetvl(29, 30),
         csrw(CSR_VSTART, 28),
     ]
@@ -126,6 +126,10 @@ def setup(bench: Bench, op: str) -> tuple[Code, dict[int, int]]:
         # Each nonzero addend distinguishes a lost or repeated execution.
         a, b, old = 0x01010101, 0x01010101, 7
         value = 7 + 4
+        if op == "vfwmmacc.vv":
+            a, b, old = 0x3E3D41C3, 0x3B014030, 0xBE5FEB97
+            value = 0x4285A039
+            expect[0x38] = 1
         for r, word in ((0, a), (2, b), *((8 + j, old) for j in range(ROWS))):
             c.put(f"v{r}", *li(10, word), enc_vmv_vx(r, 10))
         c.put("compute", matrix_word(op, 8, 0, 2))
@@ -173,6 +177,8 @@ def observe(bench: Bench, op: str) -> str | None:
             return "issue"
         mx = unit.u_engine.gen_mx_exec.u_matrix_exec
         engine = mx.gen_int_exec
+        if op == "vfwmmacc.vv":
+            engine = mx.gen_bf16_exec
         if int(engine.state_q.value):
             return f"execute-{int(engine.state_q.value)}"
 
@@ -259,6 +265,7 @@ async def zvvm_redirects(dut: Any) -> None:
         "tile-span",
         "tile-uncached",
         "vqmmacc.vv",
+        "vfwmmacc.vv",
     ):
         trace = await run(dut, op)
         dut._log.info("Zvvm %s reference states %s", op, trace)

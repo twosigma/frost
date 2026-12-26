@@ -71,7 +71,7 @@ for _p in (_REPO_ROOT, _VERIF_ROOT):
         sys.path.insert(0, _p)
 
 from fpga.common.zvvm import Profile as ZvvmProfile  # noqa: E402
-from models.zvvm_ref import TileWalk, int_gemm, matrix_word, tile_word  # noqa: E402
+from models.zvvm_ref import TileWalk, bf16_gemm, int_gemm, matrix_word, tile_word  # noqa: E402
 
 BASE = 0x8000_4000
 _LIBM = ctypes.CDLL("libm.so.6")
@@ -156,7 +156,7 @@ CRYPTO = {
     "vsha2ch": ("CH", 0x2E, None),
     "vsha2ms": ("MS", 0x2D, None),
 }
-MATRICES = ("vqmmacc.vv",)
+MATRICES = ("vqmmacc.vv", "vfwmmacc.vv")
 MASKED = {
     "vredsum": (0, 2),
     "vwredsum": (0x31, 0),
@@ -310,6 +310,17 @@ class Reference:
                 self.lmul * self.vlen // 32,
                 True,
                 True,
+                op.vs1,
+                op.vs2,
+                op.vd,
+            )
+        elif op.kind == "vfwmmacc.vv":
+            bf16_gemm(
+                self.regs,
+                self.vlen,
+                self.lmul,
+                self.lmul * self.vlen // 32,
+                0,
                 op.vs1,
                 op.vs2,
                 op.vd,

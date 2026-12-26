@@ -576,7 +576,7 @@ module zvvm_off_equiv #(
     if (!INDUCTION && i_trk_restore) assume (ckpt_saved_q[i_trk_restore_id]);
 
     assert (!ZvvmState);
-    assert (ZvvmLanded == 3'b011);
+    assert (ZvvmLanded == 3'b111);
     assert (!ZvvmTileEnabled && !ZvvmIntEnabled && !ZvvmBf16Enabled);
 
     // Full instr_decoder bit-exact equivalence across every arbitrary 32-bit word.
@@ -1376,7 +1376,7 @@ module zvvm_vhead_off_equiv #(
       assert (ZvvmState && ZvvmTileEnabled);
       assume (!vector_tile_ok(i_head_insn, 1'b1));
     end else begin
-      assert (!ZvvmState && !ZvvmTileEnabled && (ZvvmLanded == 3'b011));
+      assert (!ZvvmState && !ZvvmTileEnabled && (ZvvmLanded == 3'b111));
       assert (!u_dut.head_is_tile && !u_dut.prepare_tile && !u_dut.dec_tile);
       assert (!u_dut.tile_mode && !u_dut.tile_trans && !u_dut.tile_span_ok);
       assert ((u_dut.tile_desc_elem == 8'd0) && (u_dut.tile_next_addr == '0));

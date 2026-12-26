@@ -315,7 +315,9 @@ bind cpu_ooo vec_fp_roll_head source (
 // A stream-ready or finishing indication requires outstanding work
 // on that executor. Neither abstract client can start itself. Their
 // latency, final read and all other client outputs remain arbitrary.
-module vec_fp_roll_clients (
+module vec_fp_roll_clients #(
+    parameter bit MatrixFp = 0
+) (
     input logic clk,
     rst,
     issue_int,
@@ -330,11 +332,30 @@ module vec_fp_roll_clients (
     ready_crypto
 );
   logic int_live, crypto_live;
-  // The matrix executor is concrete. Track its selected format until
+  // Track the concrete matrix controller and its selected format until
   // idle, including the final cycle when a BF16 report may still fire.
   logic mx_fp_q;
   wire  mx_fp_live = !idle_mx && mx_fp_q;
   wire  live = int_live || crypto_live || !idle_mx;
+  // Relate the shadow to the concrete flag pipeline. These are induction
+  // invariants, including when a new operation has zero active columns.
+  if (MatrixFp) begin : gen_matrix_owner
+    wire [13:1] last = vec_engine.gen_mx_exec.u_matrix_exec.gen_bf16_exec.last_q;
+    wire busy = vec_engine.gen_mx_exec.u_matrix_exec.gen_bf16_exec.busy_q;
+    wire [2:0] state = vec_engine.gen_mx_exec.u_matrix_exec.gen_bf16_exec.state_q;
+    // BF_IDLE and BF_DRAIN in the production controller.
+    wire idle = state == 3'd0;
+    wire drain = state == 3'd5;
+    logic past = 0;
+    always @(posedge clk) begin
+      past <= 1;
+      if (past && !rst) begin
+        p_matrix_owner : assert (busy == !idle && (!busy || mx_fp_q));
+        p_matrix_drain : assert ($onehot0(last) && ((|last) == drain));
+        p_matrix_flags : assert (!vec_engine.mx_flags_valid || last[13]);
+      end
+    end
+  end
   always_ff @(posedge clk) begin
     if (issue_mx) mx_fp_q <= mx_is_fp;
     int_live <= !rst && (issue_int || (int_live && !idle_int));
@@ -346,7 +367,9 @@ module vec_fp_roll_clients (
   end
 endmodule
 
-bind vec_engine vec_fp_roll_clients clients (
+bind vec_engine vec_fp_roll_clients #(
+    .MatrixFp(riscv_pkg::ZvvmBf16Enabled)
+) clients (
     .clk(i_clk),
     .rst(i_rst),
     .issue_int(i_int_valid),

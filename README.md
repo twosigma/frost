@@ -363,7 +363,7 @@ The packed Q4 benchmark and vector utilization matrix accept this width.
 Execution width varies by instruction, and the vector memory path transfers
 32-byte sectors. FP read-ahead, port sharing between packed dots and FP,
 and BF16 read-ahead require VLEN 256. The optional Zvvm `vtype` state,
-tile transfers and integer matrix products support VLEN 128 and 256.
+tile transfers and integer and BF16 matrix products support VLEN 128 and 256.
 The ISA table lists
 the default extensions. See the [vector unit](hw/rtl/cpu_and_mem/cpu/vector/README.md)
 for optional configurations.

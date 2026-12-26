@@ -18,8 +18,8 @@
 // Proves riscv_pkg::{vector_matrix_ok, vector_tile_ok, matrix_head_illegal,
 // vector_matrix_illegal, vector_tile_illegal} against independent reference
 // oracles across VLEN 128, 256, and 512, and verifies instr_decoder,
-// instr_operand_classifier, and vec_arith_legality for both disabled and
-// tile and integer Zvvm configurations.
+// instr_operand_classifier and vec_arith_legality across the tile,
+// integer and BF16 switch configurations.
 module zvvm_decode_equiv (
     input logic [31:0] i_insn,
     input logic        i_int_en,
@@ -231,8 +231,7 @@ module zvvm_decode_equiv (
     assert (!vector_matrix_ok(i_insn, 1'b0, 1'b0));
     assert (!vector_tile_ok(i_insn, 1'b0));
 
-    assert (ZvvmLanded == 3'b011);
-    assert (!ZvvmBf16Enabled);
+    assert (ZvvmLanded == 3'b111);
     if (vector_matrix_ok(i_insn, ZvvmIntEnabled, ZvvmBf16Enabled)) begin
       assert (!dec_vec_illegal);
       assert (dec_vec_op == VARITH_M);
@@ -391,7 +390,22 @@ module zvvm_decode_equiv (
              !leg_v256_illegal);
       cover (!dec_vec_illegal && (dec_vec_op == VARITH_M) && (i_insn[31:26] == 6'b111011) &&
              !leg_v128_illegal);
-      cover (vector_matrix_ok(i_insn, 1'b0, 1'b1) && dec_vec_illegal);
+      if (!ZvvmBf16Enabled) cover (vector_matrix_ok(i_insn, 1'b0, 1'b1) && dec_vec_illegal);
+      if (!ZvvmTileEnabled) cover (vector_tile_ok(i_insn, 1'b1) && dec_vec_illegal);
+    end
+    // Enabled BF16 matrix decode, fp_flags classification, and altfmt head-trap reachability.
+    if (ZvvmBf16Enabled) begin
+      cover (!dec_vec_illegal && (dec_vec_op == VARITH_M) && (i_insn[31:26] == 6'b010101) &&
+             (i_insn[14:12] == 3'b001) && cls_has_fp_flags && !leg_v256_illegal &&
+             !matrix_head_illegal(
+          i_insn, i_vl[2:0], i_vtype[1:0], 1'b0, 2'b11
+      ));
+      cover (!dec_vec_illegal && (dec_vec_op == VARITH_M) && (i_insn[31:26] == 6'b010101) &&
+             (i_insn[14:12] == 3'b001) && cls_has_fp_flags && !leg_v128_illegal &&
+             matrix_head_illegal(
+          i_insn, i_vl[2:0], i_vtype[1:0], 1'b0, i_altfmt
+      ) && (i_altfmt != 2'b11));
+      if (!ZvvmIntEnabled) cover (vector_matrix_ok(i_insn, 1'b1, 1'b0) && dec_vec_illegal);
       if (!ZvvmTileEnabled) cover (vector_tile_ok(i_insn, 1'b1) && dec_vec_illegal);
     end
   end
@@ -710,7 +724,7 @@ module zvvm_state_equiv #(
     if (!past_valid) assume (i_rst);
 
     assert (ZvvmState);
-    assert (ZvvmLanded == 3'b011);
+    assert (ZvvmLanded == 3'b111);
 
     // vec_cfg_unit combinational checks.
     if ((i_op == VSETVLI) || (i_op == VSETIVLI) || (i_op == VSETVL)) begin

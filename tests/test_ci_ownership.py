@@ -111,6 +111,15 @@ LOCAL_GROUPS = {
             for width in (128, 256)
         ),
     ],
+    "Zvvm BF16 and combined integer and BF16 configurations": [
+        "vec_matrix_bf16_pair",
+        *(
+            f"vec_matrix_{mode}_{bench}_v{width}"
+            for mode in ("bf16", "dual")
+            for bench in ("exec", "engine", "unit")
+            for width in (128, 256)
+        ),
+    ],
     "Cross-tier fetch variants need separate cold builds and fault qualification": [
         "cpu_top_fetch_dirty_span",
         "platform_fetch_tier_span",

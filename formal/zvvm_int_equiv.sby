@@ -43,16 +43,16 @@ exec_bmc: abc bmc3
 exec_cover: btor btormc
 
 [script]
-lane_i8: read_slang --single-unit --top zvvm_int_lane_formal -DSYNTHESIS -GOP_MODE=0 vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
-lane_i16: read_slang --single-unit --top zvvm_int_lane_formal -DSYNTHESIS -GOP_MODE=1 vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
-lane_i4: read_slang --single-unit --top zvvm_int_lane_formal -DSYNTHESIS -GOP_MODE=2 vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
-reduce_cfg: read_slang --single-unit --top zvvm_int_equiv -DSYNTHESIS vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
-exec_v128: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=128 vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
-exec_v256_p0: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_PAIR=0 vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
-exec_v256_p1: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_PAIR=1 vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
-exec_v256_p2: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_PAIR=2 vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
-exec_v256_p3: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_PAIR=3 vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
-exec_v256_all: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=256 vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+lane_i8: read_slang --single-unit --top zvvm_int_lane_formal -DSYNTHESIS -GOP_MODE=0 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+lane_i16: read_slang --single-unit --top zvvm_int_lane_formal -DSYNTHESIS -GOP_MODE=1 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+lane_i4: read_slang --single-unit --top zvvm_int_lane_formal -DSYNTHESIS -GOP_MODE=2 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+reduce_cfg: read_slang --single-unit --top zvvm_int_equiv -DSYNTHESIS vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+exec_v128: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=128 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+exec_v256_p0: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_PAIR=0 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+exec_v256_p1: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_PAIR=1 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+exec_v256_p2: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_PAIR=2 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+exec_v256_p3: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_PAIR=3 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+exec_v256_all: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=256 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
 lane_i8: hierarchy -top zvvm_int_lane_formal
 lane_i16: hierarchy -top zvvm_int_lane_formal
 lane_i4: hierarchy -top zvvm_int_lane_formal
@@ -76,6 +76,7 @@ select -assert-min 2 t:$check r:FLAVOR=assert %i
 select -assert-min 5 t:$check r:FLAVOR=cover %i
 
 [files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_bf16_pair.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_int_reduce.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv
 zvvm_int_equiv.sv

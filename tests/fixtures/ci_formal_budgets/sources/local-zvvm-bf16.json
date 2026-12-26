@@ -1,0 +1,5 @@
+{
+  "local-zvvm-bf16": {
+    "description": "Successful full task runs in the project image with Yosys 0.70 and YOSYS_MAX_THREADS=1. Seconds include the test_run_formal.py --target and --task invocation. Memory is the container high-water mark through the end of the case."
+  }
+}

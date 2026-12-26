@@ -7,6 +7,10 @@ zvvm_decode_tile_prove decode_prove tile_cfg
 zvvm_decode_tile_cover decode_cover tile_cfg
 zvvm_decode_int_prove decode_prove int_cfg
 zvvm_decode_int_cover decode_cover int_cfg
+zvvm_decode_bf16_prove decode_prove bf16_cfg
+zvvm_decode_all_prove decode_prove all_cfg
+zvvm_decode_bf16_cover decode_cover bf16_cfg
+zvvm_decode_all_cover decode_cover all_cfg
 zvvm_state_v128_prove state_prove state_v128
 zvvm_state_v128_cover state_cover state_v128
 zvvm_state_v256_prove state_prove state_v256
@@ -36,12 +40,16 @@ off_cfg: read_slang --single-unit --top zvvm_decode_equiv -DSYNTHESIS riscv_pkg.
 on_cfg: read_slang --single-unit --top zvvm_decode_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=1 riscv_pkg.sv instr_decoder.sv instr_operand_classifier.sv vec_arith_legality.sv zvvm_decode_equiv.sv
 int_cfg: read_slang --single-unit --top zvvm_decode_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_INT=1 riscv_pkg.sv instr_decoder.sv instr_operand_classifier.sv vec_arith_legality.sv zvvm_decode_equiv.sv
 tile_cfg: read_slang --single-unit --top zvvm_decode_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_TILE=1 riscv_pkg.sv instr_decoder.sv instr_operand_classifier.sv vec_arith_legality.sv zvvm_decode_equiv.sv
+bf16_cfg: read_slang --single-unit --top zvvm_decode_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_BF16=1 riscv_pkg.sv instr_decoder.sv instr_operand_classifier.sv vec_arith_legality.sv zvvm_decode_equiv.sv
+all_cfg: read_slang --single-unit --top zvvm_decode_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_TILE=1 -DFROST_VECTOR_ZVVM_INT=1 -DFROST_VECTOR_ZVVM_BF16=1 riscv_pkg.sv instr_decoder.sv instr_operand_classifier.sv vec_arith_legality.sv zvvm_decode_equiv.sv
 state_v128: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=1 -GVLEN=128 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
 state_v256: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=1 -GVLEN=256 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
 off_cfg: hierarchy -top zvvm_decode_equiv
 on_cfg: hierarchy -top zvvm_decode_equiv
 tile_cfg: hierarchy -top zvvm_decode_equiv
 int_cfg: hierarchy -top zvvm_decode_equiv
+bf16_cfg: hierarchy -top zvvm_decode_equiv
+all_cfg: hierarchy -top zvvm_decode_equiv
 state_v128: hierarchy -top zvvm_state_equiv
 state_v256: hierarchy -top zvvm_state_equiv
 script free_undefined.ys
@@ -49,6 +57,8 @@ off_cfg: prep -top zvvm_decode_equiv -flatten
 on_cfg: prep -top zvvm_decode_equiv -flatten
 tile_cfg: prep -top zvvm_decode_equiv -flatten
 int_cfg: prep -top zvvm_decode_equiv -flatten
+bf16_cfg: prep -top zvvm_decode_equiv -flatten
+all_cfg: prep -top zvvm_decode_equiv -flatten
 state_v128: prep -top zvvm_state_equiv -flatten
 state_v256: prep -top zvvm_state_equiv -flatten
 select -assert-min 1 t:$check r:FLAVOR=assert %i
