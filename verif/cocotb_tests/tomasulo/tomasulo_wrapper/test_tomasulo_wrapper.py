@@ -72,8 +72,8 @@ if not 30 <= DDR_CAPACITY_LOG2_BYTES <= 37:
     raise ValueError("FROST_DDR_CAPACITY_LOG2_BYTES must select 1–128 GiB")
 DDR_LIMIT = 0x8000_0000 + (1 << DDR_CAPACITY_LOG2_BYTES)
 
-# The radix-4 divider uses three setup cycles and up to XLEN/2 recurrence
-# cycles. The timeout includes a margin for issue, the DIV adapter and CDB.
+# The timeout covers the radix-8 divider, with margin for issue, the DIV
+# adapter and the CDB.
 DIV_CDB_TIMEOUT_CYCLES = XLEN + 16
 
 
@@ -3702,7 +3702,7 @@ async def test_div_shim_end_to_end(dut: Any) -> None:
     await dut_if.step()
     dut_if.clear_rs_dispatch()
 
-    # Wait for the radix-4 divider completion within DIV_CDB_TIMEOUT_CYCLES.
+    # Wait for the result on the CDB.
     cdb = await wait_for_cdb(dut_if, max_cycles=DIV_CDB_TIMEOUT_CYCLES)
     assert cdb.tag == tag, f"CDB tag mismatch: got {cdb.tag}, expected {tag}"
     assert cdb.value == expected_quotient, (
@@ -5158,8 +5158,8 @@ async def test_mul_issues_past_waiting_div(dut: Any) -> None:
     dut_if.set_fu_ready(RS_MUL, False)
     dut_if.set_commit_hold(True)
 
-    # Use operands with MSB set so the Radix-4 divider runs 31 RUN steps
-    # (floor((64 - 4) / 2) + 1), ensuring the MUL finishes long before either divide.
+    # These distinct cold divides each take 21 radix-8 RUN steps, so the MUL
+    # finishes before either divide.
     div1_src = (1 << 63) | 1000
     div2_src = (1 << 63) | 2000
     ops = [

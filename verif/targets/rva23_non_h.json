@@ -3082,7 +3082,7 @@
       "note": "Implementation evidence is not a conformance result.",
       "enable": {
         "parameters": {},
-        "condition": "Enabled by default (FROST_ZFBFMIN=1; set FROST_ZFBFMIN=0 to opt out).",
+        "condition": "Enabled by default (FROST_ZFBFMIN=1). Set FROST_ZFBFMIN=0 to opt out. For VECTOR=1, also set FROST_VECTOR_ZVFBFWMA=0.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv",
           "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
@@ -3119,7 +3119,7 @@
           "VLEN": 256,
           "VECTOR_ADVERTISE": 1
         },
-        "condition": "VECTOR=1 and default FROST_VECTOR_ZVFBFMIN=1 (set FROST_VECTOR_ZVFBFMIN=0 to opt out).",
+        "condition": "VECTOR=1 and FROST_VECTOR_ZVFBFMIN=1 by default. Set FROST_VECTOR_ZVFBFMIN=0 and FROST_VECTOR_ZVFBFWMA=0 to opt out.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv",
           "hw/rtl/cpu_and_mem/cpu/vector/vec_arith_legality.sv"

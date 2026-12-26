@@ -189,7 +189,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01f9c9b3 # xor x19, x19, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01f9c9b3 # xor x19, x19, x31 (restore original value after five dependent divides by 3)
 .4byte 0x0132bc23 # sd x19, 24(x5) (delayed PTE store: l0_a[3] <- PA_C)
 .4byte 0x12050073 # sfence.vma x10, x0 (va, all ASIDs)
 .4byte 0x00053c03 # ld x24, 0(x10) (ordered ASID 1: must be D_C)
@@ -233,7 +233,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01f9c9b3 # xor x19, x19, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01f9c9b3 # xor x19, x19, x31 (restore original value after five dependent divides by 3)
 .4byte 0x0132bc23 # sd x19, 24(x5) (delayed PTE store: l0_a[3] <- PA_C)
 .4byte 0x18000073 # sfence.w.inval
 .4byte 0x16050073 # sinval.vma x10, x0 (va, all ASIDs)
@@ -337,7 +337,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01f9c9b3 # xor x19, x19, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01f9c9b3 # xor x19, x19, x31 (restore original value after five dependent divides by 3)
 .4byte 0x0132bc23 # sd x19, 24(x5) (unordered delayed PTE store: l0_a[3] <- PA_A)
 .4byte 0x18000073 # sfence.w.inval
 .4byte 0x00053003 # ld x0, 0(x10) (unordered load +0 -> x0 (incomplete Svinval: old PA_B or new PA_A legal))
