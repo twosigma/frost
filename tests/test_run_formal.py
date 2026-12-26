@@ -1495,7 +1495,7 @@ LOCAL_FORMAL_TARGETS.extend(
         ),
         FormalTarget(
             "vec_fp_pair.sby",
-            "FP reads wait for grants, and withheld writes keep masks, order and completion",
+            "Paired FP reads, lane return dates, ordered writes and completion under bounded stalls",
             tasks=(
                 "convert_bmc",
                 "accumulate_bmc",
@@ -1508,7 +1508,7 @@ LOCAL_FORMAL_TARGETS.extend(
         ),
         FormalTarget(
             "vec_pair_walk.sby",
-            "Issue, port ownership and reservations while packed dots and FP share the register file",
+            "Six instructions sharing the register file, including a deferred widening FP write",
             tasks=(
                 "bmc",
                 "accumulate_bmc",

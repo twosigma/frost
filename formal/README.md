@@ -354,12 +354,19 @@ position and load enable with the shared decision. This includes an
 inductive check that a missed take preserves all three banks.
 The bounded traces check additional reset-to-drain schedules. The stream
 and fixed-service models have symbolic arithmetic results and flags.
-The latter derives return dates from launches for the exercised FMA,
-conversion and sum formats. Numerical validation uses the actual lanes,
+The service model uses nine clocks for a native FMA, eleven for
+a widening FMA, eight for float to integer, ten for integer to float
+and four or eleven for widening or narrowing float conversions.
+The real-lane check compares the FMA delays with the same model.
+The ordered adder uses three, four or five clocks plus two for widening.
+In the separate sum unit's absence, the 128-term FP16 witness uses the
+ordered adder. It starts at clock 10, adds seven clocks at each of
+seven register boundaries and writes at clock 445. BTORMC checks both
+160-frame handoff tasks and searches for the long sum witness, which
+uses Yosys VCD replay. Numerical validation uses the actual lanes,
 SoftFloat and the separate Spike transcript. A cover task alone establishes
 reachability only. The connected tasks have explicit local timeouts
-separate from the measured CI memory jobs. Their cover runs save Yosys
-witnesses with VCD output disabled.
+separate from the measured CI memory jobs.
 
 The vector-unit safety tasks retain the production arithmetic modules
 and the bounded check keeps symbolic arrays. `vec_fp_roll_unit:bmc` and
@@ -407,8 +414,8 @@ one.
 | --- | --- | --- |
 | `vec_fp_pair_queue` | `prove` and `registered_prove` 12, `cover` and `registered_cover` 30 | A four-entry reference queue checks order, data, count and once-only delivery under any grants, with a combinational and a registered output. |
 | `vec_int_slot` | `prove` 7, `cover` 46 | `vec_int_exec` runs two packed dots of arbitrary spacing. Responses are arbitrary in every clock without an announced read. The proof checks the announcement, the spacing of reads and the operands sent to the multiplier. |
-| `vec_fp_pair` | `convert_bmc`, `accumulate_bmc` and `rolling_bmc` 76, `widen_bmc` 84, `convert_cover` and `accumulate_cover` 92, `widen_cover` 102 | `vec_fp_exec` runs one sharing instruction from reset to idle. A read request can be refused, but not twice in a row. Writes can be withheld for eight clocks in total in the bounded tasks and for 28 in the covers. Each register row holds a fixed pattern. One fixed value stands for a row that the instruction has overwritten, an unused port and a clock that answers no grant. The checks cover the captured operands, one write per register with all its bytes, pending masks, flags and completion. The covers fill all four queue entries and convert in place. `rolling_bmc` enables read-ahead for other instructions. |
-| `vec_pair_walk` | `bmc` 24, `accumulate_bmc`, `widen_bmc` and `convert_bmc` 58, `cover` 90, and each of the five with the prefix `rolling_` at the same depth | One program of six instructions with free register groups goes through `vec_unit`, `vec_engine` and the executors. The first is a packed dot, the second an FP instruction that can join it, and the rest any sharing forms. The program has no memory operation, flush, fault or nonzero `vstart`. Register reads and lane results are zero, so data are not checked. The simulation checks of those four modules are the properties. The checks of other modules, such as `vec_fp_contexts`, are not compiled. `bmc` leaves the FP form and the commit stalls free. The other bounded tasks fix the form and commit without stalls. The `rolling_` tasks enable read-ahead beside port sharing. `rolling_cover` also reaches an instruction that reads ahead after a joined one. |
+| `vec_fp_pair` | `convert_bmc`, `accumulate_bmc` and `rolling_bmc` 76, `widen_bmc` 84, `convert_cover` and `accumulate_cover` 92, `widen_cover` 102 | `vec_fp_exec` runs one sharing instruction from reset to idle. A read request can be refused, but not twice in a row. Writes can be withheld for eight clocks in total in the bounded tasks and for 28 in the covers. Each register row holds a fixed pattern. One fixed value stands for a row that the instruction has overwritten, an unused port and a clock that answers no grant. The checks cover the captured operands, one write per register with all its bytes, pending masks, flags and completion. A separate launch history checks both lane responses at ten, nine or eleven clocks for conversion, accumulation or widening. The covers exercise denied writes, fill all four queue entries and convert in place. `rolling_bmc` enables read-ahead for other instructions. |
+| `vec_pair_walk` | `bmc` 24, `accumulate_bmc`, `widen_bmc` and `convert_bmc` 58, `cover` 90, and each of the five with the prefix `rolling_` at the same depth | One program of six instructions with free register groups goes through `vec_unit`, `vec_engine` and the executors. The first is a packed dot, the second an FP instruction that can join it, and the rest any sharing forms. The program has no memory operation, flush, fault or nonzero `vstart`. Register reads and lane results are zero, so data are not checked. The simulation checks of those four modules are the properties. The checks of other modules, such as `vec_fp_contexts`, are not compiled. `bmc` leaves the FP form and the commit stalls free. The longer bounded tasks fix the form and commit without stalls. Both cover tasks retain the goals with a first FP accumulate and also seek a deferred widening write. At most five other instructions can each compete for four writes. This cannot test the cutoff after 32 denials. The `rolling_` tasks enable read-ahead beside port sharing. `rolling_cover` also reaches an instruction that reads ahead after a joined one. |
 
 The first two targets prove small blocks by induction. The last two are
 bounded and hold only to the stated depth, for one instruction and for one

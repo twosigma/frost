@@ -1,14 +1,14 @@
 [tasks]
-bmc bmc_mode any
-accumulate_bmc bmc_mode fma
-widen_bmc bmc_mode scale
-convert_bmc bmc_mode convert
-cover cover_mode fma
-rolling_bmc bmc_mode rolled rolled_any
-rolling_accumulate_bmc bmc_mode rolled rolled_fma
-rolling_widen_bmc bmc_mode rolled rolled_scale
-rolling_convert_bmc bmc_mode rolled rolled_convert
-rolling_cover cover_mode rolled rolled_fma
+bmc bmc_mode any plain_bmc
+accumulate_bmc bmc_mode fma plain_bmc
+widen_bmc bmc_mode scale plain_bmc
+convert_bmc bmc_mode convert plain_bmc
+cover cover_mode
+rolling_bmc bmc_mode rolled rolled_any roll_bmc
+rolling_accumulate_bmc bmc_mode rolled rolled_fma roll_bmc
+rolling_widen_bmc bmc_mode rolled rolled_scale roll_bmc
+rolling_convert_bmc bmc_mode rolled rolled_convert roll_bmc
+rolling_cover cover_mode rolled
 
 [options]
 bmc_mode: mode bmc
@@ -36,10 +36,12 @@ cover_mode: btor btormc
 setenv YOSYS_MAX_THREADS 1
 any: read_slang --single-unit --top vec_pair_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
 fma: read_slang --single-unit --top vec_pair_walk_formal -GFORM=0 -GSTALLS=0 -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
+cover: read_slang --single-unit --top vec_pair_walk_formal -GFORM=3 -GSTALLS=0 -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
 scale: read_slang --single-unit --top vec_pair_walk_formal -GFORM=1 -GSTALLS=0 -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
 convert: read_slang --single-unit --top vec_pair_walk_formal -GFORM=2 -GSTALLS=0 -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
 rolled_any: read_slang --single-unit --top vec_pair_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
 rolled_fma: read_slang --single-unit --top vec_pair_walk_formal -GFORM=0 -GSTALLS=0 -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
+rolling_cover: read_slang --single-unit --top vec_pair_walk_formal -GFORM=3 -GSTALLS=0 -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
 rolled_scale: read_slang --single-unit --top vec_pair_walk_formal -GFORM=1 -GSTALLS=0 -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
 rolled_convert: read_slang --single-unit --top vec_pair_walk_formal -GFORM=2 -GSTALLS=0 -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
 hierarchy -top vec_pair_walk_formal
@@ -48,10 +50,13 @@ prep -top vec_pair_walk_formal -flatten
 memory_map -keepdc
 opt -keepdc -purge
 select -assert-min 60 t:$check r:FLAVOR=assert %i
-~rolled: select -assert-count 7 t:$check r:FLAVOR=cover %i
-rolled: select -assert-count 8 t:$check r:FLAVOR=cover %i
+plain_bmc: select -assert-count 7 t:$check r:FLAVOR=cover %i
+roll_bmc: select -assert-count 8 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 8 t:$check r:FLAVOR=cover %i
+rolling_cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
 
 [files]
+vec_fp_service_latency.svh
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/misaligned/ma_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv

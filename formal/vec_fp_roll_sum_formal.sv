@@ -33,14 +33,18 @@ module vec_fp_roll_sum_formal #(
   logic hole, sixteen;
   logic [31:0] seed_q;
   wire  [15:0] length = LONG ? 128 : sixteen ? 16 : 9;
-  wire  [11:0] last = LONG ? 2597 : sixteen ? 83 : 55;
+  // First term at t=10. A half add takes three clocks. Each new
+  // register after the first adds a seven-clock refill. Writeback
+  // is two clocks after the final response.
+  localparam int LastHalf = 10 + 128 * 3 + 7 * 7 + 2;
+  wire [11:0] last = LONG ? LastHalf : sixteen ? 83 : 55;
   logic ready, idle, we;
   logic [31:0] be;
   logic [4:0] dest;
   logic [255:0] value;
   logic [3:0][4:0] rows;
   logic [3:0][255:0] rf, fabric;
-  wire valid = !rst && (t == 0 || (LONG && t == 2598));
+  wire valid = !rst && (t == 0 || (LONG && t == LastHalf + 1));
   wire [31:0] insn = {6'd3, !hole, 5'd8, 5'd3, 3'd1, 5'd5, 7'h57};
   always @(posedge clk) begin
     past <= 1;
@@ -86,7 +90,7 @@ module vec_fp_roll_sum_formal #(
       .o_wr_mask()
   );
   wire response = dut.state == 11 && dut.lane_valid;
-  wire fire = LONG ? dut.lane_launch[0] : dut.ordered_launch;
+  wire fire = dut.ordered_launch;
   always @(posedge clk) begin
     if (past) begin
       p_reset : assert (!$past(rst) || (idle && !we && !fire));
@@ -132,7 +136,7 @@ module vec_fp_roll_sum_formal #(
     logic [7:0] launched, returned;
     logic [31:0] acc;
     wire [31:0] feedback = response && (!hole || returned != 3) ? dut.lane_result[31:0] : acc;
-    wire [11:0] launch_date = LONG ? 10 + launched*20 + (launched >> 4)*4 :
+    wire [11:0] launch_date = LONG ? 10 + launched*3 + (launched >> 4)*7 :
         10 + launched*4 + (launched >> 3)*7;
     always @(posedge clk) begin
       if (rst) begin
@@ -161,7 +165,7 @@ module vec_fp_roll_sum_formal #(
           if (!LONG) assert (value[31:0] == acc);
         end
         if (LONG) begin
-          c_long : cover (t == 2598 && valid && ready && $past(we));
+          c_long : cover (t == LastHalf + 1 && valid && ready && $past(we));
         end else begin
           c_vl9 : cover (t == 55 && we && !hole);
           c_vl16 : cover (t == 83 && we && hole);

@@ -19,7 +19,7 @@ original_cover: depth 192
 timeout 600
 
 [engines]
-bmc_mode: smtbmc --nopresat boolector
+bmc_mode: btor btormc --checkall
 prove_mode: smtbmc boolector
 cover_mode: smtbmc boolector
 
@@ -48,6 +48,7 @@ bmc_mode: memory_map -keepdc
 bmc_mode: opt -fast -keepdc
 
 [files]
+vec_fp_service_latency.svh
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv

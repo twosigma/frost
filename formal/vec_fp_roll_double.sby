@@ -26,6 +26,7 @@ memory_map -keepdc
 opt -fast -keepdc
 
 [files]
+vec_fp_service_latency.svh
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv

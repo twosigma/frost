@@ -36,6 +36,7 @@ original: select -assert-count 23 t:$check r:FLAVOR=assert %i
 select -assert-count 7 t:$check r:FLAVOR=cover %i
 
 [files]
+vec_fp_service_latency.svh
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv

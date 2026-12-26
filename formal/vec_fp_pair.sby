@@ -37,9 +37,10 @@ prep -top vec_fp_pair_formal -flatten
 memory_map -keepdc
 opt -fast -keepdc
 select -assert-min 2 t:$check r:FLAVOR=assume %i
-select -assert-count 8 t:$check r:FLAVOR=cover %i
+select -assert-count 9 t:$check r:FLAVOR=cover %i
 
 [files]
+vec_fp_service_latency.svh
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
