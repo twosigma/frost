@@ -701,7 +701,7 @@ def test_run_removes_the_container_when_interrupted(
 
 
 def test_run_logged_reports_while_the_command_is_silent(tmp_path: Path) -> None:
-    """Report lines reach the log between the command's own lines."""
+    """Report lines reach the log during silence (emission, not exact cadence)."""
     release = tmp_path / "release"
     child = (
         "from pathlib import Path\n"
