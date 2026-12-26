@@ -78,6 +78,15 @@ def _clear_inputs(dut: Any) -> None:
     dut.i_mispredict_commit_q.value = 0
     dut.i_correct_branch_commit_pending.value = 0
     dut.i_correct_branch_commit_q.value = 0
+    dut.i_btb_s2_hold_valid.value = 0
+    dut.i_btb_s2_hold_pc.value = 0
+    dut.i_btb_s2_hold_branch_target.value = 0
+    dut.i_btb_s2_hold_branch_taken.value = 0
+    dut.i_btb_s2_hold_is_compressed.value = 0
+    dut.i_btb_s2_hold_is_call.value = 0
+    dut.i_btb_s2_hold_is_return.value = 0
+    dut.i_btb_s2_hold_is_jal.value = 0
+    dut.i_btb_s2_hold_is_jalr.value = 0
     dut.i_correct_branch_commit_pending_2_raw.value = 0
     dut.i_correct_branch_commit_q_2.value = 0
 
@@ -98,6 +107,21 @@ def _drive_correct_branch_commit(dut: Any, fields: Mapping[str, int | bool]) -> 
     """Drive the correctly-predicted branch commit path."""
     dut.i_correct_branch_commit_pending.value = 1
     dut.i_correct_branch_commit_q.value = _pack_correct_branch_commit(fields)
+
+
+def _drive_btb_s2_hold(dut: Any, fields: Mapping[str, int | bool]) -> None:
+    """Drive the deferred slot-2 BTB-only hold path."""
+    dut.i_btb_s2_hold_valid.value = 1
+    dut.i_btb_s2_hold_pc.value = int(fields.get("pc", 0))
+    dut.i_btb_s2_hold_branch_target.value = int(fields.get("branch_target", 0))
+    dut.i_btb_s2_hold_branch_taken.value = int(bool(fields.get("branch_taken", False)))
+    dut.i_btb_s2_hold_is_compressed.value = int(
+        bool(fields.get("is_compressed", False))
+    )
+    dut.i_btb_s2_hold_is_call.value = int(bool(fields.get("is_call", False)))
+    dut.i_btb_s2_hold_is_return.value = int(bool(fields.get("is_return", False)))
+    dut.i_btb_s2_hold_is_jal.value = int(bool(fields.get("is_jal", False)))
+    dut.i_btb_s2_hold_is_jalr.value = int(bool(fields.get("is_jalr", False)))
 
 
 def _drive_correct_branch_commit_2(dut: Any, fields: Mapping[str, int | bool]) -> None:
@@ -886,3 +910,181 @@ async def test_jal_install_yields_to_slot1_and_to_recovery(dut: Any) -> None:
         _assert_late_btb_candidate(dut, pc=0xE00, taken=True)
     else:
         _assert_late_btb_candidate(dut, pc=0, taken=False)
+
+
+@cocotb.test()
+async def test_late_priority_recovery_s1_hold_s2(dut: Any) -> None:
+    """Late BTB priority follows recovery > s1 > hold > s2, with late candidate independent of early."""
+    await _setup_test(dut)
+
+    _drive_mispredict_commit(
+        dut,
+        {
+            "redirect_pc": 0x1100,
+            "pc": 0x1000,
+            "branch_target": 0x1100,
+            "branch_taken": True,
+            "is_branch": True,
+        },
+    )
+    _drive_correct_branch_commit(
+        dut,
+        {
+            "pc": 0x2000,
+            "branch_target": 0x2100,
+            "branch_taken": False,
+            "is_branch": True,
+        },
+    )
+    _drive_btb_s2_hold(
+        dut,
+        {
+            "pc": 0x3000,
+            "branch_target": 0x3100,
+            "branch_taken": True,
+            "is_compressed": True,
+        },
+    )
+    _drive_correct_branch_commit_2(
+        dut,
+        {
+            "pc": 0x4000,
+            "branch_target": 0x4100,
+            "branch_taken": False,
+            "is_branch": True,
+        },
+    )
+    await _settle(dut)
+    _assert_btb_update(
+        _read_from_ex(dut), pc=0x1000, target=0x1100, taken=True, compressed=False
+    )
+    _assert_late_btb_candidate(dut, pc=0x1000, taken=True)
+
+    # Drop commit recovery: slot-1 wins over hold and slot-2.
+    dut.i_mispredict_recovery_pending.value = 0
+    await _settle(dut)
+    _assert_btb_update(
+        _read_from_ex(dut), pc=0x2000, target=0x2100, taken=False, compressed=False
+    )
+    _assert_late_btb_candidate(dut, pc=0x2000, taken=False)
+
+    # Drop slot-1: deferred hold wins over direct slot-2.
+    dut.i_correct_branch_commit_pending.value = 0
+    await _settle(dut)
+    _assert_btb_update(
+        _read_from_ex(dut), pc=0x3000, target=0x3100, taken=True, compressed=True
+    )
+    _assert_late_btb_candidate(dut, pc=0x3000, taken=True)
+
+    # Early recovery overrides the bus while hold remains the late candidate.
+    dut.i_early_mispredict_active.value = 1
+    dut.i_early_mispredict_redirect_pc.value = 0x5100
+    dut.i_early_mispredict_pc.value = 0x5000
+    dut.i_early_mispredict_branch_target.value = 0x5100
+    dut.i_early_mispredict_branch_taken.value = 0
+    await _settle(dut)
+    _assert_btb_update(
+        _read_from_ex(dut), pc=0x5000, target=0x5100, taken=False, compressed=False
+    )
+    _assert_late_btb_candidate(dut, pc=0x3000, taken=True)
+
+    # Drop early recovery and hold: direct slot-2 wins.
+    dut.i_early_mispredict_active.value = 0
+    dut.i_btb_s2_hold_valid.value = 0
+    await _settle(dut)
+    _assert_btb_update(
+        _read_from_ex(dut), pc=0x4000, target=0x4100, taken=False, compressed=False
+    )
+    _assert_late_btb_candidate(dut, pc=0x4000, taken=False)
+
+
+@cocotb.test()
+async def test_hold_and_slot2_bypass_non_training_slot1_with_cold_return_parity(
+    dut: Any,
+) -> None:
+    """Non-training slot-1 commits do not block hold or slot-2; hold honors COLD_RETURN."""
+    await _setup_test(dut)
+    cold_return = bool(int(dut.COLD_RETURN.value))
+
+    # Non-return JALR in slot 1 never wants BTB, so deferred hold drains immediately.
+    _drive_correct_branch_commit(
+        dut,
+        {
+            "pc": 0x6000,
+            "branch_target": 0x6100,
+            "branch_taken": True,
+            "is_branch": True,
+            "is_jalr": True,
+            "is_return": False,
+        },
+    )
+    _drive_btb_s2_hold(
+        dut,
+        {
+            "pc": 0x6200,
+            "branch_target": 0x6300,
+            "branch_taken": True,
+            "is_compressed": True,
+        },
+    )
+    await _settle(dut)
+    output = _read_from_ex(dut)
+    assert not output["branch_taken"]
+    _assert_btb_update(output, pc=0x6200, target=0x6300, taken=True, compressed=True)
+    _assert_late_btb_candidate(dut, pc=0x6200, taken=True)
+
+    # With hold idle, non-training slot 1 lets slot 2 pass through directly.
+    dut.i_btb_s2_hold_valid.value = 0
+    _drive_correct_branch_commit_2(
+        dut,
+        {
+            "pc": 0x6400,
+            "branch_target": 0x6500,
+            "branch_taken": False,
+            "is_branch": True,
+        },
+    )
+    await _settle(dut)
+    output = _read_from_ex(dut)
+    _assert_btb_update(output, pc=0x6400, target=0x6500, taken=False, compressed=False)
+
+    # Held JAL / return obeys COLD_RETURN (and JAL is never marked return).
+    for is_jal, is_jalr, is_ret, is_call, expect_ret in (
+        (True, False, False, True, False),
+        (True, False, True, False, False),
+        (False, True, True, False, True),
+        (False, True, False, True, False),
+    ):
+        _clear_inputs(dut)
+        _drive_btb_s2_hold(
+            dut,
+            {
+                "pc": 0x7000,
+                "branch_target": 0x7100,
+                "branch_taken": True,
+                "is_compressed": True,
+                "is_jal": is_jal,
+                "is_jalr": is_jalr,
+                "is_return": is_ret,
+                "is_call": is_call,
+            },
+        )
+        await _settle(dut)
+        output = _read_from_ex(dut)
+        assert not output["branch_taken"]
+        wants_install = cold_return and (is_jal or is_ret)
+        if not wants_install:
+            assert not output["btb_update"]
+            _assert_late_btb_candidate(dut, pc=0, taken=False)
+        else:
+            _assert_btb_update(
+                output,
+                pc=0x7000,
+                target=0x7100,
+                taken=True,
+                compressed=True,
+                call=is_call,
+                ret=expect_ret,
+                jump=True,
+            )
+            _assert_late_btb_candidate(dut, pc=0x7000, taken=True)

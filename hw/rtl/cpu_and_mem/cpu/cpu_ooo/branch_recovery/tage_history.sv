@@ -65,9 +65,11 @@
  * and records it by ROB tag. Early recovery reads both histories from that
  * entry. Retirement trains the tagged predictor for a covered conditional
  * branch or the indirect predictor for a covered non-return JALR, one
- * instruction per cycle, holding a slot-2 branch for a cycle in which slot 1
- * does not train. A newer slot-2 branch replaces a held one, and reusing its
- * entry drops it. Both speculative pointers rewind past the recovered branch
+ * instruction per cycle, holding deferred slot-2 branches (up to two deep with
+ * DUAL_HOLD set, draining oldest first) for a cycle in which slot 1 does not
+ * train. A newer slot-2 branch replaces the tail hold entry on overflow, and
+ * reusing an entry's FTQ slot drops it. Both speculative pointers rewind past
+ * the recovered branch
  * on early recovery. A full flush loads both from the pre-edge commit pointer.
  * When commit-time recovery retires the owner at that pointer, the commit
  * pointer advances and any training read samples the retiring row on the
@@ -87,7 +89,9 @@ module tage_history #(
     parameter int unsigned HIST4 = riscv_pkg::TageHist4Bits,
     // JALs take history-only entries for their early recovery from
     // allocation (riscv_pkg::EarlyJalRecovery).
-    parameter bit JAL_ENTRIES = riscv_pkg::EarlyJalRecovery
+    parameter bit JAL_ENTRIES = riscv_pkg::EarlyJalRecovery,
+    // Hold up to two deferred slot-2 trainings in an oldest-first FIFO.
+    parameter bit DUAL_HOLD = 1'b1
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -625,15 +629,31 @@ module tage_history #(
   // ===========================================================================
   // Training
   // ===========================================================================
-  // Slot 1 trains first; a slot-2 branch waits in a one-deep hold for a cycle
-  // without slot-1 training, and a newer one replaces it. Its entry is free
-  // once it retires, so the hold is dropped when a new branch's entry is
-  // written over it.
+  // Slot 1 trains first; deferred slot-2 branches wait in an oldest-first hold
+  // FIFO (two deep with DUAL_HOLD set, one deep when cleared) for a cycle
+  // without slot-1 training. Each held entry is dropped if a new branch's FTQ
+  // entry overwrites its row; with DUAL_HOLD set, held2 shifts down into held
+  // whenever held drains or is invalidated while held2 remains valid.
   logic held_valid;
   logic [FTQ_IDX_BITS-1:0] held_idx;
   logic held_taken;
   logic held_mispredicted;
   logic [riscv_pkg::PhysAddrBits-2:0] held_target;
+  logic held2_valid;
+  logic [FTQ_IDX_BITS-1:0] held2_idx;
+  logic held2_taken;
+  logic held2_mispredicted;
+  logic [riscv_pkg::PhysAddrBits-2:0] held2_target;
+  logic held_reused;
+  logic held2_reused;
+  logic held_keep;
+  logic held2_keep;
+  logic defer_slot2;
+  assign held_reused = pd_entry_pending && (ftq_write_ptr == held_idx);
+  assign held2_reused = pd_entry_pending && (ftq_write_ptr == held2_idx);
+  assign held_keep = held_valid && commit_branch[0] && !held_reused;
+  assign held2_keep = DUAL_HOLD && held2_valid && !held2_reused;
+  assign defer_slot2 = commit_branch[1] && (commit_branch[0] || held_valid);
   logic train_sel_valid;
   logic [FTQ_IDX_BITS-1:0] train_sel_idx;
   logic train_sel_taken;
@@ -663,17 +683,51 @@ module tage_history #(
   end
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
-      held_valid <= 1'b0;
-    end else if (commit_branch[1] && (commit_branch[0] || held_valid)) begin
-      held_valid <= 1'b1;
-      held_idx <= commit_ftq_idx[1];
-      held_taken <= i_commit_taken[1];
-      held_mispredicted <= i_commit_mispredicted[1];
-      held_target <= i_commit_target[1];
-    end else if (held_valid && !commit_branch[0]) begin
-      held_valid <= 1'b0;
-    end else if (pd_entry_pending && (ftq_write_ptr == held_idx)) begin
-      held_valid <= 1'b0;
+      held_valid  <= 1'b0;
+      held2_valid <= 1'b0;
+    end else if (!DUAL_HOLD) begin
+      held2_valid <= 1'b0;
+      if (defer_slot2) begin
+        held_valid        <= 1'b1;
+        held_idx          <= commit_ftq_idx[1];
+        held_taken        <= i_commit_taken[1];
+        held_mispredicted <= i_commit_mispredicted[1];
+        held_target       <= i_commit_target[1];
+      end else if (held_valid && !commit_branch[0]) begin
+        held_valid <= 1'b0;
+      end else if (held_reused) begin
+        held_valid <= 1'b0;
+      end
+    end else begin
+      if (held_keep) begin
+        held_valid <= 1'b1;
+      end else if (held2_keep) begin
+        held_valid        <= 1'b1;
+        held_idx          <= held2_idx;
+        held_taken        <= held2_taken;
+        held_mispredicted <= held2_mispredicted;
+        held_target       <= held2_target;
+      end else if (defer_slot2) begin
+        held_valid        <= 1'b1;
+        held_idx          <= commit_ftq_idx[1];
+        held_taken        <= i_commit_taken[1];
+        held_mispredicted <= i_commit_mispredicted[1];
+        held_target       <= i_commit_target[1];
+      end else begin
+        held_valid <= 1'b0;
+      end
+
+      if (defer_slot2 && (held_keep || held2_keep)) begin
+        held2_valid        <= 1'b1;
+        held2_idx          <= commit_ftq_idx[1];
+        held2_taken        <= i_commit_taken[1];
+        held2_mispredicted <= i_commit_mispredicted[1];
+        held2_target       <= i_commit_target[1];
+      end else if (held_keep && held2_keep) begin
+        held2_valid <= 1'b1;
+      end else begin
+        held2_valid <= 1'b0;
+      end
     end
   end
 
@@ -753,8 +807,10 @@ module tage_history #(
     logic missed;
   } f_training_t;
   logic [1:0] f_retiring;
-  f_training_t f_retire_0, f_retire_1, f_held, f_selected;
-  logic f_defer_slot2, f_keep_held;
+  f_training_t f_retire_0, f_retire_1, f_held, f_held2, f_selected;
+  logic f_defer_slot2, f_keep_held, f_keep_held2;
+  logic f_expect_held_valid, f_expect_held2_valid;
+  f_training_t f_expect_held, f_expect_held2;
   assign f_retiring = i_commit_valid & (i_commit_cond_branch | i_commit_jalr);
   assign f_retire_0 = {
     ftq_idx_by_tag[i_commit_tag[0]], i_commit_target[0], i_commit_taken[0], i_commit_mispredicted[0]
@@ -763,10 +819,27 @@ module tage_history #(
     ftq_idx_by_tag[i_commit_tag[1]], i_commit_target[1], i_commit_taken[1], i_commit_mispredicted[1]
   };
   assign f_held = {held_idx, held_target, held_taken, held_mispredicted};
+  assign f_held2 = {held2_idx, held2_target, held2_taken, held2_mispredicted};
   assign f_selected = f_retiring[0] ? f_retire_0 : held_valid ? f_held : f_retire_1;
   assign f_defer_slot2 = f_retiring[1] && (f_retiring[0] || held_valid);
   assign f_keep_held = held_valid && f_retiring[0] &&
                        !(pd_entry_pending && (ftq_write_ptr == held_idx));
+  assign f_keep_held2 = DUAL_HOLD && held2_valid &&
+                        !(pd_entry_pending && (ftq_write_ptr == held2_idx));
+  always_comb begin
+    if (!DUAL_HOLD) begin
+      f_expect_held_valid  = f_defer_slot2 || f_keep_held;
+      f_expect_held        = f_defer_slot2 ? f_retire_1 : f_held;
+      f_expect_held2_valid = 1'b0;
+      f_expect_held2       = f_held2;
+    end else begin
+      f_expect_held_valid = f_keep_held || f_keep_held2 || f_defer_slot2;
+      f_expect_held = f_keep_held ? f_held : f_keep_held2 ? f_held2 : f_retire_1;
+      f_expect_held2_valid = (f_defer_slot2 && (f_keep_held || f_keep_held2)) ||
+                             (f_keep_held && f_keep_held2);
+      f_expect_held2 = (f_defer_slot2 && (f_keep_held || f_keep_held2)) ? f_retire_1 : f_held2;
+    end
+  end
 
   logic [TAGE_TABLES-1:0] f_retired_fold_ok;
   logic [TAGE_TABLES-1:0] f_early_fold_ok;
@@ -790,11 +863,14 @@ module tage_history #(
       p_early_dir_fold_exact : assert (&f_early_fold_ok);
       p_dir_fold_exact : assert (&f_dir_fold_ok);
       p_lookup_dir_fold_exact : assert (&f_lookup_fold_ok);
-      p_hold_contains_retired_slot :
-      assert (held_valid == $past(!i_rst && (f_defer_slot2 || f_keep_held)));
+      p_hold_contains_retired_slot : assert (held_valid == $past(!i_rst && f_expect_held_valid));
       if (held_valid) begin
-        p_held_training_payload :
-        assert (f_held == ($past(f_defer_slot2) ? $past(f_retire_1) : $past(f_held)));
+        p_held_training_payload : assert (f_held == $past(f_expect_held));
+      end
+      p_hold2_implies_hold1 : assert (!held2_valid || held_valid);
+      p_hold2_contains_retired_slot : assert (held2_valid == $past(!i_rst && f_expect_held2_valid));
+      if (held2_valid) begin
+        p_held2_training_payload : assert (f_held2 == $past(f_expect_held2));
       end
       if ((|f_retiring) || held_valid) begin
         p_retirement_selects_its_ftq_row : assert (train_read_idx == f_selected.index);
@@ -818,6 +894,23 @@ module tage_history #(
           !i_rst && held_valid && !f_defer_slot2 && f_retiring[0] &&
                    pd_entry_pending && ftq_write_ptr == held_idx
       ) && !held_valid);
+      c_hold2_shift_on_drain :
+      cover ($past(
+          !i_rst && DUAL_HOLD && held_valid && held2_valid && !f_retiring[0] &&
+                   f_retiring[1] && !pd_entry_pending
+      ) && held_valid && held2_valid);
+      c_hold2_reused_dropped :
+      cover ($past(
+          !i_rst && DUAL_HOLD && held_valid && held2_valid && f_retiring[0] &&
+                   !f_retiring[1] && pd_entry_pending && ftq_write_ptr == held2_idx &&
+                   ftq_write_ptr != held_idx
+      ) && held_valid && !held2_valid);
+      c_hold1_reused_compacts_hold2 :
+      cover ($past(
+          !i_rst && DUAL_HOLD && held_valid && held2_valid && f_retiring[0] &&
+                   !f_retiring[1] && pd_entry_pending && ftq_write_ptr == held_idx &&
+                   ftq_write_ptr != held2_idx
+      ) && held_valid && !held2_valid);
       p_retired_path : assert (retired_hist == f_path);
       p_retired_direction : assert (retired_dir_hist == f_dir);
       if (f_accepted) begin

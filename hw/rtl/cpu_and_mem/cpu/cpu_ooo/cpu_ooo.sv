@@ -2689,6 +2689,15 @@ module cpu_ooo #(
   // combinationally on early_mispredict_active.
   logic correct_branch_commit_pending_2_raw;
   riscv_pkg::correct_branch_commit_capture_t correct_branch_commit_q_2;
+  logic btb_s2_hold_valid;
+  logic [XLEN-1:0] btb_s2_hold_pc;
+  logic [XLEN-1:0] btb_s2_hold_branch_target;
+  logic btb_s2_hold_branch_taken;
+  logic btb_s2_hold_is_compressed;
+  logic btb_s2_hold_is_call;
+  logic btb_s2_hold_is_return;
+  logic btb_s2_hold_is_jal;
+  logic btb_s2_hold_is_jalr;
   logic checkpoint_free_2;
   logic [riscv_pkg::CheckpointIdWidth-1:0] checkpoint_free_id_2;
   logic rob_head_commit_misprediction_candidate;
@@ -4462,6 +4471,15 @@ module cpu_ooo #(
       .o_correct_branch_commit_q(correct_branch_commit_q),
       .o_correct_branch_commit_pending_2_raw(correct_branch_commit_pending_2_raw),
       .o_correct_branch_commit_q_2(correct_branch_commit_q_2),
+      .o_btb_s2_hold_valid(btb_s2_hold_valid),
+      .o_btb_s2_hold_pc(btb_s2_hold_pc),
+      .o_btb_s2_hold_branch_target(btb_s2_hold_branch_target),
+      .o_btb_s2_hold_branch_taken(btb_s2_hold_branch_taken),
+      .o_btb_s2_hold_is_compressed(btb_s2_hold_is_compressed),
+      .o_btb_s2_hold_is_call(btb_s2_hold_is_call),
+      .o_btb_s2_hold_is_return(btb_s2_hold_is_return),
+      .o_btb_s2_hold_is_jal(btb_s2_hold_is_jal),
+      .o_btb_s2_hold_is_jalr(btb_s2_hold_is_jalr),
       .o_checkpoint_free_2(checkpoint_free_2),
       .o_checkpoint_free_id_2(checkpoint_free_id_2),
       .o_flush_pipeline(flush_pipeline),
@@ -4742,6 +4760,15 @@ module cpu_ooo #(
       .i_mispredict_commit_q(mispredict_commit_q),
       .i_correct_branch_commit_pending(correct_branch_commit_pending),
       .i_correct_branch_commit_q(correct_branch_commit_q),
+      .i_btb_s2_hold_valid(btb_s2_hold_valid),
+      .i_btb_s2_hold_pc(btb_s2_hold_pc),
+      .i_btb_s2_hold_branch_target(btb_s2_hold_branch_target),
+      .i_btb_s2_hold_branch_taken(btb_s2_hold_branch_taken),
+      .i_btb_s2_hold_is_compressed(btb_s2_hold_is_compressed),
+      .i_btb_s2_hold_is_call(btb_s2_hold_is_call),
+      .i_btb_s2_hold_is_return(btb_s2_hold_is_return),
+      .i_btb_s2_hold_is_jal(btb_s2_hold_is_jal),
+      .i_btb_s2_hold_is_jalr(btb_s2_hold_is_jalr),
       .i_correct_branch_commit_pending_2_raw(correct_branch_commit_pending_2_raw),
       .i_correct_branch_commit_q_2(correct_branch_commit_q_2),
       .o_btb_late_update_pc(btb_late_update_pc),

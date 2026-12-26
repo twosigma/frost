@@ -2835,13 +2835,17 @@ without them. Registry entries default to keeping the clocks.
 `misprediction_flush_controller` checks that the registered fetch flush
 matches the individual recovery pulses on every edge. It exercises early and
 retired mispredictions together with traps, xRETs, native and translation
-fences, and reset.
+fences, reset, one-shot slot-2 checkpoint freeing across checkpoint reuse, and
+the decoupled slot-2 BTB pending-hold register across back-to-back dual-branch
+commits, early/commit recovery, full flushes, and `COLD_RETURN` policies.
 
 `tage_history` checks path and direction history updates (including incremental
 folded table indices over the `(6, 18, 54, 128)` direction history lengths),
 reset, predecode and early recovery, and retirement restores. It covers saved
-lookup training for conditional branches and JALRs, slot-2 training hold, and
-freeing JAL entries.
+lookup training for conditional branches and JALRs, the two-deep oldest-first
+slot-2 training hold FIFO (including same-cycle shift on drain, tail replacement
+on overflow, and per-slot FTQ reuse invalidation/compaction), and freeing JAL
+entries.
 The commit recovery cases drive a registered conditional or JAL miss on the
 flush edge. They check the restored histories, training for the retiring
 conditional, and training after reuse of the squashed branch's ROB tag. Both
@@ -2877,12 +2881,15 @@ flush against the latest snapshot dispatched to the ROB head. Its covers
 exercise both allocation slots and a head tag that wrapped to zero.
 
 `ex_comb_synthesizer` checks the selected BTB update and return-stack
-operation for an early direct or indirect jump, call, return, or coroutine swap.
+operation for an early direct or indirect jump, call, return, or coroutine swap,
+along with late BTB priority ordering (`recovery > slot 1 > slot-2 hold > slot 2`)
+and non-training slot-1 bypass.
 It checks both instruction lengths and the full link address for a push.
 The entry clears `COLD_RETURN`, so correct returns and JALs train nothing. With
 `COLD_RETURN=1`, in `ex_comb_synthesizer_cold_return`, a correct return or JAL
-installs its fast-BTB entry from either commit slot, after slot-1 training and
-every recovery, while non-return JALRs still train nothing.
+installs its fast-BTB entry from slot 1, the deferred slot-2 hold, or slot 2,
+after slot-1 training and every recovery, while non-return JALRs still train
+nothing.
 `early_misprediction_recovery` checks execute-time branch and JALR recovery as
 well as allocation-time JAL staging, launch conditions, and fallback to
 commit-time recovery. `cpu_top_early_jal_ras_flush` builds `cpu_top` with

@@ -447,6 +447,9 @@ module flush_rat_bridge_formal #(
     end
   end
 
+  wire held_slot2 = controller.o_btb_s2_hold_valid ||
+      controller.o_correct_branch_commit_pending_2_raw;
+
   always_ff @(posedge i_clk) begin
     if (!rst) begin
       p_accounted : assert (pool == (live | retired | model_mask) && !(|(retired & live)));
@@ -513,7 +516,7 @@ module flush_rat_bridge_formal #(
       c_full_backend : cover (full && backend && !free1 && |pool);
       c_older_free : cover (redirect && restore && free1 && free_id != restore_id);
       c_dual : cover (free1 && free2 && free_id != free_id_2);
-      c_held : cover (controller.o_correct_branch_commit_pending_2_raw && !free2 && !full);
+      c_held : cover (held_slot2 && !free2 && !full);
       c_early_mask : cover (|model_mask && |live && !full);
       c_reuse : cover (save && free_mask[save_id] && |model_mask && in_use_next[save_id]);
     end

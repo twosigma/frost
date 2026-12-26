@@ -15,8 +15,8 @@ read_slang --top tage_history --single-unit -DSYNTHESIS -DTAGE_JAL_HISTORY_PROOF
 hierarchy -top tage_history
 script free_undefined.ys
 prep -top tage_history -flatten
-select -assert-count 29 t:$check r:FLAVOR=assert %i
-select -assert-count 14 t:$check r:FLAVOR=cover %i
+select -assert-count 32 t:$check r:FLAVOR=assert %i
+select -assert-count 17 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

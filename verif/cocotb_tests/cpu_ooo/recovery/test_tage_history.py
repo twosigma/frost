@@ -726,8 +726,9 @@ async def test_branch_without_a_lookup_or_not_conditional_does_not_train(
 
 @cocotb.test()
 async def test_slot2_training_waits_one_deep_and_newer_replaces_it(dut: Any) -> None:
-    """Slot 1 trains first; a held slot-2 branch drains or is replaced."""
+    """Slot 1 trains first; deferred slot-2 branches drain oldest-first up to FIFO depth."""
     await _setup_test(dut)
+    dual_hold = bool(int(dut.DUAL_HOLD.value))
 
     # Each branch's saved lookup carries its tag in index1.
     for tag, lookup in (
@@ -736,6 +737,7 @@ async def test_slot2_training_waits_one_deep_and_newer_replaces_it(dut: Any) -> 
         (3, LOOKUP_A),
         (4, LOOKUP_B),
         (5, LOOKUP_A),
+        (6, LOOKUP_B),
     ):
         idx = await _accept_branch(dut, lookup={**lookup, "index1": tag}, bank=tag & 1)
         await _allocate(dut, tag, idx)
@@ -746,16 +748,44 @@ async def test_slot2_training_waits_one_deep_and_newer_replaces_it(dut: Any) -> 
     # Both slots retire branches: slot 1 trains, slot 2 waits.
     await _commit(dut, [_branch(1), _branch(2)])
     assert _train(dut)["lookup"]["index1"] == 1
-    # Slot 1 trains again and a newer slot 2 replaces the held one.
+    # Slot 1 trains again with a second slot-2 branch.
     await _commit(dut, [_branch(3), _branch(4)])
     assert _train(dut)["lookup"]["index1"] == 3
-    # A cycle without slot-1 training drains the hold.
-    await _commit(dut, [None, None])
-    train = _train(dut)
-    assert train["valid"]
-    assert train["lookup"]["index1"] == 4
-    await _step(dut)
-    assert not _train(dut)["valid"]
+    if dual_hold:
+        # 2-deep FIFO drains oldest-first: tag 2 then tag 4.
+        await _commit(dut, [None, None])
+        train = _train(dut)
+        assert train["valid"]
+        assert train["lookup"]["index1"] == 2
+        await _commit(dut, [None, None])
+        train = _train(dut)
+        assert train["valid"]
+        assert train["lookup"]["index1"] == 4
+        await _step(dut)
+        assert not _train(dut)["valid"]
+
+        # Three consecutive dual-branch commits overflow the 2-deep FIFO:
+        # oldest entry (2) stays in held while newer slot-2 (6) replaces held2 (4).
+        await _commit(dut, [_branch(1), _branch(2)])
+        assert _train(dut)["lookup"]["index1"] == 1
+        await _commit(dut, [_branch(3), _branch(4)])
+        assert _train(dut)["lookup"]["index1"] == 3
+        await _commit(dut, [_branch(5), _branch(6)])
+        assert _train(dut)["lookup"]["index1"] == 5
+        await _commit(dut, [None, None])
+        assert _train(dut)["valid"] and _train(dut)["lookup"]["index1"] == 2
+        await _commit(dut, [None, None])
+        assert _train(dut)["valid"] and _train(dut)["lookup"]["index1"] == 6
+        await _step(dut)
+        assert not _train(dut)["valid"]
+    else:
+        # 1-deep mode: newer slot-2 (4) replaced held (2).
+        await _commit(dut, [None, None])
+        train = _train(dut)
+        assert train["valid"]
+        assert train["lookup"]["index1"] == 4
+        await _step(dut)
+        assert not _train(dut)["valid"]
 
     # With nothing held, a lone slot-2 branch trains at once.
     await _commit(dut, [None, _branch(5)])
@@ -768,13 +798,19 @@ async def test_slot2_training_waits_one_deep_and_newer_replaces_it(dut: Any) -> 
 async def test_held_slot2_training_is_dropped_when_its_entry_is_reused(
     dut: Any,
 ) -> None:
-    """A slot-2 branch held behind constant slot-1 training loses its entry."""
+    """Held slot-2 branches behind constant slot-1 training lose their entries on wrap."""
     await _setup_test(dut)
+    dual_hold = bool(int(dut.DUAL_HOLD.value))
 
-    first = await _accept_branch(dut, lookup={**LOOKUP_A, "index1": 1})
-    await _allocate(dut, 1, first)
-    second = await _accept_branch(dut, lookup={**LOOKUP_B, "index1": 2})
-    await _allocate(dut, 2, second)
+    for tag, lookup in (
+        (1, LOOKUP_A),
+        (2, LOOKUP_B),
+        (3, LOOKUP_A),
+        (4, LOOKUP_B),
+    ):
+        idx = await _accept_branch(dut, lookup={**lookup, "index1": tag})
+        await _allocate(dut, tag, idx)
+
     await _commit(
         dut,
         [
@@ -782,10 +818,17 @@ async def test_held_slot2_training_is_dropped_when_its_entry_is_reused(
             {"valid": 1, "cond_branch": 1, "tag": 2},
         ],
     )
+    if dual_hold:
+        await _commit(
+            dut,
+            [
+                {"valid": 1, "cond_branch": 1, "tag": 3},
+                {"valid": 1, "cond_branch": 1, "tag": 4},
+            ],
+        )
 
     # Slot 1 trains every cycle while new branch packets take every entry,
-    # including the held branch's. An entry is written the cycle after its
-    # packet, so the held entry's turn comes on the 65th edge.
+    # overwriting both held entries on wraparound.
     _drive_commit(dut, [{"valid": 1, "cond_branch": 1, "tag": 1}, None])
     dut.i_pd_accept.value = 1
     dut.i_pd_q_cond_branch.value = 0b01
@@ -802,6 +845,131 @@ async def test_held_slot2_training_is_dropped_when_its_entry_is_reused(
     dut.i_tage_slot_valid.value = 0
 
     # The first cycle without slot-1 training would have drained the hold.
+    await _step(dut)
+    assert not _train(dut)["valid"]
+
+
+@cocotb.test()
+async def test_two_deep_hold_fifo_shifts_on_drain(dut: Any) -> None:
+    """With DUAL_HOLD=1, draining held shifts held2->held while incoming slot-2 enters held2."""
+    await _setup_test(dut)
+    if not int(dut.DUAL_HOLD.value):
+        return
+
+    def _branch(tag: int) -> dict[str, int]:
+        return {"valid": 1, "cond_branch": 1, "tag": tag}
+
+    for tag, lookup in (
+        (1, LOOKUP_A),
+        (2, LOOKUP_B),
+        (3, LOOKUP_A),
+        (4, LOOKUP_B),
+        (5, LOOKUP_A),
+    ):
+        idx = await _accept_branch(dut, lookup={**lookup, "index1": tag})
+        await _allocate(dut, tag, idx)
+
+    await _commit(dut, [_branch(1), _branch(2)])
+    assert _train(dut)["lookup"]["index1"] == 1
+    await _commit(dut, [_branch(3), _branch(4)])
+    assert _train(dut)["lookup"]["index1"] == 3
+    # No slot-1 training: tag 2 drains from held while tag 4 shifts to held and tag 5 enters held2.
+    await _commit(dut, [None, _branch(5)])
+    assert _train(dut)["valid"] and _train(dut)["lookup"]["index1"] == 2
+    await _commit(dut, [None, None])
+    assert _train(dut)["valid"] and _train(dut)["lookup"]["index1"] == 4
+    await _commit(dut, [None, None])
+    assert _train(dut)["valid"] and _train(dut)["lookup"]["index1"] == 5
+    await _step(dut)
+    assert not _train(dut)["valid"]
+
+
+@cocotb.test()
+async def test_two_deep_hold_compacts_held2_when_held_entry_is_reused(dut: Any) -> None:
+    """FTQ collision on held drops held and compacts surviving held2 into held."""
+    await _setup_test(dut)
+    if not int(dut.DUAL_HOLD.value):
+        return
+
+    def _branch(tag: int) -> dict[str, int]:
+        return {"valid": 1, "cond_branch": 1, "tag": tag}
+
+    for tag, lookup in (
+        (1, LOOKUP_A),
+        (2, LOOKUP_B),
+        (3, LOOKUP_A),
+        (4, LOOKUP_B),
+    ):
+        idx = await _accept_branch(dut, lookup={**lookup, "index1": tag})
+        await _allocate(dut, tag, idx)
+    await _commit(dut, [_branch(1), _branch(2)])  # held = idx 1 (tag 2)
+    await _commit(dut, [_branch(3), _branch(4)])  # held2 = idx 3 (tag 4)
+
+    _drive_commit(dut, [_branch(1), None])
+    dut.i_pd_accept.value = 1
+    dut.i_pd_q_cond_branch.value = 0b01
+    dut.i_tage_slot_valid.value = 0b01
+    dut.i_tage_slot_lookup.value = pack_struct(
+        TAGE_LOOKUP_FIELDS, {**LOOKUP_A, "index1": 9}
+    )
+    # Advance write pointer until it has overwritten idx 1 (leaving idx 3 untouched).
+    for _ in range(FTQ_MASK + 2):
+        await _step(dut)
+        if int(dut.ftq_write_ptr.value) == 2:
+            break
+    assert int(dut.ftq_write_ptr.value) == 2
+    _clear_commit(dut)
+    dut.i_pd_accept.value = 0
+    dut.i_pd_q_cond_branch.value = 0
+    dut.i_tage_slot_valid.value = 0
+    await _step(dut)
+    train = _train(dut)
+    assert train["valid"] and train["lookup"]["index1"] == 4
+    await _step(dut)
+    assert not _train(dut)["valid"]
+
+
+@cocotb.test()
+async def test_two_deep_hold_drops_held2_when_held2_entry_is_reused(dut: Any) -> None:
+    """FTQ collision on held2 drops held2 while surviving held still drains."""
+    await _setup_test(dut)
+    if not int(dut.DUAL_HOLD.value):
+        return
+
+    def _branch(tag: int) -> dict[str, int]:
+        return {"valid": 1, "cond_branch": 1, "tag": tag}
+
+    for tag, lookup in (
+        (1, LOOKUP_A),
+        (2, LOOKUP_B),
+        (3, LOOKUP_A),
+        (4, LOOKUP_B),
+    ):
+        idx = await _accept_branch(dut, lookup={**lookup, "index1": tag})
+        await _allocate(dut, tag, idx)
+    await _commit(dut, [_branch(1), _branch(4)])  # held = idx 3 (tag 4)
+    await _commit(dut, [_branch(3), _branch(2)])  # held2 = idx 1 (tag 2)
+
+    _drive_commit(dut, [_branch(1), None])
+    dut.i_pd_accept.value = 1
+    dut.i_pd_q_cond_branch.value = 0b01
+    dut.i_tage_slot_valid.value = 0b01
+    dut.i_tage_slot_lookup.value = pack_struct(
+        TAGE_LOOKUP_FIELDS, {**LOOKUP_A, "index1": 9}
+    )
+    # Advance write pointer until it has overwritten idx 1 (held2) while idx 3 (held) stays intact.
+    for _ in range(FTQ_MASK + 2):
+        await _step(dut)
+        if int(dut.ftq_write_ptr.value) == 2:
+            break
+    assert int(dut.ftq_write_ptr.value) == 2
+    _clear_commit(dut)
+    dut.i_pd_accept.value = 0
+    dut.i_pd_q_cond_branch.value = 0
+    dut.i_tage_slot_valid.value = 0
+    await _step(dut)
+    train = _train(dut)
+    assert train["valid"] and train["lookup"]["index1"] == 4
     await _step(dut)
     assert not _train(dut)["valid"]
 
