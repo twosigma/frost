@@ -15,10 +15,11 @@
  */
 
 /*
- * Radix-4 divider for RISC-V DIV, DIVU, REM, REMU and their W forms.
- * Operand capture, dividend/divisor leading-zero counts and alignment precede
- * the recurrence. Each recurrence evaluates three parallel subtractions and
- * produces two quotient bits, running only for the quotient's bit length
+ * Radix-8 divider for RISC-V DIV, DIVU, REM, REMU and their W forms.
+ * Operand capture, dividend/divisor leading-zero counts, table-mapped
+ * iteration sizing, and alignment precede the recurrence. Each recurrence
+ * evaluates seven parallel subtractions against precomputed divisor multiples
+ * and produces three quotient bits, running only for the quotient's bit length
  * rather than the dividend's. Divide by zero, full-width and word signed
  * overflow, dividend magnitude below the divisor, |divisor| == 1, equal
  * magnitudes and a single-entry magnitude-keyed memo hit finish in two cycles.
@@ -45,8 +46,15 @@ module divider #(
     output logic [WIDTH-1:0] o_result
 );
 
-  localparam int unsigned HalfWidth  = WIDTH / 2;
+  localparam int unsigned HalfWidth = WIDTH / 2;
   localparam int unsigned CountWidth = $clog2(WIDTH);
+  // Radix-8 shifts three bits per recurrence step. When WIDTH % 3 == 2 (for
+  // example WIDTH=8 or 32), the quotient shift register takes one extra bit so
+  // the maximum non-power-of-two recurrence fits an integral number of 3-bit
+  // groups. For WIDTH=64 (64 % 3 == 1), QWidth equals WIDTH.
+  localparam int unsigned QWidth = ((WIDTH % 3) == 2) ? (WIDTH + 1) : WIDTH;
+  localparam int unsigned AlignShiftWidth = $clog2(QWidth);
+  localparam int unsigned MaxRunSteps = (WIDTH + 1) / 3;
 
   // Align shift and CLZ indexing assume power-of-two WIDTH >= 4 (e.g. 8, 64).
 `ifndef SYNTHESIS
@@ -93,12 +101,13 @@ module divider #(
   logic [WIDTH-1:0] dividend_q, dividend_magnitude_q;
   logic overflow_q;
   logic [WIDTH-1:0] remainder_q;
-  logic [WIDTH-1:0] quotient_q;
+  logic [QWidth-1:0] quotient_q;
   logic [WIDTH-1:0] d1_q;
-  logic [WIDTH:0] d2_q;
   logic [WIDTH+1:0] d3_q;
+  logic [WIDTH+2:0] d5_q;
+  logic [WIDTH+2:0] d7_q;
   logic [CountWidth-2:0] steps_left_q;
-  logic [CountWidth-1:0] align_shift_q;
+  logic [AlignShiftWidth-1:0] align_shift_q;
   logic pow2_q;
   logic word_q, rem_q, negate_q;
   logic [WIDTH-1:0] fast_result_q;
@@ -138,33 +147,160 @@ module divider #(
   assign lz_divisor  = clz(d1_q);
   assign lz_diff     = lz_divisor[CountWidth-1:0] - lz_dividend[CountWidth-1:0];
 
+  // Map lz_diff to radix-8 iteration count minus one (floor(lz_diff / 3)) and
+  // the corresponding alignment left shift (QWidth - 3 * (steps + 1)).
+  logic [CountWidth-2:0] div3_steps;
+  logic [AlignShiftWidth-1:0] div3_align;
+  generate
+    if (WIDTH == 64) begin : g_div3_lut64
+      always_comb begin
+        unique case (lz_diff)
+          6'd0, 6'd1, 6'd2: begin
+            div3_steps = 5'd0;
+            div3_align = 6'd61;
+          end
+          6'd3, 6'd4, 6'd5: begin
+            div3_steps = 5'd1;
+            div3_align = 6'd58;
+          end
+          6'd6, 6'd7, 6'd8: begin
+            div3_steps = 5'd2;
+            div3_align = 6'd55;
+          end
+          6'd9, 6'd10, 6'd11: begin
+            div3_steps = 5'd3;
+            div3_align = 6'd52;
+          end
+          6'd12, 6'd13, 6'd14: begin
+            div3_steps = 5'd4;
+            div3_align = 6'd49;
+          end
+          6'd15, 6'd16, 6'd17: begin
+            div3_steps = 5'd5;
+            div3_align = 6'd46;
+          end
+          6'd18, 6'd19, 6'd20: begin
+            div3_steps = 5'd6;
+            div3_align = 6'd43;
+          end
+          6'd21, 6'd22, 6'd23: begin
+            div3_steps = 5'd7;
+            div3_align = 6'd40;
+          end
+          6'd24, 6'd25, 6'd26: begin
+            div3_steps = 5'd8;
+            div3_align = 6'd37;
+          end
+          6'd27, 6'd28, 6'd29: begin
+            div3_steps = 5'd9;
+            div3_align = 6'd34;
+          end
+          6'd30, 6'd31, 6'd32: begin
+            div3_steps = 5'd10;
+            div3_align = 6'd31;
+          end
+          6'd33, 6'd34, 6'd35: begin
+            div3_steps = 5'd11;
+            div3_align = 6'd28;
+          end
+          6'd36, 6'd37, 6'd38: begin
+            div3_steps = 5'd12;
+            div3_align = 6'd25;
+          end
+          6'd39, 6'd40, 6'd41: begin
+            div3_steps = 5'd13;
+            div3_align = 6'd22;
+          end
+          6'd42, 6'd43, 6'd44: begin
+            div3_steps = 5'd14;
+            div3_align = 6'd19;
+          end
+          6'd45, 6'd46, 6'd47: begin
+            div3_steps = 5'd15;
+            div3_align = 6'd16;
+          end
+          6'd48, 6'd49, 6'd50: begin
+            div3_steps = 5'd16;
+            div3_align = 6'd13;
+          end
+          6'd51, 6'd52, 6'd53: begin
+            div3_steps = 5'd17;
+            div3_align = 6'd10;
+          end
+          6'd54, 6'd55, 6'd56: begin
+            div3_steps = 5'd18;
+            div3_align = 6'd7;
+          end
+          6'd57, 6'd58, 6'd59: begin
+            div3_steps = 5'd19;
+            div3_align = 6'd4;
+          end
+          6'd60, 6'd61, 6'd62, 6'd63: begin
+            div3_steps = 5'd20;
+            div3_align = 6'd1;
+          end
+        endcase
+      end
+    end else begin : g_div3_lut_param
+      always_comb begin
+        div3_steps = '0;
+        div3_align = AlignShiftWidth'(QWidth - 3);
+        for (int unsigned s = 0; s < MaxRunSteps; s++) begin
+          if ({1'b0, lz_diff} >= (CountWidth + 1)'(3 * s)) begin
+            div3_steps = (CountWidth - 1)'(s);
+            div3_align = AlignShiftWidth'(QWidth - 3 * (s + 1));
+          end
+        end
+      end
+    end
+  endgenerate
+
   // ---------------------------------------------------------------------------
-  // Radix-4 Recurrence Datapath (3 Parallel Subtractions + Late Select)
+  // Radix-8 Recurrence Datapath (7 Parallel Subtractions + Late Select)
   // ---------------------------------------------------------------------------
-  logic [WIDTH+1:0] shifted;
-  logic [WIDTH+2:0] diff1, diff2, diff3;
-  logic [1:0] q_digit;
+  logic [WIDTH+2:0] shifted;
+  logic [WIDTH+3:0] diff1, diff2, diff3, diff4, diff5, diff6, diff7;
+  logic [2:0] q_digit;
   logic [WIDTH-1:0] next_remainder;
 
-  assign shifted = {remainder_q, quotient_q[WIDTH-1:WIDTH-2]};
-  assign diff1   = {1'b0, shifted} - {3'b0, d1_q};
-  assign diff2   = {1'b0, shifted} - {2'b0, d2_q};
-  assign diff3   = {1'b0, shifted} - {1'b0, d3_q};
+  assign shifted = {remainder_q, quotient_q[QWidth-1:QWidth-3]};
+  assign diff1   = {1'b0, shifted} - {4'b0, d1_q};
+  assign diff2   = {1'b0, shifted} - {3'b0, d1_q, 1'b0};
+  assign diff3   = {1'b0, shifted} - {2'b0, d3_q};
+  assign diff4   = {1'b0, shifted} - {2'b0, d1_q, 2'b0};
+  assign diff5   = {1'b0, shifted} - {1'b0, d5_q};
+  assign diff6   = {1'b0, shifted} - {1'b0, d3_q, 1'b0};
+  assign diff7   = {1'b0, shifted} - {1'b0, d7_q};
 
   always_comb begin
-    if (!diff3[WIDTH+2]) begin
-      next_remainder = diff3[WIDTH-1:0];
-      q_digit = 2'b11;
-    end else if (!diff2[WIDTH+2]) begin
-      next_remainder = diff2[WIDTH-1:0];
-      q_digit = 2'b10;
-    end else if (!diff1[WIDTH+2]) begin
-      next_remainder = diff1[WIDTH-1:0];
-      q_digit = 2'b01;
+    if (!diff7[WIDTH+3]) begin
+      q_digit = 3'd7;
+    end else if (!diff6[WIDTH+3]) begin
+      q_digit = 3'd6;
+    end else if (!diff5[WIDTH+3]) begin
+      q_digit = 3'd5;
+    end else if (!diff4[WIDTH+3]) begin
+      q_digit = 3'd4;
+    end else if (!diff3[WIDTH+3]) begin
+      q_digit = 3'd3;
+    end else if (!diff2[WIDTH+3]) begin
+      q_digit = 3'd2;
+    end else if (!diff1[WIDTH+3]) begin
+      q_digit = 3'd1;
     end else begin
-      next_remainder = shifted[WIDTH-1:0];
-      q_digit = 2'b00;
+      q_digit = 3'd0;
     end
+
+    unique case (q_digit)
+      3'd7: next_remainder = diff7[WIDTH-1:0];
+      3'd6: next_remainder = diff6[WIDTH-1:0];
+      3'd5: next_remainder = diff5[WIDTH-1:0];
+      3'd4: next_remainder = diff4[WIDTH-1:0];
+      3'd3: next_remainder = diff3[WIDTH-1:0];
+      3'd2: next_remainder = diff2[WIDTH-1:0];
+      3'd1: next_remainder = diff1[WIDTH-1:0];
+      3'd0: next_remainder = shifted[WIDTH-1:0];
+    endcase
   end
 
   // ---------------------------------------------------------------------------
@@ -239,8 +375,8 @@ module divider #(
     end
   end
 
-  logic [2*WIDTH-1:0] align_shifted;
-  assign align_shifted = {{WIDTH{1'b0}}, dividend_magnitude_q} << align_shift_q;
+  logic [WIDTH+QWidth-1:0] align_shifted;
+  assign align_shifted = {{QWidth{1'b0}}, dividend_magnitude_q} << align_shift_q;
 
   always_ff @(posedge i_clk) begin
     if (o_idle && i_start) begin
@@ -255,13 +391,12 @@ module divider #(
       negate_q <= i_is_rem ? dividend_negative : dividend_negative ^ divisor_negative;
     end
     if (state_q == ST_PREP) begin
-      d2_q <= {d1_q, 1'b0};
-      d3_q <= {1'b0, d1_q, 1'b0} + {2'b0, d1_q};
       fast_exit_q <= is_fast_path;
       pow2_q <= is_pow2;
-      steps_left_q <= lz_diff[CountWidth-1:1];
-      align_shift_q <= is_pow2 ? (lz_divisor[CountWidth-1:0] + CountWidth'(1)) :
-          {~lz_diff[CountWidth-1:1], 1'b0};
+      steps_left_q <= div3_steps;
+      align_shift_q <= is_pow2 ?
+          (AlignShiftWidth'(lz_divisor[CountWidth-1:0]) + AlignShiftWidth'(QWidth - WIDTH + 1)) :
+          div3_align;
       if (is_div_by_zero) begin
         fast_result_q <= rem_q ? dividend_q : '1;
       end else if (is_overflow) begin
@@ -270,36 +405,39 @@ module divider #(
         fast_result_q <= rem_q ? dividend_q : '0;
       end
       if (is_div_by_one) begin
-        quotient_q  <= dividend_magnitude_q;
+        quotient_q  <= QWidth'(dividend_magnitude_q);
         remainder_q <= '0;
       end else if (is_equal) begin
-        quotient_q  <= WIDTH'(1);
+        quotient_q  <= QWidth'(1);
         remainder_q <= '0;
       end else if (is_memo_hit) begin
-        quotient_q  <= memo_q_q;
+        quotient_q  <= QWidth'(memo_q_q);
         remainder_q <= memo_r_q;
       end else begin
         remainder_q <= is_pow2 ? d1_minus_one : '0;
       end
     end
     if (state_q == ST_ALIGN) begin
+      d3_q <= {1'b0, d1_q, 1'b0} + {2'b0, d1_q};
+      d5_q <= {1'b0, d1_q, 2'b0} + {3'b0, d1_q};
+      d7_q <= {d1_q, 3'b0} - {3'b0, d1_q};
       if (pow2_q) begin
-        quotient_q  <= align_shifted[2*WIDTH-1:WIDTH];
+        quotient_q  <= QWidth'(align_shifted[WIDTH+QWidth-1:QWidth]);
         remainder_q <= dividend_magnitude_q & remainder_q;
       end else begin
-        remainder_q <= align_shifted[2*WIDTH-1:WIDTH];
-        quotient_q  <= align_shifted[WIDTH-1:0];
+        remainder_q <= align_shifted[WIDTH+QWidth-1:QWidth];
+        quotient_q  <= align_shifted[QWidth-1:0];
       end
     end
     if (running_q) begin
       remainder_q  <= next_remainder;
-      quotient_q   <= {quotient_q[WIDTH-3:0], q_digit};
+      quotient_q   <= {quotient_q[QWidth-4:0], q_digit};
       steps_left_q <= steps_left_q - 1'b1;
     end
     if (done_q && memo_capture_q && !i_kill) begin
       memo_a_q <= dividend_magnitude_q;
       memo_b_q <= d1_q;
-      memo_q_q <= quotient_q;
+      memo_q_q <= quotient_q[WIDTH-1:0];
       memo_r_q <= remainder_q;
     end
   end
@@ -308,7 +446,7 @@ module divider #(
   // Result
   // ---------------------------------------------------------------------------
   logic [WIDTH-1:0] magnitude, signed_result;
-  assign magnitude = rem_q ? remainder_q : quotient_q;
+  assign magnitude = rem_q ? remainder_q : quotient_q[WIDTH-1:0];
   assign signed_result = negate_q ? (~magnitude + 1'b1) : magnitude;
 
   logic [WIDTH-1:0] computed_result;
@@ -346,12 +484,12 @@ module divider #(
   end
 
 `ifdef DIVIDER_RESTART_PROOF
-  // Check the arithmetic at every real-width radix-4 step, alignment preload,
+  // Check the arithmetic at every real-width radix-8 step, alignment preload,
   // and power-of-two shift. An independent multiply/add and the remainder bound
   // uniquely determine the digit.
-  localparam logic [CountWidth:0] WidthVal = (CountWidth + 1)'(WIDTH);
+  localparam logic [AlignShiftWidth:0] QWidthVal = (AlignShiftWidth + 1)'(QWidth);
   logic [CountWidth-1:0] f_pow2_shift;
-  assign f_pow2_shift = CountWidth'(WidthVal - {1'b0, align_shift_q});
+  assign f_pow2_shift = CountWidth'(QWidthVal - {1'b0, align_shift_q});
 
   logic f_reset_run, f_restarted, f_memo_hit_q, f_pow2_align_q;
   always @(posedge i_clk) begin
@@ -380,21 +518,28 @@ module divider #(
     if (f_past_valid && !i_rst) begin
       if (state_q == ST_ALIGN || running_q) begin
         p_reduced : assert (remainder_q < d1_q);
-        p_multiples : assert (d2_q == {d1_q, 1'b0} && d3_q == d2_q + d1_q);
       end
       if (state_q == ST_ALIGN && !pow2_q) begin
-        p_align_reduced : assert (align_shifted[2*WIDTH-1:WIDTH] < d1_q);
+        p_align_reduced : assert (align_shifted[WIDTH+QWidth-1:QWidth] < d1_q);
       end
       if (state_q == ST_ALIGN && pow2_q) begin
         p_pow2_divisor : assert (d1_q == (WIDTH'(1) << f_pow2_shift));
         p_pow2_exact :
         assert (
-            ((align_shifted[2*WIDTH-1:WIDTH] << f_pow2_shift) |
+            ((align_shifted[WIDTH+QWidth-1:QWidth] << f_pow2_shift) |
              (dividend_magnitude_q & remainder_q)) == dividend_magnitude_q &&
             (dividend_magnitude_q & remainder_q) < d1_q);
       end
       if (running_q) begin
-        p_division_step : assert (shifted == q_digit * d1_q + next_remainder);
+        p_multiples :
+        assert (
+            d3_q == ({1'b0, d1_q, 1'b0} + {2'b0, d1_q}) &&
+            d5_q == ({1'b0, d1_q, 2'b0} + {3'b0, d1_q}) &&
+            d7_q == ({d1_q, 3'b0} - {3'b0, d1_q}));
+        p_division_step :
+        assert (
+            shifted ==
+            ((WIDTH + 3)'(q_digit) * (WIDTH + 3)'(d1_q) + (WIDTH + 3)'(next_remainder)));
         p_next_reduced : assert (next_remainder < d1_q);
       end
       if ($past(i_rst)) begin
@@ -405,7 +550,7 @@ module divider #(
       c_kill_align : cover (state_q == ST_ALIGN && i_kill);
       c_kill_run : cover (running_q && i_kill);
       if (done_q && !i_kill && i_accept) begin
-        c_long : cover (!word_q && !fast_exit_q && f_cycles == 32);
+        c_long : cover (!word_q && !fast_exit_q && f_cycles == 21);
         c_short_quotient :
         cover (!word_q && !fast_exit_q && dividend_magnitude_q[WIDTH-1] && f_cycles == 1);
         c_overflow : cover (fast_exit_q && !word_q && overflow_q && !rem_q);

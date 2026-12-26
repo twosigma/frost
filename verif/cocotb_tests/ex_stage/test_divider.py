@@ -15,7 +15,7 @@
 """Check the iterative divider against control and integer-arithmetic models.
 
 Check o_idle and o_done each cycle, and o_result while done. Capture,
-dividend/divisor leading-zero counts and alignment precede two-bit recurrence
+dividend/divisor leading-zero counts and alignment precede three-bit recurrence
 steps sized by the quotient bit length. Divide by zero, full-width and word
 signed overflow, smaller dividend, |divisor| == 1, equal magnitudes and
 single-entry memo hits finish in two cycles; power-of-two divisors finish in
@@ -178,7 +178,7 @@ def operand_classification(
 def expected_latency(
     op: Operation, width: int, memo: tuple[int, int] | None = None
 ) -> tuple[int, bool]:
-    """Return (post_issue_cycles, writes_memo) for the optimized radix-4 divider."""
+    """Return (post_issue_cycles, writes_memo) for the radix-8 divider."""
     a_mag, b_mag, is_div_by_zero, is_overflow, is_smaller = operand_classification(
         op, width
     )
@@ -193,12 +193,12 @@ def expected_latency(
         return 2, True
     lz_a = width - a_mag.bit_length()
     lz_b = width - b_mag.bit_length()
-    recurrence_steps = ((lz_b - lz_a) >> 1) + 1
+    recurrence_steps = ((lz_b - lz_a) // 3) + 1
     return recurrence_steps + 2, True
 
 
 def expected_steps(op: Operation, width: int) -> int:
-    """Return the number of RUN steps taken by the Radix-4 divider (cold memo)."""
+    """Return the number of RUN steps taken by the Radix-8 divider (cold memo)."""
     latency, writes_memo = expected_latency(op, width, memo=None)
     if not writes_memo or latency <= 2:
         return 0
@@ -397,3 +397,151 @@ async def test_divider_matched_throughput(dut: Any) -> None:
         total_cycles,
         total_cycles / len(fixed_ops),
     )
+
+
+@cocotb.test()
+async def test_divider_radix8_boundaries(dut: Any) -> None:
+    """Exercise every radix-8 quotient digit (0..7), lz_diff (0..WIDTH-1), and op form."""
+    width = len(dut.i_dividend)
+    half = width // 2
+    mask = (1 << width) - 1
+    half_mask = (1 << half) - 1
+
+    cases: list[Operation] = []
+
+    # 1. Every radix-8 quotient digit (0..7) at exact multiple and +/-1 remainder
+    # boundaries, both single-step and multi-step, across non-pow2 divisors.
+    for d in (3, 5, 7, 9, 13, (1 << (half - 2)) + 3):
+        if d >= (1 << (width - 4)):
+            continue
+        for digit in range(8):
+            for rem_val in (0, 1, d - 1):
+                a = digit * d + rem_val
+                if a <= mask:
+                    for signed in (False, True):
+                        for rem in (False, True):
+                            cases.append(Operation(a, d, signed, False, rem))
+                            if signed and a < (1 << (width - 1)):
+                                cases.append(
+                                    Operation((-a) & mask, d, True, False, rem)
+                                )
+                                cases.append(
+                                    Operation(a, (-d) & mask, True, False, rem)
+                                )
+                                cases.append(
+                                    Operation(
+                                        (-a) & mask, (-d) & mask, True, False, rem
+                                    )
+                                )
+        # Multi-step octal digit sweep exercising every digit 0..7 in sequence.
+        for q_pat in (0o76543210, 0o12345670, 0o7070707, 0o55555555):
+            a = q_pat * d + (d - 1)
+            if a <= mask:
+                cases.append(Operation(a, d, False, False, False))
+                cases.append(Operation(a, d, False, False, True))
+                if a <= half_mask and d <= half_mask:
+                    cases.append(Operation(a, d, False, True, False))
+                    cases.append(Operation(a, d, False, True, True))
+                    if a < (1 << (half - 1)) and d < (1 << (half - 1)):
+                        cases.append(Operation((-a) & half_mask, d, True, True, False))
+                        cases.append(Operation((-a) & half_mask, d, True, True, True))
+
+    # 2. Every lz_diff from 0 through width-1 (all 64 table entries at WIDTH=64),
+    # checking both exact result and exact cycle count across signed/unsigned and W forms.
+    for lz_diff in range(width):
+        if lz_diff == width - 1:
+            # lz_diff = WIDTH-1 requires divisor = 1 (unit fast path).
+            a_u = (1 << (width - 1)) | 0x5A
+            b_u = 1
+        elif lz_diff == width - 2:
+            # lz_diff = WIDTH-2 with non-pow2 divisor = 3 (max ST_RUN steps).
+            a_u = mask
+            b_u = 3
+        else:
+            # Choose non-power-of-two divisor with bit_length = width - 1 - lz_diff (>= 2).
+            b_len = width - lz_diff
+            b_u = (1 << (b_len - 1)) | 1 if b_len >= 2 else 1
+            a_u = (1 << (width - 1)) | ((1 << (width - 2)) - 1)
+        for rem in (False, True):
+            cases.append(Operation(a_u, b_u, False, False, rem))
+            a_s = (a_u >> 1) | 1
+            b_s = max(1, b_u >> 1)
+            if b_s >= 2 and (b_s & (b_s - 1)) == 0:
+                b_s |= 1
+            cases.append(Operation((-a_s) & mask, b_s, True, False, rem))
+
+    # 3. Every W-form lz_diff from 0 through half-1 across DIVW/DIVUW/REMW/REMUW.
+    for lz_diff in range(half):
+        b_len = half - lz_diff
+        b_w = (1 << (b_len - 1)) | 1 if b_len >= 2 else 1
+        a_w = half_mask
+        a_sw = (1 << (half - 1)) - 1
+        for rem in (False, True):
+            cases.append(Operation(a_w, b_w, False, True, rem))
+            cases.append(
+                Operation(
+                    (-a_sw) & half_mask,
+                    b_w & ((1 << (half - 1)) - 1) or 3,
+                    True,
+                    True,
+                    rem,
+                )
+            )
+
+    dut.i_rst.value = 1
+    dut.i_start.value = 0
+    dut.i_kill.value = 0
+    dut.i_accept.value = 0
+    dut.i_is_signed.value = 0
+    dut.i_is_word.value = 0
+    dut.i_is_rem.value = 0
+    dut.i_dividend.value = 0
+    dut.i_divisor.value = 0
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for _ in range(3):
+        await RisingEdge(dut.i_clk)
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+
+    memo: tuple[int, int] | None = None
+    for idx, op in enumerate(cases):
+        a_mag, b_mag, _, _, _ = operand_classification(op, width)
+        want_lat, writes_memo = expected_latency(op, width, memo=memo)
+        want_val = reference(op, width)
+
+        dut.i_start.value = 1
+        dut.i_accept.value = 0
+        dut.i_is_signed.value = int(op.signed)
+        dut.i_is_word.value = int(op.word)
+        dut.i_is_rem.value = int(op.rem)
+        dut.i_dividend.value = op.dividend & mask
+        dut.i_divisor.value = op.divisor & mask
+        await RisingEdge(dut.i_clk)
+        await FallingEdge(dut.i_clk)
+        dut.i_start.value = 0
+
+        elapsed = 0
+        while not int(dut.o_done.value):
+            await RisingEdge(dut.i_clk)
+            await FallingEdge(dut.i_clk)
+            elapsed += 1
+            assert elapsed <= want_lat + 2, (
+                f"case {idx} {op}: exceeded expected latency {want_lat}"
+            )
+
+        got = int(dut.o_result.value)
+        assert elapsed == want_lat, (
+            f"case {idx} {op}: latency {elapsed} != expected {want_lat}"
+        )
+        assert got == want_val, (
+            f"case {idx} {op}: result {got:#x} != expected {want_val:#x}"
+        )
+
+        dut.i_accept.value = 1
+        await RisingEdge(dut.i_clk)
+        await FallingEdge(dut.i_clk)
+        dut.i_accept.value = 0
+        if writes_memo:
+            memo = (a_mag, b_mag)
+
+    dut._log.info("RADIX8_BOUNDARIES WIDTH=%d: %d cases checked", width, len(cases))
