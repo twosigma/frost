@@ -240,8 +240,8 @@ the misaligned-access engine (`ma_done`).
 [`early_misprediction_recovery`](../../cpu_ooo/branch_recovery/early_misprediction_recovery.sv)
 starts recovery one cycle after a checkpointed conditional branch or JALR
 resolves as mispredicted. A staged mispredicted JAL can launch early recovery
-while behind the ROB head, after older branches and JALRs resolve and the
-recovery payload is free. Recovery marks the entry `early_recovered`
+while behind the ROB head as soon as the recovery payload is free, without
+waiting for older unresolved checkpoints to resolve. Recovery marks the entry `early_recovered`
 (`i_early_recovery_en`, `i_early_recovery_tag`) so it can retire without
 redirecting again. A JALR recovers at retirement when `EarlyJalrRecovery`
 is cleared, and a JAL recovers at retirement if early recovery did not launch.

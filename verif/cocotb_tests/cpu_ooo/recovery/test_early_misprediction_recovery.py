@@ -681,13 +681,14 @@ async def test_early_jal_stage_launches_frontend_then_backend(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_early_jal_waits_for_older_checkpoints_and_ignores_younger_jal(
+async def test_early_jal_launches_with_older_unresolved_and_ignores_younger_jal(
     dut: Any,
 ) -> None:
-    """A staged JAL waits for sampled older checkpoints and ignores younger JALs."""
+    """A staged JAL launches despite older unresolved checkpoints and ignores younger JALs."""
     await _setup_test(dut)
 
-    # Stage older JAL while checkpoints 2 and 9 are unresolved.
+    # Case 1: Stage a cold JAL while older checkpoints 2 and 9 are unresolved.
+    # It must launch immediately on D+1 without waiting on i_checkpoint_unresolved.
     _drive_jal_stage(
         dut,
         tag=10,
@@ -701,18 +702,93 @@ async def test_early_jal_waits_for_older_checkpoints_and_ignores_younger_jal(
     await _settle_after_edge(dut)
     _assert_idle(dut)
 
-    # Both bits unresolved: JAL waits.
+    # Cycle D+1: older checkpoints remain unresolved, yet JAL fires immediately.
     _clear_inputs(dut)
     dut.i_checkpoint_unresolved.value = (1 << 2) | (1 << 9)
     dut.i_head_tag.value = 3
     await Timer(1, unit="ns")
+    assert dut.o_early_mispredict_fire.value
+    await _settle_after_edge(dut)
+
+    # Cycle D+2: JAL is active; an older branch resolving mispredicted during
+    # early_mispredict_pending must be suppressed from early launch so it falls
+    # back to commit-time recovery.
+    assert dut.o_early_mispredict_active.value
+    assert dut.o_early_mispredict_is_jal.value
+    assert int(dut.o_early_mispredict_tag.value) == 10
+    assert int(dut.o_early_mispredict_checkpoint_id.value) == 11
+    assert int(dut.o_early_mispredict_pc.value) == 0x8000_1000
+    assert int(dut.o_early_mispredict_redirect_pc.value) == 0x8000_1200
+    assert not dut.o_early_mispredict_is_compressed.value
+    assert dut.o_early_mispredict_is_call.value
+
+    _clear_inputs(dut)
+    dut.i_checkpoint_unresolved.value = (1 << 2) | (1 << 9)
+    dut.i_head_tag.value = 3
+    _drive_mispredict(
+        dut,
+        tag=4,
+        checkpoint_id=2,
+        pc=0x8000_0F00,
+        branch_target=0x8000_0F40,
+        mispredicted=True,
+    )
+    await Timer(1, unit="ns")
     assert not dut.o_early_mispredict_fire.value
+    await _settle_after_edge(dut)
+
+    # Cycle D+3: JAL runs its backend partial flush with its own tag.
+    assert not dut.o_early_mispredict_active.value
+    assert dut.o_early_backend_recovery_pending.value
+    assert int(dut.o_early_backend_flush_tag.value) == 10
+    _clear_inputs(dut)
+    dut.i_head_tag.value = 3
     await _settle_after_edge(dut)
     _assert_idle(dut)
 
-    # Checkpoint 2 resolves; checkpoint 9 remains unresolved.
-    # A younger mispredicted JAL arrives while the older one is staged and must
-    # be ignored without replacing payload or wait bits.
+    # Cycle D+4: a surviving older branch resolving mispredicted after JAL's
+    # backend phase finishes launches early recovery cleanly.
+    _clear_inputs(dut)
+    dut.i_head_tag.value = 3
+    _drive_mispredict(
+        dut,
+        tag=6,
+        checkpoint_id=9,
+        pc=0x8000_0F80,
+        branch_target=0x8000_0FC0,
+        mispredicted=True,
+    )
+    await Timer(1, unit="ns")
+    assert dut.o_early_mispredict_fire.value
+    await _settle_after_edge(dut)
+    assert dut.o_early_mispredict_active.value
+    assert not dut.o_early_mispredict_is_jal.value
+    assert int(dut.o_early_mispredict_tag.value) == 6
+    assert int(dut.o_early_mispredict_checkpoint_id.value) == 9
+
+    _clear_inputs(dut)
+    await _settle_after_edge(dut)
+    assert dut.o_early_backend_recovery_pending.value
+    assert int(dut.o_early_backend_flush_tag.value) == 6
+    await _settle_after_edge(dut)
+    _assert_idle(dut)
+
+    # Case 2: while a staged JAL is deferred by branch_issue_owns_payload, a
+    # younger mispredicted JAL arriving on the same cycle must be ignored
+    # without replacing the staged JAL's payload.
+    _drive_jal_stage(
+        dut,
+        tag=12,
+        checkpoint_id=10,
+        pc=0x8000_1400,
+        target=0x8000_1600,
+        is_call=True,
+        checkpoint_unresolved=(1 << 9),
+        head_tag=3,
+    )
+    await _settle_after_edge(dut)
+    _assert_idle(dut)
+
     _clear_inputs(dut)
     _drive_jal_stage(
         dut,
@@ -725,34 +801,38 @@ async def test_early_jal_waits_for_older_checkpoints_and_ignores_younger_jal(
         checkpoint_unresolved=(1 << 9),
         head_tag=3,
     )
+    _drive_mispredict(
+        dut,
+        tag=5,
+        checkpoint_id=1,
+        pc=0x8000_1300,
+        branch_target=0x8000_1380,
+        mispredicted=False,
+    )
     await Timer(1, unit="ns")
     assert not dut.o_early_mispredict_fire.value
     await _settle_after_edge(dut)
     _assert_idle(dut)
 
-    # Checkpoint 9 resolves, and checkpoint 2 is reallocated to a younger branch
-    # (bit 2 set again). Because bit 2 was cleared from jal_q_wait on the prior
-    # edge, the reallocated bit does not block the staged JAL.
     _clear_inputs(dut)
-    dut.i_checkpoint_unresolved.value = 1 << 2
+    dut.i_checkpoint_unresolved.value = 1 << 9
     dut.i_head_tag.value = 3
     await Timer(1, unit="ns")
     assert dut.o_early_mispredict_fire.value
     await _settle_after_edge(dut)
-
     assert dut.o_early_mispredict_active.value
     assert dut.o_early_mispredict_is_jal.value
-    assert int(dut.o_early_mispredict_tag.value) == 10
-    assert int(dut.o_early_mispredict_checkpoint_id.value) == 11
-    assert int(dut.o_early_mispredict_pc.value) == 0x8000_1000
-    assert int(dut.o_early_mispredict_redirect_pc.value) == 0x8000_1200
+    assert int(dut.o_early_mispredict_tag.value) == 12
+    assert int(dut.o_early_mispredict_checkpoint_id.value) == 10
+    assert int(dut.o_early_mispredict_pc.value) == 0x8000_1400
+    assert int(dut.o_early_mispredict_redirect_pc.value) == 0x8000_1600
     assert not dut.o_early_mispredict_is_compressed.value
     assert dut.o_early_mispredict_is_call.value
 
     _clear_inputs(dut)
     await _settle_after_edge(dut)
     assert dut.o_early_backend_recovery_pending.value
-    assert int(dut.o_early_backend_flush_tag.value) == 10
+    assert int(dut.o_early_backend_flush_tag.value) == 12
     await _settle_after_edge(dut)
     _assert_idle(dut)
 
@@ -886,8 +966,8 @@ async def test_early_jal_suppressed_at_rob_head_and_dropped_on_own_commit(
     await _settle_after_edge(dut)
     _assert_idle(dut)
 
-    # Reaching head on the same cycle the last older checkpoint resolves
-    # suppresses early launch so commit-time recovery takes over without racing.
+    # Reaching head on the next cycle after staging suppresses early launch so
+    # commit-time recovery takes over without racing.
     _drive_jal_stage(
         dut,
         tag=11,
@@ -900,7 +980,7 @@ async def test_early_jal_suppressed_at_rob_head_and_dropped_on_own_commit(
     await _settle_after_edge(dut)
 
     _clear_inputs(dut)
-    dut.i_checkpoint_unresolved.value = 0
+    dut.i_checkpoint_unresolved.value = 1 << 1
     dut.i_head_tag.value = 11
     await Timer(1, unit="ns")
     assert not dut.o_early_mispredict_fire.value
@@ -944,13 +1024,16 @@ async def test_early_jal_drops_on_flushes_and_blocks_staging_during_recovery(
         _assert_idle(dut)
 
         _clear_inputs(dut)
-        dut.i_checkpoint_unresolved.value = 1 << 0
+        dut.i_head_tag.value = 0
         getattr(dut, signal).value = 1
+        await Timer(1, unit="ns")
+        if signal != "i_flush_all" and signal != "i_rst":
+            assert not dut.o_early_mispredict_fire.value, signal
         await _settle_after_edge(dut)
+        _assert_idle(dut)
 
         _clear_inputs(dut)
         dut.i_rst.value = 0
-        dut.i_checkpoint_unresolved.value = 0
         dut.i_head_tag.value = 0
         await Timer(1, unit="ns")
         assert not dut.o_early_mispredict_fire.value, signal

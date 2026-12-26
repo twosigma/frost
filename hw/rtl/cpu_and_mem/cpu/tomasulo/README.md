@@ -112,9 +112,9 @@ An early JALR restore maps its integer link register to the jump's ROB tag
 and replays its return-stack operation. A mispredicted JAL (no BTB
 prediction, or a stale BTB target) is known when it allocates: a staging
 register holds it, and it launches the same recovery, with the same link and
-return-stack handling, once all older checkpointed branches and JALRs have
-resolved, in a cycle in which no checkpointed branch or JALR issues and the JAL
-is not at the ROB head (`riscv_pkg::EarlyJalRecovery`). A JALR with `EarlyJalrRecovery`
+return-stack handling, in any cycle in which no checkpointed branch or JALR
+issues and the JAL is not at the ROB head (`riscv_pkg::EarlyJalRecovery`),
+without waiting for older unresolved checkpoints to resolve. A JALR with `EarlyJalrRecovery`
 cleared, a JAL with `EarlyJalRecovery` cleared, or a misprediction that could
 not start early recovery recovers at commit. After the jump or branch
 retires, every uncommitted instruction in the back end is younger and is

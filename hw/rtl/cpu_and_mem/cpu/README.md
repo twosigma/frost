@@ -288,9 +288,10 @@ parcels after the predicted branch.
 A JAL that misses both the fast BTB and the backing BTB mispredicts once;
 recovery trains both tables so its next execution hits. With `EarlyJalRecovery`
 set, a mispredicted JAL stages at allocation. It can launch early recovery
-while behind the ROB head, after older branches and JALRs resolve and the
-recovery payload is free. A mispredicted JAL that reaches the head before
-launch recovers at commit.
+while behind the ROB head as soon as the recovery payload is free, without
+waiting for older unresolved checkpoints (an older branch that mispredicts
+during the two-cycle recovery window falls back to commit-time recovery). A
+mispredicted JAL that reaches the head before launch recovers at commit.
 
 BTB tags are fetch PCs, with no ASID or translation mode. F1 validates every
 taken fast-BTB hit against the fetched window's real instruction boundaries,
