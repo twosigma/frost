@@ -5601,7 +5601,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="fp_engine_equiv_harness",
         description="Zfbfmin scalar NaN boxes, rounding, kill, reset and replay",
         verilator_extra_args=("--assert", "-DFROST_ZFBFMIN=1"),
-        extra_env=(("FROST_TEST_BF16", "1"),),
+        extra_env=(("FROST_TEST_BF16", "1"), ("FROST_EXPECT_DIV_UNIT", "0")),
         include_in_pytest=False,
     ),
     "bf16_scalar_boxes": CocotbRunConfig(
@@ -5612,6 +5612,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert",),
         extra_env=(
             ("FROST_TEST_BF16", "1"),
+            ("FROST_EXPECT_DIV_UNIT", "0"),
             ("COCOTB_TEST_FILTER", "bf16_boxes$"),
         ),
         required_cases=("bf16_boxes",),
@@ -6148,6 +6149,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "including cancellation, fused ties, conversion cuts, divide/sqrt residuals, latency limits "
             "and request tracking across kill, reset and replay"
         ),
+        extra_env=(("FROST_EXPECT_DIV_UNIT", "0"),),
     ),
     "fp_div_equiv": CocotbRunConfig(
         python_test_module="cocotb_tests.ex_stage.test_fp_engine",
@@ -6157,6 +6159,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Berkeley SoftFloat, including exact boundary cases, kill, reset and replay"
         ),
         verilator_extra_args=("-GDIV_UNIT=1",),
+        extra_env=(("FROST_EXPECT_DIV_UNIT", "1"),),
     ),
     "fp_fma_pipe_equiv": CocotbRunConfig(
         python_test_module="cocotb_tests.ex_stage.test_fp_fma_pipe",

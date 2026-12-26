@@ -22,8 +22,11 @@ a quiet drain and replay for each cancellation attempt.
 
 import os
 import random
+import re
+import shlex
 import struct
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import cocotb
@@ -753,9 +756,180 @@ LATENCY_LIMITS = {
 }
 
 
+EXPECTED_DIV_UNIT_LATENCY_CHECKS = 30
+EXACT_DIV_UNIT_LATENCY_CASES: tuple[tuple[str, int, int, int], ...] = (
+    # Normal non-exact FSQRT (11 / 18 / 32)
+    ("FSQRT_H", box16(hp(1.375)), 0, 11),
+    ("FSQRT_S", box(sp(1.375)), 0, 18),
+    ("FSQRT_D", dp(1.375), 0, 32),
+    # Exact power-of-4 FSQRT (5 normal, 6 subnormal)
+    ("FSQRT_H", box16(hp(4.0)), 0, 5),
+    ("FSQRT_S", box(sp(4.0)), 0, 5),
+    ("FSQRT_D", dp(0.25), 0, 5),
+    ("FSQRT_H", box16(0x0001), 0, 6),  # 2^-24 -> 2^-12
+    ("FSQRT_S", box(0x0000_0002), 0, 6),  # 2^-148 -> 2^-74
+    ("FSQRT_D", 0x0000_0000_0000_0001, 0, 6),  # 2^-1074 -> 2^-537
+    # Subnormal non-pow4 FSQRT (12 / 19 / 33)
+    ("FSQRT_H", box16(0x0002), 0, 12),
+    ("FSQRT_S", box(0x0000_0001), 0, 19),
+    ("FSQRT_D", 0x0000_0000_0000_0002, 0, 33),
+    # Exact square rem==0 early-out (7 cycles)
+    ("FSQRT_H", box16(hp(9.0)), 0, 7),
+    ("FSQRT_S", box(sp(9.0)), 0, 7),
+    ("FSQRT_D", dp(9.0), 0, 7),
+    # Normal FDIV (9 / 12 / 19)
+    ("FDIV_H", box16(hp(1.375)), box16(hp(3.0625)), 9),
+    ("FDIV_S", box(sp(1.375)), box(sp(3.0625)), 12),
+    ("FDIV_D", dp(1.375), dp(3.0625), 19),
+    # Power-of-2 divisor FDIV (5 normal, 6 subnormal)
+    ("FDIV_H", box16(hp(1.375)), box16(hp(2.0)), 5),
+    ("FDIV_S", box(sp(1.375)), box(sp(2.0)), 5),
+    ("FDIV_D", dp(1.375), dp(0.5), 5),
+    ("FDIV_H", box16(hp(1.375)), box16(0x0001), 6),
+    ("FDIV_S", box(sp(1.375)), box(0x0000_0001), 6),
+    ("FDIV_D", dp(1.375), 0x0000_0000_0000_0001, 6),
+    # Exact x/x rem==0 early-out (7 cycles)
+    ("FDIV_H", box16(hp(3.0)), box16(hp(3.0)), 7),
+    ("FDIV_S", box(sp(3.0)), box(sp(3.0)), 7),
+    ("FDIV_D", dp(3.0), dp(3.0), 7),
+    # Special cases (3 cycles)
+    ("FSQRT_H", box16(0x8000), 0, 3),  # sqrt(-0.0) = -0.0
+    ("FSQRT_S", box(0xBF80_0000), 0, 3),  # sqrt(-1.0) = qNaN + NV
+    ("FDIV_D", dp(1.0), 0, 3),  # 1.0 / 0.0 = +inf + DZ
+)
+assert len(EXACT_DIV_UNIT_LATENCY_CASES) == EXPECTED_DIV_UNIT_LATENCY_CHECKS
+
+
+_VERILOG_PARAM_LITERAL_RE = re.compile(
+    r"(?:-G)?[A-Za-z_]\w*=\d+'[sS]?[bBoOdDhH][0-9a-fA-F_]+(?=\s|$)"
+)
+
+
+def _tokenize_verilator_args(extra_args: str) -> list[str]:
+    """Split Verilator arguments, preserving unquoted Verilog based parameter literals."""
+    tokens: list[str] = []
+    idx = 0
+    length = len(extra_args)
+    while idx < length:
+        while idx < length and extra_args[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        match = _VERILOG_PARAM_LITERAL_RE.match(extra_args, idx)
+        if match is not None:
+            tokens.append(match.group(0))
+            idx = match.end()
+            continue
+        end = idx
+        quote: str | None = None
+        while end < length:
+            ch = extra_args[end]
+            if quote is None:
+                if ch.isspace():
+                    break
+                if ch in ("'", '"'):
+                    quote = ch
+                elif ch == "\\" and end + 1 < length:
+                    end += 1
+            elif ch == quote:
+                quote = None
+            elif quote == '"' and ch == "\\" and end + 1 < length:
+                end += 1
+            end += 1
+        tokens.extend(shlex.split(extra_args[idx:end]))
+        idx = end
+    return tokens
+
+
+def _parse_div_unit_build_arg(extra_args: str | None) -> bool:
+    """Resolve effective -GDIV_UNIT parameter from Verilator build arguments."""
+    tokens = _tokenize_verilator_args(extra_args or "")
+    enabled = False
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        assignment: str | None = None
+        if token == "-G" and i + 1 < len(tokens):
+            assignment = tokens[i + 1]
+            i += 2
+        elif token.startswith("-G"):
+            assignment = token[2:]
+            i += 1
+        else:
+            i += 1
+            continue
+        if assignment.startswith("DIV_UNIT="):
+            raw_val = assignment.split("=", 1)[1].strip().lower()
+            if raw_val in ("0", "1'b0", "1'd0", "1'h0"):
+                enabled = False
+            elif raw_val in ("1", "1'b1", "1'd1", "1'h1"):
+                enabled = True
+            else:
+                raise AssertionError(
+                    f"unsupported -GDIV_UNIT build value: {assignment!r}"
+                )
+    return enabled
+
+
+def _expected_div_unit(env: Mapping[str, str] | None = None) -> bool:
+    """Require explicit FROST_EXPECT_DIV_UNIT and verify agreement with build args."""
+    env_map = os.environ if env is None else env
+    raw = env_map.get("FROST_EXPECT_DIV_UNIT")
+    assert raw in ("0", "1"), (
+        f"FROST_EXPECT_DIV_UNIT must be explicitly set to '0' or '1' (got {raw!r})"
+    )
+    expected = raw == "1"
+    extra_args = env_map.get("FROST_VERILATOR_EXTRA_ARGS")
+    built = _parse_div_unit_build_arg(extra_args)
+    assert expected == built, (
+        f"FROST_EXPECT_DIV_UNIT={int(expected)} disagrees with build args "
+        f"DIV_UNIT={int(built)} (FROST_VERILATOR_EXTRA_ARGS={extra_args!r})"
+    )
+    return expected
+
+
+async def _verify_div_unit_latencies(
+    dut: Any,
+    inj: Any,
+    *,
+    expect_div_unit: bool,
+    cases: Sequence[tuple[str, int, int, int]] = EXACT_DIV_UNIT_LATENCY_CASES,
+) -> int:
+    """Enforce exact fp_div_unit latency matrix when enabled or explicit disabled mode."""
+    if not expect_div_unit:
+        assert not hasattr(dut, "g_div_unit"), (
+            "FROST_EXPECT_DIV_UNIT=0 but dut.g_div_unit generate scope is present"
+        )
+        dut._log.info(
+            "fp_div_unit disabled (FROST_EXPECT_DIV_UNIT=0); "
+            "skipping exact div-unit latency matrix"
+        )
+        return 0
+
+    assert hasattr(dut, "g_div_unit"), (
+        "FROST_EXPECT_DIV_UNIT=1 but dut.g_div_unit generate scope is missing or hidden"
+    )
+    comparisons = 0
+    for op, a, b, expected_lat in cases:
+        await inj.run(op, 0, a, b)
+        lat = int(dut.o_last_latency.value)
+        comparisons += 1
+        assert lat == expected_lat, (
+            f"{op}(a={a:#x}, b={b:#x}): latency {lat} != {expected_lat}"
+        )
+    assert comparisons == EXPECTED_DIV_UNIT_LATENCY_CHECKS, (
+        f"expected {EXPECTED_DIV_UNIT_LATENCY_CHECKS} fp_div_unit "
+        f"o_last_latency comparisons, observed {comparisons}"
+    )
+    _check_counters(dut, inj.count)
+    dut._log.info("verified %d exact fp_div_unit latency cases", comparisons)
+    return comparisons
+
+
 @cocotb.test()
 async def test_latency_table(dut: Any) -> None:
     """Report engine cycles per operation and hold them under LATENCY_LIMITS."""
+    expect_div_unit = _expected_div_unit()
     await setup(dut)
 
     inj = Injector(dut)
@@ -808,59 +982,7 @@ async def test_latency_table(dut: Any) -> None:
     _check_counters(dut, inj.count)
     dut._log.info("engine cycles: %s", ", ".join(rows))
 
-    # When DIV_UNIT is enabled, verify exact latencies for radix-4 FSQRT,
-    # 4-step FDIV.H, power-of-2 / power-of-4 early-out, and rem==0 exact exit.
-    if hasattr(dut, "g_div_unit"):
-        exact_div_unit_cases = [
-            # Normal non-exact FSQRT (11 / 18 / 32)
-            ("FSQRT_H", box16(hp(1.375)), 0, 11),
-            ("FSQRT_S", box(sp(1.375)), 0, 18),
-            ("FSQRT_D", dp(1.375), 0, 32),
-            # Exact power-of-4 FSQRT (5 normal, 6 subnormal)
-            ("FSQRT_H", box16(hp(4.0)), 0, 5),
-            ("FSQRT_S", box(sp(4.0)), 0, 5),
-            ("FSQRT_D", dp(0.25), 0, 5),
-            ("FSQRT_H", box16(0x0001), 0, 6),  # 2^-24 -> 2^-12
-            ("FSQRT_S", box(0x0000_0002), 0, 6),  # 2^-148 -> 2^-74
-            ("FSQRT_D", 0x0000_0000_0000_0001, 0, 6),  # 2^-1074 -> 2^-537
-            # Subnormal non-pow4 FSQRT (12 / 19 / 33)
-            ("FSQRT_H", box16(0x0002), 0, 12),
-            ("FSQRT_S", box(0x0000_0001), 0, 19),
-            ("FSQRT_D", 0x0000_0000_0000_0002, 0, 33),
-            # Exact square rem==0 early-out (7 cycles)
-            ("FSQRT_H", box16(hp(9.0)), 0, 7),
-            ("FSQRT_S", box(sp(9.0)), 0, 7),
-            ("FSQRT_D", dp(9.0), 0, 7),
-            # Normal FDIV (9 / 12 / 19)
-            ("FDIV_H", box16(hp(1.375)), box16(hp(3.0625)), 9),
-            ("FDIV_S", box(sp(1.375)), box(sp(3.0625)), 12),
-            ("FDIV_D", dp(1.375), dp(3.0625), 19),
-            # Power-of-2 divisor FDIV (5 normal, 6 subnormal)
-            ("FDIV_H", box16(hp(1.375)), box16(hp(2.0)), 5),
-            ("FDIV_S", box(sp(1.375)), box(sp(2.0)), 5),
-            ("FDIV_D", dp(1.375), dp(0.5), 5),
-            ("FDIV_H", box16(hp(1.375)), box16(0x0001), 6),
-            ("FDIV_S", box(sp(1.375)), box(0x0000_0001), 6),
-            ("FDIV_D", dp(1.375), 0x0000_0000_0000_0001, 6),
-            # Exact x/x rem==0 early-out (7 cycles)
-            ("FDIV_H", box16(hp(3.0)), box16(hp(3.0)), 7),
-            ("FDIV_S", box(sp(3.0)), box(sp(3.0)), 7),
-            ("FDIV_D", dp(3.0), dp(3.0), 7),
-            # Special cases (3 cycles)
-            ("FSQRT_H", box16(0x8000), 0, 3),  # sqrt(-0.0) = -0.0
-            ("FSQRT_S", box(0xBF80_0000), 0, 3),  # sqrt(-1.0) = qNaN + NV
-            ("FDIV_D", dp(1.0), 0, 3),  # 1.0 / 0.0 = +inf + DZ
-        ]
-        for op, a, b, expected_lat in exact_div_unit_cases:
-            await inj.run(op, 0, a, b)
-            lat = int(dut.o_last_latency.value)
-            assert lat == expected_lat, (
-                f"{op}(a={a:#x}, b={b:#x}): latency {lat} != {expected_lat}"
-            )
-        _check_counters(dut, inj.count)
-        dut._log.info(
-            "verified %d exact fp_div_unit latency cases", len(exact_div_unit_cases)
-        )
+    await _verify_div_unit_latencies(dut, inj, expect_div_unit=expect_div_unit)
 
 
 # ============================================================================

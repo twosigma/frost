@@ -40,7 +40,7 @@ import time
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TypedDict
 
 import sby_config
@@ -85,6 +85,66 @@ class SlangCase:
     tasks: tuple[str, ...] = ()
     ast_only: bool = True
     source_projection: tuple[Path, Path] | None = None
+    staged_files: tuple[tuple[str, Path], ...] = ()
+
+
+def validate_staged_files(
+    staged_files: Sequence[tuple[str, Path]],
+) -> tuple[tuple[str, Path], ...]:
+    """Validate a staged destination map and reject ambiguous same-basename targets."""
+    seen_dest: dict[str, Path] = {}
+    seen_basename: dict[str, tuple[str, Path]] = {}
+    normalized: list[tuple[str, Path]] = []
+    for raw_dest, raw_src in staged_files:
+        dest_path = PurePosixPath(raw_dest)
+        if (
+            not raw_dest
+            or dest_path.is_absolute()
+            or not dest_path.parts
+            or any(part in ("", ".", "..") for part in dest_path.parts)
+        ):
+            raise ValueError(f"invalid staged destination: {raw_dest!r}")
+        dest = dest_path.as_posix()
+        resolved = raw_src.resolve()
+        if dest in seen_dest:
+            raise ValueError(
+                f"ambiguous staged destination {dest!r}: {seen_dest[dest]} vs {resolved}"
+            )
+        basename = dest_path.name
+        if basename in seen_basename:
+            prev_dest, prev_src = seen_basename[basename]
+            raise ValueError(
+                f"ambiguous staged basename {basename!r}: "
+                f"{prev_dest!r} ({prev_src}) vs {dest!r} ({resolved})"
+            )
+        seen_dest[dest] = resolved
+        seen_basename[basename] = (dest, resolved)
+        normalized.append((dest, resolved))
+    return tuple(sorted(normalized, key=lambda item: item[0]))
+
+
+def stage_files(
+    staged_files: Sequence[tuple[str, Path]], stage_dir: Path
+) -> tuple[tuple[str, ...], dict[Path, Path], dict[str, Path]]:
+    """Materialize staged files into stage_dir and return explicit include paths."""
+    validated = validate_staged_files(staged_files)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    staged_by_source: dict[Path, Path] = {}
+    staged_by_dest: dict[str, Path] = {}
+    include_dirs: list[Path] = [stage_dir]
+    seen_dirs: set[Path] = {stage_dir}
+    for dest, src in validated:
+        if not src.is_file():
+            raise FileNotFoundError(f"staged source file does not exist: {src}")
+        target = stage_dir / dest
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, target)
+        staged_by_dest[dest] = target
+        staged_by_source[src] = target
+        if target.parent not in seen_dirs:
+            seen_dirs.add(target.parent)
+            include_dirs.append(target.parent)
+    return tuple("-I" + str(d) for d in include_dirs), staged_by_source, staged_by_dest
 
 
 def expand_filelist(filelist: Path, root: Path = ROOT) -> list[str]:
@@ -298,17 +358,13 @@ def formal_cases(root: Path = ROOT) -> list[SlangCase]:
         for task in source.tasks:
             config = source.task(task)
             name = task or "default"
-            filemap = {
-                dest: (sby.parent / path).resolve()
-                for dest, path in config.files.items()
-            }
+            staged_files = validate_staged_files(
+                [(dest, sby.parent / path) for dest, path in config.files.items()]
+            )
+            filemap = dict(staged_files)
             projection = sby_config.store_completion_cone_helper(sby)
             source_projection = (
                 (projection, filemap["tomasulo_wrapper.sv"]) if projection else None
-            )
-            includes = tuple(
-                "-I" + str(p)
-                for p in sorted({sby.parent} | {p.parent for p in filemap.values()})
             )
             persistent: list[str] = []
             units: list[ReadUnit] = []
@@ -362,7 +418,6 @@ def formal_cases(root: Path = ROOT) -> list[SlangCase]:
                             else ["-DSYNTHESIS"]
                         ),
                         *persistent,
-                        *includes,
                     ]
                     sources = []
                     blackboxes = []
@@ -457,6 +512,7 @@ def formal_cases(root: Path = ROOT) -> list[SlangCase]:
                     tuple(sorted(abstracts)),
                     (f"{sby.name}:{name}",),
                     source_projection=source_projection,
+                    staged_files=staged_files,
                 )
                 key = (
                     case.top,
@@ -464,6 +520,7 @@ def formal_cases(root: Path = ROOT) -> list[SlangCase]:
                     case.parameters,
                     case.abstracts,
                     case.source_projection,
+                    case.staged_files,
                 )
                 if key in cases:
                     cases[key] = replace(
@@ -490,6 +547,12 @@ def run_case(case: SlangCase, yosys: str = "yosys") -> SlangResult:
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="frost-slang-") as directory:
         temp = Path(directory)
+        staged_includes: tuple[str, ...] = ()
+        staged_by_source: dict[Path, Path] = {}
+        if case.staged_files:
+            staged_includes, staged_by_source, _ = stage_files(
+                case.staged_files, temp / "stage"
+            )
         projected_include: tuple[str, ...] = ()
         if case.source_projection is not None:
             helper, wrapper_source = case.source_projection
@@ -538,12 +601,31 @@ def run_case(case: SlangCase, yosys: str = "yosys") -> SlangResult:
             # Slang reads blackbox options at the design level.
             for module in unit.blackboxes:
                 options += ["--blackboxed-module", module]
+            resolved_sources = tuple(
+                str(staged_by_source.get(Path(src).resolve(), src))
+                if staged_by_source
+                else src
+                for src in unit.sources
+            )
             if not case.tasks:
-                options += [*unit.options, *unit.sources]
+                options += [
+                    *projected_include,
+                    *staged_includes,
+                    *unit.options,
+                    *resolved_sources,
+                ]
                 continue
             path = temp / f"unit{i}.f"
             path.write_text(
-                shlex.join((*projected_include, *unit.options, *unit.sources)) + "\n"
+                shlex.join(
+                    (
+                        *projected_include,
+                        *staged_includes,
+                        *unit.options,
+                        *resolved_sources,
+                    )
+                )
+                + "\n"
             )
             options += ["-C", str(path)]
         for module in case.abstracts:
