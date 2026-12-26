@@ -2620,6 +2620,17 @@ def test_cocotb_makefile_waveform_flags() -> None:
     assert "--trace" not in disabled
 
 
+_PARITY_ISOLATED_ENV_VARS = frozenset(
+    {
+        "THREADS",
+        "ASSERTIONS",
+        "SAVABLE",
+        "PORTABLE",
+        "STATIC_RUNTIME",
+    }
+)
+
+
 def test_native_makefile_matches_cocotb_toplevel_parameters(tmp_path: Path) -> None:
     """Native Makefile matches tests/Makefile parameters and documented flag diffs."""
     native_text = NATIVE_MAKEFILE.read_text(encoding="utf-8")
@@ -2678,6 +2689,17 @@ def test_native_makefile_matches_cocotb_toplevel_parameters(tmp_path: Path) -> N
     # Changing NUMBER_OF_CPU_CORES must not rewrite .build-config or force re-verilation,
     # and ASSERTIONS=1 vs ASSERTIONS=0 must toggle --assert and FROST_SIM_ASSERTIONS.
     if shutil.which("make") is not None:
+        isolated_env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in _PARITY_ISOLATED_ENV_VARS
+        }
+        base_model_args = [
+            "THREADS=1",
+            "SAVABLE=0",
+            "PORTABLE=0",
+            "STATIC_RUNTIME=0",
+        ]
         stamp = tmp_path / "sim_build" / "model_t1_a1_s0_host" / ".build-config"
         _run_checked(
             [
@@ -2685,9 +2707,12 @@ def test_native_makefile_matches_cocotb_toplevel_parameters(tmp_path: Path) -> N
                 "-C",
                 str(NATIVE_DIR),
                 f"SIM_BUILD={tmp_path / 'sim_build'}",
+                *base_model_args,
+                "ASSERTIONS=1",
                 "NUMBER_OF_CPU_CORES=2",
                 str(stamp),
-            ]
+            ],
+            env=isolated_env,
         )
         stamp_first = stamp.read_text(encoding="utf-8")
         assert "--assert" in stamp_first
@@ -2713,9 +2738,12 @@ def test_native_makefile_matches_cocotb_toplevel_parameters(tmp_path: Path) -> N
                 "-C",
                 str(NATIVE_DIR),
                 f"SIM_BUILD={tmp_path / 'sim_build'}",
+                *base_model_args,
+                "ASSERTIONS=1",
                 "NUMBER_OF_CPU_CORES=8",
                 str(stamp),
-            ]
+            ],
+            env=isolated_env,
         )
         assert stamp.read_text(encoding="utf-8") == stamp_first
 
@@ -2726,9 +2754,11 @@ def test_native_makefile_matches_cocotb_toplevel_parameters(tmp_path: Path) -> N
                 "-C",
                 str(NATIVE_DIR),
                 f"SIM_BUILD={tmp_path / 'sim_build'}",
+                *base_model_args,
                 "ASSERTIONS=0",
                 str(stamp_a0),
-            ]
+            ],
+            env=isolated_env,
         )
         stamp_a0_text = stamp_a0.read_text(encoding="utf-8")
         assert "--assert" not in stamp_a0_text
@@ -2799,6 +2829,58 @@ def test_native_makefile_matches_cocotb_toplevel_parameters(tmp_path: Path) -> N
     assert "threadContextp" not in main_cpp_text
     assert "addExitCb" not in main_cpp_text
     assert "on_verilator_exit_cb" not in main_cpp_text
+
+
+def test_native_makefile_parity_ignores_inherited_model_knobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Inherited model-knob env vars cannot change the parity stamp or target path."""
+    if shutil.which("make") is None:
+        pytest.skip("make is not installed")
+
+    run_dir = tmp_path / "parity"
+    run_dir.mkdir()
+    rel_stamps = (
+        Path("sim_build/model_t1_a1_s0_host/.build-config"),
+        Path("sim_build/model_t1_a0_s0_host/.build-config"),
+    )
+
+    for key in _PARITY_ISOLATED_ENV_VARS:
+        monkeypatch.delenv(key, raising=False)
+    test_native_makefile_matches_cocotb_toplevel_parameters(run_dir)
+    clean_tree = sorted(
+        p.relative_to(run_dir) for p in (run_dir / "sim_build").rglob("*")
+    )
+    clean_bytes = {rel: (run_dir / rel).read_bytes() for rel in rel_stamps}
+
+    shutil.rmtree(run_dir / "sim_build")
+    hostile_env = {
+        "THREADS": "2",
+        "ASSERTIONS": "0",
+        "SAVABLE": "1",
+        "PORTABLE": "1",
+        "STATIC_RUNTIME": "1",
+    }
+    for key, value in hostile_env.items():
+        monkeypatch.setenv(key, value)
+    test_native_makefile_matches_cocotb_toplevel_parameters(run_dir)
+    hostile_tree = sorted(
+        p.relative_to(run_dir) for p in (run_dir / "sim_build").rglob("*")
+    )
+    hostile_bytes = {rel: (run_dir / rel).read_bytes() for rel in rel_stamps}
+
+    assert hostile_tree == clean_tree
+    assert set(rel_stamps).issubset(set(hostile_tree))
+    for rel in rel_stamps:
+        assert hostile_bytes[rel] == clean_bytes[rel]
+        text = hostile_bytes[rel].decode("utf-8")
+        assert "--threads 1" in text
+        assert "-DFROST_COMPILED_THREADS=1" in text
+        assert "-march=native" in text
+        assert "--savable" not in text
+        assert "-static-libstdc++" not in text
+        for param_name in EXPECTED_VERILATOR_G_ARGS:
+            assert f"-G{param_name}=" in text
 
 
 def test_native_config_stamp_expands_shell_pid_for_temp_file(tmp_path: Path) -> None:

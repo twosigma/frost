@@ -1,0 +1,787 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Host unit tests for atomic temporary-file publication in sw/common/common.mk."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+COMMON_MK = REPO_ROOT / "sw/common/common.mk"
+
+
+def _make_fixture_app(tmp_path: Path) -> Path:
+    """Create a minimal fixture app directory that includes sw/common/common.mk."""
+    sw = tmp_path / "sw"
+    app = sw / "apps" / "fixture"
+    app.mkdir(parents=True)
+    (sw / "common").symlink_to(REPO_ROOT / "sw/common", target_is_directory=True)
+    (app / "main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+    (app / "Makefile").write_text(
+        "SRC_C := main.c\ninclude ../../common/common.mk\n",
+        encoding="utf-8",
+    )
+    return app
+
+
+def _clean_make_env(extra_bin: Path | None = None, **overrides: str) -> dict[str, str]:
+    """Return an isolated environment for running sw/common/common.mk rules."""
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("FROST_") and key != "MEM_CONFIG"
+    }
+    if extra_bin is not None:
+        env["PATH"] = f"{extra_bin}:{env.get('PATH', '')}"
+    env.update(overrides)
+    return env
+
+
+def _write_executable(path: Path, body: str) -> Path:
+    """Write an executable script and return its path."""
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _wait_for(
+    predicate: object,
+    *,
+    procs: list[subprocess.Popen[str]] | None = None,
+    timeout_s: float = 10.0,
+) -> None:
+    """Poll a zero-arg callable until truthy, failing fast if a subprocess exits."""
+    assert callable(predicate)
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        for proc in procs or ():
+            if proc.poll() is not None:
+                stdout, stderr = proc.communicate(timeout=5)
+                raise AssertionError(
+                    f"subprocess exited early (rc={proc.returncode}): {stdout}{stderr}"
+                )
+        time.sleep(0.01)
+    raise TimeoutError("timed out waiting for synchronized test condition")
+
+
+def _orphan_temps(app: Path, target_name: str) -> list[str]:
+    """Return any remaining temporary files derived from target_name."""
+    return sorted(
+        p.name
+        for p in app.iterdir()
+        if p.name.startswith(f"{target_name}.") and p.name != target_name
+    )
+
+
+def _run_make(
+    app: Path,
+    *args: str,
+    env: dict[str, str],
+    umask: int = 0o022,
+    timeout: float = 30.0,
+) -> subprocess.CompletedProcess[str]:
+    """Run make inside app with an explicit umask."""
+    return subprocess.run(
+        [
+            "make",
+            "--no-print-directory",
+            "COMPILER_VERSION=stub-cc",
+            *args,
+        ],
+        cwd=app,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        umask=umask,
+    )
+
+
+def _spawn_make(
+    app: Path,
+    *args: str,
+    env: dict[str, str],
+    umask: int = 0o022,
+) -> subprocess.Popen[str]:
+    """Launch make in its own session so signals and cleanup are bounded."""
+    return subprocess.Popen(
+        [
+            "make",
+            "--no-print-directory",
+            "COMPILER_VERSION=stub-cc",
+            *args,
+        ],
+        cwd=app,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+        umask=umask,
+    )
+
+
+def _cleanup_procs(procs: list[subprocess.Popen[str]]) -> None:
+    """Terminate and reap any still-running test subprocesses."""
+    for proc in procs:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+def test_common_mk_build_config_concurrent_writers_mtime_and_signal(
+    tmp_path: Path,
+) -> None:
+    """BUILD_CONFIG_FILE uses distinct temps, preserves mtime, mode, and cleans up."""
+    if shutil.which("make") is None or shutil.which("mktemp") is None:
+        pytest.skip("requires make and mktemp")
+    real_cmp = shutil.which("cmp")
+    assert real_cmp is not None
+
+    app = _make_fixture_app(tmp_path)
+    target = app / ".frost-build-config.bin"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    sync_dir = tmp_path / "sync"
+    sync_dir.mkdir()
+
+    # Wrap cmp so two concurrent writers pause while BOTH temporary files exist.
+    _write_executable(
+        bin_dir / "cmp",
+        f"#!{sys.executable}\n"
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        f"real_cmp = {real_cmp!r}\n"
+        "sync_dir = Path(os.environ['TEST_SYNC_DIR'])\n"
+        "tag = os.environ.get('TEST_WRITER_TAG', '')\n"
+        "tmp_arg = next((a for a in sys.argv[1:] if '.frost-build-config.bin.' in a), '')\n"
+        "if tag and tmp_arg:\n"
+        "    tmp_path = Path(tmp_arg).resolve()\n"
+        "    assert tmp_path.is_file(), f'missing temp {tmp_path}'\n"
+        "    (sync_dir / f'ready_{tag}').write_text(str(tmp_path), encoding='utf-8')\n"
+        "    release = sync_dir / 'release'\n"
+        "    deadline = time.monotonic() + 10.0\n"
+        "    while not release.exists() and time.monotonic() < deadline:\n"
+        "        time.sleep(0.01)\n"
+        "os.execv(real_cmp, [real_cmp, *sys.argv[1:]])\n",
+    )
+
+    alpha_flag = "-DPAYLOAD_ALPHA_11111111"
+    beta_flag = "-DPAYLOAD_BETA_22222222"
+    procs: list[subprocess.Popen[str]] = []
+    try:
+        procs.append(
+            _spawn_make(
+                app,
+                f"EXTRA_CFLAGS={alpha_flag}",
+                ".frost-build-config.bin",
+                env=_clean_make_env(
+                    bin_dir, TEST_SYNC_DIR=str(sync_dir), TEST_WRITER_TAG="alpha"
+                ),
+                umask=0o022,
+            )
+        )
+        procs.append(
+            _spawn_make(
+                app,
+                f"EXTRA_CFLAGS={beta_flag}",
+                ".frost-build-config.bin",
+                env=_clean_make_env(
+                    bin_dir, TEST_SYNC_DIR=str(sync_dir), TEST_WRITER_TAG="beta"
+                ),
+                umask=0o022,
+            )
+        )
+        ready_alpha = sync_dir / "ready_alpha"
+        ready_beta = sync_dir / "ready_beta"
+        _wait_for(lambda: ready_alpha.is_file() and ready_beta.is_file(), procs=procs)
+        tmp_alpha = Path(ready_alpha.read_text(encoding="utf-8"))
+        tmp_beta = Path(ready_beta.read_text(encoding="utf-8"))
+        assert tmp_alpha != tmp_beta
+        assert tmp_alpha.parent == app and tmp_beta.parent == app
+        assert "$$" not in tmp_alpha.name and "$$" not in tmp_beta.name
+        assert tmp_alpha.is_file() and tmp_beta.is_file()
+        alpha_payload = tmp_alpha.read_text(encoding="utf-8")
+        beta_payload = tmp_beta.read_text(encoding="utf-8")
+        assert alpha_flag in alpha_payload and beta_flag not in alpha_payload
+        assert beta_flag in beta_payload and alpha_flag not in beta_payload
+
+        (sync_dir / "release").touch()
+        for proc in procs:
+            stdout, stderr = proc.communicate(timeout=15)
+            assert proc.returncode == 0, stdout + stderr
+    finally:
+        (sync_dir / "release").touch()
+        _cleanup_procs(procs)
+
+    assert _orphan_temps(app, ".frost-build-config.bin") == []
+    final_text = target.read_text(encoding="utf-8")
+    assert final_text in (alpha_payload, beta_payload)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+    # Serial equal-content repeat must preserve mtime; changed content replaces it.
+    winner_flag = alpha_flag if final_text == alpha_payload else beta_flag
+    other_flag = beta_flag if winner_flag == alpha_flag else alpha_flag
+    other_payload = beta_payload if winner_flag == alpha_flag else alpha_payload
+    pinned_ns = 1_700_000_000_000_000_000
+    os.utime(target, ns=(pinned_ns, pinned_ns))
+
+    plain_env = _clean_make_env()
+    repeat = _run_make(
+        app,
+        f"EXTRA_CFLAGS={winner_flag}",
+        ".frost-build-config.bin",
+        env=plain_env,
+        umask=0o022,
+    )
+    assert repeat.returncode == 0, repeat.stdout + repeat.stderr
+    assert target.read_text(encoding="utf-8") == final_text
+    assert target.stat().st_mtime_ns == pinned_ns
+    assert _orphan_temps(app, ".frost-build-config.bin") == []
+
+    # Respects a stricter umask when rewriting target.
+    changed = _run_make(
+        app,
+        f"EXTRA_CFLAGS={other_flag}",
+        ".frost-build-config.bin",
+        env=plain_env,
+        umask=0o027,
+    )
+    assert changed.returncode == 0, changed.stdout + changed.stderr
+    assert target.read_text(encoding="utf-8") == other_payload
+    assert target.stat().st_mtime_ns > pinned_ns
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+
+    # Signal mid-recipe cleans up its temporary file and preserves existing output.
+    sig_sync = tmp_path / "sig_sync"
+    sig_sync.mkdir()
+    sentinel = "old-config-sentinel\n"
+    target.write_text(sentinel, encoding="utf-8")
+    sig_procs: list[subprocess.Popen[str]] = []
+    try:
+        proc = _spawn_make(
+            app,
+            "EXTRA_CFLAGS=-DPAYLOAD_SIGNAL_33333333",
+            ".frost-build-config.bin",
+            env=_clean_make_env(
+                bin_dir, TEST_SYNC_DIR=str(sig_sync), TEST_WRITER_TAG="sig"
+            ),
+        )
+        sig_procs.append(proc)
+        ready_sig = sig_sync / "ready_sig"
+        _wait_for(ready_sig.is_file, procs=sig_procs)
+        live_tmp = Path(ready_sig.read_text(encoding="utf-8"))
+        assert live_tmp.is_file()
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=10)
+        assert proc.returncode != 0
+    finally:
+        _cleanup_procs(sig_procs)
+
+    assert not live_tmp.exists()
+    assert _orphan_temps(app, ".frost-build-config.bin") == []
+    assert target.read_text(encoding="utf-8") == sentinel
+
+
+def test_common_mk_dependency_file_atomic_overlap_mtime_and_failure(
+    tmp_path: Path,
+) -> None:
+    """Dependency generation uses unique temps, preserves target/mtime, and cleans up."""
+    if shutil.which("make") is None or shutil.which("mktemp") is None:
+        pytest.skip("requires make and mktemp")
+
+    app = _make_fixture_app(tmp_path)
+    deps_file = app / ".frost-deps.o"
+    elf_file = app / "sw.elf"
+    sync_dir = tmp_path / "sync_deps"
+    sync_dir.mkdir()
+    link_log = tmp_path / "link.log"
+
+    stub_cc = _write_executable(
+        tmp_path / "stub_cc.py",
+        f"#!{sys.executable}\n"
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "if '--version' in args:\n"
+        "    print('stub-cc 1.0')\n"
+        "    sys.exit(0)\n"
+        "if '-MM' in args:\n"
+        "    mt = args[args.index('-MT') + 1]\n"
+        "    mode = os.environ.get('TEST_CC_MODE', 'ok')\n"
+        "    tag = os.environ.get('TEST_WRITER_TAG', '')\n"
+        "    payload = os.environ.get('TEST_DEPS_PAYLOAD', f'{mt}: main.c\\n')\n"
+        "    sys.stdout.write(payload)\n"
+        "    sys.stdout.flush()\n"
+        "    if tag:\n"
+        "        sync_dir = Path(os.environ['TEST_SYNC_DIR'])\n"
+        "        tmps = sorted(p for p in Path.cwd().iterdir() if p.name.startswith('.frost-deps.o.'))\n"
+        "        assert tmps, 'expected live temp file for .frost-deps.o'\n"
+        "        (sync_dir / f'ready_{tag}').write_text('\\n'.join(str(p) for p in tmps), encoding='utf-8')\n"
+        "        release = sync_dir / 'release'\n"
+        "        deadline = time.monotonic() + 10.0\n"
+        "        while not release.exists() and time.monotonic() < deadline:\n"
+        "            time.sleep(0.01)\n"
+        "    if mode == 'fail':\n"
+        "        sys.exit(2)\n"
+        "    sys.exit(0)\n"
+        "out = Path(args[args.index('-o') + 1])\n"
+        f"with open({str(link_log)!r}, 'a', encoding='utf-8') as log:\n"
+        "    log.write(f'link:{out.name}\\n')\n"
+        "out.write_text('elf-image\\n', encoding='utf-8')\n",
+    )
+
+    # Pre-create .frost-build-config.bin so concurrent sw.elf builds enter the dep rule.
+    pre = _run_make(
+        app,
+        f"CC={stub_cc}",
+        ".frost-build-config.bin",
+        env=_clean_make_env(),
+    )
+    assert pre.returncode == 0, pre.stdout + pre.stderr
+
+    payload_alpha = "sw.elf: main.c alpha.h\nalpha.h:\n"
+    payload_beta = "sw.elf: main.c beta.h\nbeta.h:\n"
+    procs: list[subprocess.Popen[str]] = []
+    try:
+        procs.append(
+            _spawn_make(
+                app,
+                f"CC={stub_cc}",
+                "sw.elf",
+                env=_clean_make_env(
+                    TEST_SYNC_DIR=str(sync_dir),
+                    TEST_WRITER_TAG="alpha",
+                    TEST_DEPS_PAYLOAD=payload_alpha,
+                ),
+            )
+        )
+        procs.append(
+            _spawn_make(
+                app,
+                f"CC={stub_cc}",
+                "sw.elf",
+                env=_clean_make_env(
+                    TEST_SYNC_DIR=str(sync_dir),
+                    TEST_WRITER_TAG="beta",
+                    TEST_DEPS_PAYLOAD=payload_beta,
+                ),
+            )
+        )
+        ready_alpha = sync_dir / "ready_alpha"
+        ready_beta = sync_dir / "ready_beta"
+        _wait_for(lambda: ready_alpha.is_file() and ready_beta.is_file(), procs=procs)
+        live_temps = _orphan_temps(app, ".frost-deps.o")
+        assert len(live_temps) == 2
+        assert all("$$" not in name for name in live_temps)
+
+        (sync_dir / "release").touch()
+        for proc in procs:
+            stdout, stderr = proc.communicate(timeout=15)
+            assert proc.returncode == 0, stdout + stderr
+    finally:
+        (sync_dir / "release").touch()
+        _cleanup_procs(procs)
+
+    assert _orphan_temps(app, ".frost-deps.o") == []
+    final_deps = deps_file.read_text(encoding="utf-8")
+    assert final_deps in (payload_alpha, payload_beta)
+    assert stat.S_IMODE(deps_file.stat().st_mode) == 0o644
+    assert elf_file.is_file()
+
+    # Serial repeat with identical dependency output preserves .frost-deps.o mtime.
+    pinned_ns = 1_700_000_000_000_000_000
+    os.utime(deps_file, ns=(pinned_ns, pinned_ns))
+    elf_file.unlink()
+    repeat = _run_make(
+        app,
+        f"CC={stub_cc}",
+        "sw.elf",
+        env=_clean_make_env(TEST_DEPS_PAYLOAD=final_deps),
+    )
+    assert repeat.returncode == 0, repeat.stdout + repeat.stderr
+    assert deps_file.read_text(encoding="utf-8") == final_deps
+    assert deps_file.stat().st_mtime_ns == pinned_ns
+    assert _orphan_temps(app, ".frost-deps.o") == []
+
+    # Failing -MM must skip linking, preserve old .frost-deps.o, and leave no temp.
+    sentinel = "sw.elf: main.c sentinel.h\nsentinel.h:\n"
+    deps_file.write_text(sentinel, encoding="utf-8")
+    elf_file.unlink()
+    link_log.write_text("", encoding="utf-8")
+    failed = _run_make(
+        app,
+        f"CC={stub_cc}",
+        "sw.elf",
+        env=_clean_make_env(TEST_CC_MODE="fail", TEST_DEPS_PAYLOAD="corrupt-partial"),
+    )
+    assert failed.returncode != 0
+    assert link_log.read_text(encoding="utf-8") == ""
+    assert not elf_file.exists()
+    assert deps_file.read_text(encoding="utf-8") == sentinel
+    assert _orphan_temps(app, ".frost-deps.o") == []
+
+    # Signal during -MM must clean up temp file and preserve old .frost-deps.o.
+    sig_sync = tmp_path / "sig_deps"
+    sig_sync.mkdir()
+    sig_procs: list[subprocess.Popen[str]] = []
+    try:
+        proc = _spawn_make(
+            app,
+            f"CC={stub_cc}",
+            "sw.elf",
+            env=_clean_make_env(
+                TEST_SYNC_DIR=str(sig_sync),
+                TEST_WRITER_TAG="sig",
+                TEST_DEPS_PAYLOAD="partial-before-signal\n",
+            ),
+        )
+        sig_procs.append(proc)
+        _wait_for((sig_sync / "ready_sig").is_file, procs=sig_procs)
+        assert len(_orphan_temps(app, ".frost-deps.o")) == 1
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=10)
+        assert proc.returncode != 0
+    finally:
+        _cleanup_procs(sig_procs)
+
+    assert _orphan_temps(app, ".frost-deps.o") == []
+    assert deps_file.read_text(encoding="utf-8") == sentinel
+
+
+def test_common_mk_ddr_images_atomic_overlap_failure_and_signal(
+    tmp_path: Path,
+) -> None:
+    """DDR image rules publish atomically with unique temps and clean up on errors."""
+    if shutil.which("make") is None or shutil.which("mktemp") is None:
+        pytest.skip("requires make and mktemp")
+
+    app = _make_fixture_app(tmp_path)
+    (app / "sw.elf").write_text("dummy-elf\n", encoding="utf-8")
+    ddr_mem = app / "sw_ddr.mem"
+    ddr_txt = app / "sw_ddr.txt"
+    ddr_bin = app / "sw_ddr.bin"
+
+    stub_objcopy = _write_executable(
+        tmp_path / "stub_objcopy.py",
+        f"#!{sys.executable}\n"
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        "out_path = Path(sys.argv[-1])\n"
+        "mode = os.environ.get('TEST_OBJCOPY_MODE', 'ok')\n"
+        "payload_hex = os.environ.get('TEST_PAYLOAD_HEX', '')\n"
+        "payload_text = os.environ.get('TEST_PAYLOAD_TEXT', '')\n"
+        "if payload_hex:\n"
+        "    out_path.write_bytes(bytes.fromhex(payload_hex))\n"
+        "elif payload_text:\n"
+        "    out_path.write_text(payload_text, encoding='utf-8')\n"
+        "else:\n"
+        "    out_path.write_bytes(b'')\n"
+        "tag = os.environ.get('TEST_WRITER_TAG', '')\n"
+        "if tag:\n"
+        "    sync_dir = Path(os.environ['TEST_SYNC_DIR'])\n"
+        "    (sync_dir / f'ready_{tag}').write_text(str(out_path.resolve()), encoding='utf-8')\n"
+        "    release = sync_dir / 'release'\n"
+        "    deadline = time.monotonic() + 10.0\n"
+        "    while not release.exists() and time.monotonic() < deadline:\n"
+        "        time.sleep(0.01)\n"
+        "if mode == 'fail':\n"
+        "    sys.exit(3)\n",
+    )
+
+    # 1. Two synchronized writers on sw_ddr.mem with disjoint payloads.
+    sync_mem = tmp_path / "sync_mem"
+    sync_mem.mkdir()
+    mem_alpha = "@00000000\nAAAAAAAA 11111111\n"
+    mem_beta = "@00000000\nBBBBBBBB 22222222\n"
+    procs: list[subprocess.Popen[str]] = []
+    try:
+        procs.append(
+            _spawn_make(
+                app,
+                "-o",
+                "sw.elf",
+                f"OBJCOPY={stub_objcopy}",
+                "sw_ddr.mem",
+                env=_clean_make_env(
+                    TEST_SYNC_DIR=str(sync_mem),
+                    TEST_WRITER_TAG="alpha",
+                    TEST_PAYLOAD_TEXT=mem_alpha,
+                ),
+            )
+        )
+        procs.append(
+            _spawn_make(
+                app,
+                "-o",
+                "sw.elf",
+                f"OBJCOPY={stub_objcopy}",
+                "sw_ddr.mem",
+                env=_clean_make_env(
+                    TEST_SYNC_DIR=str(sync_mem),
+                    TEST_WRITER_TAG="beta",
+                    TEST_PAYLOAD_TEXT=mem_beta,
+                ),
+            )
+        )
+        ready_alpha = sync_mem / "ready_alpha"
+        ready_beta = sync_mem / "ready_beta"
+        _wait_for(lambda: ready_alpha.is_file() and ready_beta.is_file(), procs=procs)
+        tmp_a = Path(ready_alpha.read_text(encoding="utf-8"))
+        tmp_b = Path(ready_beta.read_text(encoding="utf-8"))
+        assert tmp_a != tmp_b
+        assert tmp_a.parent == app and tmp_b.parent == app
+        assert "$$" not in tmp_a.name and "$$" not in tmp_b.name
+        assert tmp_a.is_file() and tmp_b.is_file()
+
+        (sync_mem / "release").touch()
+        for proc in procs:
+            stdout, stderr = proc.communicate(timeout=15)
+            assert proc.returncode == 0, stdout + stderr
+    finally:
+        (sync_mem / "release").touch()
+        _cleanup_procs(procs)
+
+    assert _orphan_temps(app, "sw_ddr.mem") == []
+    assert ddr_mem.read_text(encoding="utf-8") in (mem_alpha, mem_beta)
+    assert stat.S_IMODE(ddr_mem.stat().st_mode) == 0o644
+
+    # 2. Empty section fallback on sw_ddr.mem emits one zero word.
+    ddr_mem.unlink()
+    empty_mem = _run_make(
+        app,
+        "-o",
+        "sw.elf",
+        f"OBJCOPY={stub_objcopy}",
+        "sw_ddr.mem",
+        env=_clean_make_env(),
+    )
+    assert empty_mem.returncode == 0, empty_mem.stdout + empty_mem.stderr
+    assert ddr_mem.read_text(encoding="utf-8") == "00000000\n"
+
+    # 3. Failing objcopy and SIGTERM preserve old sw_ddr.mem and leave zero orphans.
+    sentinel_mem = "@00000000\nCAFEBABE\n"
+    ddr_mem.write_text(sentinel_mem, encoding="utf-8")
+    os.utime(ddr_mem, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    failed_mem = _run_make(
+        app,
+        "-B",
+        "-o",
+        "sw.elf",
+        f"OBJCOPY={stub_objcopy}",
+        "sw_ddr.mem",
+        env=_clean_make_env(
+            TEST_OBJCOPY_MODE="fail", TEST_PAYLOAD_TEXT="corrupt-partial\n"
+        ),
+    )
+    assert failed_mem.returncode != 0
+    assert ddr_mem.read_text(encoding="utf-8") == sentinel_mem
+    assert _orphan_temps(app, "sw_ddr.mem") == []
+
+    sig_mem = tmp_path / "sig_mem"
+    sig_mem.mkdir()
+    sig_procs: list[subprocess.Popen[str]] = []
+    try:
+        proc = _spawn_make(
+            app,
+            "-B",
+            "-o",
+            "sw.elf",
+            f"OBJCOPY={stub_objcopy}",
+            "sw_ddr.mem",
+            env=_clean_make_env(
+                TEST_SYNC_DIR=str(sig_mem),
+                TEST_WRITER_TAG="sig",
+                TEST_PAYLOAD_TEXT="before-signal\n",
+            ),
+        )
+        sig_procs.append(proc)
+        _wait_for((sig_mem / "ready_sig").is_file, procs=sig_procs)
+        live_tmp = Path((sig_mem / "ready_sig").read_text(encoding="utf-8"))
+        assert live_tmp.is_file()
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=10)
+        assert proc.returncode != 0
+    finally:
+        _cleanup_procs(sig_procs)
+
+    assert not live_tmp.exists()
+    assert ddr_mem.read_text(encoding="utf-8") == sentinel_mem
+    assert _orphan_temps(app, "sw_ddr.mem") == []
+
+    # 4. sw_ddr.txt + sw_ddr.bin overlap, empty fallback, failing xxd, and SIGTERM.
+    if shutil.which("xxd") is None or shutil.which("awk") is None:
+        return
+    sync_txt = tmp_path / "sync_txt"
+    sync_txt.mkdir()
+    # Two disjoint 8-byte little-endian binary payloads.
+    hex_alpha = "78563412f0debc9a"
+    hex_beta = "1122334455667788"
+    txt_alpha = "12345678\n9abcdef0\n"
+    txt_beta = "44332211\n88776655\n"
+    txt_procs: list[subprocess.Popen[str]] = []
+    try:
+        txt_procs.append(
+            _spawn_make(
+                app,
+                "-o",
+                "sw.elf",
+                f"OBJCOPY={stub_objcopy}",
+                "sw_ddr.txt",
+                env=_clean_make_env(
+                    TEST_SYNC_DIR=str(sync_txt),
+                    TEST_WRITER_TAG="alpha",
+                    TEST_PAYLOAD_HEX=hex_alpha,
+                ),
+            )
+        )
+        txt_procs.append(
+            _spawn_make(
+                app,
+                "-o",
+                "sw.elf",
+                f"OBJCOPY={stub_objcopy}",
+                "sw_ddr.txt",
+                env=_clean_make_env(
+                    TEST_SYNC_DIR=str(sync_txt),
+                    TEST_WRITER_TAG="beta",
+                    TEST_PAYLOAD_HEX=hex_beta,
+                ),
+            )
+        )
+        _wait_for(
+            lambda: (
+                (sync_txt / "ready_alpha").is_file()
+                and (sync_txt / "ready_beta").is_file()
+            ),
+            procs=txt_procs,
+        )
+        bin_a = Path((sync_txt / "ready_alpha").read_text(encoding="utf-8"))
+        bin_b = Path((sync_txt / "ready_beta").read_text(encoding="utf-8"))
+        assert bin_a != bin_b
+        assert "$$" not in bin_a.name and "$$" not in bin_b.name
+        assert len(_orphan_temps(app, "sw_ddr.txt")) == 2
+
+        (sync_txt / "release").touch()
+        for proc in txt_procs:
+            stdout, stderr = proc.communicate(timeout=15)
+            assert proc.returncode == 0, stdout + stderr
+    finally:
+        (sync_txt / "release").touch()
+        _cleanup_procs(txt_procs)
+
+    assert _orphan_temps(app, "sw_ddr.bin") == []
+    assert _orphan_temps(app, "sw_ddr.txt") == []
+    assert ddr_txt.read_text(encoding="utf-8") in (txt_alpha, txt_beta)
+    assert ddr_bin.read_bytes() in (bytes.fromhex(hex_alpha), bytes.fromhex(hex_beta))
+    assert stat.S_IMODE(ddr_txt.stat().st_mode) == 0o644
+    assert stat.S_IMODE(ddr_bin.stat().st_mode) == 0o644
+
+    # Failing xxd must fail the rule, leave old sw_ddr.txt/sw_ddr.bin intact, and clean up.
+    bad_bin_dir = tmp_path / "bad_xxd"
+    bad_bin_dir.mkdir()
+    _write_executable(bad_bin_dir / "xxd", "#!/bin/sh\nexit 7\n")
+    sentinel_txt = "deadbeef\n"
+    sentinel_bin = b"\xef\xbe\xad\xde"
+    ddr_txt.write_text(sentinel_txt, encoding="utf-8")
+    ddr_bin.write_bytes(sentinel_bin)
+    os.utime(ddr_txt, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    failed_xxd = _run_make(
+        app,
+        "-B",
+        "-o",
+        "sw.elf",
+        f"OBJCOPY={stub_objcopy}",
+        "sw_ddr.txt",
+        env=_clean_make_env(bad_bin_dir, TEST_PAYLOAD_HEX=hex_alpha),
+    )
+    assert failed_xxd.returncode != 0
+    assert ddr_txt.read_text(encoding="utf-8") == sentinel_txt
+    assert ddr_bin.read_bytes() == sentinel_bin
+    assert _orphan_temps(app, "sw_ddr.bin") == []
+    assert _orphan_temps(app, "sw_ddr.txt") == []
+
+    # Empty section fallback on sw_ddr.txt emits an empty file.
+    ddr_txt.unlink()
+    empty_txt = _run_make(
+        app,
+        "-o",
+        "sw.elf",
+        f"OBJCOPY={stub_objcopy}",
+        "sw_ddr.txt",
+        env=_clean_make_env(),
+    )
+    assert empty_txt.returncode == 0, empty_txt.stdout + empty_txt.stderr
+    assert ddr_txt.read_bytes() == b""
+    assert ddr_bin.read_bytes() == b""
+    assert _orphan_temps(app, "sw_ddr.bin") == []
+    assert _orphan_temps(app, "sw_ddr.txt") == []
+
+    # SIGTERM mid-recipe on sw_ddr.txt cleans up all temps and preserves old files.
+    sig_txt = tmp_path / "sig_txt"
+    sig_txt.mkdir()
+    ddr_txt.write_text(sentinel_txt, encoding="utf-8")
+    ddr_bin.write_bytes(sentinel_bin)
+    os.utime(ddr_txt, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    sig_txt_procs: list[subprocess.Popen[str]] = []
+    try:
+        proc = _spawn_make(
+            app,
+            "-B",
+            "-o",
+            "sw.elf",
+            f"OBJCOPY={stub_objcopy}",
+            "sw_ddr.txt",
+            env=_clean_make_env(
+                TEST_SYNC_DIR=str(sig_txt),
+                TEST_WRITER_TAG="sig",
+                TEST_PAYLOAD_HEX=hex_alpha,
+            ),
+        )
+        sig_txt_procs.append(proc)
+        _wait_for((sig_txt / "ready_sig").is_file, procs=sig_txt_procs)
+        assert len(_orphan_temps(app, "sw_ddr.bin")) == 1
+        assert len(_orphan_temps(app, "sw_ddr.txt")) == 1
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=10)
+        assert proc.returncode != 0
+    finally:
+        _cleanup_procs(sig_txt_procs)
+
+    assert ddr_txt.read_text(encoding="utf-8") == sentinel_txt
+    assert ddr_bin.read_bytes() == sentinel_bin
+    assert _orphan_temps(app, "sw_ddr.bin") == []
+    assert _orphan_temps(app, "sw_ddr.txt") == []
+
+    # Ensure sw/common/common.mk itself contains no single-quoted literal $$$$ temps.
+    common_text = COMMON_MK.read_text(encoding="utf-8")
+    assert ".$$$$.tmp" not in common_text
