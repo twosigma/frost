@@ -537,7 +537,7 @@ def test_main_cpp_command_args_precedes_model_construction_and_hashes_plusargs()
     cmd_args_idx = text.index(
         "ctx->commandArgs(static_cast<int>(verilator_args.size()), verilator_args.data());"
     )
-    vtop_idx = text.index("auto top = std::make_unique<Vtop>(ctx.get());")
+    vtop_idx = text.index('auto top = std::make_unique<Vtop>(ctx.get(), "");')
     assert rand_reset_idx < cmd_args_idx < vtop_idx
     assert "runtime_digest(threads_u64, numa_assign, verilator_args)" in text
     assert "kRandomStartMinCheckpointCycle = kArmCycle + 1" in text
@@ -1229,11 +1229,13 @@ module soc_top (
     nic_engine nic (.i_clk, .i_rst(reset_request_soc));
   end
   logic nic_access_q;
-  logic [15:0] delayed_access;
+  logic [43:0] delayed_access;
   always_ff @(posedge i_clk) begin
-    delayed_access <= i_rst_n ? {delayed_access[14:0], i_mutate} : '0;
+    delayed_access <= i_rst_n ? {delayed_access[42:0], i_mutate} : '0;
     nic_access_q <= (i_mutate && $test$plusargs("NIC_ACCESS")) ||
-                    (delayed_access[15] && $test$plusargs("LATE_ACCESS"));
+                    (delayed_access[15] && $test$plusargs("LATE_ACCESS")) ||
+                    // Cold mutation at rise 21, then warm reset scheduled at rise 65.
+                    (delayed_access[43] && $test$plusargs("WARM_ACCESS"));
   end
 
   // An accepted transfer with one invalid sideband must stop the model.
@@ -1351,6 +1353,7 @@ module frost #(
   int unsigned boot_count = 0;
   int unsigned step = 0;
   logic        prev_rst_n = 1'b0;
+  logic        prev_div4;
   logic        mutate_word0;
   assign mutate_word0 = (i_rst_n && step == 1);
 
@@ -1366,23 +1369,28 @@ module frost #(
 
   always_ff @(posedge i_clk) begin
     prev_rst_n <= i_rst_n;
+    prev_div4 <= i_clk_div4;
     if (!i_rst_n) begin
       reset_synchronized <= 1'b1;
       step <= step + 1;
-      // Emit spurious reset-window bytes before release to verify boot_edge < 20 suppresses them.
+      // Emit spurious bytes during reset to check UART suppression on each boot.
       uart_write_enable_from_cpu <= (step < 10);
       uart_write_data_from_cpu <= 8'h58; // 'X'
       if (prev_rst_n) begin
         step <= 1;
         boot_count <= boot_count + 1;
+        // Check the clock sampled on the preceding rise that scheduled reset.
+        if ($test$plusargs("CHECK_PHASES")) begin
+          assert (prev_div4 == boot_count[0]) else $error("wrong divided clock phase");
+        end
         // Warm reset must never reassert cold i_power_on_rst.
         assert (!i_power_on_rst) else $error("warm reset asserted i_power_on_rst");
       end
     end else begin
       reset_synchronized <= stuck_reset;
-      // Boot 2 must see BRAM mutated by boot 1 (no cold-reset reload on boot 2).
+      // Each earlier boot increments the first BRAM word once.
       if (boot_count >= 1 && !prev_rst_n) begin
-        assert (data_word0 == 64'h0000_0000_0000_0070)
+        assert (data_word0 == 64'h6f + 64'(boot_count))
         else $error("warm reset unexpectedly reloaded BRAM image");
       end
       if (!prev_rst_n) begin
@@ -1511,6 +1519,45 @@ def test_synthetic_native_multiboot_runs_and_startup_smoke(
     native_result.check_completion(
         "synthetic_runs2", summary2, uart_bytes, drain=0, check=32, expected_runs=2
     )
+    # The warm boot starts with the edge that schedules reset assertion.
+    # Both boots then sample reset low 20 times and emit equal-length lines.
+    cold, warm = summary2["boots"]
+    assert warm["marker_cycle"] == cold["marker_cycle"] + 1
+
+    # A 34-cycle drain puts the two warm scheduling rises at global edges
+    # 65 and 131. The RTL checks that the divided clock is low, then high.
+    uart3 = tmp_path / "runs3.uart"
+    sum3 = tmp_path / "runs3.json"
+    three = [
+        str(binary),
+        "--mem-dir",
+        str(mem_dir),
+        "--max-cycles",
+        "200",
+        "--runs",
+        "3",
+        "--drain",
+        "34",
+        "--uart-out",
+        str(uart3),
+        "--summary-json",
+        str(sum3),
+        "+CHECK_PHASES",
+    ]
+    subprocess.run(three, check=True, timeout=10)
+    capture = uart3.read_bytes()
+    assert capture == uart_bytes + b"2\n<<PASS>>\n"
+    summary3 = json.loads(sum3.read_text())
+    native_result.check_completion(
+        "synthetic_runs3", summary3, capture, drain=34, check=0, expected_runs=3
+    )
+    assert [boot["cycles"] for boot in summary3["boots"]] == [65, 66, 66]
+    result = subprocess.run(
+        [*three, "+WARM_ACCESS"], capture_output=True, text=True, timeout=10
+    )
+    assert result.returncode == 1 and "boot 2 cycle 1" in result.stderr, result.stderr
+    failure = json.loads(sum3.read_text())
+    assert failure["stop_reason"] == "nic_access" and failure["runs_completed"] == 1
 
     if not random_start:
         return

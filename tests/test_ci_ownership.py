@@ -910,6 +910,8 @@ def test_required_jobs_and_slow_owners() -> None:
         # CI compares the checked portable binary. Save/restore requires a
         # second SAVABLE build and a fourth live CoreMark run.
         "tests/test_native_sim.py::test_native_exactness_and_checkpoints",
+        # Seeded DDR parity replays two live CoreMark profiles locally.
+        "tests/test_native_sim.py::test_seeded_ddr_coremark_parity",
         # Manual runtime qualification requires the opt-in toolchain image.
         "tests/test_verilator_runtime.py::test_live_runtime",
         # Developer smoke subset of the generated vector campaign.

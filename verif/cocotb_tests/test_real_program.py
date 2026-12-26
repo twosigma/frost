@@ -6663,6 +6663,10 @@ async def test_real_program(dut: Any) -> None:
     if app_name == "hello_world" and "FROST_HELLO_WORLD_PERIOD_TICKS" in os.environ:
         initial_text = HELLO_WORLD_SECOND_GREETING
 
+    # Program boots keep the external AXI reset inactive. The behavioral
+    # DDR model takes system reset independently of this pin.
+    if hasattr(dut, "i_ddr_axi_rst_n"):
+        dut.i_ddr_axi_rst_n.value = Immediate(1)
     await prepare_program_start(dut)
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)

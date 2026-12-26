@@ -7370,8 +7370,10 @@ CI runs the unmodified proofs and covers. `test_rtl_sample` exercises a small
 subset of the generated vector campaign. `test_home_lookup_calibration` checks lookup latency and
 initiation interval at two RTL revisions and uses `FROST_LOOKUP_CALIBRATION_REV`
 to select the current revision. `test_native_exactness_and_checkpoints`
-requires a separate savable build and an extra live CoreMark run. The native
-CI job checks the portable runner with `--ci`. The
+requires a separate savable build and an extra live CoreMark run.
+`test_seeded_ddr_coremark_parity` compares native and cocotb runs of DDR
+CoreMark locally with the same power-up seed, with and without request
+stalls. The native CI job checks the portable runner with `--ci`. The
 [Linux stress suite](test_linux_stress.py) boots one-hart QEMU guests from
 a locally built Buildroot image to check perf counters and vector context.
 `test_scrub_recovers_from_amo_access_fault` boots the pinned RISC-V kernel

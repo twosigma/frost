@@ -59,7 +59,7 @@ finally:
     sys.path.pop(0)
 
 # Scalar coverage-off programs use the UART verdict and RTL checks.
-# CoreMark stays on cocotb in both tiers until DDR loop counts agree.
+# CoreMark uses cocotb in both tiers, including coverage-off runs.
 NATIVE_SCALAR_TESTS: frozenset[str] = frozenset(
     {
         "ad_fault_test",

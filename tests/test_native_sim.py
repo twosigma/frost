@@ -739,10 +739,15 @@ def assert_all_live_cocotb_cases_compared(
 
 
 def run_live_cocotb_case(case: NativeCase) -> ParsedRunResult:
-    """Build cleanly and read a fresh Run 1 capture only after a successful exit."""
+    """Use an unseeded reference for the CLI comparison modes."""
     env = dict(os.environ)
     for var in UNSEEDED_COCOTB_STRIP_ENV:
         env.pop(var, None)
+    return _capture_live_cocotb(case, env)
+
+
+def _capture_live_cocotb(case: NativeCase, env: dict[str, str]) -> ParsedRunResult:
+    """Build cleanly and read a fresh Run 1 capture only after a successful exit."""
     env["FROST_COCOTB_MEM_CONFIG"] = case.mem_config
     env.setdefault("NUMBER_OF_CPU_CORES", str(_effective_cpu_count()))
 
@@ -4173,6 +4178,63 @@ def test_native_runner_rtl_assertion_finish_and_split_fail(tmp_path: Path) -> No
     if shutil.which("verilator") is None:
         pytest.skip("verilator is not installed in this environment")
     verify_runner_assertion_finish_and_split_fail(tmp_path)
+
+
+@pytest.mark.slow
+def test_seeded_ddr_coremark_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compare cold starts with the same power-up seed with and without DDR stalls."""
+    import native_benchmark_runner as native
+    from test_run_cocotb import CocotbRunner
+
+    if shutil.which("verilator") is None or not COREMARK_MAIN_C.is_file():
+        pytest.skip("requires Verilator and the CoreMark submodule")
+
+    case = NATIVE_CASES["coremark_ddr"]
+    for key in tuple(os.environ):
+        if key in UNSEEDED_COCOTB_STRIP_ENV or key.startswith(
+            ("DDR_MODEL_", "FROST_DDR_")
+        ):
+            monkeypatch.delenv(key)
+    monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS", raising=False)
+    monkeypatch.delenv("FROST_SIM_MODELS", raising=False)
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", case.mem_config)
+    monkeypatch.setenv("FROST_VERILATOR_THREADS", "1")
+    monkeypatch.setenv("FROST_RANDOM_START_SEED", "startup-check")
+    spec = native.native_model_spec(os.environ)
+    binary, _ = native.build_native_binary(spec, tmp_path)
+
+    for seed in ("startup-check", ""):
+        monkeypatch.setenv("FROST_DDR_MODEL_SEED", seed)
+        reference = _capture_live_cocotb(case, dict(os.environ))
+        # Replay the images that the live child just compiled.
+        images = COREMARK_MAIN_C.parents[1]
+        assert image_hash(images) == reference.image_sha256
+        runner = CocotbRunner.for_test(case.app)
+        try:
+            env = runner.setup_environment()
+            profile = runner._ddr_profile
+        finally:
+            runner.restore_environment()
+        uart = tmp_path / f"{seed or 'default'}.uart"
+        summary = uart.with_suffix(".json")
+        command = native.build_native_run_command(
+            binary,
+            mem_dir=images,
+            threads=1,
+            max_cycles=reference.cycles + COREMARK_CHECK_CYCLES,
+            runs=1,
+            uart_path=uart,
+            summary_path=summary,
+            ddr_profile=profile,
+            env=env,
+            expect_app=case.app,
+        )
+        subprocess.run(command, cwd=tmp_path, env=env, check=True, timeout=1800)
+        result, data = read_summary(summary), uart.read_bytes()
+        assert_program_and_summary_invariants(case, result, data, expected_threads=1)
+        assert_native_matches_cocotb(case.name, result, data, reference)
 
 
 @pytest.mark.slow
