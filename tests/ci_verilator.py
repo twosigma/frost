@@ -67,6 +67,8 @@ EXTENDED_COCOTB_SHARDS = {
     "fence": (60, ("fence_speed_slow", "fence_speed_fast")),
     "l2-slots": (60, ("l2_slots_8x2", "l2_slots_16x4")),
     "alias-core-reset": (60, ("memory_late_alias_core_reset",)),
+    "vcu118-boot": (360, ("vcu118_boot_chain",)),
+    "vcu118-boot-checks": (360, ("vcu118_boot_checks",)),
     "vec-bringup-short-v128": (165, ("vec_smoke_v128", "vec_zvbb_v128")),
     "x3-vm-ddr": (120, ("rv64ssvnapot_ddr", "vm_retry_test")),
     "vec-store-retry-cluster": (

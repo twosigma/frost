@@ -24,6 +24,7 @@ import zlib
 from collections import deque
 from dataclasses import dataclass, replace
 from functools import cache
+from math import ceil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -34,12 +35,189 @@ from cocotb.utils import get_sim_time
 
 ROOT = Path(__file__).resolve().parents[2]
 CROSS = os.environ.get("RISCV_PREFIX", "riscv64-linux-")
-FLASH_BASE = 0x04000000
-SLOT = 0x100000
-FSBL, OPENSBI, DTB, UBOOT = 0x4000, 0x80000000, 0x82200000, 0x80200000
-MARKER, KEEP, POISON = 0x88000000, 0x4B454550, 0xDEADBEEF
+sys.path.insert(0, str(ROOT))
+from fpga.common import vcu118_metadata as metadata  # noqa: E402
+from fpga.flash import make_flash_image as packer  # noqa: E402
+
+SCALAR = int(metadata.VCU118_SCALAR_CLOCK_FREQ)
+VECTOR = int(metadata.VCU118_VECTOR_CLOCK_FREQ)
+FLASH_BASE = int(packer.FLASH_BASE_OFFSET)
+HEADER_SIZE = int(packer.HEADER_SIZE)
+FSBL, OPENSBI, DTB, UBOOT = (int(p["load_addr"]) for p in packer.PARTITIONS)
+SLOT = int(packer.PARTITIONS[1]["flash_abs_offset"]) - FLASH_BASE
+KEEP, POISON = 0x4B454550, 0xDEADBEEF
 # Micron MT25QU01GBBB, Device ID Data, table 18 (1.8 V, 1 Gb).
 JEDEC = bytes.fromhex("20 bb 21")
+
+
+@dataclass(frozen=True)
+class BootParameters:
+    """Values read from the two boot stages before simulation starts."""
+
+    sck_clocks: int
+    size: int
+    block: int
+    probes: tuple[tuple[int, int], ...]
+    scrub: tuple[tuple[int, int], ...]
+    marker: int
+
+
+def build_clock(stamp: Path) -> int:
+    """Read the firmware clock, independent of the simulated UART clock."""
+    fields = dict(field.split("=", 1) for field in stamp.read_text().split("|"))
+    return int(fields["FPGA_CPU_CLK_FREQ"])
+
+
+def check_spi_clock(cpu_hz: int, sck_clocks: int, max_hz: int) -> None:
+    """Check both the flash rate and the time left for MISO to return."""
+    # Pin spi-max-frequency from flash@0 in both VCU118 device trees.
+    # U-Boot's test_spi_select_speed_mode_and_timeout requests this rate.
+    assert max_hz == 20_000_000
+    assert cpu_hz <= sck_clocks * max_hz
+    # boards/vcu118/constr/vcu118.xdc, runtime mode-0 SPI. Round up the
+    # two fabric paths, USRCCLKO, traces, tCLQV and DI to whole ns. The
+    # MISO synchronizer consumes two cycles of the falling half-period.
+    round_trip_ns = ceil(5.5 + 6.5 + 2 + 6 + 3.1 + 5.5)
+    divider, remainder = divmod(sck_clocks, 2)
+    assert not remainder and (divider - 2) * 10**9 >= round_trip_ns * cpu_hz
+
+
+@cache
+def boot_parameters(rom_hz: int, fsbl_hz: int) -> BootParameters:
+    """Evaluate the boot headers with the clocks recorded by common.mk."""
+    # Both fixtures use the stock scalar firmware, including when the
+    # pin test runs that firmware at the slower vector clock.
+    rtl = (ROOT / "boards/vcu118/vcu118_clock.sv").read_text()
+    (default_hz,) = re.findall(r"parameter int unsigned CPU_CLK_HZ\s*=\s*([\d_]+)", rtl)
+    assert rom_hz == fsbl_hz == SCALAR == int(default_hz)
+    source = r"""
+#include "dram.h"
+#include "flash_boot.h"
+#include <stdio.h>
+
+int main(void)
+{
+    printf("%u %u %lu %lu %lu %llu\n", flash_spi_min_div(ROM_HZ), flash_spi_min_div(FSBL_HZ),
+           DRAM_BASE_ADDR, DRAM_SIZE_BYTES, DRAM_BLOCK_BYTES, DRAM_PROBE_XOR);
+    printf("%lu %u\n", DRAM_OPENSBI_ADDR, DRAM_OPENSBI_CLEAR_BYTES);
+    printf("%lu %u\n", DRAM_UBOOT_ADDR, DRAM_UBOOT_CLEAR_BYTES);
+    printf("%lu %u\n", DRAM_DTB_ADDR, DRAM_DTB_CLEAR_BYTES);
+    printf("%u %u %u %zu %u\n", IMAGE_MAGIC_FROST, IMAGE_VERSION, FLASH_BOOT_BASE,
+           sizeof(flash_image_hdr_t), FLASH_STAGE_CAPACITY);
+    return 0;
+}
+"""
+    with TemporaryDirectory() as directory:
+        exe = Path(directory) / "parameters"
+        subprocess.run(
+            [
+                "cc",
+                "-I",
+                ROOT / "sw/lib/include",
+                "-I",
+                ROOT / "sw/apps/fsbl",
+                f"-DROM_HZ={rom_hz}",
+                f"-DFSBL_HZ={fsbl_hz}",
+                "-x",
+                "c",
+                "-",
+                "-o",
+                exe,
+            ],
+            input=source,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        values = subprocess.check_output([exe], text=True, timeout=5)
+    layout, *regions, header = [
+        tuple(map(int, line.split())) for line in values.splitlines()
+    ]
+    assert packer.STAGE_CAPACITY == SLOT - HEADER_SIZE
+    assert header == (
+        packer.IMAGE_MAGIC_FROST,
+        packer.IMAGE_VERSION,
+        FLASH_BASE,
+        HEADER_SIZE,
+        SLOT - HEADER_SIZE,
+    )
+    rom_div, fsbl_div, base, size, block, pattern = layout
+    # The SPI control register in soc_top.sv holds spi_clk_div_q in bits 15:8.
+    assert 0 < rom_div == fsbl_div <= 255
+    assert base == OPENSBI and size > block > 0
+    assert block.bit_count() == size.bit_count() == 1
+    linker = (ROOT / "sw/apps/fsbl/link.ld").read_text()
+    ((origin, mib),) = re.findall(
+        r"^\s*DDR\s+\(rwx\)\s*:\s*ORIGIN\s*=\s*(0x\w+),\s*LENGTH\s*=\s*(\d+)M\b",
+        linker,
+        re.M,
+    )
+    assert (base, size) == (int(origin, 0), int(mib) << 20)
+    # Pin the data-bus test from the original FSBL (8157cd27c,
+    # dram_init_and_verify) independently of the shared firmware header.
+    assert pattern == 0xA5A55A5AF00DCAFE
+    scrub = tuple((addr, length) for addr, length in regions)
+    assert tuple(start for start, _ in scrub) == (OPENSBI, UBOOT, DTB)
+    # Keep the original boot-chain SCRUB contract (b3866bd33) for
+    # OpenSBI. Its zeroed prefix is smaller than its flash partition.
+    # U-Boot must cover a complete packer slot and its linked text up
+    # to the initial stack. The DTB needs its full packer capacity.
+    # dram_zero_region writes whole uint64_t values.
+    config = (ROOT / "sw/uboot/configs/frost_vcu118_defconfig").read_text()
+    (text,) = re.findall(r"^CONFIG_TEXT_BASE=(0x\w+)$", config, re.M)
+    (stack,) = re.findall(r"^CONFIG_CUSTOM_SYS_INIT_SP_ADDR=(0x\w+)$", config, re.M)
+    assert int(text, 0) == UBOOT < int(stack, 0)
+    minimums = (256 * 1024, max(SLOT, int(stack, 0) - UBOOT), packer.DTB_CAPACITY)
+    limits = (UBOOT, DTB, base + size)
+    for (start, length), minimum, limit in zip(scrub, minimums, limits, strict=True):
+        assert start % 8 == length % 8 == 0
+        assert length >= minimum, (hex(start), length, minimum)
+        assert base <= start < start + length <= limit
+    # The FSBL tags the base and each address bit above the block offset,
+    # then clears the same doublewords in the same order.
+    addresses = [
+        base,
+        *(
+            base + (1 << bit)
+            for bit in range(block.bit_length() - 1, size.bit_length() - 1)
+        ),
+    ]
+    probes = tuple((addr, pattern ^ addr) for addr in addresses) + tuple(
+        (addr, 0) for addr in addresses
+    )
+    # The final block has multiple offset bits set and survives both passes.
+    marker = base + size - block
+    assert marker not in addresses
+    assert all(
+        marker + block <= start or start + length <= marker for start, length in scrub
+    )
+    return BootParameters(2 * rom_div, size, block, probes, scrub, marker)
+
+
+def board_dtb(dtb: Path, params: BootParameters, *, vector: bool) -> int:
+    """Compile the tree used in the image and check the board assumptions."""
+    source = ROOT / (
+        "boards/vcu118/dts/frost_vcu118_vector.dts"
+        if vector
+        else "boards/vcu118/dts/frost_vcu118.dts"
+    )
+    subprocess.run(["dtc", "-q", "-o", dtb, source], check=True, timeout=15)
+
+    def cells(node: str, prop: str) -> list[int]:
+        value = subprocess.check_output(
+            ["fdtget", "-t", "u", dtb, node, prop], text=True, timeout=5
+        )
+        return [int(word) for word in value.split()]
+
+    assert cells(f"/memory@{OPENSBI:x}", "reg") == [0, OPENSBI, 0, params.size]
+    assert cells("/cpus/cpu@0", "riscv,cbom-block-size") == [params.block]
+    cpu_hz = VECTOR if vector else SCALAR
+    spi = "/soc@0/spi@40023000"
+    assert cells("/cpus", "timebase-frequency") == [cpu_hz]
+    assert cells(spi, "clock-frequency") == [cpu_hz]
+    (max_hz,) = cells(spi + "/flash@0", "spi-max-frequency")
+    check_spi_clock(cpu_hz, params.sck_clocks, max_hz)
+    return max_hz
 
 
 @dataclass(frozen=True)
@@ -58,6 +236,7 @@ class Image:
     flash: bytes
     payloads: tuple[bytes, ...]
     max_hz: int
+    params: BootParameters
     copy_pc: int
     fence_pc: int
     crc_load_pc: int
@@ -72,7 +251,7 @@ class Image:
             data[SLOT + 16] ^= 1
         else:
             assert fault == "bounds"
-            struct.pack_into("<I", data, SLOT + 12, SLOT - 32 + 1)
+            struct.pack_into("<I", data, SLOT + 12, SLOT - HEADER_SIZE + 1)
         return replace(self, flash=bytes(data))
 
 
@@ -156,33 +335,16 @@ def build_image(signature: bool = False, *, vector: bool = False) -> Image:
             cwd=ROOT / "sw/apps/fsbl",
             check=True,
         )
+        params = boot_parameters(
+            build_clock(ROOT / "sw/apps/bootrom/.frost-build-config.bin"),
+            build_clock(work / ".frost-build-config.bin"),
+        )
         fsbl = _link(work, "signature", FSBL) if signature else binary
-        dts = (
-            "boards/vcu118/dts/frost_vcu118_vector.dts"
-            if vector
-            else "boards/vcu118/dts/frost_vcu118.dts"
-        )
         dtb = work / "vcu118-boot.dtb"
-        subprocess.run(
-            [
-                "dtc",
-                "-q",
-                "-I",
-                "dts",
-                "-O",
-                "dtb",
-                "-o",
-                dtb,
-                ROOT / dts,
-            ],
-            check=True,
+        max_hz = board_dtb(dtb, params, vector=vector)
+        uboot = _link(
+            work, "uboot", UBOOT, MARKER=params.marker, KEEP=KEEP, POISON=POISON
         )
-        max_hz = int(
-            subprocess.check_output(
-                ["fdtget", dtb, "/soc@0/spi@40023000/flash@0", "spi-max-frequency"]
-            )
-        )
-        uboot = _link(work, "uboot", UBOOT, MARKER=MARKER, KEEP=KEEP, POISON=POISON)
         firmware = _link(
             work,
             "opensbi",
@@ -218,8 +380,8 @@ def build_image(signature: bool = False, *, vector: bool = False) -> Image:
         ):
             offset = index * SLOT
             assert struct.unpack_from("<8I", flash, offset) == (
-                0x54535246,
-                1,
+                packer.IMAGE_MAGIC_FROST,
+                packer.IMAGE_VERSION,
                 addr,
                 len(data),
                 zlib.crc32(data),
@@ -227,11 +389,13 @@ def build_image(signature: bool = False, *, vector: bool = False) -> Image:
                 0,
                 0,
             )
-            assert flash[offset + 32 : offset + 32 + len(data)] == data
+            assert (
+                flash[offset + HEADER_SIZE : offset + HEADER_SIZE + len(data)] == data
+            )
         if signature:
             words = list(struct.iter_unpack("<I", payloads[0]))
             assert len(set(words)) == len(words) and len(words) % 2 == 0
-        return Image(flash, payloads, max_hz, *_fsbl_pcs(elf))
+        return Image(flash, payloads, max_hz, params, *_fsbl_pcs(elf))
 
 
 class SpiNor:
@@ -321,18 +485,28 @@ class SpiNor:
                 self.bits = tx = rx = 0
             dut.i_spi_miso.value = (self.reply >> (7 - self.bits)) & 1
 
+    def check_period(self) -> None:
+        """Compare every measured intra-byte period with the firmware divider."""
+        expected = self.image.params.sck_clocks * self.period_ps
+        assert self.periods == {expected}, (self.periods, expected)
+
     def check_start(self, cpu_hz: int) -> None:
         """Check all startup framing, pin data and the measured intra-byte SCK."""
         assert self.high == b"\xff\xff"
         assert [tx for tx, _ in self.frames[:3]] == [b"\xff", b"\x9f\0\0\0", b"\xb7"]
         assert self.frames[1][1] == b"\xff" + JEDEC and self.four_byte
-        assert self.frames[3][0] == bytes.fromhex("13 04 00 00 00") + bytes(32)
-        assert self.frames[3][1] == b"\xff" * 5 + self.image.flash[:32]
-        assert self.tx == bytes.fromhex("13 04 00 00 20") + bytes(4)
+        assert self.frames[3][0] == b"\x13" + FLASH_BASE.to_bytes(4, "big") + bytes(
+            HEADER_SIZE
+        )
+        assert self.frames[3][1] == b"\xff" * 5 + self.image.flash[:HEADER_SIZE]
+        assert self.tx == b"\x13" + (FLASH_BASE + HEADER_SIZE).to_bytes(
+            4, "big"
+        ) + bytes(4)
         assert self.rx == b"\xff" * 5 + self.image.payloads[0][:4]
-        assert self.periods == {12 * self.period_ps}, self.periods
+        self.check_period()
         (period,) = self.periods
         assert 10**12 <= self.image.max_hz * period
+        check_spi_clock(cpu_hz, self.image.params.sck_clocks, self.image.max_hz)
         cocotb.log.info(
             "CPU %d Hz, SCK period %d ps (%.3f MHz), limit %d Hz, CS high %s, selected %s, ID %s, header %s",
             cpu_hz,

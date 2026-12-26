@@ -959,3 +959,159 @@ def test_vcu118_metadata_rejects_nul_separated_and_malformed_riscv_isa(
     )
     with pytest.raises(ValueError, match="riscv,isa must be a single"):
         meta_mod.fdt_cpu_isa_info(dtb_path.read_bytes())
+
+
+def _boot_stage(tmp_path: Path, stage: str, hz: int) -> Path:
+    """Build a small entry point for the chip selects and FSBL probe loops."""
+    firmware = ROOT / "sw/apps" / stage / f"{stage}.c"
+    source = tmp_path / f"{stage}.c"
+    # Map the controller as RAM and supply both ready bits. Keep the code,
+    # stack and host exit word below the controller and outside the DDR bank.
+    source.write_text(f"""
+#define main stage_main
+#include "{firmware}"
+#undef main
+void uart_puts(const char *s) {{}}
+void uart_printf(const char *fmt, ...) {{}}
+int main(void) {{
+    spi_cs_select();
+    spi_cs_deselect();
+    BOOT_SYS_STATUS_REG = SYS_STATUS_DDR_CAL | SYS_STATUS_DDR_SCRUB;
+    {"dram_init_and_verify();" if stage == "fsbl" else ""}
+    return 0;
+}}
+""")
+    elf = tmp_path / f"{stage}.elf"
+    subprocess.run(
+        [
+            "riscv64-linux-gcc",
+            "-O2",
+            "-march=rv64gc_zicbom",
+            "-ffreestanding",
+            "-fno-stack-protector",
+            "-mabi=lp64d",
+            "-mcmodel=medany",
+            "-nostdlib",
+            "-static",
+            "-no-pie",
+            "-Wl,--no-relax,--build-id=none,-Ttext=0x20000000",
+            f"-DFPGA_CPU_CLK_FREQ={hz}",
+            "-I",
+            ROOT / "sw/lib/include",
+            ROOT / "sw/apps/strings_test/memcpy_host_start.S",
+            source,
+            "-o",
+            elf,
+        ],
+        check=True,
+        timeout=30,
+    )
+    return elf
+
+
+def _boot_stores(elf: Path, base: int, size: int) -> list[tuple[int, int]]:
+    """Trace stores from a boot stage or the U-Boot stand-in."""
+    # Stop in the first clear. Logging the entire scrub would record hundreds
+    # of thousands of stores that the full system simulation already checks.
+    trace = elf.with_suffix(".log")
+    with trace.open("w") as log:
+        subprocess.run(
+            [
+                "spike",
+                "--isa=rv64gc_zicbom",
+                f"-m0x1fff0000:0x200000,0x40023000:0x1000,0x4002f000:0x1000,{base:#x}:{size:#x}",
+                "--instructions=8192",
+                "--log-commits",
+                elf,
+            ],
+            stdin=subprocess.DEVNULL,
+            stderr=log,
+            check=True,
+            timeout=15,
+        )
+    stores = []
+    for address, value in re.findall(
+        r" mem (0x[0-9a-f]+) 0x([0-9a-f]+)$", trace.read_text(), re.M
+    ):
+        addr = int(address, 16)
+        # Spike prints one pair of digits per byte written. A narrow zero
+        # store would leave half of the tagged doubleword in memory.
+        if addr >= base:
+            assert len(value) == (16 if elf.stem == "fsbl" else 8), (address, value)
+        stores.append((addr, int(value, 16)))
+    return stores
+
+
+def test_boot_chain_parameters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the optional system bench in step with the ROM, FSBL and DDR model."""
+    monkeypatch.syspath_prepend(str(ROOT / "verif"))
+    from cocotb_tests import vcu118_flash as flash
+    from test_run_cocotb import TEST_REGISTRY
+
+    clocks = []
+    for stage in ("bootrom", "fsbl"):
+        stamp = tmp_path / f"{stage}.config"
+        subprocess.run(
+            ["make", "-s", "MEM_CONFIG=bram", f"BUILD_CONFIG_FILE={stamp}", stamp],
+            cwd=ROOT / "sw/apps" / stage,
+            check=True,
+            timeout=30,
+        )
+        clocks.append(flash.build_clock(stamp))
+
+    params = flash.boot_parameters(*clocks)
+    for key in ("vcu118_boot_chain", "vcu118_boot_checks"):
+        args = TEST_REGISTRY[key].verilator_extra_args
+        (bits,) = [
+            int(arg.split("=")[1])
+            for arg in args
+            if arg.startswith("-DFROST_DDR_CAPACITY_LOG2_BYTES=")
+        ]
+        assert params.size == 1 << bits
+    for key in ("vcu118_boot_sram", "vcu118_boot_sram_async"):
+        assert (
+            f"-GCLK_FREQ_HZ={flash.SCALAR}" in TEST_REGISTRY[key].verilator_extra_args
+        )
+
+    # Check both trees and the OpenSBI link and jump addresses even when
+    # the manual simulation jobs are disabled.
+    for vector in (False, True):
+        flash.board_dtb(tmp_path / "vcu118.dtb", params, vector=vector)
+    opensbi = load_module("opensbi_layout", "linux/opensbi_build.py")
+    assert flash.OPENSBI == opensbi.FW_TEXT_START
+    assert flash.UBOOT == flash.OPENSBI + opensbi.FW_JUMP_OFFSET
+    size = params.size
+    assert params.marker + params.block == flash.OPENSBI + size
+    assert all(addr != params.marker for addr, _ in params.probes)
+    assert all(
+        not start <= params.marker < start + length for start, length in params.scrub
+    )
+
+    for stage, hz in zip(("bootrom", "fsbl"), clocks, strict=True):
+        stores = _boot_stores(_boot_stage(tmp_path, stage, hz), flash.OPENSBI, size)
+        selected, released = [data for addr, data in stores if addr == 0x40023000]
+        assert released == selected | 1
+        assert selected & 0xFF == 0 and 2 * (selected >> 8) == params.sck_clocks
+        if stage == "fsbl":
+            # Demand the first two clear stores as well. The first alone
+            # looks just like a zero restore of the base probe.
+            writes = [(addr, data) for addr, data in stores if addr >= flash.OPENSBI]
+            assert writes[: len(params.probes) + 2] == [
+                *params.probes,
+                (flash.OPENSBI, 0),
+                (flash.OPENSBI + 8, 0),
+            ]
+
+    binary = flash._link(
+        tmp_path,
+        "uboot",
+        flash.UBOOT,
+        MARKER=params.marker,
+        KEEP=flash.KEEP,
+        POISON=flash.POISON,
+    )
+    stores = _boot_stores(binary.with_suffix(".elf"), flash.OPENSBI, size)
+    assert [(addr, data) for addr, data in stores if addr >= flash.OPENSBI] == [
+        (params.marker, flash.KEEP),
+        (flash.OPENSBI, flash.POISON),
+    ]

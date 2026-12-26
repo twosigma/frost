@@ -33,8 +33,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "linux/buildroot-external/board/frost")
 )
-from frost_boot_image import DDR_BASE, dtb_memory_size  # noqa: E402
-from vcu118_metadata import (  # noqa: E402
+# These standalone tools live on the two paths added above at runtime.
+from frost_boot_image import DDR_BASE, dtb_memory_size  # type: ignore[import-not-found]  # noqa: E402
+from vcu118_metadata import (  # type: ignore[import-not-found]  # noqa: E402
     VCU118_DEFAULT_VECTOR_VLEN,
     verify_dtb_vector_config,
 )
@@ -42,11 +43,13 @@ from vcu118_metadata import (  # noqa: E402
 IMAGE_MAGIC_FROST = 0x54535246  # "FRST"
 IMAGE_VERSION = 1
 HEADER_SIZE = 32
+STAGE_CAPACITY = 0x100000 - HEADER_SIZE
+DTB_CAPACITY = 0x20000
 
 # Must equal FLASH_BOOT_BASE in sw/lib/include/flash_boot.h.
 FLASH_BASE_OFFSET = 0x0400_0000
 
-PARTITIONS = [
+PARTITIONS: list[dict[str, str | int]] = [
     {
         "name": "FSBL",
         "flash_abs_offset": 0x0400_0000,
@@ -124,7 +127,7 @@ def build_flash_image(
         )
         source = (components or {}).get(name, repo_root / default_file)
         payload = source.read_bytes()
-        capacity = {"FSBL": 0x13C00, "DTB": 0x20000}.get(name, 0x100000 - HEADER_SIZE)
+        capacity = {"FSBL": 0x13C00, "DTB": DTB_CAPACITY}.get(name, STAGE_CAPACITY)
         if not 0 < len(payload) <= capacity:
             raise ValueError(f"{name}: payload must contain 1..{capacity} bytes")
         if name == "DTB":

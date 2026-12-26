@@ -111,7 +111,7 @@ async def trace_exec_latency(dut: Any) -> None:
     backend = core.u_tomasulo
     mul = backend.u_muldiv_shim
     fp = backend.u_fp_shim
-    phases = (
+    normal = (
         "mul_dep",
         "mulw_dep",
         "mul_ind",
@@ -122,22 +122,26 @@ async def trace_exec_latency(dut: Any) -> None:
         "fadd_ind",
         "fmul_ind",
         "fma_ind",
+    )
+    short = (
         "fmul_zero_dep",
         "fadd_inf_dep",
         "fadd_nan_dep",
         "fsub_zero_dep",
     )
-    checks = {name: 0 for name in phases if name in symbols}
+    use_short = os.environ.get("FROST_EXECLAT_SHORT") == "1"
+    phases = short if use_short else normal
+    # Each named .option norvc range contains only the measured instructions.
+    lengths = {name: symbols[name + "_end"] - symbols[name] for name in phases}
+    assert all(n > 4 and n % 4 == 0 for n in lengths.values()), lengths
+    counts = {name: n // 4 for name, n in lengths.items()}
+    checks = dict.fromkeys(phases, 0)
     pending: dict[int, tuple[str, int, set[str], set[str]]] = {}
     tag_to_pc: dict[int, int] = {}
     chains: dict[str, list[int]] = {
-        name: [] for name in ("mul_dep", "mulw_dep") if name in symbols
+        name: [] for name in ("mul_dep", "mulw_dep") if name in counts
     }
-    default_trace = (
-        "short.jsonl"
-        if os.environ.get("FROST_EXECLAT_SHORT") == "1"
-        else "baseline.jsonl"
-    )
+    default_trace = "short.jsonl" if use_short else "baseline.jsonl"
     output = Path(
         os.environ.get("FROST_EXECLAT_TRACE", f"../.exec_latency/{default_trace}")
     )
@@ -161,7 +165,10 @@ async def trace_exec_latency(dut: Any) -> None:
                 "mul_issue": unpack_rs_issue(int(backend.mul_rs_issue_w.value)),
                 "fp_issue": unpack_rs_issue(int(backend.fp_rs_issue_w.value)),
                 "mul_raw_valid": int(mul.multiplier_valid_output.value),
-                "mul_tracker": [int(mul.mul_trk_valid[k].value) for k in range(6)],
+                "mul_tracker": [
+                    int(mul.mul_trk_valid[k].value)
+                    for k in range(len(mul.mul_trk_valid))
+                ],
                 "mul_fifo_count": int(mul.mul_fifo_count.value),
                 "mul_complete": unpack_fu_complete(int(mul.o_mul_fu_complete.value)),
                 "fp_complete": unpack_fu_complete(int(backend.fp_shim_out.value)),
@@ -275,7 +282,7 @@ async def trace_exec_latency(dut: Any) -> None:
             assert symbols["probe_fail"] not in pcs, "arithmetic probe failed"
             if symbols["probe_done"] in pcs:
                 assert not pending, pending
-                assert all(count == 64 for count in checks.values()), checks
+                assert checks == counts, (checks, counts)
                 for name, issues in chains.items():
                     latency = (
                         mul_low_latency()
@@ -284,9 +291,12 @@ async def trace_exec_latency(dut: Any) -> None:
                     )
                     # A dependent multiply issues two cycles after the product.
                     expected_interval = latency + 2
-                    assert len(issues) == 64, (name, issues)
+                    assert len(issues) == counts[name], (name, issues)
                     intervals = [b - a for a, b in zip(issues, issues[1:])]
-                    assert intervals == [expected_interval] * 63, (name, intervals)
+                    assert intervals == [expected_interval] * (counts[name] - 1), (
+                        name,
+                        intervals,
+                    )
                 dut._log.info("EXECLAT arithmetic checks passed at cycle %d", cycle)
                 return
     raise AssertionError("arithmetic probe timed out")

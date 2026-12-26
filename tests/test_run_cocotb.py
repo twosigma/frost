@@ -4091,26 +4091,48 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "overwritten"
         ),
     ),
-    "vcu118_boot_chain": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_vcu118_boot_chain",
-        hdl_toplevel_module="frost",
-        app_name="bootrom",
-        description=(
-            "VCU118 SPI boot, serialized SRAM writes, FSBL image checks, "
-            "OpenSBI entry and SYSRESET reload"
-        ),
-        include_in_pytest=False,
-        nic_mac_clocks=False,
-        rerun_after_reset=False,
-        extra_env=(("FROST_COCOTB_MEM_CONFIG", "bram"), ("FROST_CPU_PERIOD_PS", "")),
-        verilator_extra_args=(
-            "-GENABLE_1G_ETH=1",
-            "-DFROST_WIDE_DDR_TEST",
-            "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",
-            # Eight divided clocks per UART bit keep the ROM's TX drain bounded.
-            "-GCLK_FREQ_HZ=3686400",
-        ),
-    ),
+    **{
+        key: CocotbRunConfig(
+            python_test_module="cocotb_tests.test_vcu118_boot_chain",
+            required_cases=cases,
+            hdl_toplevel_module="frost",
+            app_name="bootrom",
+            description=description,
+            include_in_pytest=False,
+            nic_mac_clocks=False,
+            rerun_after_reset=False,
+            extra_env=(
+                ("FROST_COCOTB_MEM_CONFIG", "bram"),
+                ("FROST_CPU_PERIOD_PS", ""),
+                ("COCOTB_TEST_FILTER", "(" + "|".join(cases) + ")$"),
+            ),
+            verilator_extra_args=(
+                "-GENABLE_1G_ETH=1",
+                "-DFROST_WIDE_DDR_TEST",
+                "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",
+                # Eight divided clocks per UART bit bound the ROM's TX drain.
+                "-GCLK_FREQ_HZ=3686400",
+            ),
+        )
+        for key, description, cases in (
+            (
+                "vcu118_boot_chain",
+                "VCU118 flash boot through OpenSBI entry and SYSRESET reload",
+                ("opensbi_entry_and_sysreset",),
+            ),
+            (
+                "vcu118_boot_checks",
+                "VCU118 SPI startup, serialized SRAM writes and FSBL image rejection",
+                (
+                    "bootrom_spi_first_read/profile=scalar",
+                    "bootrom_spi_first_read/profile=vector",
+                    "bootrom_dual_port_margin",
+                    "fsbl_bad_image/fault=crc",
+                    "fsbl_bad_image/fault=bounds",
+                ),
+            ),
+        )
+    },
     # Compare the board clocking with the optional FROST CPU/SoC crossing.
     # Both stop at the SRAM copy, before the ROM waits for the UART to drain.
     **{

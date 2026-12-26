@@ -96,8 +96,7 @@ LOCAL_GROUPS = {
         "fetch_prefetch_physical_limit_carry",
         "fetch_prefetch_physical_limit_carry_4g",
     ],
-    "Flash programming, bad-image recovery and SRAM clock variants need full cold boot timings": [
-        "vcu118_boot_chain",
+    "Isolated SRAM write order checks for shared and independent clocks": [
         "vcu118_boot_sram",
         "vcu118_boot_sram_async",
     ],
@@ -1199,6 +1198,30 @@ def test_extended_cocotb_job() -> None:
         cfg = TEST_REGISTRY[f"soc_axil_async_{period}"]
         assert dict(cfg.extra_env)["FROST_SOC_AXIL_CPU_PERIOD_PS"] == str(period)
         assert len(cfg.required_cases) == 27
+
+
+def test_vcu118_boot_selection() -> None:
+    """Keep the complete reboot alone and all five shorter cases together."""
+    jobs = {
+        r["shard"]: r["cases"] for r in ci_verilator.extended_job_matrix()["include"]
+    }
+    assert jobs["vcu118-boot"] == "vcu118_boot_chain"
+    assert jobs["vcu118-boot-checks"] == "vcu118_boot_checks"
+    reboot = ("opensbi_entry_and_sysreset",)
+    checks = (
+        "bootrom_spi_first_read/profile=scalar",
+        "bootrom_spi_first_read/profile=vector",
+        "bootrom_dual_port_margin",
+        "fsbl_bad_image/fault=crc",
+        "fsbl_bad_image/fault=bounds",
+    )
+    for name, cases in (("vcu118_boot_chain", reboot), ("vcu118_boot_checks", checks)):
+        cfg = TEST_REGISTRY[name]
+        assert cfg.required_cases == cases
+        pattern = dict(cfg.extra_env)["COCOTB_TEST_FILTER"]
+        for case in reboot + checks:
+            matched = re.search(pattern, f"{cfg.python_test_module}.{case}")
+            assert bool(matched) == (case in cases)
 
 
 @pytest.mark.parametrize(
