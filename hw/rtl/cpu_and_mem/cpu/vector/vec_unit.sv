@@ -1104,7 +1104,8 @@ module vec_unit #(
     // waiting for the dot would. So it waits if the next instruction, queued or
     // arriving now, is an FP one. A load or another dot issues sooner behind a
     // join, and the queue does not show a waiting load, so all other cases join.
-    // A conversion never reads ahead and keeps every join.
+    // Late-join suppression still excludes conversions, even though unpaired
+    // same-width and widening conversions read ahead when FP_ROLLING is set.
     assign next_is_fp = count_q > 1 ? viq_class_q[following_head][1] : push && push_class[1];
     assign late_join = FP_ROLLING && !head_pair.cvt && next_is_fp &&
         (eng_int_stream_ready || eng_int_finishing);

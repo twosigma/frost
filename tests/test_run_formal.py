@@ -248,6 +248,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_roll", "single_bmc"): 3600,
     ("vec_fp_roll", "wide_half_bmc"): 3600,
     ("vec_fp_roll", "wide_single_bmc"): 3600,
+    ("vec_fp_roll_double", "double_bmc"): 3600,
     ("vec_fp_roll", "cover"): 3600,
     ("vec_fp_roll", "stall_cover"): 600,
     ("vec_fp_roll", "original_prove"): 600,
@@ -255,6 +256,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_roll", "original_single_bmc"): 3600,
     ("vec_fp_roll", "original_wide_half_bmc"): 3600,
     ("vec_fp_roll", "original_wide_single_bmc"): 3600,
+    ("vec_fp_roll_double", "original_double_bmc"): 3600,
     ("vec_fp_roll", "original_cover"): 3600,
     ("vec_fp_refill_identity", "prove"): 600,
     ("vec_fp_refill_identity", "bmc"): 600,
@@ -1600,6 +1602,12 @@ LOCAL_FORMAL_TARGETS.extend(
 # Registry of formal verification targets.
 # Each entry maps to an .sby file in the formal/ directory.
 FORMAL_TARGETS = [
+    FormalTarget(
+        "vec_fp_roll_double.sby",
+        "Native FP64 group walks with and without vector FP read-ahead",
+        tasks=(),
+        local_tasks=("double_bmc", "original_double_bmc"),
+    ),
     FormalTarget(
         "coherence_l1d_return.sby",
         "L1D read returns with arbitrary reset payloads and qualified router and load queue uses",
@@ -6118,9 +6126,11 @@ SBY_TASKS = [
     ("registered_prove", "Induction with a registered output"),
     ("registered_cover", "Reachability with a registered output"),
     ("wide_single_bmc", "Widening single-precision FP group walk"),
+    ("double_bmc", "Double-precision FP group walk"),
     ("original_single_bmc", "Original single-precision FP group walk"),
     ("original_wide_half_bmc", "Original widening half-precision FP group walk"),
     ("original_wide_single_bmc", "Original widening single-precision FP group walk"),
+    ("original_double_bmc", "Original double-precision FP group walk"),
     ("long_cover", "Vector FP long cover"),
     ("original_cover", "Vector FP original cover"),
     ("original_bmc", "Vector FP original bmc"),

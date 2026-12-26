@@ -35,6 +35,54 @@ MASK64 = (1 << 64) - 1
 ALL = (1 << 256) - 1
 STREAM = ("add", "mul", "macc", "wmul", "wmacc", "cvt12")
 ROWS = ("macc", "wmacc", "add", "mul", "redosum")
+ROLL_SAME = frozenset(
+    {
+        "add",
+        "sub",
+        "min",
+        "max",
+        "sgnj",
+        "sgnjn",
+        "sgnjx",
+        "mul",
+        "rsub",
+        "madd",
+        "nmadd",
+        "msub",
+        "nmsub",
+        "macc",
+        "nmacc",
+        "msac",
+        "nmsac",
+        "class",
+        "cvt0",
+        "cvt1",
+        "cvt2",
+        "cvt3",
+        "cvt6",
+        "cvt7",
+    }
+)
+ROLL_WIDE = frozenset(
+    {
+        "wadd",
+        "wsub",
+        "wadd_w",
+        "wsub_w",
+        "wmul",
+        "wmacc",
+        "wnmacc",
+        "wmsac",
+        "wnmsac",
+        "cvt8",
+        "cvt9",
+        "cvt10",
+        "cvt11",
+        "cvt12",
+        "cvt14",
+        "cvt15",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -56,7 +104,11 @@ class Op(Instruction):
         assert self.vl <= self.lm * 256 // self.sew
         wr = group(self.vd, 1 if red else self.lm * dw / self.sew)
         rw = wr | group(self.vs2, self.lm * aw / self.sew)
-        if not self.scalar_form and not self.name.startswith("cvt"):
+        if (
+            not self.scalar_form
+            and not self.name.startswith("cvt")
+            and self.name != "class"
+        ):
             rw |= group(self.vs1, 1 if red else self.lm)
         if not self.vm:
             assert not rw & 1
@@ -65,10 +117,11 @@ class Op(Instruction):
 
     def rolls(self) -> bool:
         """Predict eligibility from the logical operation and widths."""
+        eligible = (self.name in ROLL_SAME and self.sew in (16, 32, 64)) or (
+            self.name in ROLL_WIDE and self.sew in (16, 32)
+        )
         return (
-            self.name in STREAM
-            and self.sew in (16, 32)
-            and (self.name != "cvt12" or self.sew == 16)
+            eligible
             and self.start == 0
             and self.vl > 256 // geometry(self.name, self.sew)[1]
         )
@@ -105,15 +158,17 @@ class Record:
         old.regs = model.regs.copy()
         self.mask = old.regs[0]
         aw, dw, wide, _ = geometry(op.name, op.sew)
-        self.latency = (
-            11
-            if op.name.startswith("cvt")
-            else 18
-            if wide
-            else 17
-            if op.sew == 16
-            else 9
-        )
+        if op.name.startswith("cvt"):
+            sub = int(op.name[3:]) & 7
+            self.latency = 11 if sub in (4, 5) else 10 if sub in (2, 3) else 8
+        elif op.name in ("min", "max", "sgnj", "sgnjn", "sgnjx", "class"):
+            self.latency = 4
+        elif wide:
+            self.latency = 18
+        elif op.sew == 16:
+            self.latency = 17
+        else:
+            self.latency = 9
         acc = old.elem(op.vs1, 0, dw)
         assert not (self.red and op.start)
         for i in range(op.start, op.vl):
@@ -126,7 +181,7 @@ class Record:
                 else unbox(op.scalar, op.sew)
                 if op.scalar_form
                 else old.elem(op.vs1, i, op.sew)
-                if not op.name.startswith("cvt")
+                if not op.name.startswith("cvt") and op.name != "class"
                 else 0
             )
             c = old.elem(op.vd, 0 if self.red else i, dw)
@@ -366,7 +421,15 @@ class Bench:
                             t,
                             current.op,
                         )
-                        assert read(d.lane_rm_q) == current.op.rm
+                        expected_rm = (
+                            5
+                            if current.op.name == "cvt21"
+                            else 1
+                            if current.op.name.startswith("cvt")
+                            and (int(current.op.name[3:]) & 6) == 6
+                            else current.op.rm
+                        )
+                        assert read(d.lane_rm_q) == expected_rm
                         if step:
                             self.steps.append(t)
                             current.steps += 1
@@ -387,22 +450,49 @@ class Bench:
                             for lane_index in range(2):
                                 if lane >> lane_index & 1:
                                     a, b, c = current.operands[beat + lane_index]
+                                    if current.op.name in (
+                                        "madd",
+                                        "nmadd",
+                                        "msub",
+                                        "nmsub",
+                                    ):
+                                        ea, eb, ec = c, b, a
+                                    elif current.op.name == "rsub":
+                                        ea, eb, ec = b, a, c
+                                    else:
+                                        ea, eb, ec = a, b, c
                                     shift = lane_index * 64
-                                    assert read(d.stream_a_q) >> shift & MASK64 == a, (
+                                    assert read(d.stream_a_q) >> shift & MASK64 == ea, (
                                         t,
                                         idx,
                                         current.op,
                                         lane_index,
-                                        a,
+                                        ea,
                                     )
-                                    if not current.op.name.startswith("cvt"):
+                                    if (
+                                        not current.op.name.startswith("cvt")
+                                        and current.op.name != "class"
+                                    ):
                                         assert (
-                                            read(d.stream_b_q) >> shift & MASK64 == b
-                                        ), (t, idx, current.op, lane_index, b)
-                                    if current.op.name in ("macc", "wmacc", "nmacc"):
+                                            read(d.stream_b_q) >> shift & MASK64 == eb
+                                        ), (t, idx, current.op, lane_index, eb)
+                                    if current.op.name in (
+                                        "macc",
+                                        "wmacc",
+                                        "nmacc",
+                                        "msac",
+                                        "nmsac",
+                                        "wnmacc",
+                                        "wmsac",
+                                        "wnmsac",
+                                        "madd",
+                                        "nmadd",
+                                        "msub",
+                                        "nmsub",
+                                    ):
                                         assert (
-                                            read(d.stream_c_q) >> shift & MASK64 == c
-                                        ), (t, idx, current.op, lane_index, c)
+                                            read(d.stream_c_q) >> shift & MASK64 == ec
+                                        ), (t, idx, current.op, lane_index, ec)
                     if lane or ordered:
                         current.launches.append(t)
                     if read(d.producer_finish):
@@ -1112,3 +1202,176 @@ async def masked_tails(dut: Any) -> None:
                         image(1400 + vmax, masks[5]),
                     )
     emit("masked_tails", inputs=b.digest.hexdigest(), **b.stats)
+
+
+@cocotb.test()
+async def expanded_roll_ops(dut: Any) -> None:
+    """Verify SEW=64, all same-width/widening streaming ops, and narrowing exclusion."""
+    b = Bench(dut)
+    # SEW=64 same-width streaming ops (roll_short=1, 2 pairs/group)
+    for idx, name in enumerate(
+        (
+            "add",
+            "sub",
+            "min",
+            "max",
+            "sgnj",
+            "sgnjn",
+            "sgnjx",
+            "mul",
+            "madd",
+            "nmadd",
+            "msub",
+            "nmsub",
+            "macc",
+            "nmacc",
+            "msac",
+            "nmsac",
+            "class",
+            "cvt0",
+            "cvt1",
+            "cvt2",
+            "cvt3",
+            "cvt6",
+            "cvt7",
+        )
+    ):
+        ops = [
+            Op(name, sew=64, lm=8, vl=32, vd=16, vs2=8, vs1=0),
+            Op(name, sew=64, lm=8, vl=5, vd=24, vs2=8, vs1=0),
+            Op(name, sew=64, lm=4, vl=15, vd=16, vs2=8, vs1=4, vm=0),
+        ]
+        if not name.startswith("cvt") and name != "class":
+            ops.append(
+                Op(
+                    name,
+                    sew=64,
+                    lm=4,
+                    vl=16,
+                    vd=24,
+                    vs2=8,
+                    scalar_form=True,
+                    scalar=0x3FF0000000000000,
+                )
+            )
+        await b.run(ops, image(2000 + idx, int("a596c33c" * 8, 16)))
+    # rsub.vf at SEW=16, 32, 64
+    for sew in (16, 32, 64):
+        await b.run(
+            [
+                Op(
+                    "rsub",
+                    sew=sew,
+                    lm=4,
+                    vl=4 * 256 // sew,
+                    vd=16,
+                    vs2=8,
+                    scalar_form=True,
+                    scalar=0xFFFFFFFFFFFF3C00 if sew == 16 else 0xFFFFFFFF3F800000,
+                )
+            ],
+            image(2100 + sew),
+        )
+    # Widening ops including wadd_w/wsub_w (.wv and .wf) and all widening vfcvt
+    for sew in (16, 32):
+        for idx, name in enumerate(
+            (
+                "wadd",
+                "wsub",
+                "wadd_w",
+                "wsub_w",
+                "wmul",
+                "wmacc",
+                "wnmacc",
+                "wmsac",
+                "wnmsac",
+                "cvt8",
+                "cvt9",
+                "cvt10",
+                "cvt11",
+                "cvt12",
+                "cvt14",
+                "cvt15",
+            )
+        ):
+            vl_full = 4 * 256 // sew
+            vs2_base = 8
+            vs1_base = 4
+            ops = [
+                Op(name, sew=sew, lm=4, vl=vl_full, vd=16, vs2=vs2_base, vs1=vs1_base),
+                Op(
+                    name,
+                    sew=sew,
+                    lm=4,
+                    vl=vl_full - 1,
+                    vd=24,
+                    vs2=vs2_base,
+                    vs1=vs1_base,
+                    vm=0,
+                ),
+            ]
+            if not name.startswith("cvt"):
+                ops.append(
+                    Op(
+                        name,
+                        sew=sew,
+                        lm=4,
+                        vl=vl_full,
+                        vd=16,
+                        vs2=vs2_base,
+                        scalar_form=True,
+                        scalar=0xFFFFFFFFFFFF3C00 if sew == 16 else 0xFFFFFFFF3F800000,
+                    )
+                )
+            await b.run(ops, image(2200 + sew * 100 + idx, int("9621a507" * 8, 16)))
+    # Narrowing conversions (aw > dw) MUST stay strictly excluded from rolling
+    for sew in (16, 32):
+        for name in (
+            "cvt16",
+            "cvt17",
+            "cvt18",
+            "cvt19",
+            "cvt20",
+            "cvt21",
+            "cvt22",
+            "cvt23",
+        ):
+            op = Op(name, sew=sew, lm=4, vl=4 * 256 // sew, vd=16, vs2=8)
+            assert not op.rolls()
+            await b.run([op], image(2400 + sew + int(name[3:])))
+    # Measure warm issue throughput on newly rolling shapes (16 back-to-back ops)
+    for label, name, sew, lm in (
+        ("fp64_fma_m8", "macc", 64, 8),
+        ("fp64_add_m8", "add", 64, 8),
+        ("fp64_mul_m8", "mul", 64, 8),
+        ("vfcvt_fx_e32_m8", "cvt3", 32, 8),
+        ("vfcvt_xf_e16_m8", "cvt1", 16, 8),
+        ("vfmin_e32_m8", "min", 32, 8),
+        ("vfmadd_e32_m8", "madd", 32, 8),
+        ("vfwadd_wv_e32_m4", "wadd_w", 32, 4),
+    ):
+        seq = [
+            Op(
+                name,
+                sew=sew,
+                lm=lm,
+                vl=lm * 256 // sew,
+                vd=16 + 8 * (i % 2),
+                vs2=8,
+                vs1=4 if name == "wadd_w" else 0,
+            )
+            for i in range(16)
+        ]
+        recs = await b.run(seq, image(2500))
+        warm_cyc = recs[-4].edge - recs[4].edge
+        emit(
+            "expanded_bench",
+            label=label,
+            rolling=int(b.rolling),
+            warm_n=8,
+            warm_cyc=warm_cyc,
+            cyc_per_op=round(warm_cyc / 8, 2),
+            first_launches=len(recs[0].launches),
+            first_span=recs[0].launches[-1] - recs[0].launches[0] + 1,
+        )
+    emit("expanded_roll_ops", inputs=b.digest.hexdigest(), **b.stats)

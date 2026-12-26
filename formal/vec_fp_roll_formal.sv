@@ -25,16 +25,93 @@ module vec_fp_roll_formal #(
     input logic clk,
     reset,
     input logic [1:0] block,
-    input logic [1:0] geometry,
-    delay_choice,
+    input logic [3:0] geometry,
+    input logic [1:0] delay_choice,
     input logic [7:0] length,
     input logic [255:0] mask
 );
-  logic [1:0] shape;
+  logic [3:0] shape;
   logic [1:0] delay;
-  wire wide = shape[1];
-  wire [1:0] sew = shape[0] ? 2 : 1;
-  wire [1:0] dest = sew + 2'(wide);
+  logic [1:0] sew, aw_w, bw_w, dest;
+  logic [5:0] f6_s;
+  logic [2:0] f3_s;
+  logic [4:0] vs1_s;
+  logic dest_a_s, uses_b_s, is_scalar_s;
+  always_comb begin
+    sew = 2'd1;
+    aw_w = 2'd1;
+    bw_w = 2'd1;
+    dest = 2'd1;
+    f6_s = 6'h2c;
+    f3_s = 3'd1;
+    vs1_s = 5'd24;
+    dest_a_s = 1'b0;
+    uses_b_s = 1'b1;
+    is_scalar_s = 1'b0;
+    case (shape)
+      4'd0: ;
+      4'd1: begin
+        sew  = 2'd2;
+        aw_w = 2'd2;
+        bw_w = 2'd2;
+        dest = 2'd2;
+      end
+      4'd2: begin
+        sew  = 2'd1;
+        aw_w = 2'd1;
+        bw_w = 2'd1;
+        dest = 2'd2;
+        f6_s = 6'h3c;
+      end
+      4'd3: begin
+        sew  = 2'd2;
+        aw_w = 2'd2;
+        bw_w = 2'd2;
+        dest = 2'd3;
+        f6_s = 6'h3c;
+      end
+      4'd4: begin
+        sew  = 2'd3;
+        aw_w = 2'd3;
+        bw_w = 2'd3;
+        dest = 2'd3;
+      end
+      4'd5: begin
+        sew = 2'd2;
+        aw_w = 2'd2;
+        bw_w = 2'd2;
+        dest = 2'd2;
+        f6_s = 6'h28;
+        dest_a_s = 1'b1;
+      end
+      4'd6: begin
+        sew = 2'd2;
+        aw_w = 2'd2;
+        bw_w = 2'd2;
+        dest = 2'd2;
+        f6_s = 6'h12;
+        vs1_s = 5'd1;
+        uses_b_s = 1'b0;
+      end
+      4'd7: begin
+        sew = 2'd2;
+        aw_w = 2'd3;
+        bw_w = 2'd2;
+        dest = 2'd3;
+        f6_s = 6'h34;
+        f3_s = 3'd5;
+        uses_b_s = 1'b0;
+        is_scalar_s = 1'b1;
+      end
+      default: begin
+        sew  = 2'd2;
+        aw_w = 2'd3;
+        bw_w = 2'd2;
+        dest = 2'd3;
+        f6_s = 6'h34;
+      end
+    endcase
+  end
   wire [7:0] epw = 8'd32 >> dest;
   wire [7:0] maximum = epw << 3;
   wire [7:0] vl = LOCAL_CHECK ? (length <= maximum ? length : maximum) : maximum - 1;
@@ -49,7 +126,7 @@ module vec_fp_roll_formal #(
   logic [3:0][4:0] addr;
   logic [3:0][255:0] rf, fabric;
   logic ready, we, idle;
-  wire [31:0] insn = {wide ? 6'h3c : 6'h2c, 1'b0, 5'd8, 5'd24, 3'd1, 5'd16, 7'h57};
+  wire [31:0] insn = {f6_s, 1'b0, 5'd8, vs1_s, f3_s, 5'd16, 7'h57};
   function automatic logic [255:0] row(input logic [4:0] r);
     return {16{11'd0, r}};
   endfunction
@@ -73,7 +150,7 @@ module vec_fp_roll_formal #(
       .i_sew(sew),
       .i_vl(16'(vl)),
       .i_vstart('0),
-      .i_scalar('0),
+      .i_scalar(64'hffffffff_00000000),
       .i_frm(0),
       .i_rw_mask(32'hffffff01),
       .i_wr_mask(32'hff0000),
@@ -101,7 +178,7 @@ module vec_fp_roll_formal #(
   always @(posedge clk) begin
     past <= 1;
     if (rst) begin
-      shape <= SHAPE < 0 ? geometry : 2'(SHAPE);
+      shape <= SHAPE < 0 ? (geometry <= 4'd8 ? geometry : 4'd0) : 4'(SHAPE);
       delay <= delay_choice;
     end
     if (rst) t <= 0;
@@ -167,11 +244,16 @@ module vec_fp_roll_formal #(
     logic [7:0] idx;
     logic canceled;
     wire [7:0] word_index = idx >> (5 - dest);
-    wire [7:0] src_index = idx >> (5 - sew);
+    wire [7:0] a_index = idx >> (5 - aw_w);
+    wire [7:0] b_index = idx >> (5 - bw_w);
     wire [7:0] pair_index = (idx & (epw - 1)) >> 1;
     wire [1:0] live = {idx + 1 < vl && v0[idx+1], idx < vl && v0[idx]};
-    wire [63:0] source_mask = sew == 1 ? 64'hffff : 64'hffffffff;
+    wire [63:0] a_mask = aw_w == 1 ? 64'hffff : aw_w == 2 ? 64'hffffffff : '1;
+    wire [63:0] b_mask = bw_w == 1 ? 64'hffff : bw_w == 2 ? 64'hffffffff : '1;
     wire [63:0] dest_mask = dest == 1 ? 64'hffff : dest == 2 ? 64'hffffffff : '1;
+    wire [63:0] exp_a = 64'(row(5'd8 + 5'(a_index))) & a_mask;
+    wire [63:0] exp_b = is_scalar_s ? 64'd0 : (64'(row(5'd24 + 5'(b_index))) & b_mask);
+    wire [63:0] exp_c = 64'(row(5'd16 + 5'(word_index))) & dest_mask;
     always @(posedge clk) begin
       if (rst) begin
         idx <= 0;
@@ -186,9 +268,9 @@ module vec_fp_roll_formal #(
           p_empty : assert (live != 0 || (step && !dut.stream_launch));
           p_mode : assert (dut.roll_q == (vec_pkg::FpRolling && !canceled));
           for (int k = 0; k < 2; k++) begin
-            assert (dut.stream_a_q[k] == (64'(row(5'd8 + 5'(src_index))) & source_mask));
-            assert (dut.stream_b_q[k] == (64'(row(5'd24 + 5'(src_index))) & source_mask));
-            assert (dut.stream_c_q[k] == (64'(row(5'd16 + 5'(word_index))) & dest_mask));
+            assert (dut.stream_a_q[k] == (dest_a_s ? exp_c : exp_a));
+            assert (!(uses_b_s || is_scalar_s) || dut.stream_b_q[k] == exp_b);
+            assert (dut.stream_c_q[k] == (dest_a_s ? exp_a : exp_c));
           end
           if (dut.roll_q) begin
             p_coordinates : assert (dut.group_q == word_index && dut.pair_q == pair_index);
@@ -200,8 +282,8 @@ module vec_fp_roll_formal #(
         if (dut.roll_q) begin
           p_bound :
           assert (dut.addr_tag_q.valid && (!dut.request_next || dut.addr_tag_q.word_idx < 7));
-          p_a : assert (addr[0] == 8 + (dut.addr_tag_q.word_idx >> wide));
-          p_b : assert (addr[1] == 24 + (dut.addr_tag_q.word_idx >> wide));
+          p_a : assert (addr[0] == 8 + (dut.addr_tag_q.word_idx >> (dest - aw_w)));
+          p_b : assert (!uses_b_s || addr[1] == 24 + (dut.addr_tag_q.word_idx >> (dest - bw_w)));
           p_d : assert (addr[2] == 16 + dut.addr_tag_q.word_idx);
         end
         p_drain : assert (t < 140 || (idx == maximum && idle && !we));
@@ -214,6 +296,16 @@ module vec_fp_roll_formal #(
           c_cancel : cover (cancel);
           c_cross_wait : cover (dut.roll_q && dut.swapped_q && !step);
           c_recovery : cover (canceled && dut.state == 7);
+          if (SHAPE < 0) begin
+            c_double :
+            cover (shape == 4 && dut.roll_q && dut.roll_short && dut.issue_q && word_index == 7);
+            c_vfmadd : cover (shape == 5 && dut.roll_q && dut.issue_q && word_index == 7);
+            c_vfcvt : cover (shape == 6 && dut.roll_q && dut.issue_q && word_index == 7);
+            c_vfwadd_wf :
+            cover (shape == 7 && dut.roll_q && dut.roll_short && dut.issue_q && word_index == 7);
+            c_vfwadd_wv :
+            cover (shape == 8 && dut.roll_q && dut.roll_short && dut.issue_q && word_index == 7);
+          end
         end
       end
     end
@@ -229,7 +321,7 @@ module vec_fp_roll_walk_formal #(
     input logic clk,
     reset,
     input logic [1:0] block,
-    input logic [1:0] geometry,
+    input logic [3:0] geometry,
     input logic [7:0] length,
     input logic [255:0] mask
 );

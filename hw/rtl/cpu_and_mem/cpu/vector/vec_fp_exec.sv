@@ -168,13 +168,14 @@ module vec_fp_exec #(
   logic [4:0] pair_waddr_q;
   logic [VLEN-1:0] pair_q_data;
   logic overlap_saved_q, roll_shape, roll_eligible, roll_q, roll_d;
+  logic roll_arith_same, roll_arith_wide, roll_cvt, roll_unary;
   logic [1:0] widest_d;
   logic [15:0] last_element, last_group, pair_count;
   logic [2:0] last_pair, last_pair_q, last_group_q;
   logic [2:0] group_q, group_d, pair_q, pair_d;
   logic [6:0] pairs_left_q;
   logic roll_more, roll_short, roll_swap, roll_cross, roll_cancel;
-  logic request_next, advance_source, due_d;
+  logic request_next, advance_source, advance_source_b, due_d;
   logic [2:0] due_q;
   logic [2:0][VLEN/32-1:0] slice_due_q, slice_load;
   logic [2:0][VLEN/32-1:0][2:0] slice_word_q;
@@ -1087,10 +1088,21 @@ module vec_fp_exec #(
     assign issue_q = state == STREAM && !sum_q;
   end
 
-  assign roll_shape = insn_q[6:0] == 7'h57 && (sew_q == 1 || sew_q == 2) &&
-      (((insn_q[14:12] == 1 || scalar_form_d) &&
-       (f6 == 0 || f6 == 6'h24 || f6 == 6'h2c || f6 == 6'h38 || f6 == 6'h3c)) ||
-       (insn_q[14:12] == 1 && sew_q == 1 && f6 == 6'h12 && vs1 == 5'd12));
+  assign roll_arith_same = (insn_q[14:12] == 1 || scalar_form_d) &&
+      (f6 == 6'h00 || f6 == 6'h02 || f6 == 6'h04 || f6 == 6'h06 ||
+       (f6 >= 6'h08 && f6 <= 6'h0a) || f6 == 6'h24 ||
+       (scalar_form_d && f6 == 6'h27) || (f6 >= 6'h28 && f6 <= 6'h2f));
+  assign roll_arith_wide = (sew_q == 1 || sew_q == 2) &&
+      (insn_q[14:12] == 1 || scalar_form_d) &&
+      (f6 == 6'h30 || f6 == 6'h32 || f6 == 6'h34 || f6 == 6'h36 ||
+       f6 == 6'h38 || f6 >= 6'h3c);
+  assign roll_cvt = insn_q[14:12] == 1 && f6 == 6'h12 &&
+      ((vs1[4:3] == 2'b00 && vs1[2:1] != 2'b10) ||
+       ((sew_q == 1 || sew_q == 2) && vs1[4:3] == 2'b01 && vs1 != 5'd13) ||
+       (riscv_pkg::VectorZvfbfmin && !Bf16Rolling && sew_q == 1 && vs1 == 5'd13));
+  assign roll_unary = insn_q[14:12] == 1 && f6 == 6'h13 && vs1 == 5'd16;
+  assign roll_shape = insn_q[6:0] == 7'h57 && sew_q != 0 &&
+      (roll_arith_same || roll_arith_wide || roll_cvt || roll_unary);
   assign widest_d = aw_d > dw_d ? aw_d : dw_d;
   assign last_element = vl_q != 0 ? vl_q - 16'd1 : 16'd0;
   assign pair_count = (vl_q >> 1) + 16'(vl_q[0]);
@@ -1113,7 +1125,7 @@ module vec_fp_exec #(
   // Check the last used row with carry before narrowing any address.
   assign rows_fit = 6'(vd) + 6'(last_group[2:0]) < 32 &&
       6'(vs2) + (6'(last_group[2:0]) >> (dw_d - aw_d)) < 32 &&
-      (scalar_form_d || conversion_d ||
+      (scalar_form_d || conversion_d || f6 == 6'h13 ||
        6'(vs1) + (6'(last_group[2:0]) >> (dw_d - bw_d)) < 32);
   assign roll_eligible = Rolling && !dot_pair_q && rows_fit && first_snapshot_q &&
       overlap_saved_q && roll_shape &&
@@ -1152,6 +1164,7 @@ module vec_fp_exec #(
        (roll_cross && 4'(group_q) + 4'd3 <= 4'(last_group_q))) :
       (snap_q || (roll_swap && 4'(group_q) + 4'd2 <= 4'(last_group_q))));
   assign advance_source = aw == dw || addr_tag_q.word_idx[0];
+  assign advance_source_b = bw == dw || addr_tag_q.word_idx[0];
 
   // The requested word can lead the consumer by two. Derive the expected
   // key independently from the accepted bases and the *consumer* position.
@@ -1164,7 +1177,7 @@ module vec_fp_exec #(
       expected_q[0] <= vs2 + (5'(next_word) >> (dw_d - aw_d));
       expected_q[1] <= vs1 + (5'(next_word) >> (dw_d - bw_d));
       expected_q[2] <= vd + 5'(next_word);
-      use_b_q <= !scalar_form_d && !conversion_d;
+      use_b_q <= !scalar_form_d && !conversion_d && f6 != 6'h13;
     end
     // Mirror both registered read stages even on a repeated address.
     rf_rows_q <= selected_addr;
@@ -1556,10 +1569,8 @@ module vec_fp_exec #(
     // Address parity belongs to the leading request. Widening consumes
     // both halves of a narrow register before that port advances.
     if (request_next) begin
-      if (advance_source) begin
-        raddr_q[0] <= raddr_q[0] + 5'd1;
-        if (!scalar_form && !conversion) raddr_q[1] <= raddr_q[1] + 5'd1;
-      end
+      if (advance_source) raddr_q[0] <= raddr_q[0] + 5'd1;
+      if (use_b_q && advance_source_b) raddr_q[1] <= raddr_q[1] + 5'd1;
       raddr_q[2] <= raddr_q[2] + 5'd1;
     end else if (prefetch_candidate) begin
       raddr_q[0] <= i_insn[24:20];
@@ -1704,12 +1715,12 @@ module vec_fp_exec #(
           assert ($stable({insn_q, context_q, sew_q, scalar_q, vl_q, aw, bw, dw, rm_q}));
         end
         assert (Rolling && first_snapshot_q && overlap_saved_q && roll_shape);
+        assert (aw <= dw && bw <= dw);
         assert (!forwardable_q[context_q] && forward_sources_q == 0 && !prefetch_candidate);
         assert (addr_tag_q.valid && addr_tag_q.owner == context_q);
         assert (addr_tag_q.word_idx <= last_group_q && o_raddr[3] == 0);
         assert (o_raddr[0] == vs2 + (5'(addr_tag_q.word_idx) >> (dw - aw)));
-        if (!scalar_form && !conversion)
-          assert (o_raddr[1] == vs1 + (5'(addr_tag_q.word_idx) >> (dw - bw)));
+        if (use_b_q) assert (o_raddr[1] == vs1 + (5'(addr_tag_q.word_idx) >> (dw - bw)));
         assert (o_raddr[2] == vd + 5'(addr_tag_q.word_idx));
         assert (selected_fp && selected_addr == o_raddr);
         if (request_next) assert (addr_tag_q.word_idx < last_group_q);
@@ -1719,8 +1730,7 @@ module vec_fp_exec #(
           assert (data_tag_q.valid && data_tag_q.owner == context_q);
           assert (data_tag_q.word_idx == (snap_q ? 3'd0 : group_q + 3'd1));
           assert (data_rows_q[0] == vs2 + (5'(data_tag_q.word_idx) >> (dw - aw)));
-          if (!scalar_form && !conversion)
-            assert (data_rows_q[1] == vs1 + (5'(data_tag_q.word_idx) >> (dw - bw)));
+          if (use_b_q) assert (data_rows_q[1] == vs1 + (5'(data_tag_q.word_idx) >> (dw - bw)));
           assert (data_rows_q[2] == vd + 5'(data_tag_q.word_idx));
           assert (data_rows_q[3] == 0);
         end
