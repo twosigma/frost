@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_cover]": {
-    "seconds": 166.66,
-    "source": "local-vector-fp-forwarding-retained",
+    "seconds": 380.392,
+    "source": "local-scalar-regression-cpu",
     "memory_peak_bytes": 7525735220,
     "memory_source": "ci-50307577876",
     "observations": [

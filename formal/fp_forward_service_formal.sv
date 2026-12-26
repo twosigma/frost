@@ -33,6 +33,7 @@ module fp_forward_service_formal (
   localparam int Depth = 16;
   localparam int PtrWidth = $clog2(Depth);
   localparam int PipeDepth = riscv_pkg::FpPipeDepth;
+  localparam int FastDepth = 2;
   localparam int ServiceLimit = 2 * (Depth + 1) + 2;
   typedef logic [TagWidth-1:0] tag_t;
 
@@ -164,7 +165,7 @@ module fp_forward_service_formal (
   // Exact slot-6 service opportunity predicate from tomasulo_wrapper.sv.
   wire service = !in6.valid && $onehot0({in1.valid, in3.valid, in0.valid, in7.valid, in2.valid});
 
-  logic tail_q, queued_q, held_q, bcast_q;
+  logic tail_q, tail_fast_q, queued_q, held_q, bcast_q;
   tag_t tag_q;
   logic [PtrWidth-1:0] slot_q;
   logic [$clog2(Depth):0] ahead_q;
@@ -179,20 +180,25 @@ module fp_forward_service_formal (
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      tail_q     <= 1'b0;
-      queued_q   <= 1'b0;
-      held_q     <= 1'b0;
-      bcast_q    <= 1'b0;
-      services_q <= '0;
+      tail_q      <= 1'b0;
+      tail_fast_q <= 1'b0;
+      queued_q    <= 1'b0;
+      held_q      <= 1'b0;
+      bcast_q     <= 1'b0;
+      services_q  <= '0;
     end else if (active && (killed(tag_q) || bcast_q)) begin
-      tail_q     <= 1'b0;
-      queued_q   <= 1'b0;
-      held_q     <= 1'b0;
-      bcast_q    <= 1'b0;
-      services_q <= '0;
+      tail_q      <= 1'b0;
+      tail_fast_q <= 1'b0;
+      queued_q    <= 1'b0;
+      held_q      <= 1'b0;
+      bcast_q     <= 1'b0;
+      services_q  <= '0;
     end else if (!active) begin
       tail_q <= pick;
-      if (pick) tag_q <= wake_tag;
+      if (pick) begin
+        tag_q       <= wake_tag;
+        tail_fast_q <= u_fp_shim.g_pipe.fast_offer;
+      end
       services_q <= '0;
     end else begin
       if (service) services_q <= services_q + 1'b1;
@@ -251,10 +257,19 @@ module fp_forward_service_formal (
               PtrWidth'(u_fp_shim.g_pipe.fifo_count));
       p_phase_onehot : assert ($onehot0({tail_q, queued_q, held_q, bcast_q}));
       if (tail_q) begin
-        p_tail_progress :
-        assert (u_fp_shim.g_pipe.fma_tail_live && u_fp_shim.g_pipe.fifo_push &&
-                u_fp_shim.g_pipe.trk_tag[PipeDepth-1] == tag_q &&
-                !u_fp_shim.g_pipe.trk_flushed[PipeDepth-1]);
+        if (!tail_fast_q)
+          p_tail_progress :
+          assert (u_fp_shim.g_pipe.fma_tail_live && u_fp_shim.g_pipe.fifo_push &&
+                  !u_fp_shim.g_pipe.fwd_from_fast_q &&
+                  u_fp_shim.g_pipe.trk_tag[PipeDepth-1] == tag_q &&
+                  !u_fp_shim.g_pipe.trk_flushed[PipeDepth-1]);
+        if (tail_fast_q)
+          p_fast_tail_progress :
+          assert (u_fp_shim.g_pipe.fast_tail_live && u_fp_shim.g_pipe.fast_direct_push &&
+                  u_fp_shim.g_pipe.fifo_push && u_fp_shim.g_pipe.fwd_from_fast_q &&
+                  !u_fp_shim.g_pipe.fma_tail_live && !u_fp_shim.g_pipe.fast_skid_nonempty &&
+                  u_fp_shim.g_pipe.fast_trk_tag[FastDepth-1] == tag_q &&
+                  !u_fp_shim.g_pipe.fast_trk_flushed[FastDepth-1]);
         p_tail_services : assert (services_q == '0);
       end
       if (queued_q) begin

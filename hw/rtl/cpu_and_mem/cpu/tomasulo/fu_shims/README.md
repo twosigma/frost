@@ -203,12 +203,18 @@ idle. Both FMA and fast pipelined operations can issue during a divide,
 square root or conversion.
 
 The shim also drives a forward wake: in the cycle before an operation's result
-reaches the pipeline's tail register it presents the operation's tag
-(`o_fwd_wake_*`), and in the next cycle the tail register
-(`o_fwd_value`). FP_RS (`FWD_WAKE`) issues a dependent on the wake and reads
-the operand from the tail register, so a dependent FP chain costs the pipeline
-depth rather than depth plus the CDB register and issue. The CDB broadcast
-still follows through the FIFO, and a missed wake falls back to it.
+reaches its pipeline tail register it presents the operation's tag
+(`o_fwd_wake_*`), and in the next cycle the selected tail register
+(`o_fwd_value`). An unflushed FMA entry at `PipeDepth - 2` has priority; when
+none is present, an unflushed fast-pipe entry at `FastDepth - 2` is offered
+whenever the fast skid FIFO is empty and no live FMA/fast tail collision will
+push into it on that edge, ensuring every surviving fast offer enters the
+result FIFO directly on the next cycle. FP_RS (`FWD_WAKE`) issues a dependent
+on the wake and reads the operand from the tail register, so an eligible
+resident dependent FP chain costs 7 cycles for FMA operations and 2 cycles for
+direct-path fast operations rather than waiting on the result FIFO, CDB
+register and re-issue. The CDB broadcast still follows through the FIFO, and a
+missed or skid-deferred wake falls back to it.
 
 With `PIPELINE=0`, `fp_shim` starts every FP_RS issue on one
 [`fp_engine`](../../ex_stage/fpu/fp_engine.sv), which runs every F, D and Zfh

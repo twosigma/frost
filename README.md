@@ -426,7 +426,9 @@ none of the strings.
   register. A two-stage scalar pipeline accepts one operation per cycle. It
   handles comparisons, moves, min/max, classification, sign injection and
   floating-point constants encoded in instructions. It also supplies the scalar
-  FP operand for vector instructions. For normal operands, a unified
+  FP operand for vector instructions. When the FMA path leaves the wake
+  port free, a waiting FP instruction can use a direct fast result two
+  cycles after launch. For normal operands, a unified
   divider/square-root unit runs
   radix-16 division in 9, 12, and 19 cycles (half, single, and double
   precision) and radix-8 square root in 8, 12, and 22 cycles. Power-of-two

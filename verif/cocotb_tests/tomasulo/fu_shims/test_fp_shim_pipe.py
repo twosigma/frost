@@ -393,3 +393,163 @@ async def test_fast_pipe_ops_skid_and_concurrency(dut: Any) -> None:
         await iface.step()
     assert 10 in survived and survived[10] == 0x9000
     assert all(tag not in survived for tag in (11, 12, 13))
+
+
+@cocotb.test()
+async def test_fast_pipe_forward_wake_and_collisions(dut: Any) -> None:
+    """Verify fast-pipe direct forward wake (+1 tag / +2 value), FMA priority, skid suppression, and flushes."""
+    dut.i_pipe_accepted.value = 1
+    iface = await setup(dut)
+    pipe = dut.g_pipe
+
+    # 1. Back-to-back II=1 fast stream with wrapped ROB tags (30, 31, 0, 1, 2):
+    #    every op asserts o_fwd_wake on launch+1 (post-edge index idx), drives
+    #    o_fwd_value on launch+2 (idx+1), and completes at FIFO head on idx+2.
+    stream = [
+        (30, "FSGNJN_D", DP_3_0, DP_1_0, 0, 0xC008_0000_0000_0000, 0),
+        (31, "FSGNJX_H", box16(0xBC00), box16(0xBC00), 0, box16(0x3C00), 0),
+        (
+            0,
+            "FMIN_S",
+            nan_box_f32(0x0000_0000),
+            nan_box_f32(0x8000_0000),
+            0,
+            nan_box_f32(0x8000_0000),
+            0,
+        ),
+        (1, "FLT_D", 0x7FF0_0000_0000_0001, DP_1_0, 0, 0, FLAG_NV),
+        (2, "FMV_X_W", 0x0000_0000_8000_0001, 0, 0, 0xFFFF_FFFF_8000_0001, 0),
+    ]
+    wakes: list[tuple[int, int]] = []
+    fwd_vals: list[tuple[int, int]] = []
+    comps: list[tuple[int, int, int, int]] = []
+    for cyc in range(len(stream) + 4):
+        if cyc < len(stream):
+            tag, op, a, b, imm_idx, _, _ = stream[cyc]
+            val, half = fp_operation(_OPS, op)
+            iface.drive_issue(
+                valid=True,
+                rob_tag=tag,
+                op=val,
+                src1_value=a,
+                src2_value=b,
+                imm=imm_idx,
+                jalr_imm=half << FP_HALF_FMT_BIT,
+            )
+        else:
+            iface.clear_issue()
+        await iface.step()
+        if int(dut.o_fwd_wake_valid.value):
+            wakes.append((cyc, int(dut.o_fwd_wake_tag.value)))
+        if int(pipe.fwd_from_fast_q.value):
+            fwd_vals.append((cyc, int(dut.o_fwd_value.value)))
+        comp = unpack_fu_complete(int(dut.o_pipe_complete.value))
+        if comp["valid"]:
+            comps.append((cyc, comp["tag"], comp["value"], comp["fp_flags"]))
+    assert wakes == [(i, row[0]) for i, row in enumerate(stream)], wakes
+    assert fwd_vals == [(i + 1, row[5]) for i, row in enumerate(stream)], fwd_vals
+    assert comps == [(i + 2, row[0], row[5], row[6]) for i, row in enumerate(stream)], (
+        comps
+    )
+
+    # 2. +5 FMA+fast collision: FMA wins wake/value; fast enters skid (no wake);
+    #    next fast at +6 is suppressed by !(fast_tail_live && fma_tail_live);
+    #    fast at +7 is suppressed by !fast_skid_nonempty; all complete once with exact flags.
+    exp_fma, flg_fma = rne_reference("FADD_D", DP_7_0, DP_3_0, 0)
+    snan_d = 0x7FF0_0000_0000_0001
+    expected = {
+        5: (exp_fma, flg_fma),
+        6: (0, FLAG_NV),
+        7: (0xAAAA_BBBB_CCCC_0007, 0),
+        8: (0xAAAA_BBBB_CCCC_0008, 0),
+    }
+    got: dict[int, tuple[int, int]] = {}
+    wake_seen: list[tuple[int, int]] = []
+    for cyc in range(16):
+        if cyc == 0:
+            drive(iface, 5, "FADD_D", DP_7_0, DP_3_0)
+        elif cyc == 5:
+            drive(iface, 6, "FLT_D", snan_d, DP_1_0)
+        elif cyc == 6:
+            drive(iface, 7, "FMV_X_D", 0xAAAA_BBBB_CCCC_0007)
+        elif cyc == 7:
+            drive(iface, 8, "FMV_X_D", 0xAAAA_BBBB_CCCC_0008)
+        else:
+            iface.clear_issue()
+        await iface.step()
+        if int(dut.o_fwd_wake_valid.value):
+            wake_seen.append((cyc, int(dut.o_fwd_wake_tag.value)))
+        if cyc == 5:
+            # FMA wins the +5 collision wake; fast tag 6 must not wake.
+            assert int(dut.o_fwd_wake_valid.value) == 1
+            assert int(dut.o_fwd_wake_tag.value) == 5
+        elif cyc == 6:
+            # FMA supplies o_fwd_value; fast tag 7 suppressed by tail collision.
+            assert int(pipe.fwd_from_fast_q.value) == 0
+            assert int(dut.o_fwd_value.value) == exp_fma
+            assert int(dut.o_fwd_wake_valid.value) == 0
+        elif cyc == 7:
+            # Skid is nonempty (holds tag 6), so fast tag 8 must not wake.
+            assert int(pipe.fast_skid_count.value) >= 1
+            assert int(dut.o_fwd_wake_valid.value) == 0
+        comp = unpack_fu_complete(int(dut.o_pipe_complete.value))
+        if comp["valid"]:
+            assert comp["tag"] not in got, f"duplicate completion {comp['tag']}"
+            got[comp["tag"]] = (comp["value"], comp["fp_flags"])
+    assert wake_seen == [(5, 5)], wake_seen
+    assert got == expected, got
+
+    # 3. Adjacent non-colliding offers: fast at +4 -> FMA at +5, and FMA at +5 -> fast at +6.
+    for fast_launch, label in ((4, "fast_then_fma"), (6, "fma_then_fast")):
+        fast_val = 0x1234_5678_9ABC_0000 | fast_launch
+        seen_wake: dict[int, int] = {}
+        seen_val: dict[int, int] = {}
+        seen_comp: dict[int, tuple[int, int]] = {}
+        for cyc in range(12):
+            if cyc == 0:
+                drive(iface, 10, "FADD_D", DP_7_0, DP_3_0)
+            elif cyc == fast_launch:
+                drive(iface, 11, "FMV_X_D", fast_val)
+            else:
+                iface.clear_issue()
+            await iface.step()
+            if int(dut.o_fwd_wake_valid.value):
+                seen_wake[int(dut.o_fwd_wake_tag.value)] = cyc
+            if cyc == 6:
+                seen_val[10] = int(dut.o_fwd_value.value)
+            if cyc == fast_launch + 1:
+                seen_val[11] = int(dut.o_fwd_value.value)
+            comp = unpack_fu_complete(int(dut.o_pipe_complete.value))
+            if comp["valid"]:
+                seen_comp[comp["tag"]] = (comp["value"], comp["fp_flags"])
+        assert seen_wake == {10: 5, 11: fast_launch}, (label, seen_wake)
+        assert seen_val == {10: exp_fma, 11: fast_val}, (label, seen_val)
+        assert seen_comp == {10: (exp_fma, flg_fma), 11: (fast_val, 0)}, (
+            label,
+            seen_comp,
+        )
+
+    # 4. Partial flush killing a fast op on its offer cycle drops it at the tail;
+    #    full flush on the offer cycle clears both trackers immediately.
+    drive(iface, 15, "FMV_X_D", 0xDEAD_0015)
+    await iface.step()
+    iface.clear_issue()
+    assert int(dut.o_fwd_wake_valid.value) == 1 and int(dut.o_fwd_wake_tag.value) == 15
+    iface.drive_partial_flush(14, 0)  # tag 15 > 14 -> killed on offer edge
+    await iface.step()
+    iface.clear_partial_flush()
+    assert int(pipe.fast_tail_live.value) == 0
+    for _ in range(5):
+        comp = unpack_fu_complete(int(dut.o_pipe_complete.value))
+        assert not comp["valid"], f"flushed fast op leaked: {comp}"
+        await iface.step()
+
+    drive(iface, 16, "FMV_X_D", 0xDEAD_0016)
+    await iface.step()
+    iface.clear_issue()
+    assert int(dut.o_fwd_wake_valid.value) == 1 and int(dut.o_fwd_wake_tag.value) == 16
+    iface.drive_flush()
+    await iface.step()
+    iface.clear_flush()
+    assert int(pipe.fast_trk_valid.value) == 0
+    assert not int(dut.o_pipe_active.value)

@@ -238,11 +238,11 @@ shim must set the parameter.
 
 ## Forward wake (FP_RS)
 
-FP_RS uses `FWD_WAKE=1`. The FP pipeline names an operation (`i_fwd_wake_*`)
-one cycle before its result is in the pipeline's tail register
-(`i_fwd_value`). A source whose tag matches counts as ready that cycle, like a
-CDB bypass, and an entry issued on it records a per-source forward mask in
-stage 2. In the next cycle, when `o_issue` presents the packet, the operand
+FP_RS uses `FWD_WAKE=1`. The FP shim names a pipelined operation
+(`i_fwd_wake_*`) one cycle before its result reaches the FMA or direct-path
+fast-pipe tail register (`i_fwd_value`). A source whose tag matches counts as
+ready that cycle, like a CDB bypass, and an entry issued on it records a
+per-source forward mask in stage 2. In the next cycle, when `o_issue` presents the packet, the operand
 comes from `i_fwd_value`; a packet still held after that cycle uses a copy
 captured at its end. A matching entry that stays resident schedules a capture
 when neither flush input is asserted on the wake edge. It captures
