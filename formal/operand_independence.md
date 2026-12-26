@@ -176,19 +176,22 @@ through the registered formal runner in the pinned image. No operand-dependent
 completion or handshake was found for the covered instructions. No production
 RTL was changed.
 The 18 `zvkt_exec` tasks were subsequently rerun against the packed mask
-executor. Their table entries retain the larger of the prior and new
-measurements; other entries are from the preceding all-target run. The new
-integer cover runs took 319, 398 and 678 seconds at VLEN 128, 256 and 512.
-With the separate sum unit enabled, all three slide inductions and covers
-passed again. The 512-bit slide proof has a 360-second allowance for a
-139.294-second run, including the two-worker contention factor and the
-required 2.2 times margin.
+executor. With the separate sum unit enabled, all three slide inductions
+and covers passed again. The 512-bit slide proof has a 360-second allowance
+for a 139.294-second run, including the two-worker contention factor and
+the required 2.2 times margin. The integer proofs and covers use the same
+factors on measurements with the current executor. Their limits round up
+to whole minutes. The 128-bit cover limit also allows for a previous run
+of 576 CPU seconds. Induction uses four frames and the covers use 90.
 
-Elapsed wall seconds below include elaboration. They use the larger of the
-registered runner's wall measurement and SymbiYosys's elapsed report, rounded
-up; repeated tasks use the larger measurement.
-Both the SBY timeout and the runner allowance exceed 2.2 times the measured
-runtime for every task. The scalar proofs use PDR; the other proofs use
+Times below include elaboration and round up to whole seconds. The three
+`zvkt_exec` integer covers use CPU seconds (user plus system) for each full
+runner invocation on a busy host. Other rows use elapsed seconds, taking
+the larger of the runner and SymbiYosys times and retaining the longer run
+where repeated.
+
+Both the SBY timeout and the runner allowance exceed 2.2 times the recorded
+runtime for every task. The scalar proofs use PDR and the other proofs use
 k-induction. An induction depth is not a bound on the proved execution trace.
 Covers are separate bounded reachability checks.
 
@@ -206,9 +209,9 @@ Covers are separate bounded reachability checks.
 | `zvkt_exec` `crypto128` | 9 | 57 |
 | `zvkt_exec` `crypto256` | 10 | 54 |
 | `zvkt_exec` `crypto512` | 12 | 64 |
-| `zvkt_exec` `int128` | 7 | 376 |
-| `zvkt_exec` `int256` | 11 | 405 |
-| `zvkt_exec` `int512` | 13 | 678 |
+| `zvkt_exec` `int128` | 69 | 571 |
+| `zvkt_exec` `int256` | 129 | 996 |
+| `zvkt_exec` `int512` | 306 | 1700 |
 | `zvkt_exec` `slide128` | 92 | 95 |
 | `zvkt_exec` `slide256` | 99 | 129 |
 | `zvkt_exec` `slide512` | 140 | 164 |
@@ -219,9 +222,8 @@ Covers are separate bounded reachability checks.
 | `zvkt_vtox` `move256` | 8 | 14 |
 | `zvkt_vtox` `move512` | 10 | 32 |
 
-The `int512_cover` remeasurement took 678 seconds through the registered
-runner. The FP slide and group rows, and the integer and crypto proofs, come
-from runs with the two-lane FP executor; the slide and group covers use the
+The FP slide and group rows and the integer and crypto proofs come from
+runs with the two-lane FP executor. The slide and group covers use the
 idle FP stand-ins. The slide and group rows keep the longest of several runs on
 a loaded host, the slide proofs including an independent rerun. Per-task SBY
 and runner allowances live in `formal/zkt_*.sby`, `formal/zvkt_*.sby`, and
