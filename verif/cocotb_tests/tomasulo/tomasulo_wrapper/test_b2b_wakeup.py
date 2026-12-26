@@ -1317,9 +1317,9 @@ async def test_ready_fp_store_wait_is_bounded_as_guard_reopens(
 
     Seven older loads hold the lower rows when the store enters row 7 with its
     data, and the memory port accepts one operation in five cycles. A ready
-    younger load takes each row that frees. Whenever the guard is open, an
-    integer addition wakes one of those loads on an admitted lane, and an FP
-    addition then closes the guard.
+    younger load takes each row that frees. With the guard open, an integer
+    addition supplies the address base to a dependent load on its issue
+    edge. An FP addition then closes the guard.
 
     The store's bounds come from the ROB and the fixed issue order. The guard
     only delays early wakeups, so the length of its quiet interval must not
@@ -1336,15 +1336,15 @@ async def test_ready_fp_store_wait_is_bounded_as_guard_reopens(
     selected: list[int] = []
     requests: list[int] = []
     writes: list[tuple[int, int, int]] = []
-    # The load that waits for each addition, then those a lane has woken.
+    # The producer tag for each dependent load.
     consumers: dict[int, int] = {}
-    woken: set[int] = set()
+    tag_bits = (ROB_ENTRIES - 1).bit_length()
     store: int | None = None
-    loads = cycles = closings = early_openings = woken_first = 0
+    loads = cycles = closings = early_openings = bypassed_first = 0
 
     async def tick() -> None:
         """Pace the port, check the guard and answer one cycle's requests."""
-        nonlocal quiet, cycles, closings, early_openings, woken_first
+        nonlocal quiet, cycles, closings, early_openings, bypassed_first
         waiting = store is not None and store not in selected
         cycles += waiting
         iface.set_fu_ready(
@@ -1358,15 +1358,19 @@ async def test_ready_fp_store_wait_is_bounded_as_guard_reopens(
             and iface.rs_count_for(RS_MEM) >= 2
             and (waiting or not scoped)
         )
-        for lane in range(2):
-            tag = int(dut.int_b2b_lane_tag.value) >> 5 * lane & (ROB_ENTRIES - 1)
-            if int(dut.int_b2b_lane_admitted.value) >> lane & 1 and tag in consumers:
-                woken.add(consumers.pop(tag))
         if station.issue_fire.value:
             tag = int(station.rs_rob_tag[int(station.issue_idx.value)].value)
             selected.append(tag)
-            woken_first += waiting and tag in woken
-            woken.discard(tag)
+            producer = consumers.pop(tag, None)
+            if waiting and producer is not None:
+                lane0 = bool(station.issue_src1_b2b_0.value)
+                lane1 = bool(station.issue_src1_b2b_1.value)
+                if lane0 or lane1:
+                    assert lane0 != lane1
+                    tags = int(station.i_b2b_lane_tag.value)
+                    lane_tag = (tags >> (tag_bits * lane1)) & (ROB_ENTRIES - 1)
+                    assert lane_tag == producer, (tag, lane_tag, producer)
+                    bypassed_first += 1
         write = iface.read_sq_mem_write()
         if write["en"]:
             writes.append((write["addr"], write["data"], write["byte_en"]))
@@ -1443,6 +1447,11 @@ async def test_ready_fp_store_wait_is_bounded_as_guard_reopens(
         elif iface.lq_full or iface.rs_count_for(RS_MEM) == MEM_ROWS:
             await tick()
         elif is_open and iface.rob_count < ROB_ENTRIES - 1:
+            # Dispatch the ADD, dispatch its load, then use the lane on the
+            # port's ready edge three clocks from here.
+            if cycles % PORT_PERIOD != PORT_PERIOD - 3:
+                await tick()
+                continue
             paired = True
             addition = await enter(
                 make_int_req(rd=5),
@@ -1453,15 +1462,15 @@ async def test_ready_fp_store_wait_is_bounded_as_guard_reopens(
                 src2_ready=True,
                 src2_value=row,
             )
-            consumers[addition] = await load(addition)
+            consumers[await load(addition)] = addition
         else:
             await load()
     passes = len(selected) - 1
     dut._log.info(
-        "%d loads first, %d of them woken on a lane, in %d cycles; "
+        "%d loads first, %d of them selected a lane operand, in %d cycles; "
         "guard closed %d times and opened early on %d edges",
         passes,
-        woken_first,
+        bypassed_first,
         cycles,
         closings,
         early_openings,
@@ -1469,7 +1478,8 @@ async def test_ready_fp_store_wait_is_bounded_as_guard_reopens(
     # Nothing younger retires before the store, so the ROB ends the loads.
     assert iface.rob_full
     assert cycles <= MOST_CYCLES and passes <= MOST_PASSES
-    assert closings >= 3 and woken_first >= 3
+    assert closings >= 3
+    assert bypassed_first >= 3, f"only {bypassed_first} loads selected an early operand"
     assert bool(early_openings) != cooldown
 
     # The store writes memory once, and each load reads its own address once.
