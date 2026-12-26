@@ -203,8 +203,8 @@
       "restore_window_stress": 679,
       "rv64_amo_test": 9,
       "rv64_smoke": 8,
-      "rvfi_memory": 300,
-      "rvfi_memory_l1i32": 300,
+      "rvfi_memory": 607,
+      "rvfi_memory_l1i32": 611,
       "satp_drain_test": 16,
       "served_window_resteer_fetch_fuzz": 744,
       "slot2_fault_test": 85,
@@ -218,7 +218,6 @@
       "smc_torture": 387,
       "smode_test": 216,
       "spanning_test": 29,
-      "split_fetch_stall_test": 900,
       "sprintf_test": 536,
       "sscofpmf_test": 430,
       "ssstateen_test": 900,
@@ -1650,7 +1649,8 @@
       "vec_string_dispatch_512_513_v128": 720,
       "vec_string_dispatch_512_513_v256": 720,
       "vec_string_dispatch_512_513_v512": 720,
-      "vec_bf16_test_absent_v256": 6497
+      "vec_bf16_test_absent_v256": 6497,
+      "split_fetch_stall_test": 900
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -2515,6 +2515,30 @@
         "ddr": 400957440
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "5b93165c4dc51b46a7ab1615fa5bd4204dd3d9ef",
+      "test_source_sha256": {
+        "verif/cocotb_tests/test_rvfi_memory.py": "ce46934c486fb59f99e1777098f9a2272cd13c5115c95bf444cacdb1ca72269b"
+      },
+      "description": "Cold build with eight compiler jobs, one DDR CLINT boot, JTAG patches through an NC page and a program buffer byte update. The BRAM job uses the DDR model.",
+      "program": "rvfi_memory",
+      "measured_seconds": {
+        "bram": 275.625
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "5b93165c4dc51b46a7ab1615fa5bd4204dd3d9ef",
+      "test_source_sha256": {
+        "verif/cocotb_tests/test_rvfi_memory.py": "ce46934c486fb59f99e1777098f9a2272cd13c5115c95bf444cacdb1ca72269b"
+      },
+      "description": "Cold build with eight compiler jobs, one DDR CLINT boot, JTAG patches through an NC page and a program buffer byte update. The BRAM job uses the DDR model.",
+      "program": "rvfi_memory_l1i32",
+      "measured_seconds": {
+        "bram": 270.025
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "fetch_bram_call_seconds": {
@@ -2627,7 +2651,7 @@
       "OpenSBI warm reset": 1953,
       "Privilege and MMU": 2318,
       "RVA23 privilege properties": 6695,
-      "Runtime and other": 3701,
+      "Runtime and other": 3879,
       "Runtime benchmarks": 1052,
       "SRAM macros": 1554,
       "Self-modifying code and fence.i": 5659,

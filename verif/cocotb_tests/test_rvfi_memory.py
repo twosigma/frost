@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Run the CLINT checks from DDR and require RVFI cached fetch activity."""
+"""Check DDR fetch activity and Debug Mode instruction writes on the RVFI platform."""
 
 from collections import Counter
 from typing import Any
@@ -21,6 +21,15 @@ import cocotb
 from cocotb.triggers import FallingEdge
 
 from cocotb_tests import test_real_program as program
+from cocotb_tests.debug.jtag_dtm import (
+    DM_PROGBUF0,
+    DebugModule,
+    Dtm,
+    JtagDriver,
+    addi,
+    store,
+)
+from cocotb_tests.debug.test_debug import _reset
 
 
 @cocotb.test()
@@ -89,3 +98,52 @@ async def real_memory_fetch(dut: Any) -> None:
     finally:
         cocotb.log.info("RVFI real-memory activity: %s", dict(counts))
         task.cancel()
+
+
+@cocotb.test()
+@program.takes_last_edge
+async def debug_bram_patch(dut: Any) -> None:
+    """Check both halves of the instruction mirror and byte stores to the program buffer."""
+    program.start_clocks((dut.i_clk,), program.CLK_PERIOD_NS * 1000)
+    program.start_cpu_clock(dut)
+    cocotb.start_soon(program.generate_divided_clock(dut))
+    await _reset(dut)
+    jtag = JtagDriver(dut, half_period=1)
+    await jtag.reset()
+    dm = DebugModule(Dtm(jtag, idle_cycles=5))
+    await dm.activate()
+    await dm.halt()
+
+    root = 0x80100000
+    pc = 0x1004
+    # Root entry 1 maps a 1 GiB page to PA 0 with R, W, A and D set.
+    await dm.write_mem(root + 8, 8, (1 << 61) | 0xC7)
+    await dm.write_mem(pc, 4, addi(6, 0, 1))
+    await dm.write_csr(0x30A, 1 << 62)  # menvcfg.PBMTE
+    await dm.write_csr(0x180, (8 << 60) | (root >> 12))
+    await dm.exec_progbuf([0x12000073])  # sfence.vma
+    status = await dm.read_csr(0x300)
+    # MPRV and MPP=S translate program buffer data accesses.
+    await dm.write_csr(0x300, (status & ~(3 << 11)) | (1 << 17) | (1 << 11))
+    patch = addi(6, 0, 42)
+    await dm.write_mem(0x40000000 + pc, 4, patch)
+    # The copy takes one word per cycle, so a doubleword also uses its hold.
+    pair = addi(6, 6, 1) | (addi(6, 6, 2) << 32)
+    await dm.write_mem(0x40000000 + pc + 4, 8, pair)
+    # The debug module must see the stores to progbuf5 and progbuf6, byte by byte.
+    await dm.write_gpr(dm.S0, 0x40000000 + 0x17C28)
+    await dm.write_gpr(dm.S1, 0x66666666_55555555)
+    await dm.exec_progbuf([store(dm.S1, dm.S0, 8), store(dm.S0, dm.S0, 1, 2)])
+    words = [await dm.dtm.read(DM_PROGBUF0 + i) for i in (5, 6)]
+    assert words == [0x55285555, 0x66666666]
+    await dm.write_csr(0x300, status)
+    # Check both ports. The read through the data port alone can pass even
+    # when the instruction port still contains the original addi.
+    assert await dm.read_mem(pc, 4) == patch
+    await dm.write_dpc(pc)
+    await dm.set_step(True)
+    assert await dm.step() == pc + 4
+    assert await dm.read_gpr(6) == 42
+    assert await dm.step() == pc + 8
+    assert await dm.step() == pc + 12
+    assert await dm.read_gpr(6) == 45

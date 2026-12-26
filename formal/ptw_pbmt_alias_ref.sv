@@ -56,9 +56,11 @@ module ptw_pbmt_alias_ref #(
     wire [riscv_pkg::XLEN-1:0] answer =
         (in_ddr && !refused) ? leaf_base + riscv_pkg::PbmtAliasOffset : leaf_base;
     assign leaf_matches[level] = (access_fault == refused) && (leaf_ppn == answer[PpnMsb:PpnLsb]);
-    // Each superpage witness would miss the range with the next smaller leaf.
+    // Enabled maps fault on a leaf naming the alias window. With no alias,
+    // a superpage witness must miss the range with the next smaller leaf.
     wire smaller_misses = (leaf_base + (LeafBytes >> VpnFieldBits)) <= RefusedBase;
-    assign fault_witness[level] = access_fault && (level == 0 || smaller_misses);
+    assign fault_witness[level] = access_fault &&
+        (ExpectAlias ? alias_hit : (level == 0 || smaller_misses));
   end
 
   always_comb begin
@@ -76,6 +78,12 @@ module ptw_pbmt_alias_ref #(
       expected = i_addr[riscv_pkg::PbmtAliasBit] && (real_addr >= riscv_pkg::DdrBase) &&
           (real_addr < riscv_pkg::PbmtAliasCoverLimit);
       p_alias_range_exact : assert (riscv_pkg::PbmtAliasEnabled && alias_hit == expected);
+      c_nc_4k : cover (fault_witness[0] && !i_io);
+      c_io_4k : cover (fault_witness[0] && i_io);
+      c_nc_2m : cover (fault_witness[1] && !i_io);
+      c_io_2m : cover (fault_witness[1] && i_io);
+      c_nc_1g : cover (fault_witness[2] && !i_io);
+      c_io_1g : cover (fault_witness[2] && i_io);
     end
   end else begin : gen_no_alias
     always_comb begin
