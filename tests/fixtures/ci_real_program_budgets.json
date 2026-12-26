@@ -42,6 +42,7 @@
       "cf_ext_test": 9,
       "clint_test": 7,
       "coremark": 393,
+      "coremark_ddr_stack": 620,
       "coremark_link1": 514,
       "coremark_pro_cjpeg": 726,
       "coremark_pro_core": 3083,
@@ -53,6 +54,7 @@
       "coremark_pro_sha": 256,
       "coremark_pro_zip": 416,
       "coremark_profile": 620,
+      "coremark_sv39": 620,
       "csr_rmw_test": 233,
       "csr_test": 253,
       "csr_test_link1": 100,
@@ -2012,6 +2014,32 @@
     }
   },
   "local_measurements": [
+    {
+      "base_commit": "877d16490d7e9cc08b132dc4f885c114ffd21255",
+      "test_source_sha256": {
+        "sw/apps/coremark/core_portme.c": "0c962893ff2ceb80402cfff82dbd248a0d7261a0be43245e76f292542f61afce",
+        "sw/apps/coremark/sv39.c": "7a0b93bd371cb222fdd59cb9136fb45c8cc8c8e1f57dce63ca80aaacdca0e466"
+      },
+      "description": "One iteration with code, data and stack in cached DDR on the BRAM axis, including the simulator build. Startup and DDR seed 2626. Each allowance covers the measured call plus up to 152 seconds of build time where the model is shared.",
+      "program": "coremark_ddr_stack",
+      "measured_seconds": {
+        "bram": 259.13
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "877d16490d7e9cc08b132dc4f885c114ffd21255",
+      "test_source_sha256": {
+        "sw/apps/coremark/core_portme.c": "0c962893ff2ceb80402cfff82dbd248a0d7261a0be43245e76f292542f61afce",
+        "sw/apps/coremark/sv39.c": "7a0b93bd371cb222fdd59cb9136fb45c8cc8c8e1f57dce63ca80aaacdca0e466"
+      },
+      "description": "One iteration with code, data and stack in cached DDR on the BRAM axis, using the same simulator. Startup and DDR seed 2626. Each allowance covers the measured call plus up to 152 seconds of build time where the model is shared.",
+      "program": "coremark_sv39",
+      "measured_seconds": {
+        "bram": 123.34
+      },
+      "allowance_multiplier": 2.2
+    },
     {
       "commit": "0c1bdd1c5fdc219d615b359d422b4ad46c7e9ae7",
       "test_source_sha256": {
