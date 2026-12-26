@@ -163,23 +163,49 @@ _VALUE_OPTIONS = {
     "-p",
     "-r",
     "-W",
+    "--assert",
     "--basetemp",
     "--capture",
+    "--code-highlight",
     "--color",
     "--confcutdir",
+    "--config-file",
+    "--deselect",
+    "--doctest-glob",
+    "--doctest-report",
     "--durations",
     "--durations-min",
     "--ignore",
     "--ignore-glob",
     "--import-mode",
     "--junit-prefix",
+    "--junit-xml",
+    "--junitprefix",
     "--junitxml",
+    "--last-failed-no-failures",
+    "--lfnf",
+    "--log-auto-indent",
+    "--log-cli-date-format",
+    "--log-cli-format",
     "--log-cli-level",
+    "--log-date-format",
+    "--log-disable",
+    "--log-file",
+    "--log-file-date-format",
+    "--log-file-format",
+    "--log-file-level",
+    "--log-file-mode",
+    "--log-format",
     "--log-level",
     "--maxfail",
     "--override-ini",
+    "--pastebin",
+    "--pdbcls",
+    "--pythonwarnings",
     "--rootdir",
+    "--show-capture",
     "--tb",
+    "--verbosity",
 }
 
 
@@ -233,20 +259,6 @@ def _strip_reporting_flags(args: Sequence[str]) -> list[str]:
             if value is not None:
                 cleaned.append(value)
     return cleaned
-
-
-def _rootdir_from_options(option_args: Sequence[str], cwd: Path) -> Path:
-    """Resolve pytest's rootdir relative to the subprocess working directory."""
-    root = cwd
-    args = iter(option_args)
-    for arg in args:
-        if arg in _VALUE_OPTIONS:
-            value = next(args, None)
-            if arg == "--rootdir" and value is not None:
-                root = cwd / value
-        elif arg.startswith("--rootdir="):
-            root = cwd / arg.split("=", 1)[1]
-    return root.resolve()
 
 
 @dataclass(frozen=True)
@@ -366,6 +378,7 @@ def plan_work_units(
     workers: int,
     *,
     root: Path = ROOT,
+    outside_files: dict[str, str] | None = None,
     shard_threshold: int = 120,
     batch_small_files: bool = True,
 ) -> list[WorkUnit]:
@@ -374,6 +387,8 @@ def plan_work_units(
     file_order: list[str] = []
     for nodeid in nodes:
         file_key = nodeid.split("::", 1)[0]
+        if outside_files and nodeid in outside_files:
+            file_key = outside_files[nodeid]
         if file_key not in by_file:
             file_order.append(file_key)
         by_file[file_key].append(nodeid)
@@ -511,8 +526,8 @@ def _collect_nodes(
     env: dict[str, str],
     cwd: Path,
     tmp_dir: Path,
-) -> tuple[int, list[str], str]:
-    """Collect the exact pytest node list once using this module's hook."""
+) -> tuple[int, list[str], Path, dict[str, str], str]:
+    """Collect the exact pytest node list and its resolved root directory."""
     collect_args = _strip_reporting_flags(pytest_args)
     col_file = tmp_dir / "collected_nodes.json"
     col_env = env.copy()
@@ -523,13 +538,13 @@ def _collect_nodes(
         sys.executable,
         "-m",
         "pytest",
-        *collect_args,
         "--collect-only",
         "-q",
         "-p",
         "no:cacheprovider",
         "-p",
         "ci_fast_python",
+        *collect_args,
     ]
     result = subprocess.run(
         cmd,
@@ -542,13 +557,20 @@ def _collect_nodes(
     )
     combined = (result.stdout or "") + (result.stderr or "")
     if result.returncode != 0:
-        return result.returncode, [], combined
+        return result.returncode, [], cwd, {}, combined
     if not col_file.is_file():
-        return 1, [], combined + "\nERROR: collection plugin wrote no node list\n"
-    nodes: list[str] = json.loads(col_file.read_text(encoding="utf-8"))
+        return (
+            1,
+            [],
+            cwd,
+            {},
+            combined + "\nERROR: collection plugin wrote no node list\n",
+        )
+    collected = json.loads(col_file.read_text(encoding="utf-8"))
+    nodes: list[str] = collected["nodes"]
     if len(nodes) != len(set(nodes)):
-        return 1, [], combined + "\nERROR: duplicate node IDs collected\n"
-    return 0, nodes, combined
+        return 1, [], cwd, {}, combined + "\nERROR: duplicate node IDs collected\n"
+    return 0, nodes, Path(collected["rootdir"]), collected["outside"], combined
 
 
 def _select_next_unit(pending: list[WorkUnit], free_slots: int) -> int | None:
@@ -565,6 +587,7 @@ def _run_unit(
     option_args: Sequence[str],
     base_env: dict[str, str],
     cwd: Path,
+    file_base: Path,
     run_tmp: Path,
 ) -> dict[str, Any]:
     """Execute one WorkUnit in an isolated subprocess and parse its JSONL results."""
@@ -596,18 +619,16 @@ def _run_unit(
         w_env.pop(SHARD_NODES_ENV, None)
 
     worker_opts = _strip_reporting_flags(option_args)
-    file_base = _rootdir_from_options(worker_opts, cwd)
-    # Node IDs refer to the collection root even if the working directory
-    # contains a different test with the same relative path.
+    # Use the file that produced the node ID even if cwd contains a namesake.
     target_files = [
-        str(file_base / f) if file_base != cwd and (file_base / f).exists() else f
-        for f in unit.files
+        str(file_base / f) if (file_base / f).is_file() else f for f in unit.files
     ]
     cmd = [
         sys.executable,
         "-m",
         "pytest",
         *worker_opts,
+        f"--rootdir={file_base}",
         "-p",
         "no:cacheprovider",
         "-p",
@@ -684,7 +705,7 @@ def run_fast_python_parallel(
     with tempfile.TemporaryDirectory(prefix="frost_fastpy_") as tmp_root:
         tmp_dir = Path(tmp_root)
         collect_t0 = time.monotonic()
-        collect_rc, nodes, collect_out = _collect_nodes(
+        collect_rc, nodes, file_base, outside, collect_out = _collect_nodes(
             pytest_args, env, run_cwd, tmp_dir
         )
         collect_s = time.monotonic() - collect_t0
@@ -697,11 +718,11 @@ def run_fast_python_parallel(
             sys.stdout.flush()
             return 5
 
-        file_base = _rootdir_from_options(option_args, run_cwd)
         units = plan_work_units(
             nodes,
             workers,
             root=file_base,
+            outside_files=outside,
             shard_threshold=shard_threshold,
             batch_small_files=batch_small_files,
         )
@@ -723,7 +744,9 @@ def run_fast_python_parallel(
         def launch_unit(u_idx: int, unit: WorkUnit) -> None:
             nonlocal used_slots
             try:
-                res = _run_unit(u_idx, unit, option_args, env, run_cwd, tmp_dir)
+                res = _run_unit(
+                    u_idx, unit, option_args, env, run_cwd, file_base, tmp_dir
+                )
                 counts = Counter(r["outcome"] for r in res["records"])
                 status = (
                     "PASS"
@@ -1000,12 +1023,21 @@ def pytest_collection_modifyitems(items: list[Any]) -> None:
 
 
 def pytest_collection_finish(session: Any) -> None:
-    """Export collected node IDs when running the initial collection pass."""
+    """Export collected node IDs and their root during initial collection."""
     raw = os.environ.get(COLLECTION_ENV, "").strip()
     if raw:
-        Path(raw).write_text(
-            json.dumps([item.nodeid for item in session.items]), encoding="utf-8"
-        )
+        collected = {
+            "rootdir": str(session.config.rootpath),
+            "nodes": [item.nodeid for item in session.items],
+            # A file outside --rootdir can produce an ID such as ::test_x.
+            # Preserve its real path separately so reporting keeps the exact ID.
+            "outside": {
+                item.nodeid: str(item.path)
+                for item in session.items
+                if item.nodeid.startswith("::")
+            },
+        }
+        Path(raw).write_text(json.dumps(collected), encoding="utf-8")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

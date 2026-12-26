@@ -9188,8 +9188,10 @@ coverage across every architecture:
   (requiring explicit completed `SUCCESS`/`SKIPPED` evidence on intervening
   push runs and failing closed on pull requests, missing `main_run` or
   current-run history, force flags, canary triggers, `FULL_RUN_PERIOD`
-  boundaries, or any non-passing attempt). Pass markers are recorded only by
-  the push-only `record-config-identity` job after all Tier-1 DDR shards
+  boundaries, or any non-passing attempt). Native harness hashing rejects
+  symlinked files and directories, including `hw`, `hw/sim` and
+  `hw/sim/native`. Pass markers are recorded only by the push-only
+  `record-config-identity` job after all Tier-1 DDR shards
   succeed on `main`.
 - **Tier 2 (purecap elaboration + weekly regression):** On every push and
   `run-ci` PR, `test-purecap-elab` runs strict `yosys-slang` elaboration

@@ -4532,6 +4532,28 @@ def test_links_are_not_followed(
     assert guard.host_test_problem(main.root, HOST, "HEAD") == f"{path} {reason}"
 
 
+@pytest.mark.parametrize(
+    "path,peer,batched",
+    [
+        ("tests/test_star*.py", "tests/test_star_peer.py", False),
+        (HOST, ":(literal)peer.py", True),
+        (":a.py", "tests/peer.py", False),
+        (":(exclude)foo.py", "tests/peer.py", True),
+    ],
+)
+def test_host_test_references_use_literal_paths(
+    main: Main, monkeypatch: pytest.MonkeyPatch, path: str, peer: str, batched: bool
+) -> None:
+    """Keep a real reference even when a filename looks like a pathspec."""
+    names = {path}
+    if batched:
+        names.update(f"tests/test_other_{i}.py" for i in range(11))
+    monkeypatch.setattr(guard, "HOST_TESTS", frozenset(names))
+    stem = Path(path).stem
+    main.commit("Name a host test", {path: TEST, peer: f"# {stem}\n"})
+    assert guard.host_test_problem(main.root, path, "HEAD") == f"{peer} names {stem}"
+
+
 def test_cost_grows_with_the_code_and_not_with_its_paths(main: Main) -> None:
     """A name that is bound again and again does not multiply the work."""
     lines = "".join(f"    text = text.replace('{n}', text)\n" for n in range(400))
