@@ -39,8 +39,8 @@ def test_matrix_geometry() -> None:
     for sew in (8, 16, 32, 64):
         for op, rate in (
             ("int_alu", 1),
-            ("int_mul", 4),
-            ("int_mac", 4),
+            ("int_mul", 1),
+            ("int_mac", 1),
             ("int_red", 1),
         ):
             case = table[f"{op}_e{sew}_m4"]
@@ -58,7 +58,7 @@ def test_matrix_geometry() -> None:
     assert table["slide_e32"].beats == 4 and table["slide_e32"].divisor == 1
     assert table["gather_e32"].beats == 32 and table["gather_e32"].divisor == 1
     assert table["compress_e32"].beats == 32 and table["compress_e32"].divisor == 1
-    assert table["dot4_m4_chain"].beats == 16
+    assert table["dot4_m4_chain"].beats == 4
     for name in (
         "vle32_m8_warm",
         "vse32_m8_warm",

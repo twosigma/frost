@@ -316,7 +316,7 @@ module zvkt_exec_formal #(
         assert (gen_copy[0].gen_int.dut.state == gen_copy[1].gen_int.dut.state);
         if (!issued)
           assert (gen_copy[0].gen_int.dut.state == 0 && gen_copy[1].gen_int.dut.state == 0);
-        assert (gen_copy[0].gen_int.dut.mul_ovalid == gen_copy[1].gen_int.dut.mul_ovalid);
+        assert (gen_copy[0].gen_int.dut.mul_lane_ovalid == gen_copy[1].gen_int.dut.mul_lane_ovalid);
         assert (gen_copy[0].gen_int.dut.mask_valid == gen_copy[1].gen_int.dut.mask_valid);
         assert (gen_copy[0].gen_int.dut.fixed_valid == gen_copy[1].gen_int.dut.fixed_valid);
         assert (gen_copy[0].gen_int.dut.div_valid == gen_copy[1].gen_int.dut.div_valid);
@@ -332,6 +332,7 @@ module zvkt_exec_formal #(
         assert (gen_copy[0].gen_int.dut.u_mul.pv[0] == gen_copy[1].gen_int.dut.u_mul.pv[0]);
         assert (gen_copy[0].gen_int.dut.u_mul.pv[1] == gen_copy[1].gen_int.dut.u_mul.pv[1]);
         assert (gen_copy[0].gen_int.dut.u_mul.pv[2] == gen_copy[1].gen_int.dut.u_mul.pv[2]);
+        assert (gen_copy[0].gen_int.dut.byp_valid_q == gen_copy[1].gen_int.dut.byp_valid_q);
         assert (!gen_copy[0].gen_int.dut.u_div.busy_q && !gen_copy[1].gen_int.dut.u_div.busy_q);
         // The read and return tags advance independently of operand data.
         assert (gen_copy[0].gen_int.dut.gm_read_q == gen_copy[1].gen_int.dut.gm_read_q);
@@ -483,6 +484,24 @@ module zvkt_exec_formal #(
               (running_insn[31:26] inside {6'h0c,6'h0e,6'h0f}))) begin
             assert (gen_copy[0].gen_int.dut.scalar_q == gen_copy[1].gen_int.dut.scalar_q);
           end
+        end
+      end
+    end
+    for (genvar l = 1; l < ((VLEN / 64 >= 4) ? 4 : (VLEN / 64)); l++) begin : gen_mul_rel
+      always_ff @(posedge i_clk) begin
+        if (started && !rst) begin
+          assert (gen_copy[0].gen_int.dut.gen_mul[l].u_mul.s0_valid ==
+                  gen_copy[1].gen_int.dut.gen_mul[l].u_mul.s0_valid);
+          assert (gen_copy[0].gen_int.dut.gen_mul[l].u_mul.sa_valid ==
+                  gen_copy[1].gen_int.dut.gen_mul[l].u_mul.sa_valid);
+          assert (gen_copy[0].gen_int.dut.gen_mul[l].u_mul.s2_valid ==
+                  gen_copy[1].gen_int.dut.gen_mul[l].u_mul.s2_valid);
+          assert (gen_copy[0].gen_int.dut.gen_mul[l].u_mul.pv[0] ==
+                  gen_copy[1].gen_int.dut.gen_mul[l].u_mul.pv[0]);
+          assert (gen_copy[0].gen_int.dut.gen_mul[l].u_mul.pv[1] ==
+                  gen_copy[1].gen_int.dut.gen_mul[l].u_mul.pv[1]);
+          assert (gen_copy[0].gen_int.dut.gen_mul[l].u_mul.pv[2] ==
+                  gen_copy[1].gen_int.dut.gen_mul[l].u_mul.pv[2]);
         end
       end
     end

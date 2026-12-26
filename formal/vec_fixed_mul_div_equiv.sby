@@ -57,27 +57,49 @@ split: hierarchy -top vec_fixed_mul_div_cases
 script free_undefined.ys
 # The independent instance in vec_fixed_digits checks both product equations.
 w32_bmc: connect -nomap -set \g_op[40].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+w32_bmc: connect -nomap -set \g_op[40].g_muldiv.check_op.dut.gen_mul[1].u_mul.p8_comb arbitrary_bytes
 w32_bmc: connect -nomap -set \g_op[42].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+w32_bmc: connect -nomap -set \g_op[42].g_muldiv.check_op.dut.gen_mul[1].u_mul.p8_comb arbitrary_bytes
 w32_bmc: connect -nomap -set \g_op[44].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+w32_bmc: connect -nomap -set \g_op[44].g_muldiv.check_op.dut.gen_mul[1].u_mul.p8_comb arbitrary_bytes
 w32_bmc: connect -nomap -set \g_op[46].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+w32_bmc: connect -nomap -set \g_op[46].g_muldiv.check_op.dut.gen_mul[1].u_mul.p8_comb arbitrary_bytes
 narrow: connect -nomap -set \g_op[39].g_fixed.check_op.dut.u_mul.m_comb arbitrary_quad
 narrow: connect -nomap -set \g_op[39].g_fixed.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[39].g_fixed.check_op.dut.gen_mul[1].u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[39].g_fixed.check_op.dut.gen_mul[1].u_mul.p8_comb arbitrary_bytes
 narrow: connect -nomap -set \g_op[56].g_muldiv.check_op.dut.u_mul.m_comb arbitrary_quad
 narrow: connect -nomap -set \g_op[56].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[56].g_muldiv.check_op.dut.gen_mul[1].u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[56].g_muldiv.check_op.dut.gen_mul[1].u_mul.p8_comb arbitrary_bytes
 narrow: connect -nomap -set \g_op[58].g_muldiv.check_op.dut.u_mul.m_comb arbitrary_quad
 narrow: connect -nomap -set \g_op[58].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[58].g_muldiv.check_op.dut.gen_mul[1].u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[58].g_muldiv.check_op.dut.gen_mul[1].u_mul.p8_comb arbitrary_bytes
 narrow: connect -nomap -set \g_op[59].g_muldiv.check_op.dut.u_mul.m_comb arbitrary_quad
 narrow: connect -nomap -set \g_op[59].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[59].g_muldiv.check_op.dut.gen_mul[1].u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[59].g_muldiv.check_op.dut.gen_mul[1].u_mul.p8_comb arbitrary_bytes
 narrow: connect -nomap -set \g_op[60].g_muldiv.check_op.dut.u_mul.m_comb arbitrary_quad
 narrow: connect -nomap -set \g_op[60].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[60].g_muldiv.check_op.dut.gen_mul[1].u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[60].g_muldiv.check_op.dut.gen_mul[1].u_mul.p8_comb arbitrary_bytes
 narrow: connect -nomap -set \g_op[61].g_muldiv.check_op.dut.u_mul.m_comb arbitrary_quad
 narrow: connect -nomap -set \g_op[61].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[61].g_muldiv.check_op.dut.gen_mul[1].u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[61].g_muldiv.check_op.dut.gen_mul[1].u_mul.p8_comb arbitrary_bytes
 narrow: connect -nomap -set \g_op[62].g_muldiv.check_op.dut.u_mul.m_comb arbitrary_quad
 narrow: connect -nomap -set \g_op[62].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[62].g_muldiv.check_op.dut.gen_mul[1].u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[62].g_muldiv.check_op.dut.gen_mul[1].u_mul.p8_comb arbitrary_bytes
 narrow: connect -nomap -set \g_op[63].g_muldiv.check_op.dut.u_mul.m_comb arbitrary_quad
 narrow: connect -nomap -set \g_op[63].g_muldiv.check_op.dut.u_mul.p8_comb arbitrary_bytes
+narrow: connect -nomap -set \g_op[63].g_muldiv.check_op.dut.gen_mul[1].u_mul.m_comb arbitrary_quad
+narrow: connect -nomap -set \g_op[63].g_muldiv.check_op.dut.gen_mul[1].u_mul.p8_comb arbitrary_bytes
 w64_bmc: connect -nomap -set \g_op[39].g_fixed.check_op.dut.u_mul.m_comb signed_quad
 w64_bmc: connect -nomap -set \g_op[39].g_fixed.check_op.dut.u_mul.p8_comb arbitrary_bytes
+w64_bmc: connect -nomap -set \g_op[39].g_fixed.check_op.dut.gen_mul[1].u_mul.m_comb signed_quad
+w64_bmc: connect -nomap -set \g_op[39].g_fixed.check_op.dut.gen_mul[1].u_mul.p8_comb arbitrary_bytes
 split: opt -fast -noff -keepdc -purge
 split: prep -top vec_fixed_mul_div_cases -flatten
 ~split: prep -top vec_fixed_mul_div_equiv_formal -flatten

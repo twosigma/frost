@@ -457,9 +457,11 @@ reservations until the engine is idle.
 
 ## Integer multiply and reduction
 
-`vec_int_exec` sends a 64-bit multiply beat each cycle across register
-boundaries, a 128-bit (VLEN 128) or 256-bit (VLEN 256/512) reduction beat
-each cycle into the parameterized `vec_red_unit` tree, and (via
+`vec_int_exec` sends up to four 64-bit multiply lanes (`128` bits/beat at VLEN
+128, `256` bits/beat at VLEN 256/512; widening up to two lanes = `128` dest
+bits/beat at VLEN 128, `256` dest bits/beat at VLEN 256/512) each cycle across
+register boundaries, a 128-bit (VLEN 128) or 256-bit (VLEN 256/512) reduction
+beat each cycle into the parameterized `vec_red_unit` tree, and (via
 `vec_mask_unit`) 64-bit mask-unit beats for `vmsbf.m`, `vmsof.m`, `vmsif.m`
 (64 mask bits/cycle) and `viota.m`/`vid.v` (`64/SEW` elements/cycle).
 Mask-unit operations snapshot `vs2`, `v0`, and (for scans) old `vd` once before
@@ -496,12 +498,15 @@ nonempty stream starting at zero follow another such stream on the same
 edge as the older instruction's last read. Explicit sources, including
 the reduction seed and `v0` when masked, must be clear of earlier writes.
 When an instruction needs its old destination, that input must also be
-clear. One case allows a MAC to reuse the current multiplier's destination
-before all its words have returned. Both traversals must start at the
-same register and agree on widening. If a register holds L input beats,
-the last write to it follows its first read by at most L - 1 + 10 cycles.
-The producer must therefore span at least L + 10 beats. Any older pending
-write to the same group blocks this reuse.
+clear, except for in-place late-`z` MACs (`vmacc`, `vnmsac`, `vdot4*`, and
+`vwmacc*`; never `vmadd`/`vnmsub` or non-MAC widening products). A dedicated
+10-deep multiplier bypass ring forwards Stage-6 multiplier writes per byte into
+Stage-5 non-widening and Stage-6 widening accumulators across distances `1..10`,
+while every multiply beat refreshes `old_vd` directly from VRF port 2 so
+distances `>= 11` read committed VRF even across `VLEN=512` upper halves. Active
+overlap requires matching destination base and widening width, and draining
+non-multiplier writes (`tail_wr_non_mul`), explicit sources, and `v0` retain
+full interlocks.
 
 From the last VRF address, a product takes ten cycles to write and a
 reduction takes at most nine (6..9 cycles depending on VLEN and SEW). The
@@ -548,12 +553,14 @@ a pop clears it. Loads and stores follow the same rules as without sharing:
 they start after all older arithmetic has issued, when no register is in
 conflict.
 
-A dot needs one operand read for every four beats. `vec_int_exec` announces
-each read a clock ahead on `o_rd_slot_next`. The FP executor requests the
-ports with `o_rd_req_next`, and `vec_engine` gives it a clock only when no
-integer read is announced. It holds its address until it has the clock. The
-integer side never waits. Read-ahead within an instruction is off for an FP
-instruction that shares the ports.
+A 4-lane dot reads the VRF on every beat (`4` beats per e32, m4 instruction)
+and announces each read a clock ahead on `o_rd_slot_next`. When a paired FP
+instruction requests the read ports on `o_rd_req_next`, `vec_engine` asserts
+`i_pair_yield` to suppress `o_rd_slot_next` for that clock, grants FP on the
+next edge (`fp_rd_grant_q`), and asserts `i_pair_grant` to pause the integer
+multiplier read for that single clock (re-announcing the paused beat once it
+resumes). Read-ahead within an instruction is off for an FP instruction that
+shares the ports.
 
 The integer executor and the group pipeline also keep write port 0. A sharing
 FP instruction collects each result register in `vec_fp_pair_queue`, which
@@ -571,20 +578,21 @@ Register results, FP flags and `vxsat` match the exclusive schedule. The gain
 depends on the program. A dot followed by an independent FP instruction runs
 faster if that instruction arrives early. A joined instruction keeps the next
 FP instruction out until it has drained, while two FP instructions that run by
-themselves can overlap. An e32, m4 dot accepts a join in 25 successive clocks.
-With read-ahead enabled, a multiply does not join in the last ten of them if an
-FP instruction is next in the queue. The table gives the change in the issue
-clock of that next FP instruction, from a join in the first accepted clock to a
-join in the last. Negative numbers are gains.
+themselves can overlap. A 4-lane e32, m4 dot accepts a join in 13 successive
+clocks (`ALONE = 15`, `JOINS = 13`). With read-ahead enabled, a multiply does
+not join in the last ten of them if an FP instruction is next in the queue. The
+table gives the change in the issue clock of that next FP instruction, from a
+join in the first accepted clock to a join in the last (plus up to 1 cycle when
+a dot read coincides). Negative numbers are gains.
 
 | Joined instruction | Next FP instruction reads its result | Next FP instruction is independent |
 | --- | --- | --- |
-| `vfcvt.f.x.v` | -22 to +2 | -11 to +13 |
-| `vfmacc.vv` | -22 to +2 | -12 to +12 |
-| `vfwmul.vf` | -23 to +1 | -4 to +20 |
-| `vfcvt.f.x.v`, read-ahead enabled | -10 to +14 | +1 to +25 |
-| `vfmacc.vv`, read-ahead enabled | -10 to +4 | 0 to +14 |
-| `vfwmul.vf`, read-ahead enabled | -8 to +6 | +11 to +25 |
+| `vfcvt.f.x.v` | -10 to +2 | +1 to +13 |
+| `vfmacc.vv` | -10 to +2 | 0 to +12 |
+| `vfwmul.vf` | -11 to +1 | +8 to +20 |
+| `vfcvt.f.x.v`, read-ahead enabled | +2 to +14 | +13 to +25 |
+| `vfmacc.vv`, read-ahead enabled | +2 to +14 | +12 to +24 |
+| `vfwmul.vf`, read-ahead enabled | +4 to +16 | +23 to +35 |
 
 A joined instruction does not read ahead, so enabling both options makes it more
 expensive for an instruction that would otherwise read ahead to join. For a
@@ -718,7 +726,8 @@ the tail leaves the destination unchanged. A successful instruction clears
 `vstart` even when the body is empty.
 
 The lane registers the two signedness controls with the operands.
-Each 64-bit beat reuses eight signed 9×9 multipliers. Two registered
+Each of the four 64-bit multiply lanes (`2` at VLEN 128) reuses eight signed
+9×9 multipliers. Two registered
 addition levels form four 17-bit pairs and two 18-bit sums alongside
 the last multiplier stage and product assembly. The existing e32
 accumulators add the sign- or zero-extended sums to the old destination

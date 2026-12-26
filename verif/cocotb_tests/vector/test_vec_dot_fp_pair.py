@@ -205,6 +205,7 @@ class PairHarness(Harness):
         self.starved = False
         self.fp_end = 0  # The last clock with a live FP instruction.
         self.limit_reached = False
+        self.max_waiting = 0
         # For the last two clocks: an FP head waited behind a sharing FP
         # instruction, needed its result, and nothing else could stall it.
         self.waits = [(False, False, False)] * 2
@@ -297,7 +298,16 @@ class PairHarness(Harness):
         if self.paired:
             queue = e.u_fp_exec.g_dot_pair.u_pair_queue
             waiting = int(queue.done_q.value) - int(queue.head_q.value)
-            self.note("full_queue", waiting == 4)
+            if waiting > self.max_waiting:
+                self.max_waiting = waiting
+            # With 4-lane dots, each FP source read pauses dot issue for one
+            # clock via i_pair_yield/i_pair_grant, opening a guaranteed write
+            # bubble 10 clocks later; combined with zero-bubble FP streaming
+            # and pad-free widening, each completed register drains into
+            # vec_fp_pair_queue on those bubbles without piling past depth 1
+            # (standalone 4-entry occupancy is covered by vec_fp_pair_formal.sv:305
+            # and vec_fp_pair_queue_formal.sv:95).
+            self.note("queued_writes", waiting >= 1)
         self.note("memory_command_in_pair", live and bool(int(d.vmu_accept.value)))
         # A register that has waited 32 clocks stops further issue. The grant is
         # registered, so one instruction can still issue in the first clock.
@@ -556,13 +566,16 @@ async def trap_behind_blocked_write(dut: Any) -> None:
     rng = random.Random(0x7A9)
     dot = PairOp("dot_ss", vd=0, vs2=20, scalar=0x80817F01)
     last = PairOp("dot_us", vd=0, vs2=16, scalar=0x7F800105)
-    # The dots after the conversion keep the write port busy for about 50
-    # clocks. The traps take the first clock, clocks in which dots issue beside
-    # the conversion, and clocks after the limit has stopped further issue.
-    # With exclusive executors the conversion is live for a shorter time.
-    older: list[Op] = [dot, PairOp("cvt", vd=4, vs2=4), last, dot, last, dot]
     paired = bool(int(dut.DOT_FP_PAIR.value))
-    traps = ((0, 0, 5), (10, 40, 31), (26, 3, 1), (32, 0, 8), (44, 0, 17))
+    # With 4-beat dots, 14 trailing dots keep the write port busy for about 50
+    # clocks in paired mode. In exclusive mode use 4 trailing dots so older
+    # stays well within the 16-entry VIQ while the conversion is live.
+    older: list[Op] = [
+        dot,
+        PairOp("cvt", vd=4, vs2=4),
+        *([last, dot] * (7 if paired else 2)),
+    ]
+    traps = ((0, 0, 5), (10, 10, 31), (26, 3, 1), (28, 0, 8), (29, 0, 17))
     for wait, gap, begin in traps:
         skip = wait if paired else wait // 4
         younger: list[Op] = [
@@ -596,44 +609,74 @@ async def write_limit(dut: Any) -> None:
     mac = PairOp("vfmacc", vd=8, vs1=4, vs2=12)
     load = PairOp("vle", vd=24, addr=BASE + 256)
     total: Counter[str] = Counter()
-    # Dots issue 16 clocks apart, and each scalar instruction delays the FP
-    # instruction by one clock. With few of them the limit holds the last dot.
-    # With more, that dot issues before the limit or in its first clock. The
-    # load then starts while the FP result waits. With EARLY_LOAD it does not
-    # wait for the dots, so it starts before the limit.
-    for scalars in range(6, 14):
-        program: list[Op] = [dot, *[PairOp("scalar")] * scalars, mac]
-        h = await execute(dut, rng, [*program, *[dot] * 4, load], delay=0)
-        dut._log.info("scalars=%d %s", scalars, h.events)
+    # Dots issue 4 clocks apart. Sweep scalar spacing behind mac to land a dot
+    # pop on the exact 32-clock starvation edge (issue_at_limit), place load
+    # across the dot-count boundary so load reaches the VIQ head while starved
+    # (memory_at_limit), and run scale behind continuous dots to verify multi-
+    # register queueing in vec_fp_pair_queue (queued_writes).
+    for scalars in range(3, 8):
+        program: list[Op] = [dot, mac, *[PairOp("scalar")] * scalars]
+        h = await execute(dut, rng, [*program, *[dot] * 20, load], delay=0)
+        dut._log.info(
+            "vfmacc scalars=%d max_waiting=%d %s", scalars, h.max_waiting, h.events
+        )
         assert bool(h.events.get("join")) == h.paired
+        if h.paired:
+            assert h.max_waiting <= 2, h.max_waiting
         total.update(h.events)
-    events = ("held_at_limit", "issue_at_limit", "memory_at_limit", "full_queue")
+    for ndots in (16, 17, 18):
+        h = await execute(
+            dut,
+            rng,
+            [dot, mac, *[PairOp("scalar")] * 4, *[dot] * ndots, load],
+            delay=0,
+        )
+        dut._log.info(
+            "vfmacc ndots=%d max_waiting=%d %s", ndots, h.max_waiting, h.events
+        )
+        assert bool(h.events.get("join")) == h.paired
+        if h.paired:
+            assert h.max_waiting <= 2, h.max_waiting
+        total.update(h.events)
+    ones = PairOp("vmv", vd=28, scalar=0x3C003C00)
+    scale = PairOp("scale", vd=8, vs2=28, scalar=0xFFFFFFFFFFFF3555)
+    h = await execute(
+        dut,
+        rng,
+        [ones, *[PairOp("scalar")] * 20, dot, scale, *[dot] * 20, load],
+        delay=0,
+    )
+    dut._log.info("scale queued max_waiting=%d %s", h.max_waiting, h.events)
+    assert bool(h.events.get("join")) == h.paired
+    if h.paired:
+        assert h.max_waiting <= 2, h.max_waiting
+    total.update(h.events)
+    events = ("held_at_limit", "issue_at_limit", "memory_at_limit", "queued_writes")
     for event in events:
-        early = event == "memory_at_limit" and h.early_load
-        assert bool(total[event]) == (h.paired and not early), event
+        assert bool(total[event]) == h.paired, event
     if h.early_load:
-        # The load enters the memory unit beside the live pair, before the FP
-        # result has waited long enough to stop the dots.
+        # With early loads enabled, the shorter scalar spacings also let the
+        # load enter beside the live pair before the 32-clock starvation limit.
         assert bool(total["memory_before_limit"]) == h.paired, total
 
 
-# A dot by itself holds back an FP instruction for 27 clocks. In each of the
-# last 25 of them the instruction can join instead. With read-ahead enabled, a
+# A dot by itself holds back an FP instruction for 15 clocks. In each of the
+# last 13 of them the instruction can join instead. With read-ahead enabled, a
 # multiply does not join in the last ten of those if an FP instruction is next.
-ALONE = 27
-JOINS = 25
+ALONE = 15
+JOINS = 13
 LATE = 10
 # Clocks between the issues of two FP instructions, for each first one without
 # and with read-ahead. When the first runs by itself, the second waits longer if
 # it reads the result. When the first has joined a dot, any second one waits
 # until the first has drained.
 SPACING = {
-    ("cvt", 0): {"dependent": 44, "independent": 33, "joined": 47},
-    ("cvt", 1): {"dependent": 32, "independent": 21, "joined": 47},
-    ("vfmacc", 0): {"dependent": 43, "independent": 33, "joined": 46},
-    ("vfmacc", 1): {"dependent": 31, "independent": 21, "joined": 46},
-    ("scale", 0): {"dependent": 55, "independent": 36, "joined": 57},
-    ("scale", 1): {"dependent": 40, "independent": 21, "joined": 57},
+    ("cvt", 0): {"dependent": 42, "independent": 32, "joined": 42},
+    ("cvt", 1): {"dependent": 30, "independent": 20, "joined": 42},
+    ("vfmacc", 0): {"dependent": 41, "independent": 32, "joined": 41},
+    ("vfmacc", 1): {"dependent": 29, "independent": 20, "joined": 41},
+    ("scale", 0): {"dependent": 46, "independent": 35, "joined": 45},
+    ("scale", 1): {"dependent": 31, "independent": 20, "joined": 45},
 }
 
 
@@ -774,11 +817,24 @@ async def random_programs(dut: Any) -> None:
         PairOp("cvt", vd=4, vs2=4),
         PairOp("dot_us", vd=0, vs2=16, scalar=0x01FF807F),
     ]
+    starve_tail = [
+        *[PairOp("scalar")] * 40,
+        PairOp("dot_ss", vd=0, vs2=20, scalar=0x7F80FF01),
+        PairOp("cvt", vd=4, vs2=4),
+        *(
+            [
+                PairOp("dot_us", vd=0, vs2=16, scalar=0x01FF807F),
+                PairOp("dot_ss", vd=0, vs2=20, scalar=0x7F80FF01),
+            ]
+            * 10
+        ),
+    ]
     for seed in range(40):
         rng = random.Random(0x5EED + seed)
         delay = rng.choice((None, None, 0, 9, 40))
         flush = seed % 4 == 3
-        program = random_program(rng, 40) + (tail if flush else [])
+        extra = tail if flush else (starve_tail if seed == 9 else [])
+        program = random_program(rng, 40) + extra
         h = await execute(dut, rng, program, flush=flush, delay=delay)
         paired = h.paired
         total["flush"] += h.flushed
@@ -791,3 +847,58 @@ async def random_programs(dut: Any) -> None:
             assert total.get(event), event
     else:
         assert not any(total.get(event) for event in events)
+
+
+@cocotb.test()
+async def late_z_bypass_unit_chains(dut: Any) -> None:
+    """Exercise vec_unit STREAM_ISSUE=1 late-z bypass across d=1..11, multi-deep chains and DotFpPair."""
+    start(dut)
+    rng = random.Random(0x1A7E2)
+    dot_a = PairOp("dot_ss", vd=24, vs2=20, scalar=0x80817F01)
+    dot_b = PairOp("dot_us", vd=24, vs2=16, scalar=0x7F800105)
+    vmul0 = PairOp("vmul", vd=24, vs1=16, vs2=20)
+    vmacc0 = PairOp("vmacc", vd=24, vs1=16, vs2=20)
+    vmacc0_b = PairOp("vmacc", vd=24, vs1=20, vs2=16)
+    red0 = PairOp("vredsum", vd=24, vs1=16, vs2=20)
+    cvt4 = PairOp("cvt", vd=4, vs2=4)
+    mac8 = PairOp("vfmacc", vd=8, vs1=4, vs2=12)
+
+    # 1. Exact d=1..11 spacing (0..10 scalar NOPs between producers & consumers)
+    for gap in range(11):
+        prog: list[Op] = [
+            vmul0,
+            *[PairOp("scalar")] * gap,
+            vmacc0,
+            *[PairOp("scalar")] * gap,
+            dot_a,
+            *[PairOp("scalar")] * gap,
+            dot_b,
+        ]
+        await execute(dut, rng, prog, delay=0)
+
+    # 2. 2-deep and 3-deep vmul->vmacc->vmacc & dot chains + interleaved red->mul non-poisoning
+    chain_prog: list[Op] = [
+        vmul0,
+        vmacc0,
+        vmacc0_b,
+        dot_a,
+        dot_b,
+        red0,
+        vmacc0,
+        dot_a,
+        red0,
+        dot_b,
+    ]
+    await execute(dut, rng, chain_prog, delay=0)
+
+    # 3. DotFpPair coexistence with same-vd late-z bypass (FP pauses dot mid-stream!)
+    for fp_op in (cvt4, mac8):
+        pair_chain: list[Op] = [dot_a, fp_op, dot_b, dot_a, dot_b]
+        h = await execute(dut, rng, pair_chain, delay=0)
+        if h.paired:
+            assert h.events.get("join"), fp_op.kind
+            assert h.events.get("peer_dot"), fp_op.kind
+
+    dut._log.info(
+        "late_z_bypass_unit_chains PASSED (paired=%d)", int(dut.DOT_FP_PAIR.value)
+    )

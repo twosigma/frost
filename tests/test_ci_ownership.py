@@ -760,6 +760,7 @@ def test_dot_fp_owners(toggle: bool) -> None:
         "write_limit",
         "join_times",
         "random_programs",
+        "late_z_bypass_unit_chains",
     )
     benches = {
         "vec_dot_fp_pair": (cases, {"-GDOT_FP_PAIR=1"}),

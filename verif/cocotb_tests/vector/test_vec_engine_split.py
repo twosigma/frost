@@ -779,3 +779,796 @@ async def test_vec_engine_split_random(dut: Any) -> None:
         f"VLEN={vlen}: {total_ops} split-issue ops across 40 bursts matched model "
         f"({total_overlapped} overlapped, {total_stalls} stall cycles)"
     )
+
+
+@cocotb.test()
+async def test_mul_4x_late_z_bypass(dut: Any) -> None:
+    """Exercise STREAM_ISSUE=1 4x mul/MAC/dot4/vwmacc late-z bypass chains."""
+    vlen = len(dut.o_xr_data)
+    rng = random.Random(0x1A7E2 + vlen)
+    model = await reset_and_load(dut, vlen, rng)
+    sew_code = {8: 0, 16: 1, 32: 2, 64: 3}
+
+    def signed_val(x: int, w: int) -> int:
+        return x - (1 << w) if (x >> (w - 1)) & 1 else x
+
+    def enc_opm(
+        f6: int,
+        f3: int,
+        sew: int,
+        lm_code: int,
+        vl: int,
+        vm: int,
+        vd: int,
+        vs2: int,
+        vs1: int,
+        rs1: int = 0,
+    ) -> tuple[int, int, int, int, int, int, int, int, int, int, int]:
+        insn = (
+            (f6 << 26)
+            | (vm << 25)
+            | (vs2 << 20)
+            | (vs1 << 15)
+            | (f3 << 12)
+            | (vd << 7)
+            | 0x57
+        )
+        return (f6, f3, sew, lm_code, vl, vm, vd, vs2, vs1, rs1 & ((1 << 64) - 1), insn)
+
+    def apply_int(spec: tuple[Any, ...]) -> None:
+        f6, f3, sew, _lm, vl, vm, vd, vs2, vs1, rs1, _insn = spec
+        v0 = model.regs[0]
+        m = (1 << sew) - 1
+        dm = (1 << (2 * sew)) - 1
+        old = [r for r in model.regs]
+
+        def get_e(reg: int, idx: int, w: int) -> int:
+            epr = vlen // w
+            return (old[reg + idx // epr] >> ((idx % epr) * w)) & ((1 << w) - 1)
+
+        if f3 == 2 and f6 == 0x00:  # vredsum.vs
+            if vl > 0:
+                acc = get_e(vs1, 0, sew)
+                for i in range(vl):
+                    if vm or ((v0 >> i) & 1):
+                        acc = (acc + get_e(vs2, i, sew)) & m
+                model.set_elem(vd, 0, sew, acc)
+            return
+        if f3 == 0 and f6 == 0x27:  # vsmul.vv (rm=0 RNU)
+            for i in range(vl):
+                if vm or ((v0 >> i) & 1):
+                    a = signed_val(get_e(vs2, i, sew), sew)
+                    b = signed_val(get_e(vs1, i, sew), sew)
+                    if a == -(1 << (sew - 1)) and b == -(1 << (sew - 1)):
+                        res = (1 << (sew - 1)) - 1
+                    else:
+                        prod = a * b
+                        shift = sew - 1
+                        res = ((prod >> shift) + ((prod >> (shift - 1)) & 1)) & m
+                    model.set_elem(vd, i, sew, res)
+            return
+        for i in range(vl):
+            if not (vm or ((v0 >> i) & 1)):
+                continue
+            a = get_e(vs2, i, sew)
+            b = (rs1 & m) if f3 == 6 else get_e(vs1, i, sew)
+            if f6 == 0x25:  # vmul
+                model.set_elem(vd, i, sew, (a * b) & m)
+            elif f6 == 0x2D:  # vmacc
+                c = get_e(vd, i, sew)
+                model.set_elem(vd, i, sew, (c + a * b) & m)
+            elif f6 == 0x2F:  # vnmsac
+                c = get_e(vd, i, sew)
+                model.set_elem(vd, i, sew, (c - a * b) & m)
+            elif f6 == 0x29:  # vmadd: vd = (vd * vs1) + vs2
+                c = get_e(vd, i, sew)
+                model.set_elem(vd, i, sew, (c * b + a) & m)
+            elif f6 == 0x2B:  # vnmsub: vd = -(vd * vs1) + vs2
+                c = get_e(vd, i, sew)
+                model.set_elem(vd, i, sew, (a - c * b) & m)
+            elif f6 in (0x28, 0x2A, 0x2C, 0x2E):  # vdot4*
+                c = get_e(vd, i, 32)
+                sx = f6 in (0x2A, 0x2C)
+                sy = f6 in (0x2C, 0x2E)
+                tot = c
+                for j in range(4):
+                    ba = (a >> (8 * j)) & 0xFF
+                    bb = (b >> (8 * j)) & 0xFF
+                    pa = signed_val(ba, 8) if sx else ba
+                    pb = signed_val(bb, 8) if sy else bb
+                    tot = (tot + pa * pb) & 0xFFFFFFFF
+                model.set_elem(vd, i, 32, tot)
+            elif f6 in (0x38, 0x3B):  # vwmul / vwmulu
+                sa = signed_val(a, sew) if f6 == 0x3B else a
+                sb = signed_val(b, sew) if f6 == 0x3B else b
+                model.set_elem(vd, i, 2 * sew, (sa * sb) & dm)
+            elif f6 in (0x3C, 0x3D, 0x3E, 0x3F):  # vwmacc*
+                c = get_e(vd, i, 2 * sew)
+                sa = signed_val(a, sew) if f6 in (0x3D, 0x3E) else a
+                sb = signed_val(b, sew) if f6 in (0x3D, 0x3F) else b
+                model.set_elem(vd, i, 2 * sew, (c + sa * sb) & dm)
+            else:
+                raise AssertionError(f"unsupported f6={f6:#x}")
+
+    async def run_stream(
+        seq: list[tuple[tuple[Any, ...], int, bool]], label: str
+    ) -> int:
+        """Issue int ops with (spec, extra_wait_cycles, wait_idle_before)."""
+        byp_hits = 0
+        for idx, (spec, extra_gap, wait_idle) in enumerate(seq):
+            f6, f3, sew, lm_code, vl, vm, vd, vs2, vs1, rs1, insn = spec
+            waited = 0
+            while True:
+                if wait_idle:
+                    ready = bool(int(dut.o_idle.value))
+                else:
+                    ready = bool(
+                        int(dut.o_idle.value)
+                        or int(dut.o_int_stream_ready.value)
+                        or int(dut.o_int_finishing.value)
+                    )
+                if ready:
+                    if waited >= extra_gap:
+                        break
+                    waited += 1
+                if int(dut.u_int_exec.mul_late_z_en.value):
+                    byp_hits += 1
+                await FallingEdge(dut.i_clk)
+            dut.i_int_valid.value = 1
+            dut.i_insn.value = insn
+            dut.i_vsew.value = sew_code[sew]
+            dut.i_vlmul.value = lm_code
+            dut.i_vl.value = vl
+            dut.i_vstart.value = 0
+            dut.i_rs1.value = rs1
+            dut.i_vxrm.value = 0
+            apply_int(spec)
+            await FallingEdge(dut.i_clk)
+            dut.i_int_valid.value = 0
+            if int(dut.u_int_exec.mul_late_z_en.value):
+                byp_hits += 1
+            # One mandatory cycle between stream issues (mirrors vec_unit issued_non_grp_q)
+            if idx + 1 < len(seq) and extra_gap == 0 and not seq[idx + 1][2]:
+                pass
+        for _ in range(400):
+            if int(dut.u_int_exec.mul_late_z_en.value):
+                byp_hits += 1
+            if int(dut.o_idle.value):
+                break
+            await FallingEdge(dut.i_clk)
+        else:
+            raise AssertionError(f"{label}: drain timeout")
+        for r in range(32):
+            dut.i_xr_addr.value = r
+            await FallingEdge(dut.i_clk)
+            got = int(dut.o_xr_data.value)
+            assert got == model.regs[r], (
+                f"{label} v{r}: got={got:#x} exp={model.regs[r]:#x}"
+            )
+        return byp_hits
+
+    epr32 = vlen // 32
+    epr16 = vlen // 16
+    total_byp = 0
+
+    # 1. Exact m1 short-chain distances (gaps 0..11):
+    #    - Narrow m1: d=2..13 at VLEN=128/256/512 (one-beat PRE cannot hand off).
+    #    - Widening m1: d=2..13 at VLEN=128/256, d=4..15 at VLEN=512
+    #      (e.g., m1_vwmacc_gap7 & m1_vmacc_gap9 hit d=11 at VLEN=512).
+    for gap in range(12):
+        # Non-widening vmacc m1 (d = gap + 2)
+        seq_macc = [
+            (enc_opm(0x25, 2, 32, 0, epr32, 1, 8, 16, 24), 0, True),
+            (enc_opm(0x2D, 2, 32, 0, epr32, 1, 8, 17, 25), gap, False),
+            (enc_opm(0x2F, 2, 32, 0, epr32, 1, 8, 18, 26), gap, False),
+        ]
+        total_byp += await run_stream(seq_macc, f"m1_vmacc_gap{gap}")
+        # Non-widening vdot4 m1
+        seq_dot = [
+            (enc_opm(0x2C, 2, 32, 0, epr32, 1, 8, 16, 24), 0, True),
+            (
+                enc_opm(0x2E, 6, 32, 0, epr32, 1, 8, 17, 0, rng.getrandbits(32)),
+                gap,
+                False,
+            ),
+            (enc_opm(0x28, 2, 32, 0, epr32, 1, 8, 18, 26), gap, False),
+        ]
+        total_byp += await run_stream(seq_dot, f"m1_vdot4_gap{gap}")
+        # Widening vwmul -> vwmacc -> vwmaccsu (mf2/m1)
+        seq_wide = [
+            (enc_opm(0x3B, 2, 16, 0, epr16, 1, 8, 16, 24), 0, True),
+            (enc_opm(0x3D, 2, 16, 0, epr16, 1, 8, 17, 25), gap, False),
+            (enc_opm(0x3F, 2, 16, 0, epr16, 1, 8, 18, 26), gap, False),
+        ]
+        await run_stream(seq_wide, f"m1_vwmacc_gap{gap}")
+
+    assert total_byp > 0, (
+        "expected Stage-5 late-z bypass activations across short m1 chains"
+    )
+
+    # 2. Back-to-back m1/m2/m4/m8 chains (2-deep and 3-deep vmul->vmacc->vmacc & vwmul->vwmacc->vwmacc)
+    for lm_code, lm in ((0, 1), (1, 2), (2, 4), (3, 8)):
+        vl32 = epr32 * lm
+        seq_chain = [
+            (enc_opm(0x25, 2, 32, lm_code, vl32, 1, 8, 16, 24), 0, True),
+            (enc_opm(0x2D, 2, 32, lm_code, vl32, 1, 8, 16, 24), 0, False),
+            (enc_opm(0x2C, 2, 32, lm_code, vl32, 1, 8, 16, 24), 0, False),
+            (enc_opm(0x2F, 2, 32, lm_code, vl32, 1, 8, 16, 24), 0, False),
+        ]
+        await run_stream(seq_chain, f"chain_m{lm}_3deep")
+        if lm <= 4:
+            vl16 = epr16 * lm
+            seq_wchain = [
+                (enc_opm(0x3B, 2, 16, lm_code, vl16, 1, 8, 16, 24), 0, True),
+                (enc_opm(0x3D, 2, 16, lm_code, vl16, 1, 8, 16, 24), 0, False),
+                (enc_opm(0x3C, 2, 16, lm_code, vl16, 1, 8, 16, 24), 0, False),
+                (
+                    enc_opm(
+                        0x3E, 6, 16, lm_code, vl16, 1, 8, 16, 0, rng.getrandbits(16)
+                    ),
+                    0,
+                    False,
+                ),
+            ]
+            await run_stream(seq_wchain, f"wchain_m{lm}_3deep")
+
+    # 3. Masked partial-byte bypass across consecutive producers (alternating v0 masks!)
+    model.regs[0] = int("55" * (vlen // 8), 16)
+    dut.i_xw_en.value = 1
+    dut.i_xw_addr.value = 0
+    dut.i_xw_data.value = model.regs[0]
+    dut.i_xw_be.value = (1 << (vlen // 8)) - 1
+    await FallingEdge(dut.i_clk)
+    dut.i_xw_en.value = 0
+    for sew in (8, 16, 32, 64):
+        epr = vlen // sew
+        seq_mask = [
+            (enc_opm(0x25, 2, sew, 0, epr, 0, 8, 16, 24), 0, True),
+            (enc_opm(0x2D, 2, sew, 0, epr, 0, 8, 17, 25), 0, False),
+            (enc_opm(0x2F, 2, sew, 0, epr, 1, 8, 18, 26), 0, False),
+            (enc_opm(0x2D, 2, sew, 0, epr, 0, 8, 19, 27), 0, False),
+        ]
+        await run_stream(seq_mask, f"masked_partial_e{sew}")
+    # Masked partial-byte widening bypass
+    seq_wmask = [
+        (enc_opm(0x3B, 2, 16, 0, epr16, 0, 8, 16, 24), 0, True),
+        (enc_opm(0x3D, 2, 16, 0, epr16, 0, 8, 17, 25), 0, False),
+        (enc_opm(0x3D, 2, 16, 0, epr16, 1, 8, 18, 26), 0, False),
+    ]
+    await run_stream(seq_wmask, "masked_partial_wide")
+
+    # 4. vmadd/vnmsub (swap_ac=1) non-bypass: producer writes v8, wait_idle, then
+    #    also stream vmadd with unrelated vd while earlier v8 is in the bypass ring!
+    seq_swap_ac = [
+        (enc_opm(0x25, 2, 32, 0, epr32, 1, 8, 16, 24), 0, True),
+        (enc_opm(0x29, 2, 32, 0, epr32, 1, 8, 17, 25), 0, True),
+        (enc_opm(0x2B, 2, 32, 0, epr32, 1, 8, 18, 26), 0, True),
+        # Producer writes v12, then immediately stream vmadd targeting v12 (wait_idle
+        # because swap_ac cannot bypass vd into vs2, and also verify streaming vmadd
+        # writing v12 right behind vmul writing v13 doesn't falsely bypass!)
+        (enc_opm(0x25, 2, 32, 0, epr32, 1, 13, 16, 24), 0, True),
+        (enc_opm(0x29, 2, 32, 0, epr32, 1, 12, 17, 25), 0, False),
+        (enc_opm(0x2B, 2, 32, 0, epr32, 1, 12, 18, 26), 0, True),
+    ]
+    await run_stream(seq_swap_ac, "vmadd_vnmsub_non_bypass")
+
+    # 5. Interleaved red->mul non-poisoning and serial lane-0 vsmul non-poisoning
+    seq_poison = [
+        (enc_opm(0x25, 2, 32, 0, epr32, 1, 8, 16, 24), 0, True),
+        # Reduction writes v8 after idle, then vmacc streams immediately on v9 then v8
+        (enc_opm(0x00, 2, 32, 0, epr32, 1, 8, 17, 25), 0, True),
+        (enc_opm(0x2D, 2, 32, 0, epr32, 1, 8, 18, 26), 0, True),
+        # vmul v8 -> wait -> vsmul v8 -> wait -> vmacc v8 (verifies vsmul never poisons ring)
+        (enc_opm(0x25, 2, 16, 0, epr16, 1, 8, 16, 24), 0, True),
+        (enc_opm(0x27, 0, 16, 0, epr16, 1, 8, 17, 25), 0, True),
+        (enc_opm(0x2D, 2, 16, 0, epr16, 1, 8, 18, 26), 0, True),
+    ]
+    await run_stream(seq_poison, "red_and_vsmul_non_poison")
+
+    dut._log.info(
+        "test_mul_4x_late_z_bypass VLEN=%d PASSED (late_z_en active cycles=%d)",
+        vlen,
+        total_byp,
+    )
+
+
+@cocotb.test()
+async def test_mul_4x_d11_upper_refresh(dut: Any) -> None:
+    """Regression for VLEN=512 d=10..12 upper-half old-vd refresh across narrow/wide/masked MACs."""
+    vlen = len(dut.o_xr_data)
+    rng = random.Random(0x512D11 + vlen)
+    model = await reset_and_load(dut, vlen, rng)
+    sew_code = {8: 0, 16: 1, 32: 2, 64: 3}
+    full_be = (1 << (vlen // 8)) - 1
+
+    async def write_reg(reg: int, val: int) -> None:
+        model.regs[reg] = val
+        dut.i_xw_en.value = 1
+        dut.i_xw_addr.value = reg
+        dut.i_xw_data.value = val
+        dut.i_xw_be.value = full_be
+        await FallingEdge(dut.i_clk)
+        dut.i_xw_en.value = 0
+
+    def splat(w: int, val: int) -> int:
+        res = 0
+        mask = (1 << w) - 1
+        for i in range(vlen // w):
+            res |= (val & mask) << (i * w)
+        return res
+
+    def signed_val(x: int, w: int) -> int:
+        return x - (1 << w) if (x >> (w - 1)) & 1 else x
+
+    def enc_opm(
+        f6: int,
+        f3: int,
+        sew: int,
+        lm_code: int,
+        vl: int,
+        vm: int,
+        vd: int,
+        vs2: int,
+        vs1: int,
+        rs1: int = 0,
+    ) -> tuple[int, int, int, int, int, int, int, int, int, int, int]:
+        insn = (
+            (f6 << 26)
+            | (vm << 25)
+            | (vs2 << 20)
+            | (vs1 << 15)
+            | (f3 << 12)
+            | (vd << 7)
+            | 0x57
+        )
+        return (f6, f3, sew, lm_code, vl, vm, vd, vs2, vs1, rs1 & ((1 << 64) - 1), insn)
+
+    def apply_op(spec: tuple[Any, ...]) -> None:
+        f6, f3, sew, _lm, vl, vm, vd, vs2, vs1, rs1, _insn = spec
+        v0 = model.regs[0]
+        m = (1 << sew) - 1
+        dm = (1 << (2 * sew)) - 1
+        old = [r for r in model.regs]
+
+        def get_e(reg: int, idx: int, w: int) -> int:
+            epr = vlen // w
+            return (old[reg + idx // epr] >> ((idx % epr) * w)) & ((1 << w) - 1)
+
+        for i in range(vl):
+            if not (vm or ((v0 >> i) & 1)):
+                continue
+            a = get_e(vs2, i, sew)
+            b = (rs1 & m) if f3 == 6 else get_e(vs1, i, sew)
+            if f6 == 0x25:
+                model.set_elem(vd, i, sew, (a * b) & m)
+            elif f6 == 0x2D:
+                model.set_elem(vd, i, sew, (get_e(vd, i, sew) + a * b) & m)
+            elif f6 == 0x2F:
+                model.set_elem(vd, i, sew, (get_e(vd, i, sew) - a * b) & m)
+            elif f6 == 0x2C:
+                tot = get_e(vd, i, 32)
+                for j in range(4):
+                    pa = signed_val((a >> (8 * j)) & 0xFF, 8)
+                    pb = signed_val((b >> (8 * j)) & 0xFF, 8)
+                    tot = (tot + pa * pb) & 0xFFFFFFFF
+                model.set_elem(vd, i, 32, tot)
+            elif f6 == 0x3B:
+                model.set_elem(
+                    vd, i, 2 * sew, (signed_val(a, sew) * signed_val(b, sew)) & dm
+                )
+            elif f6 in (0x3D, 0x3F):
+                c = get_e(vd, i, 2 * sew)
+                sa = signed_val(a, sew) if f6 == 0x3D else a
+                sb = signed_val(b, sew)
+                model.set_elem(vd, i, 2 * sew, (c + sa * sb) & dm)
+            else:
+                raise AssertionError(f"unsupported f6={f6:#x}")
+
+    async def run_checked(
+        seq: list[tuple[tuple[Any, ...], int, bool]], label: str
+    ) -> None:
+        for spec, extra_gap, wait_idle in seq:
+            _f6, _f3, sew, lm_code, vl, _vm, _vd, _vs2, _vs1, rs1, insn = spec
+            waited = 0
+            while True:
+                ready = bool(
+                    int(dut.o_idle.value)
+                    if wait_idle
+                    else (
+                        int(dut.o_idle.value)
+                        or int(dut.o_int_stream_ready.value)
+                        or int(dut.o_int_finishing.value)
+                    )
+                )
+                if ready:
+                    if waited >= extra_gap:
+                        break
+                    waited += 1
+                await FallingEdge(dut.i_clk)
+            dut.i_int_valid.value = 1
+            dut.i_insn.value = insn
+            dut.i_vsew.value = sew_code[sew]
+            dut.i_vlmul.value = lm_code
+            dut.i_vl.value = vl
+            dut.i_vstart.value = 0
+            dut.i_rs1.value = rs1
+            dut.i_vxrm.value = 0
+            apply_op(spec)
+            await FallingEdge(dut.i_clk)
+            dut.i_int_valid.value = 0
+        for _ in range(400):
+            if int(dut.o_idle.value):
+                break
+            await FallingEdge(dut.i_clk)
+        else:
+            raise AssertionError(f"{label}: drain timeout")
+        for r in range(32):
+            dut.i_xr_addr.value = r
+            await FallingEdge(dut.i_clk)
+            got = int(dut.o_xr_data.value)
+            assert got == model.regs[r], (
+                f"{label} v{r}: got={got:#x} exp={model.regs[r]:#x}"
+            )
+
+    epr32 = vlen // 32
+    epr16 = vlen // 16
+
+    # 1. Exact deterministic repro: VLEN=512 e32 m8 vl=88 (11 beats -> d=11 on upper half of v8)
+    #    Two consecutive unmasked vmacc.vv v8, v16, v24 (0xb7882457): every active element must be 2.
+    for r in range(8, 16):
+        await write_reg(r, 0)
+    for r in range(16, 32):
+        await write_reg(r, splat(32, 1))
+    vl_narrow_11 = min(88, 8 * epr32)
+    vmacc_11 = enc_opm(0x2D, 2, 32, 3, vl_narrow_11, 1, 8, 24, 16)
+    await run_checked(
+        [(vmacc_11, 0, True), (vmacc_11, 0, False)], "exact_e32_m8_vl88_vmacc"
+    )
+
+    # 2. Exact deterministic repro: VLEN=512 e16 m4 vl=88 (11 dest beats -> d=11 on upper half of v8)
+    #    Two consecutive unmasked vwmacc.vv v8, v16, v24 (0xf7882457): every active element must be 2.
+    for r in range(8, 16):
+        await write_reg(r, 0)
+    for r in range(16, 32):
+        await write_reg(r, splat(16, 1))
+    vl_wide_11 = min(88, 4 * epr16)
+    vwmacc_11 = enc_opm(0x3D, 2, 16, 2, vl_wide_11, 1, 8, 24, 16)
+    await run_checked(
+        [(vwmacc_11, 0, True), (vwmacc_11, 0, False)], "exact_e16_m4_vl88_vwmacc"
+    )
+
+    # 3. Masked & mixed producer chains spanning d=10, 11, 12 across narrow & widening upper halves.
+    await write_reg(0, int("A5" * (vlen // 8), 16))
+    for r in range(1, 32):
+        await write_reg(r, rng.getrandbits(vlen))
+    for vl_n in (min(80, 8 * epr32), min(88, 8 * epr32), min(96, 8 * epr32)):
+        await run_checked(
+            [
+                (enc_opm(0x25, 2, 32, 3, vl_n, 0, 8, 24, 16), 0, True),
+                (enc_opm(0x2D, 2, 32, 3, vl_n, 1, 8, 24, 16), 0, False),
+                (enc_opm(0x2C, 2, 32, 3, vl_n, 0, 8, 24, 16), 0, False),
+                (enc_opm(0x2F, 2, 32, 3, vl_n, 1, 8, 24, 16), 0, False),
+            ],
+            f"mixed_masked_narrow_vl{vl_n}",
+        )
+    for vl_w in (min(80, 4 * epr16), min(88, 4 * epr16), min(96, 4 * epr16)):
+        await run_checked(
+            [
+                (enc_opm(0x3B, 2, 16, 2, vl_w, 0, 8, 24, 16), 0, True),
+                (enc_opm(0x3D, 2, 16, 2, vl_w, 1, 8, 24, 16), 0, False),
+                (enc_opm(0x3F, 2, 16, 2, vl_w, 0, 8, 24, 16), 0, False),
+            ],
+            f"mixed_masked_wide_vl{vl_w}",
+        )
+    # Also isolated m1_vmacc_gap9 & m1_vwmacc_gap7 (d=11 at VLEN=512, 3-deep)
+    for gap in (6, 7, 8, 9, 10):
+        await run_checked(
+            [
+                (enc_opm(0x25, 2, 32, 0, epr32, 1, 8, 16, 24), 0, True),
+                (enc_opm(0x2D, 2, 32, 0, epr32, 0, 8, 17, 25), gap, False),
+                (enc_opm(0x2D, 2, 32, 0, epr32, 1, 8, 18, 26), gap, False),
+            ],
+            f"m1_narrow_masked_gap{gap}",
+        )
+        await run_checked(
+            [
+                (enc_opm(0x3B, 2, 16, 0, epr16, 1, 8, 16, 24), 0, True),
+                (enc_opm(0x3D, 2, 16, 0, epr16, 0, 8, 17, 25), gap, False),
+                (enc_opm(0x3F, 2, 16, 0, epr16, 1, 8, 18, 26), gap, False),
+            ],
+            f"m1_wide_masked_gap{gap}",
+        )
+
+    dut._log.info("test_mul_4x_d11_upper_refresh VLEN=%d PASSED", vlen)
+
+
+@cocotb.test()
+async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
+    """Verify legal vwmacc -> non-accumulating WAW overwrite and narrow d=1 bypass."""
+    vlen = len(dut.o_xr_data)
+    rng = random.Random(0x5A17 + vlen)
+    model = await reset_and_load(dut, vlen, rng)
+    sew_code = {8: 0, 16: 1, 32: 2, 64: 3}
+
+    async def write_reg(reg: int, val: int) -> None:
+        dut.i_xw_en.value = 1
+        dut.i_xw_addr.value = reg
+        dut.i_xw_data.value = val
+        dut.i_xw_be.value = (1 << (vlen // 8)) - 1
+        await FallingEdge(dut.i_clk)
+        dut.i_xw_en.value = 0
+        model.regs[reg] = val
+
+    def splat(w: int, val: int) -> int:
+        out = 0
+        mask = (1 << w) - 1
+        for i in range(vlen // w):
+            out |= (val & mask) << (i * w)
+        return out
+
+    def signed_val(x: int, w: int) -> int:
+        return x - (1 << w) if (x >> (w - 1)) & 1 else x
+
+    def enc_opm(
+        f6: int,
+        f3: int,
+        sew: int,
+        lm_code: int,
+        vl: int,
+        vm: int,
+        vd: int,
+        vs2: int,
+        vs1: int,
+    ) -> tuple[int, int, int, int, int, int, int, int, int, int]:
+        insn = (
+            (f6 << 26)
+            | (vm << 25)
+            | (vs2 << 20)
+            | (vs1 << 15)
+            | (f3 << 12)
+            | (vd << 7)
+            | 0x57
+        )
+        return (f6, f3, sew, lm_code, vl, vm, vd, vs2, vs1, insn)
+
+    def apply_op(spec: tuple[Any, ...]) -> None:
+        f6, _f3, sew, _lm, vl, vm, vd, vs2, vs1, _insn = spec
+        v0 = model.regs[0]
+        m = (1 << sew) - 1
+        dm = (1 << (2 * sew)) - 1
+        old = [r for r in model.regs]
+
+        def get_e(reg: int, idx: int, w: int) -> int:
+            epr = vlen // w
+            return (old[reg + idx // epr] >> ((idx % epr) * w)) & ((1 << w) - 1)
+
+        for i in range(vl):
+            if not (vm or ((v0 >> i) & 1)):
+                continue
+            a = get_e(vs2, i, sew)
+            b = get_e(vs1, i, sew)
+            if f6 == 0x25:  # vmul
+                model.set_elem(vd, i, sew, (a * b) & m)
+            elif f6 == 0x24:  # vmulhu
+                model.set_elem(vd, i, sew, ((a * b) >> sew) & m)
+            elif f6 == 0x26:  # vmulhsu
+                model.set_elem(vd, i, sew, ((signed_val(a, sew) * b) >> sew) & m)
+            elif f6 == 0x27:  # vmulh
+                model.set_elem(
+                    vd, i, sew, ((signed_val(a, sew) * signed_val(b, sew)) >> sew) & m
+                )
+            elif f6 == 0x2D:  # vmacc
+                model.set_elem(vd, i, sew, (get_e(vd, i, sew) + a * b) & m)
+            elif f6 == 0x2C:  # vdot4.vv (ss)
+                tot = get_e(vd, i, 32)
+                for j in range(4):
+                    pa = signed_val((a >> (8 * j)) & 0xFF, 8)
+                    pb = signed_val((b >> (8 * j)) & 0xFF, 8)
+                    tot = (tot + pa * pb) & 0xFFFFFFFF
+                model.set_elem(vd, i, 32, tot)
+            elif f6 == 0x3D:  # vwmacc
+                c = get_e(vd, i, 2 * sew)
+                model.set_elem(
+                    vd, i, 2 * sew, (c + signed_val(a, sew) * signed_val(b, sew)) & dm
+                )
+            else:
+                raise AssertionError(f"unsupported f6={f6:#x}")
+
+    async def run_checked(
+        seq: list[tuple[tuple[Any, ...], bool]], label: str
+    ) -> tuple[int, int, int]:
+        d1_hits = 0
+        d1_bytes_total = 0
+        ring_hits = 0
+
+        ms = len(dut.u_int_exec.gm_valid_q)
+        byp_depth = len(dut.u_int_exec.byp_valid_q)
+        lane_bits = len(dut.u_int_exec.wb) - 10
+        mul_act_w = min(32, vlen // 8)
+        lane_mask = (1 << lane_bits) - 1
+
+        def decode_tag(val: int) -> tuple[int, int, int, int, int]:
+            lane = val & lane_mask
+            vd = (val >> lane_bits) & 0x1F
+            swap_ac = (val >> (lane_bits + 7)) & 1
+            mac = (val >> (lane_bits + 8)) & 1
+            wide = (val >> (lane_bits + 9)) & 1
+            return wide, mac, swap_ac, vd, lane
+
+        def sample_bypass() -> None:
+            nonlocal d1_hits, d1_bytes_total, ring_hits
+            gm_v = int(dut.u_int_exec.gm_valid_q.value)
+            if not ((gm_v >> (ms - 2)) & 1):
+                return
+            s2_wide, _s2_mac, s2_swap_ac, s2_vd, s2_lane = decode_tag(
+                int(dut.u_int_exec.s2_tag.value)
+            )
+            if s2_wide or s2_swap_ac:
+                return
+            s2_shift = mul_act_w if (vlen == 512 and (s2_lane & 1)) else 0
+            s2_be = int(dut.u_int_exec.be_q[ms - 2].value) << s2_shift
+            late_en_reg = int(dut.u_int_exec.mul_late_z_en.value) << s2_shift
+
+            # Direct Stage-6 -> Stage-5 d=1 forwarding requires matching vd and
+            # overlapping written (gm_wbe_next) & consumed (be_q[ms-2]) bytes.
+            direct_mask = 0
+            if (gm_v >> (ms - 1)) & 1:
+                wb_wide, wb_mac, _wb_swap_ac, wb_vd, _wb_lane = decode_tag(
+                    int(dut.u_int_exec.wb.value)
+                )
+                if not (wb_wide and wb_mac) and wb_vd == s2_vd:
+                    gm_wbe = int(dut.u_int_exec.gm_wbe_next.value)
+                    direct_mask = gm_wbe & s2_be & late_en_reg
+                    if direct_mask:
+                        d1_hits += 1
+                        d1_bytes_total += direct_mask.bit_count()
+
+            # Ring forwarding (d=2..10): bytes supplied by byp_*_q[0..BypDepth-2]
+            # not overridden by a direct d=1 byte match.
+            byp_v = int(dut.u_int_exec.byp_valid_q.value)
+            ring_mask = 0
+            for k in range(byp_depth - 1):
+                if ((byp_v >> k) & 1) and int(
+                    dut.u_int_exec.byp_vd_q[k].value
+                ) == s2_vd:
+                    ring_mask |= int(dut.u_int_exec.byp_be_q[k].value)
+            if (ring_mask & ~direct_mask) & s2_be & late_en_reg:
+                ring_hits += 1
+
+        for spec, wait_idle in seq:
+            _f6, _f3, sew, lm_code, vl, _vm, _vd, _vs2, _vs1, insn = spec
+            while True:
+                ready = bool(
+                    int(dut.o_idle.value)
+                    if wait_idle
+                    else (
+                        int(dut.o_idle.value)
+                        or int(dut.o_int_stream_ready.value)
+                        or int(dut.o_int_finishing.value)
+                    )
+                )
+                if ready:
+                    break
+                sample_bypass()
+                await FallingEdge(dut.i_clk)
+            dut.i_int_valid.value = 1
+            dut.i_insn.value = insn
+            dut.i_vsew.value = sew_code[sew]
+            dut.i_vlmul.value = lm_code
+            dut.i_vl.value = vl
+            dut.i_vstart.value = 0
+            dut.i_rs1.value = 0
+            dut.i_vxrm.value = 0
+            apply_op(spec)
+            sample_bypass()
+            await FallingEdge(dut.i_clk)
+            dut.i_int_valid.value = 0
+        for _ in range(400):
+            sample_bypass()
+            if int(dut.o_idle.value):
+                break
+            await FallingEdge(dut.i_clk)
+        else:
+            raise AssertionError(f"{label}: drain timeout")
+        for r in range(32):
+            dut.i_xr_addr.value = r
+            await FallingEdge(dut.i_clk)
+            got = int(dut.o_xr_data.value)
+            assert got == model.regs[r], (
+                f"{label} v{r}: got={got:#x} exp={model.regs[r]:#x}"
+            )
+        return d1_hits, d1_bytes_total, ring_hits
+
+    epr16 = vlen // 16
+    epr32 = vlen // 32
+
+    # 1. Exact legal WAW overwrite: vwmacc.vv v8,v16,v24 (0xf7882457) followed
+    #    immediately by vmul.vv v9,v24,v16 (0x978824d7), e16 m1 unmasked.
+    await write_reg(8, 0)
+    await write_reg(9, 0)
+    await write_reg(16, splat(16, 1))
+    await write_reg(24, splat(16, 1))
+    vwmacc_v8 = enc_opm(0x3D, 2, 16, 0, epr16, 1, 8, 24, 16)
+    vmul_v9 = enc_opm(0x25, 2, 16, 0, epr16, 1, 9, 24, 16)
+    assert vwmacc_v8[-1] == 0xF7882457
+    assert vmul_v9[-1] == 0x978824D7
+    await run_checked([(vwmacc_v8, True), (vmul_v9, False)], "vwmacc_v8_to_vmul_v9")
+
+    # 2. Additional non-accumulating WAW overwrites on v9 (vmulh/hu/hsu & masked vmul)
+    await write_reg(0, int("A5" * (vlen // 8), 16))
+    for r in (8, 9, 16, 24):
+        await write_reg(r, rng.getrandbits(vlen))
+    for f6, vm, tag in (
+        (0x24, 1, "vmulhu"),
+        (0x26, 1, "vmulhsu"),
+        (0x27, 1, "vmulh"),
+        (0x25, 0, "vmul_masked"),
+    ):
+        await run_checked(
+            [(vwmacc_v8, True), (enc_opm(f6, 2, 16, 0, epr16, vm, 9, 24, 16), False)],
+            f"vwmacc_v8_to_{tag}_v9",
+        )
+
+    # 3. Direct d=1 narrow Stage-6 -> Stage-5 forwarding (and d=2 ring case at VLEN=512).
+    #    At VLEN=512, full m2 vl=32 -> m1 vl=16 hits d=2 via ring entry 0 (disjoint halves
+    #    at d=1), whereas producer vl=24 -> consumer vl=8 overlaps bytes 0..31 directly at d=1.
+    for r in (8, 9, 16, 17, 24, 25):
+        await write_reg(r, rng.getrandbits(vlen))
+    if vlen == 512:
+        d1_m_r, d1b_m_r, ring_m_r = await run_checked(
+            [
+                (enc_opm(0x25, 2, 32, 1, 2 * epr32, 1, 8, 24, 16), True),
+                (enc_opm(0x2D, 2, 32, 0, epr32, 1, 9, 24, 16), False),
+            ],
+            "m2_vmul_v8_vl32_to_m1_vmacc_v9_vl16_d2_ring",
+        )
+        d1_d_r, d1b_d_r, ring_d_r = await run_checked(
+            [
+                (enc_opm(0x25, 2, 32, 1, 2 * epr32, 1, 8, 24, 16), True),
+                (enc_opm(0x2C, 2, 32, 0, epr32, 1, 9, 24, 16), False),
+            ],
+            "m2_vmul_v8_vl32_to_m1_vdot4_v9_vl16_d2_ring",
+        )
+        assert d1_m_r == 0 and d1b_m_r == 0 and ring_m_r == 2, (
+            f"expected VLEN=512 vl=32->16 d=2 ring only, got d1={d1_m_r} bytes={d1b_m_r} ring={ring_m_r}"
+        )
+        assert d1_d_r == 0 and d1b_d_r == 0 and ring_d_r == 2, (
+            f"expected VLEN=512 vl=32->16 d=2 ring only, got d1={d1_d_r} bytes={d1b_d_r} ring={ring_d_r}"
+        )
+
+    prod_vl = 24 if vlen == 512 else 2 * epr32
+    cons_vl = 8 if vlen == 512 else epr32
+    exp_d1_bytes = min(32, vlen // 8)
+    d1_vmacc, d1b_vmacc, ring_vmacc = await run_checked(
+        [
+            (enc_opm(0x25, 2, 32, 1, prod_vl, 1, 8, 24, 16), True),
+            (enc_opm(0x2D, 2, 32, 0, cons_vl, 1, 9, 24, 16), False),
+        ],
+        f"m2_vmul_v8_vl{prod_vl}_to_m1_vmacc_v9_vl{cons_vl}_d1",
+    )
+    d1_vdot4, d1b_vdot4, ring_vdot4 = await run_checked(
+        [
+            (enc_opm(0x25, 2, 32, 1, prod_vl, 1, 8, 24, 16), True),
+            (enc_opm(0x2C, 2, 32, 0, cons_vl, 1, 9, 24, 16), False),
+        ],
+        f"m2_vmul_v8_vl{prod_vl}_to_m1_vdot4_v9_vl{cons_vl}_d1",
+    )
+    assert d1_vmacc == 1 and d1b_vmacc == exp_d1_bytes and ring_vmacc == 0, (
+        f"expected direct d=1 vmacc ({exp_d1_bytes}B, 0 ring), "
+        f"got d1={d1_vmacc} bytes={d1b_vmacc} ring={ring_vmacc}"
+    )
+    assert d1_vdot4 == 1 and d1b_vdot4 == exp_d1_bytes and ring_vdot4 == 0, (
+        f"expected direct d=1 vdot4 ({exp_d1_bytes}B, 0 ring), "
+        f"got d1={d1_vdot4} bytes={d1b_vdot4} ring={ring_vdot4}"
+    )
+    dut._log.info(
+        "test_mul_4x_wide_waw_overwrite VLEN=%d PASSED "
+        "(direct d1_vmacc=%d/%dB ring=%d, d1_vdot4=%d/%dB ring=%d)",
+        vlen,
+        d1_vmacc,
+        d1b_vmacc,
+        ring_vmacc,
+        d1_vdot4,
+        d1b_vdot4,
+        ring_vdot4,
+    )

@@ -3,11 +3,11 @@ gold128_prove v128 gold prove
 dut128_prove v128 dut prove
 v128_cover v128 both cover
 gold256_prove v256 gold prove
-dut256_prove v256 dut prove
-v256_cover v256 both cover
+dut256_prove v256 dut_m4 dut prove
+v256_cover v256 both_m4 both cover
 gold512_prove v512 gold prove
-dut512_prove v512 dut prove
-v512_cover v512 both cover
+dut512_prove v512 dut_m4 dut prove
+v512_cover v512 both_m4 both cover
 
 [options]
 prove: mode prove
@@ -55,17 +55,23 @@ gold: connect -nomap -set g_gold.gold.bbyte dead_misc_g[47:32]
 gold: connect -nomap -set g_gold.gold.dbyte dead_misc_g[63:48]
 dut: connect -nomap -set g_dut.dut.u_mul.o_result dead_mul_d[63:0]
 dut: connect -nomap -set g_dut.dut.u_mul.o_wide dead_mul_d[191:64]
+dut: connect -nomap -set \g_dut.dut.gen_mul[1].u_mul.o_result dead_mul_extra_d[63:0]
+dut: connect -nomap -set \g_dut.dut.gen_mul[1].u_mul.o_wide dead_mul_extra_d[191:64]
+dut_m4: connect -nomap -set \g_dut.dut.gen_mul[2].u_mul.o_result dead_mul_extra_d[255:192]
+dut_m4: connect -nomap -set \g_dut.dut.gen_mul[2].u_mul.o_wide dead_mul_extra_d[383:256]
+dut_m4: connect -nomap -set \g_dut.dut.gen_mul[3].u_mul.o_result dead_mul_extra_d[447:384]
+dut_m4: connect -nomap -set \g_dut.dut.gen_mul[3].u_mul.o_wide dead_mul_extra_d[575:448]
 dut: connect -nomap -set g_dut.dut.u_mask.o_result dead_mask_d
 dut: connect -nomap -set g_dut.dut.u_fixed.o_result dead_fix_d[63:0]
 dut: connect -nomap -set g_dut.dut.u_fixed.o_sat dead_fix_d[64]
 dut: connect -nomap -set g_dut.dut.u_div.o_result dead_div_d
 dut: connect -nomap -set g_dut.dut.ml_merged dead_ml_d
-dut: connect -nomap -set g_dut.dut.beat_a dead_misc_d[63:0]
-dut: connect -nomap -set g_dut.dut.beat_b dead_bc_d[63:0]
-dut: connect -nomap -set g_dut.dut.beat_c dead_bc_d[127:64]
+dut: connect -nomap -set g_dut.dut.beat_a dead_beat_a_d
+dut: connect -nomap -set g_dut.dut.beat_b dead_beat_b_d
+dut: connect -nomap -set g_dut.dut.beat_c dead_beat_c_d
 dut: connect -nomap -set g_dut.dut.wide_addend dead_wadd_d
-dut: connect -nomap -set g_dut.dut.mul_act_in dead_misc_d[7:0]
-dut: connect -nomap -set g_dut.dut.beat_be dead_misc_d[15:0]
+dut: connect -nomap -set g_dut.dut.mul_act_in dead_mul_act_d
+dut: connect -nomap -set g_dut.dut.beat_be dead_beat_be_d
 dut: connect -nomap -set g_dut.dut.gm_wdata_next dead_gmwdata_d
 dut: connect -nomap -set g_dut.dut.gm_wbe_next dead_gmwbe_d
 dut: connect -nomap -set g_dut.dut.abyte dead_misc_d[31:16]
@@ -89,17 +95,23 @@ both: connect -nomap -set g_gold.gold.bbyte dead_misc_g[47:32]
 both: connect -nomap -set g_gold.gold.dbyte dead_misc_g[63:48]
 both: connect -nomap -set g_dut.dut.u_mul.o_result dead_mul_d[63:0]
 both: connect -nomap -set g_dut.dut.u_mul.o_wide dead_mul_d[191:64]
+both: connect -nomap -set \g_dut.dut.gen_mul[1].u_mul.o_result dead_mul_extra_d[63:0]
+both: connect -nomap -set \g_dut.dut.gen_mul[1].u_mul.o_wide dead_mul_extra_d[191:64]
+both_m4: connect -nomap -set \g_dut.dut.gen_mul[2].u_mul.o_result dead_mul_extra_d[255:192]
+both_m4: connect -nomap -set \g_dut.dut.gen_mul[2].u_mul.o_wide dead_mul_extra_d[383:256]
+both_m4: connect -nomap -set \g_dut.dut.gen_mul[3].u_mul.o_result dead_mul_extra_d[447:384]
+both_m4: connect -nomap -set \g_dut.dut.gen_mul[3].u_mul.o_wide dead_mul_extra_d[575:448]
 both: connect -nomap -set g_dut.dut.u_mask.o_result dead_mask_d
 both: connect -nomap -set g_dut.dut.u_fixed.o_result dead_fix_d[63:0]
 both: connect -nomap -set g_dut.dut.u_fixed.o_sat dead_fix_d[64]
 both: connect -nomap -set g_dut.dut.u_div.o_result dead_div_d
 both: connect -nomap -set g_dut.dut.ml_merged dead_ml_d
-both: connect -nomap -set g_dut.dut.beat_a dead_misc_d[63:0]
-both: connect -nomap -set g_dut.dut.beat_b dead_bc_d[63:0]
-both: connect -nomap -set g_dut.dut.beat_c dead_bc_d[127:64]
+both: connect -nomap -set g_dut.dut.beat_a dead_beat_a_d
+both: connect -nomap -set g_dut.dut.beat_b dead_beat_b_d
+both: connect -nomap -set g_dut.dut.beat_c dead_beat_c_d
 both: connect -nomap -set g_dut.dut.wide_addend dead_wadd_d
-both: connect -nomap -set g_dut.dut.mul_act_in dead_misc_d[7:0]
-both: connect -nomap -set g_dut.dut.beat_be dead_misc_d[15:0]
+both: connect -nomap -set g_dut.dut.mul_act_in dead_mul_act_d
+both: connect -nomap -set g_dut.dut.beat_be dead_beat_be_d
 both: connect -nomap -set g_dut.dut.gm_wdata_next dead_gmwdata_d
 both: connect -nomap -set g_dut.dut.gm_wbe_next dead_gmwbe_d
 both: connect -nomap -set g_dut.dut.abyte dead_misc_d[31:16]

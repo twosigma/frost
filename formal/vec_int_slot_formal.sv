@@ -28,6 +28,8 @@ module vec_mul_lane (
     input  logic             [ 63:0] i_x,
     input  logic             [ 63:0] i_y,
     input  logic             [ 63:0] i_z,
+    input  logic             [  7:0] i_late_z_en = 8'd0,
+    input  logic             [ 63:0] i_late_z = 64'd0,
     output logic                     o_valid,
     output logic             [ 63:0] o_result,
     output logic             [127:0] o_wide
@@ -52,6 +54,7 @@ module vec_int_slot_formal #(
     input logic i_clk,
     input logic i_reset,
     input logic i_issue,
+    input logic i_fp_req,
     input logic i_unsigned_a,
     input logic [2:0] i_vd,
     input logic [2:0] i_vs2,
@@ -63,7 +66,7 @@ module vec_int_slot_formal #(
     logic valid, unsigned_a;
     logic [2:0] vd, vs2;
     logic [31:0] scalar;
-    logic [3:0] beat;
+    logic [1:0] beat;
   } beat_t;
   logic past = 1'b0;
   wire  rst = !past || i_reset;
@@ -73,6 +76,10 @@ module vec_int_slot_formal #(
   logic [4:0] waddr;
   logic [255:0] wdata;
   logic [31:0] wbe;
+  // The engine's owner flops and two register file stages.
+  logic slot_q, slot_d1_q, slot_d2_q, fp_grant_q;
+  logic [3:0][4:0] raddr_d1_q, raddr_d2_q;
+
   wire valid = !rst && i_issue && (idle || finishing || stream_ready);
   wire [31:0] insn = {
     5'b10110 | 5'(i_unsigned_a), 1'b0, 1'b1, i_vs2, 2'b00, 5'd10, 3'd6, i_vd, 2'b00, 7'h57
@@ -95,6 +102,8 @@ module vec_int_slot_formal #(
       .i_vstart(16'd0),
       .i_scalar({32'd0, i_scalar}),
       .i_vxrm(2'd0),
+      .i_pair_yield(i_fp_req),
+      .i_pair_grant(fp_grant_q),
       .o_pmu_mul(),
       .o_pmu_dot(),
       .o_pmu_integer(),
@@ -112,12 +121,10 @@ module vec_int_slot_formal #(
       .o_wdata(wdata),
       .o_wbe(wbe)
   );
-  // The engine's owner flop and its two register file stages.
-  logic slot_q, slot_d1_q, slot_d2_q;
-  logic [3:0][4:0] raddr_d1_q, raddr_d2_q;
 
   always_ff @(posedge i_clk) begin
     slot_q <= !rst && slot_next;
+    fp_grant_q <= !rst && i_fp_req && !slot_next;
     slot_d1_q <= !rst && slot_q;
     slot_d2_q <= !rst && slot_d1_q;
     raddr_d1_q <= raddr;
@@ -132,10 +139,12 @@ module vec_int_slot_formal #(
     slot_d2_q ? row(raddr_d2_q[0]) : noise[0]
   };
 
-  // Sixteen read clocks follow each issue. Writes follow ten clocks later.
+  // Four full-register read clocks follow each issue (paused while fp_grant_q
+  // holds the read ports). Writes follow ten clocks after each active read.
   beat_t cur_q;
   beat_t pipe_q[WriteDelay];
   logic [4:0] issued_q;
+  wire active_read = cur_q.valid && !fp_grant_q;
   always_ff @(posedge i_clk) begin
     past <= 1'b1;
     if (rst) begin
@@ -150,34 +159,33 @@ module vec_int_slot_formal #(
             vd: i_vd,
             vs2: i_vs2,
             scalar: i_scalar,
-            beat: 4'd0
+            beat: 2'd0
         };
         issued_q <= issued_q + 5'd1;
-      end else if (cur_q.beat == 4'd15) cur_q.valid <= 1'b0;
-      else cur_q.beat <= cur_q.beat + 4'(cur_q.valid);
-      pipe_q[0] <= cur_q;
+      end else if (active_read) begin
+        if (cur_q.beat == 2'd3) cur_q.valid <= 1'b0;
+        else cur_q.beat <= cur_q.beat + 2'd1;
+      end
+      pipe_q[0] <= active_read ? cur_q : '0;
       for (int k = 1; k < WriteDelay; k++) pipe_q[k] <= pipe_q[k-1];
     end
   end
   // Expected operand words, and the destination word merged by the service.
-  function automatic logic [31:0] src_word(input beat_t b);
+  function automatic logic [31:0] src_word(input beat_t b, input int lane);
     logic [255:0] r;
-    r = row({b.vs2, b.beat[3:2]});
-    return r[64*b.beat[1:0]+:32];
+    r = row({b.vs2, b.beat});
+    return r[64*lane+:32];
   endfunction
-  function automatic logic [31:0] dst_word(input beat_t b);
+  function automatic logic [31:0] dst_word(input beat_t b, input int lane);
     logic [255:0] r;
-    r = row({b.vd, b.beat[3:2]});
-    return r[64*b.beat[1:0]+:32];
+    r = row({b.vd, b.beat});
+    return r[64*lane+:32];
   endfunction
   function automatic logic [3:0] dot_op(input beat_t b);
     return b.unsigned_a ? vec_pkg::VM_DOT_US : vec_pkg::VM_DOT_SS;
   endfunction
-  function automatic logic [63:0] product(input beat_t b);
-    return {src_word(b) ^ b.scalar, dst_word(b) ^ 32'(dot_op(b)) ^ 32'd2};
-  endfunction
-  function automatic logic follows(input beat_t a, input beat_t b);
-    return !a.valid || a.beat == 4'd0 || (b.valid && a == {b[$bits(b)-1:4], b.beat + 4'd1});
+  function automatic logic [63:0] product(input beat_t b, input int lane);
+    return {src_word(b, lane) ^ b.scalar, dst_word(b, lane) ^ 32'(dot_op(b)) ^ 32'd2};
   endfunction
   wire beat_t read = pipe_q[1];
   wire beat_t done = pipe_q[WriteDelay-1];
@@ -227,33 +235,31 @@ module vec_int_slot_formal #(
 
   always_ff @(posedge i_clk) begin
     if (past && !rst) begin
-      // One slot opens each group of four read clocks.
-      p_slot : assert (slot_q == (cur_q.valid && cur_q.beat[1:0] == 2'd0));
-      p_spacing : assert (!(slot_q && (slot_d1_q || slot_d2_q)));
+      // Every unpaused 256-bit beat owns a read slot, never colliding with FP.
+      p_slot : assert (slot_q == active_read);
+      p_no_clash : assert (!(slot_q && fp_grant_q));
       if (cur_q.valid)
-        p_rows :
-        assert (raddr[0] == {cur_q.vs2, cur_q.beat[3:2]} &&
-                         raddr[2] == {cur_q.vd, cur_q.beat[3:2]});
-      p_consume : assert (!(dut.gm_read_q[1] && dut.ex_q.lane == '0) || slot_d2_q);
-      p_launch : assert (dut.mul_lane_valid == read.valid);
-      if (read.valid)
-        p_operands :
-        assert (dut.mul_lane_x[31:0] == src_word(
-            read
-        ) && dut.mul_lane_y[31:0] == read.scalar && dut.mul_lane_z[31:0] == dst_word(
-            read
-        ));
+        p_rows : assert (raddr[0] == {cur_q.vs2, cur_q.beat} && raddr[2] == {cur_q.vd, cur_q.beat});
+      p_consume : assert (!dut.gm_read_q[1] || slot_d2_q);
+      p_launch : assert (dut.mul_lane_valid == {4{read.valid}});
+      if (read.valid) begin
+        for (int l = 0; l < 4; l++) begin
+          assert (dut.mul_lane_x[l][31:0] == src_word(read, l) && dut.mul_lane_y[l][31:0] ==
+                  read.scalar && dut.mul_lane_z[l][31:0] == dst_word(read, l));
+        end
+      end
       p_we : assert (we == done.valid);
       if (we) begin
-        p_target :
-        assert (waddr == {done.vd, done.beat[3:2]} && wbe == 32'hff << (8 * done.beat[1:0]));
-        p_data : assert (wdata[64*done.beat[1:0]+:64] == product(done));
+        p_target : assert (waddr == {done.vd, done.beat} && wbe == 32'hffffffff);
+        for (int l = 0; l < 4; l++) begin
+          assert (wdata[64*l+:64] == product(done, l));
+        end
       end
       p_quiet : assert (!sat && idle == (!cur_q.valid && live == '0));
       // Relations that make the checks above inductive.
       h_state :
-      assert ((dut.state == 5'd1) == (cur_q.valid && cur_q.beat == 4'd0) &&
-                        (dut.state == 5'd24) == (cur_q.valid && cur_q.beat != 4'd0) &&
+      assert ((dut.state == 5'd1) == (cur_q.valid && cur_q.beat == 2'd0) &&
+                        (dut.state == 5'd24) == (cur_q.valid && cur_q.beat != 2'd0) &&
                         (dut.state == 5'd0) == (!cur_q.valid && live[8:0] == '0) &&
                         dut.state inside {5'd0, 5'd1, 5'd24, 5'd25});
       if (cur_q.valid)
@@ -263,7 +269,7 @@ module vec_int_slot_formal #(
                            dut.sew_q == 2'd2 && dut.lmul_q == 3'd2 && dut.vl_q == 16'd32 &&
                            dut.vstart_q == 16'd0 && dut.scalar_q == 64'(cur_q.scalar) &&
                            dut.rd_beat_q == 7'(cur_q.beat) &&
-                           (cur_q.beat == 4'd0 || dut.rd_last_q == 7'd15));
+                           (cur_q.beat == 2'd0 || dut.rd_last_q == 7'd3));
       if (cur_q.valid) h_no_final : assert (dut.final_read_q == '0);
       h_valid :
       assert (dut.gm_read_q == {live[1], live[0]} && dut.red_read_q == '0 &&
@@ -271,43 +277,42 @@ module vec_int_slot_formal #(
       for (int k = 0; k < 9; k++) begin
         if (dut.state == 5'd25)
           assert (dut.final_read_q[k] == (live[k] && (live & ((10'd1 << k) - 10'd1)) == '0));
-        assert (follows(pipe_q[k], pipe_q[k+1]));
       end
-      h_first : assert (follows(cur_q, pipe_q[0]));
-      if (live[0] && pipe_q[0].beat[1:0] == 2'd0)
+      if (live[0])
         h_row1 :
-        assert (slot_d1_q && raddr_d1_q[0] == {pipe_q[0].vs2, pipe_q[0].beat[3:2]} &&
-                         raddr_d1_q[2] == {pipe_q[0].vd, pipe_q[0].beat[3:2]});
-      if (live[1] && read.beat[1:0] == 2'd0)
+        assert (slot_d1_q && raddr_d1_q[0] == {pipe_q[0].vs2, pipe_q[0].beat} &&
+                         raddr_d1_q[2] == {pipe_q[0].vd, pipe_q[0].beat});
+      if (live[1])
         h_row2 :
-        assert (raddr_d2_q[0] == {read.vs2, read.beat[3:2]} &&
-                         raddr_d2_q[2] == {read.vd, read.beat[3:2]});
-      if (live[1] && read.beat[1:0] != 2'd0)
-        h_snapshot :
-        assert (dut.regs_q[0] == row(
-            {read.vs2, read.beat[3:2]}
-        ) && dut.regs_q[2] == row(
-            {read.vd, read.beat[3:2]}
-        ));
+        assert (raddr_d2_q[0] == {read.vs2, read.beat} && raddr_d2_q[2] == {read.vd, read.beat});
       for (int k = 0; k < 2; k++) begin
         if (live[k]) begin
-          assert (op_lane[k] == pipe_q[k].beat[1:0] && op_scalar[k] == pipe_q[k].scalar);
-          assert (op_vd[k] == {pipe_q[k].vd, pipe_q[k].beat[3:2]});
+          assert (op_lane[k] == 2'd0 && op_scalar[k] == pipe_q[k].scalar);
+          assert (op_vd[k] == {pipe_q[k].vd, pipe_q[k].beat});
           assert (op_kind[k] && op_modes[k] == 8'b00001110);
-          assert (op_range[k] == {11'd0, pipe_q[k].beat, 1'b0, 16'd32, 16'd0});
+          assert (op_range[k] == {11'd0, pipe_q[k].beat, 3'b000, 16'd32, 16'd0});
         end
       end
       for (int k = 0; k < 7; k++) begin
-        if (live[k+2])
-          assert (dut.gm_tag_q[k] == {2'b00, 2'd2, pipe_q[k+2].vd, pipe_q[k+2].beat} &&
-                           dut.u_mul.valid_q[k] && dut.u_mul.value_q[k] == product(
-              pipe_q[k+2]
-          ) && (k == 0 ? dut.act_q[1:0] == 2'b11 : 1'b1));
-        if (k > 0 && live[k+2]) assert (dut.be_q[k == 0 ? 1 : k][7:0] == 8'hff);
+        if (live[k+2]) begin
+          assert (dut.gm_tag_q[k] == {3'b000, 2'd2, pipe_q[k+2].vd, pipe_q[k+2].beat, 2'd0});
+          assert (dut.u_mul.valid_q[k] && dut.u_mul.value_q[k] == product(pipe_q[k+2], 0));
+          assert (dut.gen_mul[1].u_mul.valid_q[k] && dut.gen_mul[1].u_mul.value_q[k] == product(
+              pipe_q[k+2], 1
+          ));
+          assert (dut.gen_mul[2].u_mul.valid_q[k] && dut.gen_mul[2].u_mul.value_q[k] == product(
+              pipe_q[k+2], 2
+          ));
+          assert (dut.gen_mul[3].u_mul.valid_q[k] && dut.gen_mul[3].u_mul.value_q[k] == product(
+              pipe_q[k+2], 3
+          ));
+          if (k == 0) assert (dut.act_q[7:0] == 8'hff);
+        end
+        if (k > 0 && live[k+2]) assert (dut.be_q[k == 0 ? 1 : k] == 32'hffffffff);
       end
-      c_back_to_back : cover (we && run_q == 6'd31);
+      c_back_to_back : cover (we && run_q == 6'd15);
       c_gap : cover (issued_q == 5'd2 && slot_q && gap_q);
-      c_noise : cover (we && done.beat == 4'd1 && noise[0] != row(raddr_d2_q[0]) && !slot_d2_q);
+      c_yield : cover (cur_q.valid && fp_grant_q && !slot_q);
     end
   end
 endmodule

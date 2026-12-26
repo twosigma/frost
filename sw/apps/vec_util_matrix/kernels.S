@@ -41,7 +41,17 @@
     .macro RELOAD
     vle32.v v12, (a1)
     DOT x24, x8
+    DOT x24, x8
+    DOT x24, x8
+    DOT x24, x8
+    DOT x24, x8
+    DOT x24, x8
     vle32.v v8, (a1)
+    DOT x28, x12
+    DOT x28, x12
+    DOT x28, x12
+    DOT x28, x12
+    DOT x28, x12
     DOT x28, x12
     .endm
 

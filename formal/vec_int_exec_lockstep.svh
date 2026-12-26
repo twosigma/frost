@@ -18,15 +18,24 @@
 
 // Standalone one-frame inductive equivalence proving gold_vec_int_exec vs
 // vec_int_exec (KIND == 5, STREAM_ISSUE == 0) at VLEN = 128, 256, 512.
-// Discharges the u_int_exec executor-boundary abstraction in engine*_prove:
+// Discharges the u_int_exec executor-boundary abstraction in engine*_prove for
+// non-multiply operations and provides a conditional control/address/progress
+// proof for group multiplies (without comparing final enabled multiply data):
 // - Drives independent i_rdata on gold vs dut before age 2, proving
 //   u_int_exec never samples registered VRF data earlier than two cycles
 //   after instruction acceptance (for both non-reductions and reductions).
-// - For all non-reduction, non-mask-unit integer operations (and empty
-//   reductions), proves exact cycle-by-cycle equality of all 10 u_int_exec
-//   outputs (o_idle, o_stream_ready, o_final_read, o_finishing, o_sat, o_we
-//   every cycle; o_raddr whenever !o_idle; o_waddr/o_wbe/o_wdata whenever o_we)
-//   plus idle-output invariants.
+// - For all non-reduction, non-mask-unit, non-permute, non-group-multiply
+//   integer operations (and empty reductions), proves exact cycle-by-cycle
+//   equality of all 10 u_int_exec outputs (o_idle, o_stream_ready,
+//   o_final_read, o_finishing, o_sat, o_we every cycle; o_raddr whenever
+//   !o_idle; o_waddr/o_wbe/o_wdata whenever o_we) plus idle-output invariants.
+// - For group multiplies/MACs/dots/widening multiplies (mul_txn_q == 1, where
+//   dut streams 2/4 64-bit lanes per beat vs 1 lane in gold), proves decode,
+//   beat bounds, source/destination VRF addressing, lane occupancy, zero-hole
+//   pipeline contiguity, progress (d_mul_rem <= g_mul_rem), and zero false
+//   late-z forwarding in STREAM_ISSUE=0 (concrete arithmetic and late-z
+//   forwarding data checks live in vec_dot_lane, vec_dot_exec,
+//   vec_fixed_mul_div_equiv, and cocotb).
 // - For nonempty integer reductions (where dut intentionally uses 128/256-bit
 //   wide beats and SEW-aware early exit), proves transactional equivalence at
 //   gold's and dut's respective return times (dut completes <= gold, single
@@ -74,6 +83,19 @@ localparam int IntRedRegShift = (VLEN == 512) ? 1 : 0;
 localparam int IntByteBits = $clog2(Bytes);
 localparam int IntMaskBits = $clog2(VLEN);
 localparam int IntMaskCountBits = $clog2(VLEN + 1);
+localparam int IntMulLanes = (IntLanes >= 4) ? 4 : IntLanes;
+localparam int IntMulActW = 8 * IntMulLanes;
+localparam int IntMulShiftBase = $clog2(IntMulActW);
+localparam int IntMulBeatsPerReg = IntLanes / IntMulLanes;
+localparam int IntMulBeatShift = (IntMulBeatsPerReg > 1) ? $clog2(IntMulBeatsPerReg) : 0;
+localparam int IntWideMulLanes = (IntMulLanes >= 4) ? 2 : 1;
+localparam int IntWideWidth = 128 * IntWideMulLanes;
+localparam int IntWideActW = 8 * IntWideMulLanes;
+localparam int IntWideShiftBase = $clog2(IntWideActW);
+localparam int IntWideSrcBeats = IntLanes / IntWideMulLanes;
+localparam int IntWideSrcShift = $clog2(IntWideSrcBeats);
+localparam int IntWideDstBeats = VLEN / IntWideWidth;
+localparam int IntWideDstShift = (IntWideDstBeats > 1) ? $clog2(IntWideDstBeats) : 0;
 
 // ---------------------------------------------------------------------------
 // 0. Independent RVV 1.0 reduction reference functions (no shared RTL helpers)
@@ -439,6 +461,21 @@ logic perm_exp_we_q;
 logic [4:0] perm_exp_waddr_q;
 logic [Bytes-1:0] perm_exp_wbe_q;
 logic [VLEN-1:0] perm_exp_wdata_q;
+logic mul_txn_q, mul_wide_q, mul_mac_q, mul_swap_ab_q, mul_swap_ac_q, mul_scalar_b_q;
+logic mul_offset_q;
+logic [31:0] mul_insn_q;
+logic [1:0] mul_sew_q;
+logic [2:0] mul_lmul_q;
+logic [15:0] mul_vl_q, mul_vstart_q;
+logic [63:0] mul_scalar_q;
+logic [4:0] mul_vd_q, mul_vs1_q, mul_vs2_q;
+vec_pkg::mul_op_e mul_op_q;
+logic [6:0] mul_start_beat_q, mul_last_beat_q, mul_g_start_beat_q, mul_g_last_beat_q;
+logic [6:0] mul_r1_beat_q, mul_ex_beat_q;
+logic [6:0] mul_tag_beat_q[7];
+logic [6:0] mul_byp_beat_q[10];
+logic [9:0] mul_byp_from_txn_q;
+logic [3:0] mul_byp_clean_q;
 
 // Combinational reference computation for perm_txn_q.
 logic [63:0] perm_sl_off_c;
@@ -696,6 +733,8 @@ end
 wire red_pre_launch = (gold.state == 5'd1) && gold.reduce_op && gold.body;
 wire mask_pre_launch = (gold.state == 5'd1) && (gold.mask_scan || gold.iota || gold.id_op);
 wire perm_pre_launch = (gold.state == 5'd1) && (gold.permute || gold.compress);
+wire [18:0] mul_occ = {mul_byp_from_txn_q, dut.gm_valid_q, dut.gm_read_q};
+wire mul_pre_launch = (gold.state == 5'd1) && gold.grp_mul_op && gold.body;
 wire red_mode = red_pre_launch || red_txn_q;
 
 always @(posedge i_clk) begin
@@ -796,6 +835,33 @@ always @(posedge i_clk) begin
     perm_exp_waddr_q <= 5'd0;
     perm_exp_wbe_q <= '0;
     perm_exp_wdata_q <= '0;
+    mul_txn_q <= 1'b0;
+    mul_wide_q <= 1'b0;
+    mul_mac_q <= 1'b0;
+    mul_swap_ab_q <= 1'b0;
+    mul_swap_ac_q <= 1'b0;
+    mul_scalar_b_q <= 1'b0;
+    mul_offset_q <= 1'b0;
+    mul_insn_q <= 32'd0;
+    mul_sew_q <= 2'd0;
+    mul_lmul_q <= 3'd0;
+    mul_vl_q <= 16'd0;
+    mul_vstart_q <= 16'd0;
+    mul_scalar_q <= 64'd0;
+    mul_vd_q <= 5'd0;
+    mul_vs1_q <= 5'd0;
+    mul_vs2_q <= 5'd0;
+    mul_op_q <= vec_pkg::VM_MUL;
+    mul_start_beat_q <= 7'd0;
+    mul_last_beat_q <= 7'd0;
+    mul_g_start_beat_q <= 7'd0;
+    mul_g_last_beat_q <= 7'd0;
+    mul_r1_beat_q <= 7'd0;
+    mul_ex_beat_q <= 7'd0;
+    for (int i = 0; i < 7; i++) mul_tag_beat_q[i] <= 7'd0;
+    for (int i = 0; i < 10; i++) mul_byp_beat_q[i] <= 7'd0;
+    mul_byp_from_txn_q <= 10'd0;
+    mul_byp_clean_q <= 4'd0;
   end else begin
     if (gold.accept) begin
       int_stream_seen <= 1'b0;
@@ -1029,18 +1095,62 @@ always @(posedge i_clk) begin
         perm_exp_we_q <= 1'b0;
       end
     end
+
+    mul_r1_beat_q <= dut.rd_beat_q;
+    mul_ex_beat_q <= mul_r1_beat_q;
+    mul_tag_beat_q[0] <= mul_ex_beat_q;
+    for (int i = 1; i < 7; i++) mul_tag_beat_q[i] <= mul_tag_beat_q[i-1];
+    mul_byp_beat_q[0] <= mul_tag_beat_q[6];
+    for (int i = 1; i < 10; i++) mul_byp_beat_q[i] <= mul_byp_beat_q[i-1];
+
+    if (mul_pre_launch) begin
+      mul_txn_q <= 1'b1;
+      mul_wide_q <= gold.wide_mul;
+      mul_mac_q <= gold.wide_mac;
+      mul_swap_ab_q <= gold.wide_mul && (gold.f6 == 6'h3f);
+      mul_swap_ac_q <= (gold.f6 == 6'h29) || (gold.f6 == 6'h2b);
+      mul_scalar_b_q <= gold.use_scalar;
+      mul_offset_q <= gold.offset_start;
+      mul_insn_q <= gold.insn_q;
+      mul_sew_q <= gold.sew_q;
+      mul_lmul_q <= gold.lmul_q;
+      mul_vl_q <= gold.vl_q;
+      mul_vstart_q <= gold.vstart_q;
+      mul_scalar_q <= gold.scalar_q;
+      mul_vd_q <= gold.vd;
+      mul_vs1_q <= gold.vs1;
+      mul_vs2_q <= gold.vs2;
+      mul_op_q <= gold.rd.mul_op;
+      mul_start_beat_q <= gold.wide_mul ? (7'(gold.first_g_raw) << IntWideSrcShift) :
+          (7'(gold.first_g_raw) << IntMulBeatShift);
+      mul_last_beat_q <= dut.last_beat;
+      mul_g_start_beat_q <= 7'(gold.first_g_raw) << IntLaneBits;
+      mul_g_last_beat_q <= gold.last_beat;
+      mul_byp_from_txn_q <= 10'd0;
+      mul_byp_clean_q <= 4'd3;
+    end else if (mul_txn_q) begin
+      mul_byp_from_txn_q <= {mul_byp_from_txn_q[8:0], dut.gm_valid_q[6]};
+      if (mul_byp_clean_q < 4'd10) mul_byp_clean_q <= mul_byp_clean_q + 4'd1;
+      if (gold.state == 5'd0 && gold.we_q) begin
+        mul_txn_q <= 1'b0;
+        mul_byp_from_txn_q <= 10'd0;
+      end
+    end
   end
 end
 
 // ---------------------------------------------------------------------------
 // 2. Leaf & combinational congruence contract wires (connect -nomap in .sby)
 // ---------------------------------------------------------------------------
-wire int_mul_ret_eq = gold.mul_ovalid && dut.mul_ovalid;
+wire int_mul_ret_eq = !mul_txn_q && gold.mul_ovalid && dut.mul_ovalid;
 wire int_fix_ret_eq = gold.fixed_valid && dut.fixed_valid;
 wire int_div_ret_eq = gold.div_valid && dut.div_valid;
 
 (* keep *) wire [191:0] int_mul_gold = eng_mul_val;
 (* keep *) wire [191:0] int_mul_dut = int_mul_ret_eq ? eng_mul_val : eng_mul_other;
+(* keep *) wire [191:0] int_mul1_dut = eng_lane_val[191:0];
+(* keep *) wire [191:0] int_mul2_dut = eng_lane_val[383:192];
+(* keep *) wire [191:0] int_mul3_dut = eng_lane_val[575:384];
 // Only gold's 1-bit vec_mask_bit payload is cut; dut.u_mask (64-bit
 // vec_mask_unit) stays completely concrete and is verified end-to-end below.
 (* keep *) wire [63:0] int_mask_gold = misc_value[63:0];
@@ -1065,26 +1175,6 @@ wire int_ml_eq = (gold.state == 5'd29) && (dut.state == 5'd29);
 (* keep *) wire [63:0] int_ml_merged_gold = eng_cl_val;
 (* keep *) wire [63:0] int_ml_merged_dut = int_ml_eq ? eng_cl_val : eng_cl_other;
 
-// Multiply stream beat extraction and 8-bit product activity cut (gold.red_act_in
-// vs dut.mul_act_in). dut.red_act_in (16/32-bit) remains completely concrete.
-wire int_mul_beat_eq = gold.gm_read_q[1] && dut.gm_read_q[1];
-(* keep *) wire [2:0][63:0] int_beat_gold = eng_beat_val;
-(* keep *) wire [2:0][63:0] int_beat_dut = int_mul_beat_eq ? eng_beat_val : eng_beat_other;
-(* keep *) wire [127:0] int_wadd_gold = eng_wadd_val;
-(* keep *) wire [127:0] int_wadd_dut = int_mul_beat_eq ? eng_wadd_val : eng_wadd_other;
-(* keep *) wire [7:0] int_ract_gold = eng_aes_val[55:48];
-(* keep *) wire [7:0] int_ract_dut = int_mul_beat_eq ? eng_aes_val[55:48] : eng_aes_other[55:48];
-
-wire int_bbe_eq = gold.gm_valid_q[0] && dut.gm_valid_q[0];
-(* keep *) wire [15:0] int_bbe_gold = eng_aes_val[71:56];
-(* keep *) wire [15:0] int_bbe_dut = int_bbe_eq ? eng_aes_val[71:56] : eng_aes_other[71:56];
-
-wire int_gmwb_eq = gold.gm_valid_q[6] && dut.gm_valid_q[6];
-(* keep *) wire [VLEN-1:0] int_gmwdata_gold = eng_int_wdata;
-(* keep *) wire [VLEN-1:0] int_gmwdata_dut = int_gmwb_eq ? eng_int_wdata : eng_int_wdata_other;
-(* keep *) wire [VLEN/8-1:0] int_gmwbe_gold = eng_int_wbe;
-(* keep *) wire [VLEN/8-1:0] int_gmwbe_dut = int_gmwb_eq ? eng_int_wbe : eng_int_wbe_other;
-
 wire int_abyte_eq = (gold.state inside {5'd8, 5'd13}) && (dut.state inside {5'd8, 5'd13});
 (* keep *) wire [15:0] int_abyte_gold = eng_aes_val[15:0];
 (* keep *) wire [15:0] int_abyte_dut = int_abyte_eq ? eng_aes_val[15:0] : eng_aes_other[15:0];
@@ -1098,7 +1188,7 @@ wire int_dbyte_eq = (gold.state inside {5'd8, 5'd19}) && (dut.state inside {5'd8
 (* keep *) wire [15:0] int_dbyte_dut = int_dbyte_eq ? eng_aes_val[47:32] : eng_aes_other[47:32];
 
 // ---------------------------------------------------------------------------
-// 3. Leaf pipeline valid vectors (generate-scoped for u_red)
+// 3. Leaf pipeline valid vectors (generate-scoped for u_red and gen_mul)
 // ---------------------------------------------------------------------------
 wire [4:0] ist = gold.state;
 wire [6:0] g_mul_v = {
@@ -1119,6 +1209,19 @@ wire [6:0] d_mul_v = {
   dut.u_mul.sa_valid,
   dut.u_mul.s0_valid
 };
+logic [IntMulLanes-1:0][6:0] d_mul_v_all;
+assign d_mul_v_all[0] = d_mul_v;
+for (genvar l = 1; l < IntMulLanes; l++) begin : g_dmul_v
+  assign d_mul_v_all[l] = {
+    dut.gen_mul[l].u_mul.o_valid,
+    dut.gen_mul[l].u_mul.s2_valid,
+    dut.gen_mul[l].u_mul.pv[2],
+    dut.gen_mul[l].u_mul.pv[1],
+    dut.gen_mul[l].u_mul.pv[0],
+    dut.gen_mul[l].u_mul.sa_valid,
+    dut.gen_mul[l].u_mul.s0_valid
+  };
+end
 wire [5:0] g_red_v = {
   gold.u_red.o_valid,
   gold.u_red.gen_l1.s3_valid,
@@ -1321,6 +1424,32 @@ always_comb begin
   end
 end
 
+// Exact remaining cycles until o_idle during mul_txn_q (gold vs dut).
+logic [7:0] g_mul_rem, d_mul_rem;
+always_comb begin
+  g_mul_rem = 8'd0;
+  if (gold.state == 5'd24) begin
+    g_mul_rem = 8'(gold.rd_last_q - gold.rd_beat_q) + 8'd11;
+  end else if (gold.state == 5'd25) begin
+    for (int k = 0; k < 9; k++) begin
+      if (gold.final_read_q[k]) g_mul_rem = 8'(10 - k);
+    end
+  end else if (gold.we_q) begin
+    g_mul_rem = 8'd1;
+  end
+
+  d_mul_rem = 8'd0;
+  if (dut.state == 5'd24) begin
+    d_mul_rem = 8'(dut.rd_last_q - dut.rd_beat_q) + 8'd11;
+  end else if (dut.state == 5'd25) begin
+    for (int k = 0; k < 9; k++) begin
+      if (dut.final_read_q[k]) d_mul_rem = 8'(10 - k);
+    end
+  end else if (dut.we_q) begin
+    d_mul_rem = 8'd1;
+  end
+end
+
 // ---------------------------------------------------------------------------
 // 4. One-frame inductive assertions (lockstep + transactional red / mask)
 // ---------------------------------------------------------------------------
@@ -1363,7 +1492,7 @@ always_comb begin
   ms_done_beats = 7'd0;
   ms_id_lane_exp = 16'd0;
   if (seen) begin
-    assert ($onehot0({red_txn_q, mask_txn_q, perm_txn_q}));
+    assert ($onehot0({red_txn_q, mask_txn_q, perm_txn_q, mul_txn_q}));
     // Age-2 registered VRF sampling invariants (matches engine_prove contract).
     assert (int_age_q <= 2'd2);
     if (ist == 5'd1) assert (int_age_q == 2'd0);
@@ -1381,23 +1510,27 @@ always_comb begin
               !gold.o_sat && !gold.o_we);
     if (dut.o_idle)
       assert (!dut.o_stream_ready && !dut.o_final_read && !dut.o_finishing &&
-              !dut.o_sat && !dut.o_we);
+              !dut.o_sat && !dut.o_we && !dut.byp_valid_q[0]);
 
-    if (!red_txn_q && !mask_txn_q && !perm_txn_q) begin
+    if (!red_txn_q && !mask_txn_q && !perm_txn_q && !mul_txn_q) begin
       // ---------------------------------------------------------------------
-      // 4a. Non-reduction, non-mask-unit, non-perm ops, empty red, IDLE, PRE
+      // 4a. Non-reduction, non-mask-unit, non-perm, non-mul-stream ops,
+      //     empty mul/red, IDLE, PRE
       // ---------------------------------------------------------------------
       assert (!red_dut_wrote_q);
-      assert (ist <= 5'd21 || (ist inside {5'd24, 5'd25, 5'd29}));
+      assert (ist <= 5'd21 || ist == 5'd29);
       assert (dut.state == ist);
       assert ({gold.we_q, gold.o_sat, gold.gm_read_q, gold.red_read_q,
                gold.gm_valid_q, gold.red_last_sr_q, gold.final_read_q} ==
               {dut.we_q, dut.o_sat, dut.gm_read_q, dut.red_read_q,
                dut.gm_valid_q, dut.red_last_sr_q, dut.final_read_q});
+      assert (gold.gm_read_q == 2'd0 && gold.gm_valid_q == 7'd0);
       assert (gold.red_read_q == 2'd0 && gold.red_last_sr_q == 6'd0);
       assert (g_red_v == 6'd0 && d_red_v == 6'd0);
-      assert (dut.red_rem_q == 4'd0);
+      assert (dut.red_rem_q == 4'd0 && dut.mul_rem_q == 4'd0);
       assert (g_mul_v == d_mul_v);
+      for (int l = 1; l < IntMulLanes; l++) assert (d_mul_v_all[l] == 7'd0);
+      assert (dut.mul_late_z_en == '0);
       assert (g_fix_v == d_fix_v);
       assert (g_msk_v == 3'd0 && d_msk_v == 3'd0);
       assert ({gold.u_div.busy_q, gold.u_div.o_valid} == {dut.u_div.busy_q, dut.u_div.o_valid});
@@ -1412,44 +1545,23 @@ always_comb begin
         assert (gold.u_div.steps_left_q == dut.u_div.steps_left_q);
       end
 
-      // mul_rem_q inductive relation in STREAM_ISSUE=0 (always 0 by IDLE/PRE;
-      // also 0 on the first cycle of GM_LAUNCH after an offset_start PRE).
-      if (ist == 5'd24) begin
-        assert (dut.mul_rem_q == (dut.gm_read_q[0] ? 4'd8 : 4'd0));
-      end else if (ist == 5'd25) begin
-        for (int k = 0; k < 9; k++) begin
-          if (dut.final_read_q[k]) assert (dut.mul_rem_q == (k < 8 ? 4'(8 - k) : 4'd0));
-        end
-      end else begin
-        assert (dut.mul_rem_q == 4'd0);
-      end
-
-      // Executor boundary output lockstep (all 10 outputs identical on !red_mode;
-      // on red_pre_launch, only o_final_read may legitimately differ).
+      // Executor boundary output lockstep (all 10 outputs identical outside
+      // red_pre_launch / mul_pre_launch, where o_final_read may legitimately differ).
       assert ({gold.o_idle, gold.o_stream_ready, gold.o_finishing, gold.o_sat, gold.o_we} ==
               {dut.o_idle, dut.o_stream_ready, dut.o_finishing, dut.o_sat, dut.o_we});
-      if (!red_pre_launch) assert (gold.o_final_read == dut.o_final_read);
+      if (!red_pre_launch && !mul_pre_launch) assert (gold.o_final_read == dut.o_final_read);
       if (!gold.o_idle) assert (gold.o_raddr == dut.o_raddr);
       if (gold.we_q) begin
         assert ({gold.waddr_q, gold.wbe_q, gold.wdata_q} == {dut.waddr_q, dut.wbe_q, dut.wdata_q});
       end
 
-      // Stream and leaf occupancy invariants across all non-reduction states.
-      if (!(ist inside {5'd24, 5'd25})) begin
-        assert (gold.gm_read_q == 2'd0 && gold.gm_valid_q == 7'd0);
-      end
-      if (ist != 5'd25) begin
-        if (ist == 5'd0 && gold.we_q)
-          assert (gold.final_read_q[7:0] == 8'd0);
-          else assert (gold.final_read_q == 9'd0);
-      end
-      if (ist inside {5'd24, 5'd25}) begin
-        assert (g_mul_v == gold.gm_valid_q);
-      end else if (ist == 5'd15 && gold.fractional) begin
+      // Stream and leaf occupancy invariants across all non-stream states.
+      if (ist == 5'd0 && gold.we_q)
+        assert (gold.final_read_q[7:0] == 8'd0);
+        else assert (gold.final_read_q == 9'd0);
+      if (ist == 5'd15 && gold.fractional)
         assert ($onehot(g_mul_v));
-      end else begin
-        assert (g_mul_v == 7'd0);
-      end
+        else assert (g_mul_v == 7'd0);
       if (ist == 5'd18 ||
           (ist == 5'd15 && !gold.simple_op && !gold.mask_op_sel &&
            !gold.reduce_op && !gold.multiply_op && !gold.divide_op))
@@ -1464,6 +1576,9 @@ always_comb begin
         assert (gold.insn_q[6:0] == 7'h57 && riscv_pkg::vector_int_exec_ok(gold.insn_q));
         assert (gold.vl_q <= 16'(VLEN) && gold.limit_q <= 16'(VLEN));
         assert (gold.lmul_q != 3'd4 && gold.vlmax_q != '0 &&
+                gold.vlmax_q == (gold.lmul_q[2] ?
+                    ((IntMaskBits + 1)'(Bytes) >> (4'(gold.sew_q) + (4'd8 - {1'b0, gold.lmul_q}))) :
+                    (((IntMaskBits + 1)'(Bytes) << gold.lmul_q[1:0]) >> gold.sew_q)) &&
                 16'(gold.vlmax_q) <= (16'(VLEN) >> gold.sew_q) && gold.vl_q <= 16'(gold.vlmax_q));
         assert ({gold.insn_q, gold.sew_q, gold.lmul_q, gold.rm_q, gold.vl_q, gold.vstart_q,
                  gold.idx_q, gold.out_idx_q, gold.limit_q, gold.vlmax_q, gold.scalar_q,
@@ -1472,8 +1587,27 @@ always_comb begin
                  dut.idx_q, dut.out_idx_q, dut.limit_q, dut.vlmax_q, dut.scalar_q,
                  dut.raddr_q});
         if (ist == 5'd1) begin
+          assert (dut.byp_valid_q[1:0] == 2'b00);
           assert (!int_stream_seen && gold.rd_first_q && gold.rd_beat_q == 0);
           assert ({gold.rd_first_q, gold.rd_beat_q} == {dut.rd_first_q, dut.rd_beat_q});
+          if (mul_pre_launch) begin
+            assert (dut.grp_mul_op && dut.body &&
+                    gold.wide_mul == dut.wide_mul && gold.wide_mac == dut.wide_mac &&
+                    gold.offset_start == dut.offset_start &&
+                    gold.use_scalar == dut.use_scalar &&
+                    gold.rd.mul_op == dut.rd.mul_op &&
+                    !(gold.wide_mul && (gold.lmul_q == 3'd3 || gold.sew_q == 2'd3)) &&
+                    gold.last_g_raw <= {12'd0, gold.max_g} &&
+                    gold.first_g_raw <= gold.last_g_raw &&
+                    dut.last_beat <= 7'd15 && gold.last_beat <= 7'd63 &&
+                    dut.last_beat <= gold.last_beat &&
+                    (dut.last_beat - (gold.wide_mul ?
+                        (7'(gold.first_g_raw) << IntWideSrcShift) :
+                        (7'(gold.first_g_raw) << IntMulBeatShift))) <=
+                    (gold.last_beat - (7'(gold.first_g_raw) << IntLaneBits)) &&
+                    gold.raddr_q[0] == gold.vs2 && gold.raddr_q[1] == gold.vs1 &&
+                    gold.raddr_q[2] == gold.vd && gold.raddr_q[3] == 5'd0);
+          end
           if (red_pre_launch) begin
             assert (!dut.red_stall && gold.rd_red && dut.rd_red);
             assert (dut.last_beat <= gold.last_beat);
@@ -1500,6 +1634,7 @@ always_comb begin
                     gold.raddr_q[1] == gold.vs1 && gold.raddr_q[0] == gold.vs2);
           end
         end else begin
+          assert (!gold.grp_mul_op && !dut.grp_mul_op);
           assert (!gold.reduce_op && !dut.reduce_op);
           assert (!(gold.mask_scan || gold.iota || gold.id_op) && !dut.mask_unit_op);
           assert (!(gold.permute || gold.compress) &&
@@ -1508,31 +1643,8 @@ always_comb begin
           assert (!gold.compress_q);
           assert ({gold.mask_dest_q, gold.dw_q} == {dut.mask_dest_q, dut.dw_q});
         end
-        if (ist inside {5'd2, 5'd3}) assert (!gold.grp_mul_op && !gold.reduce_op);
-        if (ist >= 5'd4 && ist <= 5'd21)
-          assert (!gold.grp_mul_op && !gold.reduce_op && !gold.mask_logic);
+        if (ist >= 5'd4 && ist <= 5'd21) assert (!gold.mask_logic);
         if (ist >= 5'd5 && ist <= 5'd20) assert (gold.idx_q < gold.limit_q);
-        if (ist inside {5'd24, 5'd25}) begin
-          assert (gold.grp_mul_op);
-          assert ({gold.rd_beat_q, gold.rd_last_q, gold.rd_first_q} ==
-                  {dut.rd_beat_q, dut.rd_last_q, dut.rd_first_q});
-          if (ist == 5'd25) begin
-            assert ($onehot(gold.final_read_q));
-            if (gold.final_read_q[0])
-              assert (gold.gm_read_q[0]);
-              else if (gold.final_read_q[1])
-                assert (gold.gm_read_q == 2'b10);
-                else begin
-                  assert (gold.gm_read_q == 2'b00);
-                  for (int k = 0; k < 7; k++) begin
-                    if (gold.final_read_q[k+2]) begin
-                      assert (gold.gm_valid_q[k]);
-                      for (int j = 0; j < k; j++) assert (!gold.gm_valid_q[j]);
-                    end
-                  end
-                end
-          end
-        end
         if (ist inside {5'd2, 5'd3, 5'd29}) begin
           assert ({gold.ml_beat_q, gold.ml_first_beat_q, gold.ml_last_beat_q,
                    gold.ml_last_bit_q, gold.ml_same_src_q} ==
@@ -1543,35 +1655,6 @@ always_comb begin
           assert (gold.mask_logic);
           assert ({gold.mask0_q, gold.mask1_q, gold.mask2_q, gold.regs_q[2]} ==
                   {dut.mask0_q, dut.mask1_q, dut.mask2_q, dut.regs_q[2]});
-        end
-
-        // Multiply stream pipeline tags and beat operands.
-        if (gold.gm_read_q[0]) assert (gold.r1_q == dut.r1_q);
-        if (gold.gm_read_q[1]) begin
-          assert (gold.ex_q == dut.ex_q);
-          assert (gold.operands == dut.operands);
-          assert ((gold.ex_q.first ? gold.i_rdata[3] : gold.mask0_q) ==
-                  (dut.ex_q.first ? dut.i_rdata[3] : dut.mask0_q));
-        end
-        if (ist inside {5'd24, 5'd25}) begin
-          if (int_stream_seen) begin
-            assert (gold.mask0_q == dut.mask0_q && gold.regs_q == dut.regs_q);
-          end else begin
-            if (gold.gm_read_q[1])
-              assert (gold.ex_q.first && gold.ex_q.lane == 0);
-              else if (gold.gm_read_q[0])
-                assert (gold.r1_q.first && gold.r1_q.lane == 0);
-                else if (gold.rd_mul)
-                  assert (gold.rd_first_q && gold.rd_beat_q[IntLaneBits-1:0] == 0);
-          end
-        end
-        if (gold.gm_valid_q[0]) assert (gold.act_q == dut.act_q);
-        for (int i = 0; i < 7; i++) begin
-          if (gold.gm_valid_q[i]) begin
-            assert (gold.gm_tag_q[i] == dut.gm_tag_q[i]);
-            assert (gold.wide_addend_q[i] == dut.wide_addend_q[i]);
-            if (i >= 1) assert (gold.be_q[i] == dut.be_q[i]);
-          end
         end
 
         // Element-by-element datapath lockstep.
@@ -1593,15 +1676,14 @@ always_comb begin
         if (ist inside {5'd16, 5'd17}) assert (gold.product_q == dut.product_q);
       end
 
-      // Leaf launch pin checks on !red_txn_q (u_red must be inactive).
+      // Leaf launch pin checks on 4a (only serial vsmul uses u_mul lane 0).
       assert (!gold.u_red.i_valid && !dut.u_red.i_valid);
-      assert (gold.mul_lane_valid == dut.mul_lane_valid);
+      assert (gold.mul_lane_valid == dut.mul_lane_valid[0]);
+      for (int l = 1; l < IntMulLanes; l++) assert (!dut.mul_lane_valid[l]);
       if (gold.mul_lane_valid) begin
         assert ({gold.u_mul.i_op, gold.u_mul.i_sew, gold.u_mul.i_x, gold.u_mul.i_y} ==
                 {dut.u_mul.i_op, dut.u_mul.i_sew, dut.u_mul.i_x, dut.u_mul.i_y});
-        if (gold.gm_read_q[1])
-          assert (gold.u_mul.i_z == dut.u_mul.i_z);
-          else assert (gold.u_mul.i_op == vec_pkg::VM_MULH);
+        assert (gold.u_mul.i_op == vec_pkg::VM_MULH);
       end
       assert (!gold.u_mask.i_valid && !dut.u_mask.i_valid);
       assert (gold.u_fixed.i_valid == dut.u_fixed.i_valid);
@@ -1633,10 +1715,11 @@ always_comb begin
       assert (gold.gm_read_q == 2'd0 && gold.gm_valid_q == 7'd0);
       assert (dut.gm_read_q == 2'd0 && dut.gm_valid_q == 7'd0 && dut.mul_rem_q == 4'd0);
       assert (g_mul_v == 7'd0 && d_mul_v == 7'd0);
+      for (int l = 1; l < IntMulLanes; l++) assert (d_mul_v_all[l] == 7'd0);
       assert (g_msk_v == 3'd0 && d_msk_v == 3'd0);
       assert (g_fix_v == 5'd0 && d_fix_v == 5'd0);
       assert (!gold.u_div.busy_q && !gold.u_div.o_valid && !dut.u_div.busy_q && !dut.u_div.o_valid);
-      assert (!gold.mul_lane_valid && !dut.mul_lane_valid);
+      assert (!gold.mul_lane_valid && dut.mul_lane_valid == '0);
       assert (!gold.u_mask.i_valid && !dut.u_mask.i_valid);
       assert (!gold.u_fixed.i_valid && !dut.u_fixed.i_valid);
       assert (!gold.u_div.i_valid && !dut.u_div.i_valid);
@@ -1846,10 +1929,11 @@ always_comb begin
               dut.final_read_q == 9'd0 && dut.mul_rem_q == 4'd0 &&
               dut.red_rem_q == 4'd0);
       assert (g_mul_v == 7'd0 && d_mul_v == 7'd0);
+      for (int l = 1; l < IntMulLanes; l++) assert (d_mul_v_all[l] == 7'd0);
       assert (g_red_v == 6'd0 && d_red_v == 6'd0);
       assert (g_fix_v == 5'd0 && d_fix_v == 5'd0);
       assert (!gold.u_div.busy_q && !gold.u_div.o_valid && !dut.u_div.busy_q && !dut.u_div.o_valid);
-      assert (!gold.mul_lane_valid && !dut.mul_lane_valid);
+      assert (!gold.mul_lane_valid && dut.mul_lane_valid == '0);
       assert (!gold.u_red.i_valid && !dut.u_red.i_valid);
       assert (!gold.u_fixed.i_valid && !dut.u_fixed.i_valid);
       assert (!gold.u_div.i_valid && !dut.u_div.i_valid);
@@ -2147,7 +2231,7 @@ always_comb begin
           end
         end
       end
-    end else begin
+    end else if (perm_txn_q) begin
       // ---------------------------------------------------------------------
       // 4d. Active slide / gather / compress transaction (perm_txn_q == 1)
       // ---------------------------------------------------------------------
@@ -2166,11 +2250,12 @@ always_comb begin
               dut.final_read_q == 9'd0 && dut.mul_rem_q == 4'd0 &&
               dut.red_rem_q == 4'd0);
       assert (g_mul_v == 7'd0 && d_mul_v == 7'd0);
+      for (int l = 1; l < IntMulLanes; l++) assert (d_mul_v_all[l] == 7'd0);
       assert (g_red_v == 6'd0 && d_red_v == 6'd0);
       assert (g_msk_v == 3'd0 && d_msk_v == 3'd0);
       assert (g_fix_v == 5'd0 && d_fix_v == 5'd0);
       assert (!gold.u_div.busy_q && !gold.u_div.o_valid && !dut.u_div.busy_q && !dut.u_div.o_valid);
-      assert (!gold.mul_lane_valid && !dut.mul_lane_valid);
+      assert (!gold.mul_lane_valid && dut.mul_lane_valid == '0);
       assert (!gold.u_mask.i_valid && !dut.u_mask.i_valid);
       assert (!gold.u_red.i_valid && !dut.u_red.i_valid);
       assert (!gold.u_fixed.i_valid && !dut.u_fixed.i_valid);
@@ -2493,6 +2578,263 @@ always_comb begin
           end
         end
       end
+    end else begin
+      // ---------------------------------------------------------------------
+      // 4e. Active multi-lane multiply / MAC / dot / widening transaction
+      //     (mul_txn_q == 1): 128/256b beat-parallel dut vs 64b gold
+      // ---------------------------------------------------------------------
+      assert (!red_dut_wrote_q);
+      assert (int_age_q >= 2'd1);
+      assert (!gold.o_idle);
+      if (!i_rst) assert (!gold.accept && !dut.accept);
+      assert (!gold.o_sat && !dut.o_sat);
+      assert (gold.red_read_q == 2'd0 && gold.red_last_sr_q == 6'd0);
+      assert (dut.red_read_q == 2'd0 && dut.red_last_sr_q == 6'd0 && dut.red_rem_q == 4'd0);
+      assert (g_red_v == 6'd0 && d_red_v == 6'd0);
+      assert (g_msk_v == 3'd0 && d_msk_v == 3'd0);
+      assert (g_fix_v == 5'd0 && d_fix_v == 5'd0);
+      assert (!gold.u_div.busy_q && !gold.u_div.o_valid && !dut.u_div.busy_q && !dut.u_div.o_valid);
+      assert (!gold.u_mask.i_valid && !dut.u_mask.i_valid);
+      assert (!gold.u_red.i_valid && !dut.u_red.i_valid);
+      assert (!gold.u_fixed.i_valid && !dut.u_fixed.i_valid);
+      assert (!gold.u_div.i_valid && !dut.u_div.i_valid);
+
+      // Immutable transaction configuration invariants on both gold and dut.
+      assert (mul_insn_q[6:0] == 7'h57 && riscv_pkg::vector_int_exec_ok(mul_insn_q));
+      assert (mul_vl_q != 16'd0 && mul_vl_q <= 16'(VLEN) && mul_vstart_q < mul_vl_q);
+      assert (gold.grp_mul_op && dut.grp_mul_op);
+      assert (gold.insn_q == mul_insn_q && dut.insn_q == mul_insn_q);
+      assert (gold.sew_q == mul_sew_q && dut.sew_q == mul_sew_q);
+      assert (gold.lmul_q == mul_lmul_q && dut.lmul_q == mul_lmul_q);
+      assert (gold.vl_q == mul_vl_q && dut.vl_q == mul_vl_q);
+      assert (gold.vstart_q == mul_vstart_q && dut.vstart_q == mul_vstart_q);
+      assert (gold.scalar_q == mul_scalar_q && dut.scalar_q == mul_scalar_q);
+      assert (gold.wide_mul == mul_wide_q && dut.wide_mul == mul_wide_q);
+      assert (gold.wide_mac == mul_mac_q && dut.wide_mac == mul_mac_q);
+      assert (mul_swap_ab_q == (mul_wide_q && (gold.f6 == 6'h3f)));
+      assert (mul_swap_ac_q == ((gold.f6 == 6'h29) || (gold.f6 == 6'h2b)));
+      assert (mul_scalar_b_q == gold.use_scalar && dut.use_scalar == mul_scalar_b_q);
+      assert (mul_offset_q == gold.offset_start && dut.offset_start == mul_offset_q);
+      assert (mul_op_q == gold.rd.mul_op && dut.rd.mul_op == mul_op_q);
+      assert (mul_lmul_q != 3'd4 && !(mul_wide_q && (mul_lmul_q == 3'd3 || mul_sew_q == 2'd3)));
+      assert (gold.vd == mul_vd_q && dut.vd == mul_vd_q);
+      assert (gold.vs1 == mul_vs1_q && dut.vs1 == mul_vs1_q);
+      assert (gold.vs2 == mul_vs2_q && dut.vs2 == mul_vs2_q);
+      assert (gold.raddr_q[3] == 5'd0 && dut.raddr_q[3] == 5'd0);
+      assert (mul_start_beat_q <= mul_last_beat_q && mul_last_beat_q <= 7'd15);
+      assert ((mul_last_beat_q >> (mul_wide_q ? IntWideDstShift : IntMulBeatShift)) <= 7'd7);
+      assert (mul_g_start_beat_q <= mul_g_last_beat_q && mul_g_last_beat_q <= 7'd63);
+      assert (g_mul_rem >= 8'd1 && d_mul_rem <= g_mul_rem);
+
+      // Gold 64-bit multiply stream state invariants.
+      assert (ist inside {5'd0, 5'd24, 5'd25});
+      assert (gold.rd_last_q == mul_g_last_beat_q);
+      assert (g_mul_v == gold.gm_valid_q);
+      if (ist == 5'd24) begin
+        assert (gold.rd_beat_q >= mul_g_start_beat_q && gold.rd_beat_q <= mul_g_last_beat_q);
+        assert (gold.final_read_q == 9'd0);
+      end else if (ist == 5'd25) begin
+        assert ($onehot(gold.final_read_q));
+        if (gold.final_read_q[0]) begin
+          assert (gold.gm_read_q[0]);
+        end else if (gold.final_read_q[1]) begin
+          assert (gold.gm_read_q == 2'b10);
+        end else begin
+          assert (gold.gm_read_q == 2'b00);
+          for (int k = 0; k < 7; k++) begin
+            if (gold.final_read_q[k+2]) begin
+              assert (gold.gm_valid_q[k]);
+              for (int j = 0; j < k; j++) assert (!gold.gm_valid_q[j]);
+            end
+          end
+        end
+      end else begin
+        assert (gold.we_q && gold.final_read_q == 9'd0 &&
+                gold.gm_read_q == 2'd0 && gold.gm_valid_q == 7'd0);
+      end
+
+      // DUT 128/256-bit multi-lane multiply stream state, addressing,
+      // active-mask, lane occupancy, and zero-false-bypass invariants.
+      assert (dut.state inside {5'd0, 5'd24, 5'd25});
+      assert (dut.rd_last_q == mul_last_beat_q);
+      assert (d_mul_v == dut.gm_valid_q);
+      for (int l = 1; l < IntMulLanes; l++) begin
+        assert (d_mul_v_all[l] == (((l < IntWideMulLanes) || !mul_wide_q) ? dut.gm_valid_q : 7'd0));
+      end
+
+      // Bypass-ring cleanliness: any stale bit from a prior transaction shifts
+      // out strictly before beat 0 reaches Stage 5.
+      assert (mul_byp_clean_q >= 4'd3 && mul_byp_clean_q <= 4'd10);
+      if (dut.gm_read_q[1]) assert (mul_byp_clean_q >= 4'd4);
+      for (int k = 0; k < 5; k++) begin
+        if (dut.gm_valid_q[k]) assert (mul_byp_clean_q >= 4'(k + 5));
+      end
+      if (dut.gm_valid_q[5] || dut.gm_valid_q[6] || (|mul_byp_from_txn_q))
+        assert (mul_byp_clean_q == 4'd10);
+      for (int k = 0; k < 10; k++) begin
+        if (k < int'(mul_byp_clean_q))
+          assert (dut.byp_valid_q[k] == mul_byp_from_txn_q[k]);
+          else assert (!mul_byp_from_txn_q[k]);
+      end
+
+      if (dut.state == 5'd24) begin
+        assert (dut.final_read_q == 9'd0);
+        assert (dut.rd_beat_q >= mul_start_beat_q && dut.rd_beat_q <= mul_last_beat_q);
+        assert (dut.rd_first_q == (dut.rd_beat_q == mul_start_beat_q));
+        assert (dut.gm_read_q[0] == (dut.rd_beat_q > mul_start_beat_q));
+        assert (dut.mul_rem_q == (dut.gm_read_q[0] ? 4'd8 : 4'd0));
+        assert (dut.raddr_q[0] ==
+                mul_vs2_q + 5'(dut.rd_beat_q >> (mul_wide_q ? IntWideSrcShift : IntMulBeatShift)));
+        assert (dut.raddr_q[1] ==
+                mul_vs1_q + 5'(dut.rd_beat_q >> (mul_wide_q ? IntWideSrcShift : IntMulBeatShift)));
+        assert (dut.raddr_q[2] ==
+                mul_vd_q + 5'(dut.rd_beat_q >> (mul_wide_q ? IntWideDstShift : IntMulBeatShift)));
+        if (dut.gm_read_q[0])
+          assert (mul_r1_beat_q + 7'd1 == dut.rd_beat_q);
+          else
+            assert (dut.gm_read_q == 2'b00 && dut.gm_valid_q == 7'd0 &&
+                     mul_byp_from_txn_q == 10'd0);
+      end else if (dut.state == 5'd25) begin
+        assert ($onehot(dut.final_read_q));
+        for (int k = 0; k < 9; k++) begin
+          if (dut.final_read_q[k]) assert (dut.mul_rem_q == (k < 8 ? 4'(8 - k) : 4'd0));
+        end
+        if (dut.final_read_q[0]) begin
+          assert (dut.gm_read_q[0] && mul_r1_beat_q == mul_last_beat_q);
+        end else if (dut.final_read_q[1]) begin
+          assert (dut.gm_read_q == 2'b10 && mul_ex_beat_q == mul_last_beat_q);
+        end else begin
+          assert (dut.gm_read_q == 2'b00);
+          for (int k = 0; k < 7; k++) begin
+            if (dut.final_read_q[k+2]) begin
+              assert (dut.gm_valid_q[k] && mul_tag_beat_q[k] == mul_last_beat_q);
+              for (int j = 0; j < k; j++) assert (!dut.gm_valid_q[j]);
+            end
+          end
+        end
+      end else begin
+        assert (dut.gm_read_q == 2'd0 && dut.gm_valid_q == 7'd0 && dut.mul_rem_q == 4'd0);
+        assert (dut.final_read_q == 9'd0);
+      end
+
+      // Contiguous pipeline beat progression invariants (no bubbles in STREAM_ISSUE=0).
+      for (int b = 1; b < 18; b++) begin
+        if ((|(mul_occ & ((19'd1 << b) - 19'd1))) && (|(mul_occ >> (b + 1)))) assert (mul_occ[b]);
+      end
+      if (dut.gm_read_q[1] && dut.gm_read_q[0]) assert (mul_ex_beat_q + 7'd1 == mul_r1_beat_q);
+      if (dut.gm_valid_q[0] && dut.gm_read_q[1]) assert (mul_tag_beat_q[0] + 7'd1 == mul_ex_beat_q);
+      for (int k = 1; k < 7; k++) begin
+        if (dut.gm_valid_q[k] && dut.gm_valid_q[k-1])
+          assert (mul_tag_beat_q[k] + 7'd1 == mul_tag_beat_q[k-1]);
+      end
+      if (mul_byp_from_txn_q[0] && dut.gm_valid_q[6])
+        assert (mul_byp_beat_q[0] + 7'd1 == mul_tag_beat_q[6]);
+      for (int k = 1; k < 10; k++) begin
+        if (mul_byp_from_txn_q[k] && mul_byp_from_txn_q[k-1])
+          assert (mul_byp_beat_q[k] + 7'd1 == mul_byp_beat_q[k-1]);
+      end
+
+      // Beat metadata, active-mask, and lane launch pin verification.
+      if (dut.gm_read_q[0]) begin
+        assert (mul_r1_beat_q >= mul_start_beat_q && mul_r1_beat_q <= mul_last_beat_q);
+        assert (dut.r1_q.first == (mul_r1_beat_q == mul_start_beat_q));
+        assert (dut.r1_q.wide == mul_wide_q && dut.r1_q.mac == mul_mac_q &&
+                dut.r1_q.swap_ab == mul_swap_ab_q && dut.r1_q.swap_ac == mul_swap_ac_q &&
+                dut.r1_q.scalar_b == mul_scalar_b_q && dut.r1_q.vm == mul_insn_q[25] &&
+                dut.r1_q.sew == mul_sew_q && dut.r1_q.vl == mul_vl_q &&
+                dut.r1_q.start == mul_vstart_q && dut.r1_q.mul_op == mul_op_q);
+        assert (dut.r1_q.vd ==
+                mul_vd_q + 5'(mul_r1_beat_q >> (mul_wide_q ? IntWideDstShift : IntMulBeatShift)));
+        assert (dut.r1_q.lane ==
+                (mul_wide_q ?
+                 ((IntWideSrcBeats == 2) ? IntLaneBits'(mul_r1_beat_q[0]) :
+                  IntLaneBits'(mul_r1_beat_q[1:0])) :
+                 ((IntMulBeatsPerReg == 1) ? '0 : IntLaneBits'(mul_r1_beat_q[0]))));
+        assert (dut.r1_q.base ==
+                (16'(mul_r1_beat_q) <<
+                 ((mul_wide_q ? IntWideShiftBase : IntMulShiftBase) - mul_sew_q)));
+      end
+      if (dut.gm_read_q[1]) begin
+        assert (int_age_q == 2'd2);
+        assert (mul_ex_beat_q >= mul_start_beat_q && mul_ex_beat_q <= mul_last_beat_q);
+        assert (dut.ex_q.first == (mul_ex_beat_q == mul_start_beat_q));
+        assert (dut.ex_q.wide == mul_wide_q && dut.ex_q.mac == mul_mac_q &&
+                dut.ex_q.swap_ab == mul_swap_ab_q && dut.ex_q.swap_ac == mul_swap_ac_q &&
+                dut.ex_q.scalar_b == mul_scalar_b_q && dut.ex_q.vm == mul_insn_q[25] &&
+                dut.ex_q.sew == mul_sew_q && dut.ex_q.vl == mul_vl_q &&
+                dut.ex_q.start == mul_vstart_q && dut.ex_q.mul_op == mul_op_q);
+        assert (dut.ex_q.vd ==
+                mul_vd_q + 5'(mul_ex_beat_q >> (mul_wide_q ? IntWideDstShift : IntMulBeatShift)));
+        assert (dut.ex_q.lane ==
+                (mul_wide_q ?
+                 ((IntWideSrcBeats == 2) ? IntLaneBits'(mul_ex_beat_q[0]) :
+                  IntLaneBits'(mul_ex_beat_q[1:0])) :
+                 ((IntMulBeatsPerReg == 1) ? '0 : IntLaneBits'(mul_ex_beat_q[0]))));
+        assert (dut.ex_q.base ==
+                (16'(mul_ex_beat_q) <<
+                 ((mul_wide_q ? IntWideShiftBase : IntMulShiftBase) - mul_sew_q)));
+        assert (dut.mul_op == mul_op_q);
+        for (int l = 0; l < IntMulLanes; l++) begin
+          assert (dut.mul_lane_valid[l] == ((l == 0) || (l < IntWideMulLanes) || !mul_wide_q));
+        end
+        for (int k = 0; k < IntMulActW; k++) begin
+          e_idx = dut.ex_q.base + 16'(k);
+          exp_act = (6'(k) < ((mul_wide_q ? 6'(IntWideActW) : 6'(IntMulActW)) >> mul_sew_q)) &&
+              (e_idx < mul_vl_q) && (e_idx >= mul_vstart_q) &&
+              (mul_insn_q[25] ||
+               (dut.ex_q.first ? dut.i_rdata[3][e_idx[IntMaskBits-1:0]] :
+                dut.mask0_q[e_idx[IntMaskBits-1:0]]));
+          assert (dut.mul_act_in[k] == exp_act);
+        end
+      end else begin
+        assert (dut.mul_lane_valid == '0);
+      end
+
+      // Tag, bypass-ring metadata, and strict no-false-bypass proof across
+      // all VLENs, SEWs, LMULs, ops, vstart, and vl in STREAM_ISSUE=0.
+      for (int k = 0; k < 7; k++) begin
+        if (dut.gm_valid_q[k]) begin
+          assert (mul_tag_beat_q[k] >= mul_start_beat_q && mul_tag_beat_q[k] <= mul_last_beat_q);
+          assert (dut.gm_tag_q[k] == {
+            mul_wide_q,
+            mul_mac_q,
+            mul_swap_ac_q,
+            mul_sew_q,
+            mul_vd_q + 5'(mul_tag_beat_q[k] >> (mul_wide_q ? IntWideDstShift : IntMulBeatShift)),
+            mul_wide_q ?
+                ((IntWideSrcBeats == 2) ? IntLaneBits'(mul_tag_beat_q[k][0]) :
+                 IntLaneBits'(mul_tag_beat_q[k][1:0])) :
+                ((IntMulBeatsPerReg == 1) ? '0 : IntLaneBits'(mul_tag_beat_q[k][0]))
+          });
+        end
+      end
+      for (int k = 0; k < 10; k++) begin
+        if (mul_byp_from_txn_q[k]) begin
+          assert (mul_byp_beat_q[k] >= mul_start_beat_q && mul_byp_beat_q[k] <= mul_last_beat_q);
+          assert (dut.byp_vd_q[k] ==
+                  mul_vd_q +
+                  5'(mul_byp_beat_q[k] >> (mul_wide_q ? IntWideDstShift : IntMulBeatShift)));
+          if (IntMulBeatsPerReg == 2) begin
+            if (!mul_byp_beat_q[k][0])
+              assert (dut.byp_be_q[k][Bytes-1:Bytes/2] == '0);
+              else assert (dut.byp_be_q[k][Bytes/2-1:0] == '0);
+          end
+        end
+      end
+      if (dut.gm_valid_q[5]) begin
+        assert (mul_byp_clean_q == 4'd10);
+        for (int k = 0; k < 9; k++) begin
+          if (mul_byp_from_txn_q[k]) assert (mul_byp_beat_q[k] + 7'(k + 2) == mul_tag_beat_q[5]);
+        end
+      end
+      if (dut.gm_valid_q[6]) begin
+        assert (mul_byp_clean_q == 4'd10);
+        for (int k = 0; k < 10; k++) begin
+          if (mul_byp_from_txn_q[k]) assert (mul_byp_beat_q[k] + 7'(k + 1) == mul_tag_beat_q[6]);
+        end
+      end
+      assert (dut.mul_late_z_en == '0);
+      assert (dut.wide_wb == dut.wide_wb_raw);
     end
   end
 end
