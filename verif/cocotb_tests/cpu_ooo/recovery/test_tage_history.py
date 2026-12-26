@@ -672,6 +672,33 @@ async def test_commit_miss_rewinds_to_retiring_row(
 
 
 @cocotb.test()
+@cocotb.parametrize(slot=(0, 1), raw=(False, True))
+async def test_ghr_alternate_survives_ftq(dut: Any, slot: int, raw: bool) -> None:
+    """A correct lone provider disagrees with the saved base despite steering."""
+    await _setup_test(dut)
+    lookup = {**LOOKUP_A, "taken": int(not raw), "alt_tagged": 0}
+    idx = await _accept_branch(
+        dut,
+        slot=slot,
+        lookup=lookup,
+        bank=slot,
+        base_taken=raw,
+        pred_taken=not raw,
+        cf=True,
+    )
+    dut.i_base_taken.value = int(not raw) << slot
+    await _allocate(dut, 9, idx, slot=slot)
+    await _commit(
+        dut, [{"valid": 1, "cond_branch": 1, "tag": 9, "taken": int(not raw)}, None]
+    )
+    train = _train(dut)
+    assert train["valid"] and train["bank"] == slot
+    assert {k: train["lookup"][k] for k in lookup} == lookup
+    assert train["alt_taken"] == raw
+    assert train["taken"] != raw and not train["mispredicted"]
+
+
+@cocotb.test()
 async def test_retired_branch_trains_from_its_saved_lookup(dut: Any) -> None:
     """Commit trains with the saved lookup, bank, alternate, and outcome."""
     await _setup_test(dut)

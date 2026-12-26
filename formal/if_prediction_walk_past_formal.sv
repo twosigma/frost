@@ -332,6 +332,10 @@ module if_prediction_walk_past_formal (
 `endif
       .i_pd_backing_refresh(1'b0),
       .i_pd_backing_refresh_pc('0),
+      .i_pd_accept(1'b0),
+      .i_pd_redirect_slot2(1'b0),
+      .i_pd_q_cond_branch(2'b00),
+      .o_tage_base_taken(),
       .o_pc(if_pc),
       .o_fetch_replay_consume(fetch_replay_consume),
       .o_fetch_live_claim(),
@@ -533,7 +537,7 @@ module if_prediction_walk_past_formal (
   // Relate the parcel bytes and their predecode sideband fields across every
   // occupied entry of the decoupled parcel queue.
   localparam int unsigned FParcelBits =
-      16 + 4 + 2 + 5 + 3 + 23 + 2 + 2 + 2 + 3 + (riscv_pkg::PhysAddrBits - 1);
+      16 + 4 + 2 + 5 + 3 + 23 + 2 + 2 + 3 + 3 + (riscv_pkg::PhysAddrBits - 1);
 
   function automatic logic parcel_sideband_ok(input logic [FParcelBits-1:0] raw);
     logic [15:0] hw;
@@ -770,6 +774,16 @@ module fetch_btb_2w #(
     input  logic [          XLEN-1:0] i_ras_top,
     input  logic                      i_ras_page_cross,
     input  logic [      BIM_BITS-3:0] i_ras_even_dir_idx,
+    input  logic [      BIM_BITS-3:0] i_pc_even_dir_idx = '0,
+    input  logic [              23:0] i_ghr_hist_lo = '0,
+    output logic [      BIM_BITS-3:0] o_ghr_idx_fold,
+    output logic [               5:0] o_ghr_tag_fold,
+    input  logic                      i_ghr_train_valid = 1'b0,
+    input  logic [      BIM_BITS+6:1] i_ghr_train_pc = '0,
+    input  logic [      BIM_BITS-3:0] i_ghr_train_idx_fold = '0,
+    input  logic [               5:0] i_ghr_train_tag_fold = '0,
+    input  logic                      i_ghr_train_taken = 1'b0,
+    input  logic                      i_ghr_train_alloc = 1'b0,
     output logic                      o_taken,
     output logic                      o_taken_steer,
     output logic [               1:0] o_taken_pos,
@@ -783,6 +797,9 @@ module fetch_btb_2w #(
     output logic                      o_is_return_raw,
     output logic                      o_is_jump,
     output logic                      o_strong,
+    output logic                      o_base_taken,
+    output logic [               1:0] o_base_pos,
+    output logic                      o_base_compressed,
     output logic                      o_target_halfword,
     output logic                      o_is_span,
     output logic                      o_need_word1,
@@ -818,11 +835,19 @@ module fetch_btb_2w #(
     input  logic                      i_invalidate_all
 );
   (* anyseq *) logic f_taken, f_comp, f_call, f_ret, f_tgt_cached, f_w0, f_w1;
-  (* anyseq *) logic [1:0] f_pos;
-  (* anyseq *) logic f_jump, f_strong, f_tgt_halfword;
+  (* anyseq *) logic [1:0] f_pos, f_base_pos;
+  (* anyseq *) logic f_base_comp;
+  (* anyseq *) logic f_jump, f_strong, f_base_taken, f_tgt_halfword;
+  (* anyseq *) logic [BIM_BITS-3:0] f_ghr_idx_fold;
+  (* anyseq *) logic [5:0] f_ghr_tag_fold;
   assign o_is_jump         = f_jump;
   assign o_strong          = f_strong;
+  assign o_base_taken      = f_base_taken;
+  assign o_base_pos        = f_base_pos;
+  assign o_base_compressed = f_base_comp;
   assign o_target_halfword = f_tgt_halfword;
+  assign o_ghr_idx_fold    = f_ghr_idx_fold;
+  assign o_ghr_tag_fold    = f_ghr_tag_fold;
   (* anyseq *) logic [XLEN-2:0] f_target_hw;
 
   logic [XLEN-1:0] eff_target;

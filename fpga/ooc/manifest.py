@@ -58,7 +58,7 @@ DATA_COUNTS = (
     (126, 158, 4661, 3377),
     (56, 41, 750, 711),
     (48, 36, 886, 830),
-    (64, 34, 1955, 1613),
+    (67, 35, 1959, 1615),
     (65, 66, 1071, 4574),
 )
 # With the 2 GiB alias, each physical address grows by one bit, including
@@ -858,7 +858,7 @@ def associations(c, f, modules, text, defines):
         )
     require(
         sum(len(v["ports"]) for v in result.values())
-        == (0, 122, 192, 92, 88, 339, 99, 201, 215, 184)[c.h]
+        == (0, 122, 192, 92, 88, 339, 99, 201, 219, 184)[c.h]
         + (2 if f.has_keys and c.h in (2, 5) else 0)
         + (1 if f.has_filter and c.h == 9 else 0)
         + (1 if f.has_vector_events and c.h == 6 else 0)

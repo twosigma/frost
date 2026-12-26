@@ -8,6 +8,7 @@ if_slot2_bimodal_cover bimodal
 
 [options]
 if_slot2_precompute_bmc: mode bmc
+if_slot2_precompute_bmc: timeout 7380
 if_slot2_precompute_bmc: depth 8
 if_slot2_precompute_cover: mode cover
 if_slot2_precompute_cover: depth 8

@@ -1,7 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_parcel_delivery_bmc]": {
-    "seconds": 26.42,
-    "source": "local-fetch-sideband-delivery",
-    "memory_peak_bytes": 391913472
+    "seconds": 88.83,
+    "source": "local-scalar-regression-cpu",
+    "memory_peak_bytes": 391913472,
+    "memory_source": "local-fetch-sideband-delivery"
   }
 }

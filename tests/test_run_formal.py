@@ -816,14 +816,14 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_sideband_store", "prove_direct"): 120,
     ("fetch_sideband_store", "cover_direct"): 120,
     ("fetch_sideband_delivery", "prove"): 180,
-    ("fetch_sideband_delivery", "cover"): 180,
+    ("fetch_sideband_delivery", "cover"): 300,
     ("fetch_sideband_delivery", "prove_pair_uncached"): 180,
-    ("fetch_sideband_delivery", "cover_pair_uncached"): 180,
+    ("fetch_sideband_delivery", "cover_pair_uncached"): 300,
     ("fetch_owner_lead", "prove"): 300,
     ("fetch_owner_lead", "cover"): 480,
     ("fetch_owner_lead", "prove_pair_uncached"): 300,
     ("fetch_owner_lead", "cover_pair_uncached"): 480,
-    ("fetch_parcel_delivery", "bmc"): 180,
+    ("fetch_parcel_delivery", "bmc"): 240,
     ("fetch_parcel_delivery", "cover"): 180,
     ("fetch_parcel_queue", "bmc"): 5220,
     ("fetch_parcel_queue", "cover"): 120,
@@ -841,7 +841,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_shadow_capture", "cover_pair_direct"): 180,
     ("fetch_shadow_capture", "prove_pair_uncached"): 60,
     ("fetch_shadow_capture", "cover_pair_uncached"): 60,
-    ("if_slot2_precompute", "if_slot2_precompute_bmc"): 3600,
+    ("if_slot2_precompute", "if_slot2_precompute_bmc"): 7380,
     ("if_prediction_walk_past", "bmc"): 1920,
     ("if_prediction_walk_past", "prove_queue_source"): 1200,
     ("if_prediction_walk_past", "continuity"): 1620,
@@ -852,11 +852,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("if_prediction_walk_past", "protect_cover"): 120,
     ("if_prediction_walk_past", "tage_start_prove"): 300,
     ("if_prediction_walk_past", "tage_start_cover"): 300,
-    ("predictor_fetch_contract", "cover"): 180,
+    ("predictor_fetch_contract", "cover"): 240,
     ("predictor_fetch_contract", "cover_backing"): 1260,
     ("predictor_fetch_contract", "prove_addresses"): 120,
-    ("predictor_fetch_contract", "prove_buffer_source"): 1200,
-    ("predictor_fetch_contract", "prove_queue_sideband"): 1800,
+    ("predictor_fetch_contract", "prove_buffer_source"): 1620,
+    ("predictor_fetch_contract", "prove_queue_sideband"): 2040,
     ("predictor_fetch_contract", "prove_order"): 180,
     ("predictor_fetch_contract", "prove_slot1_sources"): 660,
     ("predictor_fetch_contract", "prove_slot2_sources"): 660,
@@ -4988,6 +4988,14 @@ FORMAL_TARGETS = [
             "bmc_halfword_key",
             "cover_halfword_key",
         ),
+    ),
+    FormalTarget(
+        "fetch_ghr_dir_override.sby",
+        "Tagged F0 global-history direction override table in fetch_btb_2w: "
+        "folded GHR tracking, lookup rows, scrub on reset/invalidate, strong-only "
+        "non-jump override, paired PC-only winner independence, training keys and bypass",
+        tasks=(),
+        local_tasks=("prove", "bmc", "cover"),
     ),
     FormalTarget(
         "pd_backing_redirect.sby",
@@ -13325,13 +13333,14 @@ def test_predictor_twins_use_the_core_connections() -> None:
     assert expr(twin, "accept").replace("i.", "").replace("o.", "") == expr(
         core, pin(core_hist, "i_pd_accept")
     )
-    for bus, name in (("i_tage_slot_bank", "bank"), ("i_base_taken", "base_taken")):
-        core_name = pin(core_hist, bus)
-        assert pin(twin_hist, bus) == name
-        expected = "{" + ",".join(expr(core, f"{core_name}[{s}]") for s in (1, 0)) + "}"
-        # The twin takes the core's package switch as a parameter.
-        expected = expected.replace("riscv_pkg::Slot2BimodalFallback", "SLOT2_BIMODAL")
-        assert expr(twin, name).replace("i.", "") == expected
+    bank = pin(core_hist, "i_tage_slot_bank")
+    expected = "{" + ",".join(expr(core, f"{bank}[{s}]") for s in (1, 0)) + "}"
+    assert expr(twin, pin(twin_hist, "i_tage_slot_bank")).replace("i.", "") == expected
+
+    # IF supplies the counterfactual alternate separately from the steered packet.
+    base = pin(core_if, "o_tage_base_taken")
+    assert expr(core, pin(core_hist, "i_base_taken")) == base
+    assert pin(twin_hist, "i_base_taken") == f"i.{base}"
 
 
 def test_fetch_contract_selects_its_mutation_cases() -> None:

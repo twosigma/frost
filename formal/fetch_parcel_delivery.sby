@@ -8,6 +8,7 @@ cover: mode cover
 depth 6
 vcd_sim on
 timeout 180
+bmc: timeout 240
 
 [engines]
 btor btormc

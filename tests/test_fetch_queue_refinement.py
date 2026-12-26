@@ -299,3 +299,22 @@ def test_fetch_pc_controls_checks_pinned_reference_port(
     else:
         with pytest.raises(RuntimeError, match=error):
             pc_controls.check_reference_interface(tmp_path)
+
+
+@pytest.mark.parametrize("prefix", ["", "u_parcel_queue."])
+def test_reference_queue_widths(prefix: str) -> None:
+    """A stale parcel or predictor layout invalidates the representation check."""
+
+    def module(parcel: int, meta: int) -> dict[str, Any]:
+        return {
+            "netnames": {
+                prefix + "i_push_parcels": {"bits": list(range(4 * parcel))},
+                prefix + "i_push_meta": {"bits": list(range(meta))},
+            }
+        }
+
+    current = module(94, 698)
+    refinement.check_queue_widths([current, current], prefix)
+    for stale in (module(93, 698), module(94, 670)):
+        with pytest.raises(ValueError, match="queue input widths"):
+            refinement.check_queue_widths([stale, current], prefix)

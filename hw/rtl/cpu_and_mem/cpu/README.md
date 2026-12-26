@@ -252,7 +252,7 @@ and fetch cycles while computing the lower-priority PC arms independently.
 
 | Structure | Size | Predicts | Trained by |
 |-----------|------|----------|------------|
-| Fast BTB (`fetch_btb_2w`) | 256 entries by default, direct-mapped in two 128-entry even/odd word banks, 2-bit counters; 512 entries as a [build option](#fast-btb-size) | First taken branch, JAL, or JALR across both adjacent words `W` and `W+1` of a 64-bit fetch window; typed as a call, return, or swap | Mispredicted conditional branches, JALs, and JALRs; correctly predicted conditional branches at commit (registered one cycle). With `ColdReturnRedirect` set, the default, a correctly predicted return or eligible direct jump (`JAL`/`C.J`) installs its entry at commit without strengthening the counter |
+| Fast BTB (`fetch_btb_2w`) | 256 entries by default, direct-mapped in two 128-entry even/odd word banks, 2-bit counters; 512 entries as a [build option](#fast-btb-size); paired with a 512-entry (2 x 256) 6-bit-tagged F0 global-history direction override table | First taken branch, JAL, or JALR across both adjacent words `W` and `W+1` of a 64-bit fetch window; typed as a call, return, or swap | Fast BTB: mispredicted conditional branches, JALs, and JALRs; correctly predicted conditional branches at commit (registered one cycle); weak-install at commit for returns and eligible direct jumps (`JAL`/`C.J`) when `ColdReturnRedirect` is set. F0 GHR override table: allocated weakly on TAGE-qualified PD direction redirects and updated on matching PD-accepted conditional branches |
 | Backing BTB (`backing_btb`) | 1024 entries, two-way set-associative | Target of a JAL or JALR in any of the window's four halfwords that the fast BTB did not predict taken, through a PD redirect | Mispredicted JALs and JALRs at recovery. Each live qualifying backing hit in PD requests a refresh of replacement state |
 | Return address stack (`return_address_stack`) | 16 entries (`RasDepth`) | Target of a fast-BTB hit typed as a return (`jalr x0, 0(ra)`, `c.jr ra`) or coroutine swap (`jalr t0, 0(ra)`), and of a backing BTB redirect for one. With `ColdReturnRedirect` set, the default, also of one that neither BTB predicts | Speculative F0 calls/returns (registered one cycle); restored uniformly from EX recovery, unstalled PD redirects, or F1 resteers/span-tail faults |
 | Bimodal direction predictor (`fetch_dir_4b`) | 1024 2-bit counters in four halfword banks | Direction of slot-1 conditional branches without a taken BTB prediction or a tagged match, and of slot-2 ones with `Slot2BimodalFallback` set (looked up for all four halfwords in F0 and carried with each parcel) | Each conditional branch at commit |
@@ -298,6 +298,29 @@ taken fast-BTB hit against the fetched window's real instruction boundaries,
 compressed/native size, control-flow opcode class, and fetch faults, cancelling
 any stale hit on an interior halfword or non-control instruction and resteering
 fetch sequentially.
+
+A 512-entry direction table in `fetch_btb_2w` lets F0 anticipate PD
+redirects on history-correlated branches. It has two banks of 256 rows in
+distributed RAM. Each entry holds a valid bit, a halfword bit, a 6-bit tag
+and a 2-bit saturating counter. F0 mixes the PC with locally registered
+folds of the newest 24 global direction bits. A matching entry overrides
+a conditional fast-BTB hit only at `2'b11` or `2'b00`. Reset or invalidation
+starts a 256-cycle scrub that writes zeros to both banks and both copies.
+The scrub blocks overrides and training writes.
+
+A TAGE-qualified PD direction redirect can allocate a weak entry. Accepted
+branches update matching entries through a two-stage pipeline with forwarding.
+Training uses TAGE on a hit and the raw bimodal bit on a miss, including for
+slot 2 when its PD bimodal fallback is disabled.
+
+For TAGE usefulness, the fast BTB separately selects the winner its PC-only
+counters predict. A taken first word blocks the second even if the first
+fails tier or instruction validation. IF checks that winner's own position,
+size, opcode, window width and faults and marks only its starting parcel.
+`o_tage_base_taken` combines that bit with the slot's bimodal prediction
+(enabled for slot 2 only with `Slot2BimodalFallback`). When there is no
+shorter tagged match, the FTQ saves this direction as the alternate even
+if the history override steers fetch with the provider.
 
 #### Fast BTB size
 

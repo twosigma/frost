@@ -1,0 +1,5 @@
+{
+  "local-scalar-regression-cpu": {
+    "description": "Full scalar proof tasks in the project image. Seconds are measured process and child CPU time from wait4, with one to four tasks in flight. Memory remains attributed to its original measurement."
+  }
+}

@@ -34,6 +34,7 @@ package pd_history_twin_pkg;
     logic [4:1] hist_restore_arm;
     logic [riscv_pkg::TagePathBits-1:0] fetch_pc_path_bits;
     logic [1:0] tage_slot_valid;
+    logic [1:0] if_tage_base_taken;
     riscv_pkg::tage_lookup_t tage_slot_lookup;
     riscv_pkg::tage_lookup_t tage_slot_lookup_2;
     logic [riscv_pkg::TageHistBits-1:0] tage_lookup_hist;
