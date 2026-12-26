@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_due_unpaired_prove]": {
-    "seconds": 7.34,
-    "source": "local-vec-fp-options",
-    "memory_peak_bytes": 339271680
+    "seconds": 25.238,
+    "source": "local-vec-bf16-narrow",
+    "memory_peak_bytes": 299290624,
+    "memory_source": "local-vec-bf16-narrow",
+    "observations": [
+      {
+        "seconds": 7.34,
+        "source": "local-vec-fp-options",
+        "memory_peak_bytes": 339271680
+      }
+    ]
   }
 }

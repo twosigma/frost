@@ -5479,8 +5479,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_fp_exec",
             hdl_toplevel_module="vec_fp_exec",
             description=(
-                f"FP parallel beats, divide and root reuse, snapshots, sum crossings and restart "
-                f"with VRF_REG_DATA=1 at VLEN {vlen}"
+                f"FP parallel beats, divide and root reuse, snapshots, sum crossings, restart "
+                f"and BF16 narrowing read-ahead where enabled with VRF_REG_DATA=1 at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )

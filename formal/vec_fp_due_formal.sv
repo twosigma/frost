@@ -29,6 +29,10 @@ module vec_fp_due_formal (
     input logic idle_port_q,
     input logic bc_port_q,
     input logic pre_q,
+    input logic pre2_q,
+    input logic snap_q,
+    input logic second_read,
+    input logic snapshot,
     input logic extract_q,
     input logic issue_q,
     input logic idle,
@@ -48,7 +52,18 @@ module vec_fp_due_formal (
     input logic roll_cross,
     input logic roll_miss,
     input logic roll_cancel,
-    input logic due_d
+    input logic due_d,
+    input logic narrow,
+    input logic roll_shape,
+    input logic strides_match,
+    input logic [4:0] src,
+    input logic [4:0] dst,
+    input logic [2:0] last_word,
+    input logic rows_fit,
+    input logic request_next,
+    input logic [2:0] word_idx,
+    input logic [4:0] src_row,
+    input logic [4:0] dst_row
 );
   logic past = 1'b0;
   always_ff @(posedge i_clk) past <= 1'b1;
@@ -56,6 +71,12 @@ module vec_fp_due_formal (
   logic position_next;
   assign due_pair = (last_pair_q == 3'd0) ? 3'd0 : (last_pair_q - 3'd1);
   assign position_next = roll_d && stream_next && group_d < last_group_q && pair_d == due_pair;
+  always_ff @(posedge i_clk) begin
+    if (past && $past(past && !i_rst && narrow && roll_q && request_next)) begin
+      p_narrow_source : assert (src_row == $past(src_row) + 5'd1);
+      p_narrow_dest : assert (dst_row == $past(dst_row) + 5'($past(word_idx[0])));
+    end
+  end
   always_comb begin
     if (!past) assume (i_rst);
     // vec_unit issues only into a ready executor.
@@ -64,10 +85,22 @@ module vec_fp_due_formal (
       p_idle : assert (idle_port_q == idle);
       p_broadcast : assert (bc_port_q == broadcast);
       p_prepare : assert (pre_q == prepare);
+      p_second : assert (pre2_q == second_read);
+      p_snapshot : assert (snap_q == snapshot);
       p_extract : assert (extract_q == extract);
       p_stream : assert (issue_q == stream);
       p_roll_not_sum : assert (!(roll_q && sum_q));
+      p_strides : assert (!roll_shape || strides_match);
+      // A narrow BF16 group consumes a whole source row and half a
+      // destination row. Check the actual addresses after a request,
+      // independently of the data response, including the row-31 edge.
+      if (narrow && pre_q) begin
+        p_narrow_decode : assert (roll_shape);
+        p_narrow_fit :
+        assert (rows_fit == (6'(src) + 6'(last_word) < 32 && 6'(dst) + 6'(last_word[2:1]) < 32));
+      end
       if (!i_rst) begin
+        c_narrow : cover (narrow && roll_q && roll_cross && word_idx == 2);
         p_due : assert (due_d == position_next);
         c_accept_in_broadcast : cover (accept_instruction && broadcast);
         c_enter : cover (due_d && !issue_q);
@@ -90,6 +123,10 @@ bind vec_fp_exec vec_fp_due_formal due_position_check (
     .idle_port_q,
     .bc_port_q,
     .pre_q,
+    .pre2_q,
+    .snap_q,
+    .second_read(state == PRE2),
+    .snapshot(state == SNAP),
     .extract_q,
     .issue_q,
     .idle(state == IDLE),
@@ -109,5 +146,21 @@ bind vec_fp_exec vec_fp_due_formal due_position_check (
     .roll_cross,
     .roll_miss,
     .roll_cancel,
-    .due_d
+    .due_d,
+    .narrow(sew_q == 1 && riscv_pkg::vector_bf16_narrow(insn_q)),
+    .roll_shape,
+    .strides_match(
+        widest_d == (narrowing_d ? aw_d : dw_d) &&
+        (narrowing_d || aw_d == dw_d) == (aw_d == widest_d) &&
+        narrowing_d == (dw_d < widest_d) &&
+        (!use_b_d || wide_d == (bw_d < widest_d))
+    ),
+    .src(vs2),
+    .dst(vd),
+    .last_word(last_group[2:0]),
+    .rows_fit,
+    .request_next,
+    .word_idx(addr_tag_q.word_idx),
+    .src_row(o_raddr[0]),
+    .dst_row(o_raddr[2])
 );

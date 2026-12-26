@@ -14,6 +14,7 @@
 
 """Cycle and byte scoreboard for the real two- or four-lane BF16 executor."""
 
+from collections.abc import Iterable
 from dataclasses import replace
 from itertools import product
 import os
@@ -118,6 +119,11 @@ def _cases(vlen: int) -> Any:
 @cocotb.test()
 async def score_stream(dut: Any) -> None:
     """Compare pre-edge launches, flags, owners, register samples and actual W0 writes."""
+    await check_stream(dut, _cases(len(dut.o_wdata)))
+
+
+async def check_stream(dut: Any, cases: Iterable[tuple[Image, list[int]]]) -> None:
+    """Score a sequence of BF16 programs from acceptance through idle."""
     vlen = len(dut.o_wdata)
     size = vlen // 8
     lanes = int(dut.LANES.value)
@@ -144,7 +150,7 @@ async def score_stream(dut: Any) -> None:
         await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
     owner = 0
-    for count, (image, words) in enumerate(_cases(vlen)):
+    for count, (image, words) in enumerate(cases):
         memory = bytearray(image.vrf)
         samples = 0
         index = 0
@@ -184,7 +190,7 @@ async def score_stream(dut: Any) -> None:
                     uses_fp_roll = (
                         fp_rolling
                         and not bf_rolling
-                        and op in (VV, VF, WIDEN)
+                        and (lanes == 4 or op in (VV, VF, WIDEN))
                         and image.start == 0
                         and image.vl > 8
                     )

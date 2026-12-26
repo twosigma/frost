@@ -1787,7 +1787,8 @@ module vec_fp_exec #(
   assign roll_cvt = insn_q[14:12] == 1 && f6 == 6'h12 &&
       ((vs1[4:3] == 2'b00 && vs1[2:1] != 2'b10) ||
        ((sew_q == 1 || sew_q == 2) && vs1[4:3] == 2'b01 && vs1 != 5'd13) ||
-       (riscv_pkg::VectorZvfbfmin && !Bf16Rolling && sew_q == 1 && vs1 == 5'd13));
+       (riscv_pkg::VectorZvfbfmin && !Bf16Rolling && sew_q == 1 &&
+        (vs1 == 5'd13 || (LANES == 4 && vs1 == 5'd29))));
   assign roll_unary = insn_q[14:12] == 1 && f6 == 6'h13 && vs1 == 5'd16;
   assign roll_shape = insn_q[6:0] == 7'h57 && sew_q != 0 &&
       (roll_arith_same || roll_arith_wide || roll_cvt || roll_unary);
@@ -1812,7 +1813,11 @@ module vec_fp_exec #(
     endcase
   end
   // Check the last used row with carry before narrowing any address.
-  assign rows_fit = 6'(vd) + 6'(last_group[2:0]) < 32 &&
+  // At VLEN 256, BF16 narrowing has eight elements per source register
+  // and sixteen per destination. Check both bounds alongside other shapes.
+  assign rows_fit = (LANES == 4 && narrowing_d) ?
+      (6'(vd) + 6'(last_element[5:4]) < 32 && 6'(vs2) + 6'(last_element[5:3]) < 32) :
+      6'(vd) + 6'(last_group[2:0]) < 32 &&
       6'(vs2) + (6'(last_group[2:0]) >> (dw_d - aw_d)) < 32 &&
       (scalar_form_d || conversion_d || f6 == 6'h13 ||
        6'(vs1) + (6'(last_group[2:0]) >> (dw_d - bw_d)) < 32);
@@ -1866,7 +1871,10 @@ module vec_fp_exec #(
           (snap_q || (roll_swap && 4'(group_q) + 4'd2 <= 4'(last_group_q)))));
   wire use_b_d = !scalar_form_d && !conversion_d && f6 != 6'h13;
   wire use_b_req = pre_q ? use_b_d : use_b_q;
-  assign advance_source   = (pre_q ? (aw_d == dw_d) : (aw == dw)) || addr_tag_q.word_idx[0];
+  // Each group is one register of the wider operand. Narrowing uses a
+  // new source each time and advances the destination every other group.
+  assign advance_source = narrowing_d || (pre_q ? (aw_d == dw_d) : (aw == dw)) ||
+      addr_tag_q.word_idx[0];
   assign advance_source_b = (pre_q ? (bw_d == dw_d) : (bw == dw)) || addr_tag_q.word_idx[0];
 
   // The requested word can lead the consumer by up to three. Derive the
@@ -1878,9 +1886,9 @@ module vec_fp_exec #(
   always_ff @(posedge i_clk) begin
     if (pre_q || (roll_cross && group_d < last_group_q)) begin
       expected_word_q <= next_word;
-      expected_q[0] <= vs2 + (5'(next_word) >> (dw_d - aw_d));
+      expected_q[0] <= vs2 + (5'(next_word) >> (widest_d - aw_d));
       expected_q[1] <= vs1 + (5'(next_word) >> (dw_d - bw_d));
-      expected_q[2] <= vd + 5'(next_word);
+      expected_q[2] <= vd + (5'(next_word) >> (widest_d - dw_d));
       use_b_q <= use_b_d;
     end
     // Mirror both registered read stages even on a repeated address.
@@ -2515,12 +2523,12 @@ module vec_fp_exec #(
       raddr_q[1] <= vs1 + 5'(bf_roll_index >> 4);
       raddr_q[2] <= vd + 5'(bf_roll_index >> (dw == 2 ? 3 : 4));
     end
-    // Address parity belongs to the leading request. Widening consumes
+    // Address parity belongs to the leading request. A narrow port uses
     // both halves of a narrow register before that port advances.
     if (request_next) begin
       if (advance_source) raddr_q[0] <= raddr_q[0] + 5'd1;
       if (use_b_req && advance_source_b) raddr_q[1] <= raddr_q[1] + 5'd1;
-      raddr_q[2] <= raddr_q[2] + 5'd1;
+      raddr_q[2] <= raddr_q[2] + 5'(!narrowing_d || addr_tag_q.word_idx[0]);
     end else if (prefetch_candidate) begin
       raddr_q[0] <= i_insn[24:20];
       raddr_q[1] <= i_insn[19:15];
@@ -2732,13 +2740,14 @@ module vec_fp_exec #(
           assert ($stable({insn_q, context_q, sew_q, scalar_q, vl_q, aw, bw, dw, rm_q}));
         end
         assert (Rolling && first_snapshot_q && overlap_saved_q && roll_shape);
-        assert (aw <= dw && bw <= dw);
+        assert (bw <= dw);
+        if (aw > dw) assert (LANES == 4 && riscv_pkg::vector_bf16_narrow(insn_q));
         assert (!forwardable_q[context_q] && forward_sources_q == 0 && !prefetch_candidate);
         assert (addr_tag_q.valid && addr_tag_q.owner == context_q);
         assert (addr_tag_q.word_idx <= last_group_q && o_raddr[3] == 0);
-        assert (o_raddr[0] == vs2 + (5'(addr_tag_q.word_idx) >> (dw - aw)));
+        assert (o_raddr[0] == vs2 + (5'(addr_tag_q.word_idx) >> (group_width - aw)));
         if (use_b_q) assert (o_raddr[1] == vs1 + (5'(addr_tag_q.word_idx) >> (dw - bw)));
-        assert (o_raddr[2] == vd + 5'(addr_tag_q.word_idx));
+        assert (o_raddr[2] == vd + (5'(addr_tag_q.word_idx) >> (group_width - dw)));
         assert (selected_fp && selected_addr == o_raddr);
         if (request_next) assert (addr_tag_q.word_idx < last_group_q);
         if (roll_due && stream_step && fault == 0) assert (current_match);
@@ -2746,9 +2755,9 @@ module vec_fp_exec #(
           assert (data_fp_q);
           assert (data_tag_q.valid && data_tag_q.owner == context_q);
           assert (data_tag_q.word_idx == (snap_q ? 3'd0 : group_q + 3'd1));
-          assert (data_rows_q[0] == vs2 + (5'(data_tag_q.word_idx) >> (dw - aw)));
+          assert (data_rows_q[0] == vs2 + (5'(data_tag_q.word_idx) >> (group_width - aw)));
           if (use_b_q) assert (data_rows_q[1] == vs1 + (5'(data_tag_q.word_idx) >> (dw - bw)));
-          assert (data_rows_q[2] == vd + 5'(data_tag_q.word_idx));
+          assert (data_rows_q[2] == vd + (5'(data_tag_q.word_idx) >> (group_width - dw)));
           assert (data_rows_q[3] == 0);
         end
         if (issue_q) begin

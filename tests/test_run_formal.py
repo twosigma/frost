@@ -3810,7 +3810,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_due.sby",
-        "The registered FP read-ahead load position matches the next state, "
+        "The FP read-ahead position and BF16 narrowing row strides agree with the next state, "
         "with both read-ahead paths, without port sharing, and without BF16 read-ahead",
         tasks=(
             "prove",

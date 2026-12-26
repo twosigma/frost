@@ -1284,7 +1284,7 @@ async def masked_tails(dut: Any) -> None:
 
 @cocotb.test()
 async def expanded_roll_ops(dut: Any) -> None:
-    """Verify SEW=64, all same-width/widening streaming ops, and narrowing exclusion."""
+    """Verify SEW=64, all same-width/widening streaming ops, and non-BF16 narrowing exclusion."""
     b = Bench(dut)
     # SEW=64 same-width streaming ops (roll_short=1, 2 pairs/group)
     for idx, name in enumerate(
@@ -1402,7 +1402,7 @@ async def expanded_roll_ops(dut: Any) -> None:
                     )
                 )
             await b.run(ops, image(2200 + sew * 100 + idx, int("9621a507" * 8, 16)))
-    # Narrowing conversions (aw > dw) MUST stay strictly excluded from rolling
+    # Keep non-BF16 narrowing conversions off the read-ahead path.
     for sew in (16, 32):
         for name in (
             "cvt16",

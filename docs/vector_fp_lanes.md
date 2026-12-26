@@ -43,10 +43,10 @@ and [operand forwarding](vector_fp_forward.md).
 BF16 widening conversion uses two lanes. BF16 multiply-accumulate can use
 all the selected lanes. At VLEN 256 the two-lane configuration
 uses dedicated BF16 read-ahead for eligible streams. Four lanes use
-general FP read-ahead for widening and multiply-accumulate. Device-tree
-generation lists all enabled BF16 extensions in both ISA properties,
-independently of read-ahead and lane count. Narrowing conversion uses the
-dedicated read-ahead only with two lanes at VLEN 256.
+general FP read-ahead for widening, narrowing and multiply-accumulate.
+For narrowing, each FP32 source register fills half a BF16 destination
+register. Device-tree generation lists all enabled BF16 extensions in
+both ISA properties, independently of read-ahead and lane count.
 
 ## Limits
 
