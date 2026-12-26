@@ -78,8 +78,7 @@ After changing either ISA string, update the other and run the script.
 Arguments after `--` replace the script's default tuning flags, the
 Makefile's `COREMARK_BASE_TUNE` and `COREMARK_CPU_TUNE`
 (`-mtune=sifive-7-series`).
-The PGO build, which is the published configuration
-([CoreMark README](../README.md)),
+The PGO build, which is the default ([CoreMark README](../README.md)),
 uses `COREMARK_PGO_CPU_TUNE` (`-mtune=generic-ooo`). Commit `a6b1bd595`
 records matching training counts and benchmark images for both tunes on the
 previous GCC release.
@@ -109,6 +108,6 @@ riscv64-linux-gcov-dump -l sw.elf-core_state.gcda | sed '/stamp/d'
 ```
 
 To check that a new profile leaves the benchmark unchanged, rebuild the
-published configuration and compare its `sw.bin`. Do not compare `sw.elf`: its
+default PGO configuration and compare its `sw.bin`. Do not compare `sw.elf`: its
 hash differs even between identical builds, because its symbol table names a
 temporary `ccXXXXXX.o` object file.

@@ -691,18 +691,17 @@ provide the shared settings, option oracle, and bit-exact reference.
 
 ## Packed byte dot products
 
-The vector build enables the packed 4x8-bit dot products by default. The
-extension is Zvdot4a8i in
+The vector build enables the packed 4x8-bit dot products by default.
+`Zvdot4a8i` (formerly `Zvqdotq`) uses the `vdot4a*` mnemonics in
 [draft 0.7](https://github.com/riscv/riscv-isa-manual/blob/df736009d09ccf8f7dfebf8eabefa7de9261efdf/src/unpriv/vector-dot.adoc),
-with `vdot4a*` mnemonics. Zvqdotq is an earlier name for it, with `vqdot*`
-mnemonics for the same encodings. Define `FROST_VECTOR_DOT4=0` when
-compiling the RTL to make all seven encodings illegal. A build with
-`VECTOR=0` also rejects them.
+with the same encodings as the earlier `vqdot*` mnemonics. Define
+`FROST_VECTOR_DOT4=0` when compiling the RTL to make all seven encodings
+illegal. A build with `VECTOR=0` also rejects them.
 The draft is unratified. Its OP-V decode in `riscv_pkg::vector_dot4`
 uses opcode `0x57`, funct3 `010` (vv) or `110` (vx) and either mask
-setting. It has no `misa` bit. A generated vector device tree lists
-`zvqdotq` and `zvdot4a8i` unless `FROST_VECTOR_DOT4=0` is set or the boot
-packer is given `--no-zvqdotq`.
+setting. It has no `misa` bit. A generated vector device tree lists both names
+for software that checks either spelling. `FROST_VECTOR_DOT4=0` and the boot
+packer's `--no-zvdot4a8i` each omit both.
 
 | funct6 | OPMVV | OPMVX | Byte signs in vs2 and vs1/rs1 |
 | --- | --- | --- | --- |
@@ -711,7 +710,7 @@ packer is given `--no-zvqdotq`.
 | 101100 | `vdot4a.vv` | `vdot4a.vx` | signed, signed |
 | 101110 | reserved | `vdot4aus.vx` | unsigned, signed |
 
-The Zvqdotq mnemonics are `vqdotu`, `vqdotsu` and `vqdot` for the first
+The earlier mnemonics are `vqdotu`, `vqdotsu` and `vqdot` for the first
 three rows and `vqdotus.vx` for the last. For unsigned by signed vector
 operands, exchange the sources of `vdot4asu.vv`. Each active e32 element
 adds four corresponding byte products to its old value modulo 2^32. The
