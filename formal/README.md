@@ -5272,17 +5272,70 @@ shares these arbitrary products only after the sampling pins match and
 the lane delay has elapsed. Both folds, owner selection, carry result
 and return delays remain concrete.
 
-The general lane accepts either wide operand. Only the specialized lane assumes narrow B on widening
-arithmetic, an assertion at each of the two executor launch ports. Because an
-iterative unit raises `o_ready` one cycle before `vec_fp_lane.o_valid` fires,
-the iterative-overlap domain check inspects `due[65:2] == 0`. Accepted kind-2
-divide/root operations (`vfdiv`, `vfrdiv` and `vfsqrt`) are excluded from the
-frozen lane (`general_prove`, `specialized_prove`), two-lane FP executor
-(`caller*_prove`) and full-engine (`engine*_prove`) lockstep domains—both
-dividers remain idle—because radix-4 `vec_fdivsqrt_multi` changed latency
-relative to frozen radix-2 `gold_vec_fp_lane`; the standalone unit theorem in
-`vec_fdivsqrt_multi_equiv` does not discharge lane launch, multi-lane
-alignment or engine writeback for these opcodes.
+The two standalone lane inductions check the complete current return
+calendar and follow one arbitrary operation. On any accepted launch a
+free bit may start a comparison if the observer is idle. It can stay
+low for any prefix, so every launch is eligible, including either
+member of an adjacent pair. Selection never stalls the current lane.
+Only the selected request enters the frozen lane. Its old return date
+does not constrain other launches. Reset cancels work that has yet to
+return. Once the current result is visible, the observer retains all
+64 result bits and five flags through the later reference edge, even
+across reset. The current lane can accept fresh work in that interval.
+
+The comparison checks the actual unit inputs, valid pipelines, formats,
+FMA bypasses, conversion invalid flags, result selection and registered
+output. It substitutes arbitrary numerical answers at the arithmetic
+leaves, matching the selected transaction at its two service dates.
+The unit proofs supply the numerical contracts below. For divide and
+square root the arithmetic specification comes from the independent
+oracle. The lane checks the owner and progress of the real controller,
+then one output register after its completion. A BF16 conversion has
+no frozen counterpart. Its input, service time and output are checked
+directly against `bf16_convert`. A wrong operation shared by both
+decoders or an error in a substituted function requires a separate
+arithmetic or architectural check.
+
+The only lane stream premises after initial reset are below.
+`vec_fp_lane_caller` checks each one on the actual launch pins of both
+full lanes of `vec_fp_exec`. Line numbers refer to the vector RTL.
+
+| Lane premise | Enforcing RTL | Caller assertion |
+| --- | --- | --- |
+| Legal widths. FP formats are H/S/D. Integer endpoints also admit 8 bits. Conversions span at most one width step, and FP-to-FP changes width. A widening FMA can bypass A or B in the general lane. The executor always widens B. | `vec_fp_exec.sv:411–413` sets `dw_d = sew_q + 2'(wide_d)` and `bw_d = reduce_op_d ? dw_d : sew_q`. Lines 393–410, 1006–1072, 1254–1317, 2032–2055 and 2250–2275 decode, expand BF16 inputs and select lane pins. | `p_shape` checks the more restrictive executor form of `lane_shape`. |
+| A fixed launch returns strictly after all older fixed launches on that lane. | `vec_fp_exec.sv:369–379` gates issue with `order_ok_q` using `lane_latency >= remaining_next`. Lines 1788–1789 set `return_remaining_q <= lane_latency` on launch and count down otherwise. The separate serial and min/max paths use `1254–1256,1078–1101,1146–1198,1445–1451`. | `p_order` checks for an empty calendar at and beyond the proposed latency. |
+| Divide or square root can enter only once earlier fixed work has at most one cycle left. A busy divider blocks other launches up to its unit response, one clock before the lane response. | `vec_pkg.sv:245–250`, `vec_fp_contexts.sv:94–108,158–167` and `vec_fp_exec.sv:369–379,455–459,808–813,827–838` enforce ownership with `o_ready = &(~owner_blocked \| owner_retiring)` and sample `lane_ready_q <= lane_readies_next`. `vec_fp_lane.sv:164–172,314–331` selects `div_ready[i_dw] && !entry_valid_q`. | `p_empty`, `p_exclusive` and `p_ready` check the calendar, owner and actual launch. |
+
+In particular, a direct FMA two clocks after a widening FMA would collide.
+The lane proves readiness on legal launches, prediction on stable controls,
+collision freedom and every valid return, including unselected traffic.
+It allows arbitrary operands, modes, bubbles and later resets. The first
+edge resets the entry and reservations (`vec_fp_lane.sv:67,127`). Both
+instances receive executor reset (`vec_fp_exec.sv:1274,1303`).
+
+The six `vec_fp_lane_caller` inductions cover VLEN 128/256/512 with both
+VRF read timings, BF16 conversion and MAC enabled, and the separate sum
+unit, pairing and read-ahead disabled. They take arbitrary legal FP
+requests at ready, compute overlap from the instruction, and require
+the prepared instruction and SEW to agree at registered issue
+(`vec_fp_exec.sv:501–514,2290–2306`). They model fixed lane service with
+the checked calendar, use the actual divider controller and leave
+payloads and ordered-sum responses free.
+Default 256-bit FPGA builds enable `FROST_VEC_SUM_UNIT=1`,
+`FROST_VEC_FP_ROLLING=1`, `FROST_VECTOR_BF16_ROLLING=1` and
+`FROST_DOT_FP_PAIR=1`, which do not introduce new lane launch orders.
+Tag counts, outstanding writes
+and the two context owners link these checks through drain and reuse.
+This proves admissible launches, including estimates and iterative work.
+It does not prove issue completeness, writeback values or eventual issue.
+
+The following caller and engine comparisons in `vec_fp_lane_dead_ff_equiv`
+exclude estimates, divide and square root. On their common domain,
+matching launch pins and the lane contract justify sharing the payload
+on a matching return, even if two reference results would have collided.
+The engine checks routing given common child responses. These results
+do not establish architectural equivalence of an entire instruction or
+of a sequence of instructions to the frozen executor.
 
 The six caller inductions instantiate the current `vec_fp_exec` twice.
 With registered VRF data they enable predecoded overlap and registered
@@ -5405,10 +5458,22 @@ independent unconstrained inputs on gold and DUT. Production instantiates
 covers streamed crypto pairs through the production queue, and
 `vec_int_exec`'s `STREAM_ISSUE=1` streaming mode is outside this formal
 equivalence scope.
-Standalone cover runs fill the widening slots, reset, then exercise direct FP16
-FMA and widening `vfwcvt.f.f` returns, signaling NaNs, a blocked narrow
-operation and a retry. The general lane also sees wide B. The induction tasks
-retain unrestricted input data.
+
+The 164-frame lane covers use concrete arithmetic. One program fills
+the widening slots, resets, exercises signaling NaNs and wide B,
+then launches direct FP16 arithmetic at 36 and widening conversion
+at 44. A second program covers consecutive actual returns for every
+ordered pair of fixed latencies A and B in {4, 6, 8, 9, 10, 11} with
+A ≥ B. The second launch must be A − B + 1 clocks after the first.
+These 21 pairs describe the standalone interface. The executor imposes
+additional instruction and ownership constraints. The covers include
+an e16 add at 6 returning `4200/00` at 15 and a widening conversion
+at 12 returning `7fc00000/10` at 16. Both would return at 23 in the
+frozen lane. Other witnesses put NV on the first result, reset after
+the current return and reach each divider width. There are 57 general
+and 56 specialized goals. The separate 48-frame executor cover reaches
+both lanes for all eight kinds, same-edge divider reuse on each lane
+and the held add-to-conversion transition at VLEN 256.
 
 Run `python3 tests/fp_area_mutations.py` to check the negative control
 inventory. After the positive proofs and covers, run
@@ -5425,8 +5490,12 @@ observation edge. The two scalar divider probes check exponent-bias capture in
 The iterative vector tests use half precision for the shortest witness,
 including an exact 1/1 quotient for the mixed-format ready check. The scalar engine, divider, GHASH,
 integer writeback and crypto probes use directed inputs. Widening probes
-reuse the lane cover sequence. Insert, scan and ordered replays use BTOR
-for witness capture. The FP16 integer conversion probe uses RNE
+reuse the lane cover sequence. The `adjacent-flags`, `adjacent-merge`,
+`adjacent-width` and `adjacent-hold` replays require the same two live
+selector entries. They move invalid in either direction, use the next
+width to box the add or hold stale data through the add. Each checks
+the isolated result and flags with concrete arithmetic. Lane, insert,
+scan and ordered replays use BTOR for witness capture. The FP16 integer conversion probe uses RNE
 `FCVT.H.W(65584)` to trigger the value comparison at overflow. These
 stimulus choices apply to the private diagnostic copies.
 Review the trace for the intended trigger. Use a fresh directory for each run.
@@ -5444,12 +5513,14 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_sha2_dual32_equiv` — Dual-128b packed SHA-256 carry-cut arithmetic and SHA-512 equivalence across both input-register modes.
 - `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results in single and double precision, excluding `FSQRT`, half precision, `pow2_div_hit` and `rem_zero_exit`.
 - `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO, excluding half-precision arithmetic, fast-path FP-to-integer / normal FP-to-FP conversions, `PIPE=1` `FSQRT`, `SHIM=1, PIPE=1` fast scalar FP operations (verified bit-exact in `fp_shim_fast_pipe_equiv`), and `SHIM=1, PIPE=1` divider early-out exits (`pow2_div_hit` and `rem_zero_exit`).
-- `vec_fp_lane_dead_ff_equiv` checks widener invalid flags, skew-matched FP lanes, two-lane callers at both VRF latencies, integer and crypto control, and engine routing with shared completion and enabled writes. FP excludes estimates, divide and square root.
+- `vec_fp_lane_caller` — Executor lane launch widths, ordered returns and exclusive divide or square root.
+- `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, isolated FP transactions in mixed streams, two-lane caller checks at both VRF latencies, integer and crypto control, and engine routing with shared completion and enabled writes. Caller and engine comparisons exclude estimates, divide and square root.
 - `fp16_fma_fold_equiv` — FP16 through the shared multiply-add pipeline versus `vec_fma`, FP16 in its scalar configuration versus the vector one, and unchanged FP32 and FP64 results in both.
 - `vec_f2f_widen_equiv` — One-stage FP16-to-FP32 and FP32-to-FP64 widening versus the `vec_f2f` converters.
 - `vec_ordered_sum_equiv` checks the shared ordered-sum conversion, request timing and invalid flag against one converter per format. For each of FP16, FP32 and FP64, two adders with unrelated initial state share reset and the first request. The result, flags and valid at its return age must agree even with independent later operands, rounding modes and valid inputs.
 
-The lane proof relies on the first two of these three. The frozen reference lane
+The half FMA and widening comparisons rely on `fp16_fma_fold_equiv` and
+`vec_f2f_widen_equiv`. The frozen reference lane
 keeps a separate 15-stage FP16 `vec_fma` and nine-register widening converters.
 Direct FP16 multiply-add launches into the shared seven-stage pipeline on the
 same accept edge as the reference unit and returns eight cycles earlier.
@@ -5469,9 +5540,11 @@ before FP16. `scalar_fp16` shows in the same way that each stage of the scalar
 pipeline treats an FP16 operation on register values, boxed or not, as the
 vector configuration treats it on the lane's elements.
 
-The FP engine and vector lane configurations pin the four BF16 switches
-to zero. The scalar reference predates half-precision arithmetic and
-uses an iterative shifter for finite FP-to-integer and normal FP-to-FP
+The FP engine, widener and KIND 3 and 4 comparisons pin the four BF16
+switches to zero. The standalone lanes and `vec_fp_lane_caller` enable
+scalar and vector BF16 conversion and BF16 MAC, with rolling disabled.
+The scalar reference predates half-precision arithmetic and uses an
+iterative shifter for finite FP-to-integer and normal FP-to-FP
 conversions. `fp_engine_area_equiv` excludes those launches while
 retaining special operands, `FCVTMOD.W.D` and subnormal conversions.
 The standalone vector lanes use an earlier lane reference. The caller
@@ -5484,9 +5557,13 @@ These are qualification targets. Collect passing time and peak-memory records be
 
 ## Optional BF16 configurations
 
-CI runs four fast BF16 tasks in Vector and floating-point 4:
-`bf16_mac_pipe` (`prove`, `cover`), `bf16_mac_arith` (`sum_bmc`) and
-`bf16_lane_timing` (`prove`).
+CI runs three fast BF16 tasks in Vector and floating-point 4,
+`bf16_mac_pipe` (`prove`, `cover`) and `bf16_mac_arith` (`sum_bmc`).
+The specialized lane induction checks the nine-clock BF16 service
+including both ready signals, bubbles, arbitrary conversion widths
+and reset. Its covers include a full pipeline and a switch from a
+single-precision operation to conversion. `bf16_lane_timing` retains
+the focused proof and cover for local use.
 Use `./scripts/frost.py formal --target bf16_decode_equiv` for the full local
 decode matrix and the remaining BF16 qualification tasks. The task list
 for each target gives its profiles, engines and initial depths. SBY has
@@ -5547,7 +5624,7 @@ The safety tasks of `bf16_walk_v256` and `bf16_owners_v256` keep one 32-bit
 word of the register file, at an arbitrary place, and the mask bits in `v0`.
 Every other read returns arbitrary data. `bf16_lane_stub.sv` stands in for
 the lanes: its results are arbitrary, nine clocks after each launch.
-`bf16_lane_timing` proves this timing for the real lane. The harness starts
+`specialized_prove` checks this timing for the real lane. The walk harness starts
 with a reset and queues only legal commands, so these tasks assume nothing.
 The invariants in `bf16_walk_state.svh` make the checks inductive in two
 steps, and the same tasks prove them. The covers use the real lanes and the

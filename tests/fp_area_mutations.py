@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Stage one negative control per proof in a private tree.
+"""Stage negative controls in private copies of the proofs.
 
 The default performs only static checks of the edits and assertion anchors.
 After qualification, use scripts/frost.py run python3 tests/fp_area_mutations.py
@@ -60,6 +60,25 @@ class Mutation:
         if text.count(self.old) != 1:
             raise ValueError(f"{self.name} expected exactly one RTL match")
         text = text.replace(self.old, self.new)
+        if self.name.startswith("adjacent-"):
+            # Use both live selector entries. An extra history flop would
+            # need its own invariant in the unmodified induction.
+            pair = (
+                "  wire neighbours = select_valid_q[0] && select_q[0] == {3'd0, 2'd1, 2'd1} &&\n"
+                "      select_valid_q[1] && select_q[1] == {3'd5, 2'd1, 2'd2};\n"
+            )
+            anchor = "  always_ff @(posedge i_clk) begin\n    if (i_rst) o_valid"
+            if self.name == "adjacent-merge":
+                # The conversion reads the flags before their declaration.
+                decl = "  logic [ 4:0] fd_flags;\n"
+                if text.count(decl) != 1:
+                    raise ValueError(decl)
+                text = text.replace(decl, "")
+                pair = decl + pair
+                anchor = "  logic [3:0] div_ready,"
+            if text.count(anchor) != 1:
+                raise ValueError(anchor)
+            text = text.replace(anchor, pair + anchor)
         if self.name == "aes-dm":
             anchor = "default: s2_data <= added;"
             if text.count(anchor) != 1:
@@ -124,12 +143,15 @@ class Mutation:
                 "sqrt-sticky": 64,
             }[self.name]
         elif self.target == "vec_fp_lane_dead_ff_equiv":
-            # Replay the same widening stream as the lane cover task.
-            # The concrete arithmetic and the original result assertions
-            # run on both copies without lane payload substitutions.
+            # Run the cover program with concrete arithmetic and Yosys
+            # witness replay. The adjacent cases use 25 BMC frames here.
+            # CI checks the symbolic leaf contracts separately by induction.
             lane = self.task.removesuffix("_prove")
-            text = text.replace(f"{self.task} {lane} lane\n", f"{self.task} {lane}\n")
-            depth = 44
+            text = text.replace(
+                f"{self.task} {lane} lane\n", f"{self.task} {lane} lane_example\n"
+            )
+            text = text.replace(prefix + "smtbmc boolector\n", "")
+            depth = 25 if self.name.startswith("adjacent-") else 44
             command = next(
                 line
                 for line in text.splitlines()
@@ -179,6 +201,11 @@ class Mutation:
 
     def replay_inputs(self) -> str:
         """Drive the same diagnostic transaction in both private copies."""
+        if self.target == "vec_fp_lane_dead_ff_equiv":
+            pairs = int(self.name.startswith("adjacent-"))
+            pick = {"wide-b": 23, "wide-nv": 22, "adjacent-merge": 12}.get(self.name, 6)
+            return f"""always @(posedge i_clk)
+    if (cycle == 0) assume (raw_i_signed == {pairs} && raw_i_a[7:0] == {pick});"""
         if self.target == "vec_fdivsqrt_multi_equiv":
             # Concrete half-precision transactions keep BMC fast on the
             # radix-4 recurrence while triggering each intended fault.
@@ -449,6 +476,42 @@ MUTATIONS = (
         "flags_d.uf = tiny_q && inexact_q;",
         "flags_d.uf = !tiny_q && inexact_q;",
         "assert ({gr, gf}",
+    ),
+    Mutation(
+        "adjacent-flags",
+        "vec_fp_lane_dead_ff_equiv",
+        "specialized_prove",
+        "vec_fp_lane",
+        "o_flags  <= flags;",
+        "o_flags  <= neighbours ? flags | {widen_a_nv, 4'b0} : flags;",
+        "assert ({gy, gf}",
+    ),
+    Mutation(
+        "adjacent-width",
+        "vec_fp_lane_dead_ff_equiv",
+        "specialized_prove",
+        "vec_fp_lane",
+        "o_result <= result;",
+        "o_result <= neighbours && select_q[1][1:0] == 2 ? {32'hffffffff, result[31:0]} : result;",
+        "assert ({gy, gf}",
+    ),
+    Mutation(
+        "adjacent-hold",
+        "vec_fp_lane_dead_ff_equiv",
+        "specialized_prove",
+        "vec_fp_lane",
+        "o_result <= result;",
+        "if (!neighbours) o_result <= result;",
+        "assert ({gy, gf}",
+    ),
+    Mutation(
+        "adjacent-merge",
+        "vec_fp_lane_dead_ff_equiv",
+        "specialized_prove",
+        "vec_fp_lane",
+        "wide_a_nv_q <= wide_a_narrow_q && widen_a_nv;",
+        "wide_a_nv_q <= (wide_a_narrow_q && widen_a_nv) || (neighbours && fd_flags[4]);",
+        "assert ({gy, gf}",
     ),
     Mutation(
         "wide-b",
