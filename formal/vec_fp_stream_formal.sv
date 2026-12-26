@@ -543,11 +543,13 @@ module vec_fp_stream_formal #(
 
 `ifdef VEC_FP_REAL
 `ifdef F16_DUE
-  logic [1:0] due[17];
+  // Direct FP16 arithmetic passes through the entry flop, FMA and output flop.
+  localparam int F16Latency = riscv_pkg::FpPipeDepth + 2;
+  logic [1:0] due[F16Latency];
   logic wrapped;
   always @(posedge clk) begin
     if (rst) begin
-      for (int k = 0; k < 17; k++) due[k] <= 0;
+      for (int k = 0; k < F16Latency; k++) due[k] <= 0;
       wrapped <= 0;
     end else begin
       if (valid) begin
@@ -556,15 +558,15 @@ module vec_fp_stream_formal #(
         assume (wr_mask == 32'h00ff0000 && rw_mask == 32'hffffff00);
       end
       due[0] <= dut.stream_launch ? dut.stream_active_q : 2'b00;
-      for (int k = 1; k < 17; k++) due[k] <= due[k-1];
-      p_lane_due : assert (dut.lane_returns == due[16]);
+      for (int k = 1; k < F16Latency; k++) due[k] <= due[k-1];
+      p_lane_due : assert (dut.lane_returns == due[F16Latency-1]);
       p_lane_accept : assert (!(|(dut.lane_launch & ~dut.lane_readies)));
-      p_f16_bound : assert (pending_q <= 17);
+      p_f16_bound : assert (pending_q <= F16Latency);
       if (dut.stream_launch && dut.tag_tail_q == 31) wrapped <= 1;
       c_wrap : cover (dut.stream_launch && dut.tag_tail_q == 31 && pending_q != 0);
-      c_pop_push : cover (dut.stream_launch && (|due[16]) && pending_q != 0);
-      c_pair : cover (wrapped && dut.tag_head_q == 31 && due[16] == 2'b11);
-      c_one : cover (wrapped && dut.tag_head_q == 31 && due[16] == 2'b01);
+      c_pop_push : cover (dut.stream_launch && (|due[F16Latency-1]) && pending_q != 0);
+      c_pair : cover (wrapped && dut.tag_head_q == 31 && due[F16Latency-1] == 2'b11);
+      c_one : cover (wrapped && dut.tag_head_q == 31 && due[F16Latency-1] == 2'b01);
       c_drain : cover (wrapped && idle && instruction_q && we == 0);
     end
   end

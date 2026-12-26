@@ -124,8 +124,11 @@ module vec_fp_handoff_formal #(
     end
   end
   if (!LOCAL_CHECK) begin : g_train
-    logic [18:0][1:0] due;
-    logic [18:0] slot;
+    // A widening FMA uses two conversion and two lane stages. The
+    // registered write follows the lane return by one clock.
+    localparam int Latency = riscv_pkg::FpPipeDepth + 4;
+    logic [Latency:0][1:0] due;
+    logic [Latency:0] slot;
     logic [6:0] debt[2];
     logic [4:0] reports[2];
     logic [1:0] issued;
@@ -133,10 +136,10 @@ module vec_fp_handoff_formal #(
     logic report_due;
     logic [4:0] report;
     logic report_slot;
-    wire [4:0] exceptions = (due[17][0] ? dut.lane_exceptions[0] : 0) |
-        (due[17][1] ? dut.lane_exceptions[1] : 0);
+    wire [4:0] exceptions = (due[Latency-1][0] ? dut.lane_exceptions[0] : 0) |
+        (due[Latency-1][1] ? dut.lane_exceptions[1] : 0);
     wire [7:0] second = vec_pkg::FpRolling ? 28 : 47;
-    wire [7:0] last = vec_pkg::FpRolling ? 46 : 65;
+    wire [7:0] last = second + 8'(Latency);
     always @(posedge clk) begin
       if (rst) begin
         due <= 0;
@@ -149,8 +152,8 @@ module vec_fp_handoff_formal #(
           reports[k] <= 0;
         end
       end else begin
-        due  <= {due[17:0], dut.lane_launch};
-        slot <= {slot[17:0], issued[0]};
+        due  <= {due[Latency-1:0], dut.lane_launch};
+        slot <= {slot[Latency-1:0], issued[0]};
         if (valid) begin
           issued <= n;
           assert (alloc_id == n[0]);
@@ -158,16 +161,16 @@ module vec_fp_handoff_formal #(
         assert ((valid && n == 0) == (t == 0));
         assert ((valid && n == 1) == (t == second));
         if (short_q) assert ((valid && n == 2) == (t == last));
-        assert (dut.lane_returns == due[17]);
-        assert (we == (|due[18]));
-        if (we) assert (write_id == slot[18] && waddr[3] == slot[18]);
-        assert (notify == (|due[17]));
-        if (notify) assert (note_id == slot[17] && note == exceptions);
+        assert (dut.lane_returns == due[Latency-1]);
+        assert (we == (|due[Latency]));
+        if (we) assert (write_id == slot[Latency] && waddr[3] == slot[Latency]);
+        assert (notify == (|due[Latency-1]));
+        if (notify) assert (note_id == slot[Latency-1] && note == exceptions);
         report_due <= complete;
         if (complete) begin
           assert (head == finished[0]);
           finished <= finished + 1;
-          report <= reports[head] | (notify && slot[17] == head ? exceptions : 0);
+          report <= reports[head] | (notify && slot[Latency-1] == head ? exceptions : 0);
           report_slot <= head;
         end
         assert (dut.context_done == report_due);
@@ -182,8 +185,8 @@ module vec_fp_handoff_formal #(
             reports[k] <= 0;
           end else begin
             debt[k] <= debt[k] + 7'((|dut.lane_launch) && issued[0] == k)
-                - 7'((|due[18]) && slot[18] == k);
-            if ((|due[17]) && slot[17] == k) reports[k] <= reports[k] | exceptions;
+                - 7'((|due[Latency]) && slot[Latency] == k);
+            if ((|due[Latency-1]) && slot[Latency-1] == k) reports[k] <= reports[k] | exceptions;
           end
         end
         if (t >= 150) assert (idle && n == 3 && finished == 3 && !we && !flags_valid);

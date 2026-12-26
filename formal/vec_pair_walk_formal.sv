@@ -108,17 +108,10 @@ module vec_fp_lane #(
     output logic [63:0] o_result,
     output logic [4:0] o_flags
 );
-  logic [17:0] valid_q;
-  // Only a BF16 build issues kind 7, a conversion with the latency of a FMA.
-  wire bf16_convert = riscv_pkg::VectorZvfbfmin && i_kind == 3'd7;
-`ifdef BF16_PAIR
-  // The two BF16 programs use FMACC and BF16 (9), I2F (10) and
-  // widening MUL (the 9-cycle FMA path plus two widening stages).
-  assign o_latency = i_kind == 3'd4 ? 5'd10 : i_aw != i_dw && !bf16_convert ? 5'd11 : 5'd9;
-`else
-  assign o_latency = i_kind >= 3'd3 && i_kind <= 3'd5 ? 5'd10 :
-      i_aw != i_dw && !bf16_convert ? 5'd18 : 5'd9;
-`endif
+  `include "vec_fp_service_latency.svh"
+
+  logic [MaxLatency-1:0] valid_q;
+  assign o_latency = service_latency(i_kind, i_aw, i_bw, i_dw);
   assign o_pmu_normalize = 1'b0;
   assign o_ready = 1'b1;
   assign o_ready_next = 1'b1;
@@ -127,7 +120,7 @@ module vec_fp_lane #(
   assign o_flags = 5'd1;
   always_ff @(posedge i_clk) begin
     if (i_rst) valid_q <= '0;
-    else valid_q <= (valid_q >> 1) | (18'(i_valid) << (o_latency - 5'd1));
+    else valid_q <= (valid_q >> 1) | (MaxLatency'(i_valid) << (o_latency - 5'd1));
   end
 endmodule
 
@@ -325,6 +318,11 @@ module vec_pair_walk_formal #(
        (fp_sew == 2 && fp_insn[14:12] == 1 && fp_insn[31:26] == 6'h12 && fp_insn[19:15] == 3) ||
        (fp_sew == 1 && fp_insn[14:12] == 5 && fp_insn[31:26] == 6'h38));
   logic [1:0] peers_q;
+  // Keep the original covers on a first FMA. Also exercise a
+  // widening multiply stalled by a simultaneous integer write.
+  localparam bit Witness = FORM == 3 && !STALLS;
+  wire  first_fma = !Witness || form(1, program_q[1]) == FMA;
+  logic scale_q;
   logic starved_q, joined_q, released_q;
   always_ff @(posedge i_clk) begin
     if (t != 8'hff) t <= t + 8'd1;
@@ -332,6 +330,8 @@ module vec_pair_walk_formal #(
       program_q <= i_program;
       next_q <= '0;
     end else if (commit) next_q <= next_q + 3'd1;
+    if (rst || !u.pair_fp_q) scale_q <= 0;
+    if (!rst && u.join_fp) scale_q <= fp_insn[31:26] == 6'h38;
     starved_q  <= !rst && u.eng_pair_starved;
     joined_q   <= !rst && (joined_q || u.join_fp);
     released_q <= !rst && (released_q || (joined_q && !u.pair_fp_q && !u.join_fp));
@@ -345,18 +345,23 @@ module vec_pair_walk_formal #(
       end
     end else begin
       p_starved_stops : assert (!starved_q || !u.pair_fp_q || !u.pop);
-      // The standalone BF16 programs exercise their own ordering covers.
-      if (!Bf16) begin
-        c_hold : cover (u.u_engine.u_fp_exec.pair_wait);
-        c_peer_dot : cover (u.pop_int_exec && u.peer_int && !u.aux_idle);
-        c_peer_group : cover (u.pop_grp && u.peer_group);
-        c_two_peers : cover (peers_q == 2'd2);
-      end
-      c_join : cover (u.join_fp);
-      c_deferred : cover (u.pair_fp_q && u.u_engine.fp_we && !u.u_engine.fp_wr_grant);
-      c_released : cover (released_q && u.fp_idle);
-      if (vec_pkg::FpRolling) begin
-        c_ahead_after_join : cover (released_q && u.u_engine.u_fp_exec.roll_q);
+      if (Witness)
+        c_scale_deferred :
+        cover (scale_q && u.pair_fp_q && u.u_engine.fp_we && !u.u_engine.fp_wr_grant);
+      if (first_fma) begin
+        // The standalone BF16 programs exercise their own ordering covers.
+        if (!Bf16) begin
+          c_hold : cover (u.u_engine.u_fp_exec.pair_wait);
+          c_peer_dot : cover (u.pop_int_exec && u.peer_int && !u.aux_idle);
+          c_peer_group : cover (u.pop_grp && u.peer_group);
+          c_two_peers : cover (peers_q == 2'd2);
+        end
+        c_join : cover (u.join_fp);
+        c_deferred : cover (u.pair_fp_q && u.u_engine.fp_we && !u.u_engine.fp_wr_grant);
+        c_released : cover (released_q && u.fp_idle);
+        if (vec_pkg::FpRolling) begin
+          c_ahead_after_join : cover (released_q && u.u_engine.u_fp_exec.roll_q);
+        end
       end
     end
   end

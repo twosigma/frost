@@ -47,13 +47,15 @@ module vec_fp_lane #(
     output logic [63:0] o_result,
     output logic [4:0] o_flags
 );
-  logic [17:0] valid_q;
-  logic [17:0][31:0] value_q;
+  `include "vec_fp_service_latency.svh"
+
+  logic [MaxLatency-1:0] valid_q;
+  logic [MaxLatency-1:0][31:0] value_q;
   (* anyseq *) logic [4:0] flags;
   wire conversion = i_kind >= 3'd3 && i_kind <= 3'd5;
   wire [31:0] b = conversion ? '0 : i_b[31:0];
   wire [31:0] c = conversion || i_op == 4'd1 ? '0 : i_c[31:0];
-  assign o_latency = conversion ? 5'd10 : i_aw != i_dw ? 5'd18 : 5'd9;
+  assign o_latency = service_latency(i_kind, i_aw, i_bw, i_dw);
   assign o_pmu_normalize = 1'b0;
   assign o_ready = 1'b1;
   assign o_ready_next = 1'b1;
@@ -62,11 +64,11 @@ module vec_fp_lane #(
   assign o_flags = flags;
   always_ff @(posedge i_clk) begin
     if (i_rst) valid_q <= '0;
-    else valid_q <= (valid_q >> 1) | (18'(i_valid) << (o_latency - 5'd1));
-    for (int k = 0; k < 18; k++) begin
+    else valid_q <= (valid_q >> 1) | (MaxLatency'(i_valid) << (o_latency - 5'd1));
+    for (int k = 0; k < MaxLatency; k++) begin
       if (i_valid && 5'(k) == o_latency - 5'd1)
         value_q[k] <= i_a[31:0] ^ {b[26:0], b[31:27]} ^ {c[20:0], c[31:21]};
-      else if (k < 17) value_q[k] <= value_q[k+1];
+      else if (k < MaxLatency - 1) value_q[k] <= value_q[k+1];
     end
   end
 endmodule
@@ -104,7 +106,10 @@ module vec_fp_pair_formal #(
     input logic [2:0] i_vs1,
     input logic [3:0] i_vs2
 );
-  localparam int Latency = SHAPE == 0 ? 10 : SHAPE == 1 ? 9 : 18;
+  // Predict both lane returns from the instruction, independently of
+  // the executor's decoded widths, tag queue and service model.
+  localparam int Latency = SHAPE == 0 ? 10 : riscv_pkg::FpPipeDepth + (SHAPE == 1 ? 2 : 4);
+  logic [Latency-1:0][1:0] due_q;
   localparam logic [15:0] Scalar = 16'h3c51, Poison = 16'hdead;
   logic [7:0] t = 8'd0;
   wire rst = t == 8'd0;
@@ -222,6 +227,7 @@ module vec_fp_pair_formal #(
       grants_q <= '0;
       pops_q <= '0;
       launches_q <= '0;
+      due_q <= '0;
       want_flags_q <= '0;
       denied_q <= '0;
       done_q <= 1'b0;
@@ -229,6 +235,7 @@ module vec_fp_pair_formal #(
     end else begin
       grants_q <= grants_q + 3'(grant_q);
       pops_q <= pops_q + 3'(pop);
+      due_q <= {due_q[Latency-2:0], dut.lane_launch};
       launches_q <= launches_q + 5'(dut.stream_launch);
       if (returned) want_flags_q <= want_flags_q | beat_flags;
       denied_q <= denied_q + 8'(deny_q) + 8'(we && !wr_grant);
@@ -253,7 +260,8 @@ module vec_fp_pair_formal #(
   always_ff @(posedge i_clk) begin
     // An m2 source may only overlap the upper half of its m4 destination.
     if (!rst && SHAPE == 2) a_overlap : assume (vs2[4:2] != vd[4:2] || vs2[1]);
-    // Dot samples are four clocks apart, so no request is refused twice.
+    // In the engine a waiting FP read requests a yield, keeping the
+    // next integer sample slot clear.
     if (deny_q) a_spacing : assume (i_rd_ok);
     a_stalls : assume (stalls_q <= 8'(WriteStalls));
     if (!rst) begin
@@ -280,6 +288,7 @@ module vec_fp_pair_formal #(
                           !dut.prefetch_candidate);
       p_grants : assert (grants_q <= 3'd4 && (!grant_q || grants_q < 3'd4));
       if (shared_q) p_rd_done : assert (rd_done == (grants_q == 3'd4));
+      p_return : assert (dut.lane_returns == due_q[Latency-1]);
       // Write side.
       if (we) begin
         p_enable : assert (wbe == '1);
@@ -299,6 +308,7 @@ module vec_fp_pair_formal #(
       if (t > 8'(43 + Latency) + denied_q) p_drain : assert (idle);
     end
     if (!rst) begin
+      c_deferred : cover (we && !wr_grant);
       c_hold_pre : cover (dut.state == 5'd1 && deny_q);
       c_hold_word2 : cover (dut.state == 5'd5 && deny_q && grants_q == 3'd2);
       c_no_hold : cover (grants_q == 3'd4 && denied_q == 0);

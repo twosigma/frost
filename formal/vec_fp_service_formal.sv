@@ -46,11 +46,12 @@ module vec_fp_lane #(
     output logic [63:0] o_result,
     output logic [4:0] o_flags
 );
-  logic [17:0] due;
+  `include "vec_fp_service_latency.svh"
+
+  logic [MaxLatency-1:0] due;
   (* anyseq *) logic [63:0] value;
   (* anyseq *) logic [4:0] flags;
-  wire wide = i_aw != i_dw || i_bw != i_dw;
-  assign o_latency = i_kind == 5 ? 11 : wide ? 18 : i_dw == 1 ? 17 : 9;
+  assign o_latency = service_latency(i_kind, i_aw, i_bw, i_dw);
   assign o_pmu_normalize = 0;
   assign o_ready = 1;
   assign o_ready_next = 1;
@@ -59,7 +60,7 @@ module vec_fp_lane #(
   assign o_flags = flags;
   always_ff @(posedge i_clk) begin
     if (i_rst) due <= '0;
-    else due <= (due >> 1) | (18'(i_valid) << (o_latency - 1));
+    else due <= (due >> 1) | (MaxLatency'(i_valid) << (o_latency - 1));
   end
 endmodule
 
@@ -81,7 +82,9 @@ module vec_ordered_sum (
   (* anyseq *)logic [63:0] value;
   (* anyseq *)logic [ 4:0] flags;
   logic [13:0] due;
-  wire  [ 3:0] latency = (i_dw == 3 ? 5 : 4) + (i_aw == i_dw ? 0 : 9);
+  // Ordered add takes three, four or five clocks. An initial
+  // widening conversion occupies two more.
+  wire  [ 3:0] latency = (i_dw == 3 ? 5 : i_dw == 2 ? 4 : 3) + (i_aw == i_dw ? 0 : 2);
   assign o_valid  = due[0];
   assign o_result = value;
   assign o_flags  = flags;

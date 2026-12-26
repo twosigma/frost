@@ -27,6 +27,8 @@ module vec_fp_roll_lanes_formal #(
     choose_half,
     offer
 );
+  `include "vec_fp_service_latency.svh"
+
   logic past = 0;
   wire rst = !past || (LOCAL_CHECK && reset);
   logic [7:0] t;
@@ -79,6 +81,7 @@ module vec_fp_roll_lanes_formal #(
     end
     if (past) begin
       p_latency : assert (reported == latency);
+      p_model : assert (reported == service_latency(divide ? 2 : 0, aw, aw, dw));
       if (!$past(rst) && $stable({divide, aw, dw})) p_ready : assert (ready == $past(prediction));
       if (!divide) begin
         p_accept : assert (dut.entry_valid_q == $past(launch));
