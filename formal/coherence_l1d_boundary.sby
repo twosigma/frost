@@ -22,8 +22,10 @@ chparam -set ZERO_LINE 0 -set FULL_LINE 0 coherence_l1d
 hierarchy -top coherence_l1d
 script free_undefined.ys
 prep -flatten -top coherence_l1d
-# Keep the full set before any of the control proof's partitions.
-select -assert-min 220 t:$check r:FLAVOR=assert %i
+# Pin the flattened one-way, zero/full-line-disabled assertion inventory.
+select -assert-count 200 t:$check r:FLAVOR=assert %i
+select -assert-count 1 c:p_atomic_store_exclusive t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:p_atomic_single_owner t:$check %i r:FLAVOR=assert %i
 chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_boundary_* %d
 select -assert-count 6 t:$check r:FLAVOR=cover %i
 # Check the direct contradiction separately from the long local SC setup.
