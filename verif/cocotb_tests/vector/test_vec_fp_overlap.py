@@ -34,6 +34,7 @@ from .test_vec_fp_exec import (
     execute,
     geometry,
     has_sum_unit,
+    unordered_sum,
 )
 
 
@@ -75,7 +76,7 @@ class Instruction:
     rm: int = 0
     scalar: int = 0xFFFFFFFF3F800000
     scalar_form: bool = False
-    # FP32 and FP64 sums run in their own unit, beside other instructions.
+    # Sums use their own unit. Same-width FP16 sums remain exclusive.
     sum_unit: ClassVar[bool] = False
 
     def detached(self) -> bool:
@@ -364,10 +365,17 @@ class OverlapBench:
                     dut.g_sum.u_sum.unordered_q.value
                 ):
                     assert self.active_usum is not None
-                    self.active_usum.launch(
+                    pair = (
                         int(dut.u_ordered_sum.i_a.value),
                         int(dut.u_ordered_sum.i_acc.value),
                     )
+                    assert pair == self.active_usum.pairs[self.active_usum.launches], (
+                        self.cycle,
+                        self.active_usum.launches,
+                        pair,
+                        self.active_usum.pairs[self.active_usum.launches],
+                    )
+                    self.active_usum.launch(*pair)
                 if int(dut.sum_take.value) and int(dut.g_sum.u_sum.unordered_q.value):
                     assert self.active_usum is not None
                     oracle = self.active_usum
@@ -418,17 +426,33 @@ class OverlapBench:
                     for i in range(insn.start, insn.vl)
                     if insn.vm or (mask_before >> i) & 1
                 ]
-                self.pending_usums.append(
-                    UnorderedSumOracle(
-                        self.model.elem(insn.vs1, 0, dw_u),
-                        active_u,
-                        aw_u,
-                        dw_u,
-                        insn.rm,
-                        vd=insn.vd,
-                        owner=self.allocate,
-                    )
+                oracle = UnorderedSumOracle(
+                    self.model.elem(insn.vs1, 0, dw_u),
+                    active_u,
+                    aw_u,
+                    dw_u,
+                    insn.rm,
+                    vd=insn.vd,
+                    owner=self.allocate,
                 )
+                # Forwarding and neighbouring work must preserve the tree.
+                # Predict the pairs before the first addition can launch.
+                assert insn.start == 0
+                scratch = Model(self.vlen)
+                scratch.regs = self.model.regs.copy()
+                _, oracle.pairs, _ = unordered_sum(
+                    scratch,
+                    int(dut.VRF_REG_DATA.value) == 1,
+                    aw_u,
+                    dw_u,
+                    insn.vl,
+                    insn.vm,
+                    insn.vd,
+                    insn.vs2,
+                    insn.vs1,
+                    insn.rm,
+                )
+                self.pending_usums.append(oracle)
             flags = execute(
                 self.model,
                 insn.name,
@@ -818,7 +842,7 @@ def random_sum_mix(rng: random.Random, vlen: int) -> Instruction:
     elif name == "cvt12":
         sew = 16
     else:
-        # Include native FP16 sums, which use exclusive admission.
+        # Same-width FP16 sums still require exclusive issue.
         sew = rng.choice((32, 64, 32, 64, 16))
     aw, dw, _, red = geometry(name, sew)
     n = vlen // max(aw, dw)

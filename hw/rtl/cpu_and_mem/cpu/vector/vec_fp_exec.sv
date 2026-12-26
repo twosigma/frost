@@ -16,9 +16,8 @@
 
 // Committed floating-point execution. Read addresses, element
 // extraction, arithmetic and writes are registered. Setting VRF_REG_DATA=1
-// accommodates an extra VRF output register stage in vec_engine. Unordered sum
-// reductions use the permitted ordered evaluation; inactive elements
-// contribute no exception flags.
+// accommodates an extra VRF output register stage in vec_engine. Inactive
+// elements contribute no exception flags.
 // Independent elements stream from register snapshots into parallel lanes.
 // FP compares stream two elements per cycle, gather active mask bits into a
 // snapshot of old vd, and emit one final VRF write. FP min/max reductions
@@ -27,14 +26,11 @@
 // A rolling stream replaces one word while saving its last pair and
 // keeps the instruction mask for every group.
 // A FIFO carries each beat's destination and active slots until packed writeback.
-// Two tagged contexts retain masks and flags until their writes drain. Sum
-// reductions (and single-lane min/max reductions when LANES == 1) retain
-// sequential evaluation. FP32/FP64 ordered sums use a dedicated adder, with
-// the rounded result forwarded to the next element within a captured register
-// group.
-// Widening sums convert each source exactly before adding. With SUM_UNIT these
-// sums stream their elements to vec_fp_sum and leave the executor, and a context
-// reserves its source registers only until its instruction has read them. Decode
+// Two tagged contexts retain masks and flags until their writes drain. With
+// SUM_UNIT, FP16/32/64 sums stream to vec_fp_sum and release their sources
+// after the last beat. Ordered sums fold in index order. Unordered sums use
+// a fixed tree of positions. Both widen each source exactly before adding.
+// Without the unit, both forms run sequentially on the dedicated adder.
 // Decode and scalar preparation precede element launch. Returned results
 // format directly into the packed write registers without an intermediate
 // return stage. Streaming masked operations without read-ahead or reduction
@@ -59,7 +55,7 @@ module vec_fp_exec #(
     // selected physical rows and ownership from its shared read mux.
     parameter bit EXTERNAL_READ_MUX = 1'b0,
     parameter bit DOT_PAIR = 1'b0,
-    // Run FP32 and FP64 sums in vec_fp_sum, beside the lanes.
+    // Run FP16, FP32 and FP64 sums in vec_fp_sum, beside the lanes.
     parameter bit SUM_UNIT = vec_pkg::FpSumUnit,
     localparam int unsigned Bytes = VLEN / 8,
     localparam int unsigned ByteBits = $clog2(Bytes),
@@ -934,7 +930,9 @@ module vec_fp_exec #(
         .o_free(sum_free),
         .i_beat(sum_issue_q),
         .i_last(sum_open ? (f6 == 6'h01 || f6 == 6'h31) : (following_idx >= limit_q)),
-        .i_active(stream_active_q),
+        // At open, indicate whether lane 1 exists on the last beat. A
+        // masked lane there must be distinguishable from the tail.
+        .i_active(sum_issue_q ? stream_active_q : {!limit_q[0], 1'b0}),
         .i_data(stream_a_q),
         .i_seed(stream_b_q[0]),
         .o_ready(sum_ready),
@@ -2238,7 +2236,8 @@ module vec_fp_exec #(
     end
     if (sum_take) begin
       serial_waddr_q <= sum_vd;
-      serial_wdata_q <= VLEN'(sum_result);
+      // Sum byte enables cover at most the low 64 bits.
+      serial_wdata_q[63:0] <= sum_result;
       serial_wbe_q <= sum_double ? Bytes'(8'hff) : (sum_dw == 2'd2 ? Bytes'(8'h0f) : Bytes'(8'h03));
     end
     // Once the producer's operands are consumed and a prepared candidate is

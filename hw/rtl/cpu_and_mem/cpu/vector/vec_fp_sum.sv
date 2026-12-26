@@ -19,15 +19,13 @@
 // and is then free for its next instruction. Beats wait in a queue for the
 // adder; one that finds the queue empty goes straight to the operand register.
 //
-// Ordered reductions (i_unordered == 0) add each active element strictly in
-// index order to the running sum. Unordered reductions (i_unordered == 1)
-// pipeline 1 add/cycle across all stages of the dedicated adder using a
-// bounded 2-slot partial-accumulator pool seeded with i_seed (never injecting
-// synthetic +0.0) and a pipelined exact widener for vfwredusum, collapsing
-// remaining partials on drain until one value remains. An inactive element is
-// skipped: the sum, its rounding and its flags are those of the active
-// elements alone, and the seed returns unchanged with zero flags when there
-// are none.
+// Ordered sums fold the active elements into the seed in index order.
+// Unordered sums feed one position per turn to a two-entry FIFO of partials.
+// An arriving position pairs with the oldest partial, or waits if none is
+// ready. With no arrival, two waiting partials pair. Results join the FIFO
+// after that choice. The seed is the first partial. Each position, including
+// a mask hole, occupies the same turn and return slot in every mask. A node
+// with one live child copies it bit for bit. With neither, it stays empty.
 module vec_fp_sum #(
     // Beats the queue holds, a power of two.
     parameter int unsigned DEPTH = 32
@@ -35,8 +33,8 @@ module vec_fp_sum #(
     input logic i_clk,
     i_rst,
     // Open a sum while o_free. These controls hold until i_take. On the i_open
-    // cycle (when o_ready is low), i_last selects unordered (1) vs ordered (0)
-    // reduction so the locked module interface stays unchanged.
+    // cycle (before any beat), i_last selects unordered mode and i_active[1]
+    // tells whether the last beat has a second position, regardless of mask.
     input logic i_open,
     input logic [1:0] i_aw,
     i_dw,
@@ -53,8 +51,8 @@ module vec_fp_sum #(
     input logic [63:0] i_seed,
     output logic o_ready,
     // The result and its flags hold from o_done until i_take. o_done rises with
-    // the last addition's result, or a clock after it for an ordered widening
-    // addition.
+    // the last unordered node (including a copy). Ordered sums also wait
+    // for any trailing inactive pairs and for widening operands to release.
     output logic o_done,
     input logic i_take,
     output logic o_owner,
@@ -86,9 +84,8 @@ module vec_fp_sum #(
 
   // Ordered mode adds a_q to the running sum (b_q or returning i_add_result).
   // hold_q marks an ordered widening addition in flight, which still reads a_q
-  // and b_q. Unordered mode widens active narrow elements through u_widen and
-  // greedily pairs incoming elements with a 2-slot pool (b_q, acc1_q), keeping
-  // all stages of vec_ordered_add full at 1 add/cycle with zero synthetic zeros.
+  // and b_q. In unordered mode valid counts positions and live qualifies
+  // their data. The exact widener carries both bits alongside the source.
   logic a_valid_q, b_valid_q, wide_q, hold_q, ord_add, add_done;
   logic [63:0] a_q, b_q, acc1_q;
   logic [4:0] flags_q;
@@ -98,6 +95,43 @@ module vec_fp_sum #(
   logic [63:0] widen_out, widen_data_q;
   logic u_x_valid, u_x_inv, u_add, ord_done, u_done;
   logic [63:0] u_x_data;
+  logic odd_q, a_live_q, widen_live_s1_q, widen_live_s2_q, u_x_live;
+  logic b_live_q, acc1_live_q, left_live, node_start, node_return;
+  logic [63:0] node_result;
+
+  // A copy or empty node occupies the same 3/4/5 clocks as an H/S/D add.
+  // Select the delay before the last register, outside the feedback mux.
+  typedef struct packed {
+    logic valid;
+    logic live;
+    logic add;
+    logic [63:0] data;
+  } partial_t;
+  partial_t pipe_q[4], returning_q;
+  always_ff @(posedge i_clk) begin
+    pipe_q[0].add  <= left_live && b_live_q;
+    pipe_q[0].live <= left_live || b_live_q;
+    pipe_q[0].data <= left_live ? o_add_a : b_q;
+    for (int k = 1; k < 4; k++) begin
+      pipe_q[k].add  <= pipe_q[k-1].add;
+      pipe_q[k].live <= pipe_q[k-1].live;
+      pipe_q[k].data <= pipe_q[k-1].data;
+    end
+    if (i_rst) begin
+      for (int k = 0; k < 4; k++) pipe_q[k].valid <= 1'b0;
+      returning_q.valid <= 1'b0;
+    end else begin
+      pipe_q[0].valid <= unordered_q && u_add;
+      pipe_q[1].valid <= pipe_q[0].valid;
+      pipe_q[2].valid <= pipe_q[1].valid && o_add_dw >= 2;
+      pipe_q[3].valid <= pipe_q[2].valid && o_add_dw == 3;
+      case (o_add_dw)
+        3: returning_q <= pipe_q[3];
+        2: returning_q <= pipe_q[2];
+        default: returning_q <= pipe_q[1];
+      endcase
+    end
+  end
 
   vec_f2f_widen u_widen (
       .i_clk(i_clk),
@@ -110,11 +144,16 @@ module vec_fp_sum #(
   assign ord_add = a_valid_q && (b_valid_q || i_add_valid) && !hold_q;
   assign u_x_valid = wide_q ? widen_s2_q : a_valid_q;
   assign u_x_data = wide_q ? widen_data_q : a_q;
-  assign u_x_inv = unordered_q && wide_q && widen_s2_q && widen_inv_q;
+  assign u_x_live = wide_q ? widen_live_s2_q : a_live_q;
+  assign u_x_inv = unordered_q && wide_q && widen_s2_q && widen_live_s2_q && widen_inv_q;
+  assign left_live = u_x_valid ? u_x_live : acc1_live_q;
   assign u_add = (acc_cnt_q == 2'd2) || (u_x_valid && acc_cnt_q == 2'd1);
-  assign u_cnt_next = acc_cnt_q + 2'(u_x_valid) + 2'(i_add_valid) - (u_add ? 2'd2 : 2'd0);
+  assign u_cnt_next = acc_cnt_q + 2'(u_x_valid) + 2'(returning_q.valid) - (u_add ? 2'd2 : 2'd0);
 
-  assign o_add = unordered_q ? u_add : ord_add;
+  assign node_start = unordered_q ? u_add : ord_add;
+  assign node_return = unordered_q ? returning_q.valid : i_add_valid;
+  assign node_result = (!unordered_q || returning_q.add) ? i_add_result : returning_q.data;
+  assign o_add = unordered_q ? left_live && b_live_q : ord_add;
   assign o_add_a = unordered_q ? (u_x_valid ? u_x_data : acc1_q) : a_q;
   assign o_add_b = (unordered_q || b_valid_q) ? b_q : i_add_result;
   assign add_done = (ord_add && !wide_q) || (hold_q && i_add_valid);
@@ -133,11 +172,17 @@ module vec_fp_sum #(
   assign head = held ? data_q[rd_q] : i_data;
   assign head_active = held ? active_q[rd_q] : i_active;
   assign window_free = unordered_q ? 1'b1 : (!a_valid_q || add_done);
-  // A beat can take two turns. Its first turn takes element 0 unless that is
-  // inactive.
-  assign second = second_q || !head_active[0];
-  assign found = second ? head_active[1] : 1'b1;
-  assign pop = queued && window_free && (second || !head_active[1]);
+  // Only ordered sums skip mask holes. In unordered mode both turns run.
+  // On the second turn the beat is held, so the odd tail is the last and
+  // only queued beat. Discard its high lane before it reaches the tree.
+  assign second = second_q || (!unordered_q && !head_active[0]);
+  assign found = unordered_q ? !(second_q && last_q && count_q == 1 && odd_q) :
+      (!second || head_active[1]);
+  // Predecode the number of turns before the queue read.
+  logic two_turns, two_turns_q[DEPTH], split_beat;
+  assign split_beat = unordered_q || (&i_active);
+  assign two_turns = held ? two_turns_q[rd_q] : split_beat;
+  assign pop = queued && window_free && (second_q || !two_turns);
   assign count_d = count_q + (PtrBits + 1)'(push) - (PtrBits + 1)'(pop);
 
   // The seed starts the running sum as the first beat arrives.
@@ -166,7 +211,7 @@ module vec_fp_sum #(
       end
       // Beats are taken from the clock after the opening one to the last.
       o_ready <= (i_open || (busy_q && !last_q && !(push && i_last))) &&
-          count_d != (PtrBits + 1)'(DEPTH);
+          (pop || (!count_q[PtrBits] && (!push || !(&count_q[PtrBits-1:0]))));
       count_q <= count_d;
       if (window_free) a_valid_q <= queued && found;
       widen_s1_q <= !i_open && unordered_q && wide_q && a_valid_q;
@@ -183,7 +228,7 @@ module vec_fp_sum #(
       end
       hold_q <= (!unordered_q && ord_add && wide_q) || (hold_q && !i_add_valid);
       case ({
-        o_add, i_add_valid
+        node_start, node_return
       })
         2'b10:   in_flight_q <= in_flight_q + 4'd1;
         2'b01:   in_flight_q <= in_flight_q - 4'd1;
@@ -200,6 +245,7 @@ module vec_fp_sum #(
       wide_q <= i_aw != i_dw;
       o_owner <= i_owner;
       o_vd <= i_vd;
+      odd_q <= !i_active[1];
       first_q <= 1'b1;
       last_q <= 1'b0;
       drained_q <= 1'b0;
@@ -215,15 +261,21 @@ module vec_fp_sum #(
       end
       if (pop) rd_q <= rd_q + 1'b1;
       if (pop && count_d == 0 && (last_q || (push && i_last))) drained_q <= 1'b1;
-      if (queued && window_free) second_q <= !second && head_active[1];
+      if (queued && window_free) second_q <= !second_q && two_turns;
       if (i_add_valid || u_x_inv)
         flags_q <= flags_q | (i_add_valid ? i_add_flags : 5'd0) | {u_x_inv, 4'b0};
     end
     if (push) begin
-      data_q[wr_q]   <= i_data;
+      data_q[wr_q] <= i_data;
       active_q[wr_q] <= i_active;
+      two_turns_q[wr_q] <= split_beat;
     end
-    if (window_free) a_q <= second ? head[1] : head[0];
+    if (window_free) begin
+      a_q <= second ? head[1] : head[0];
+      a_live_q <= head_active[second];
+    end
+    widen_live_s1_q <= a_live_q;
+    widen_live_s2_q <= widen_live_s1_q;
     if (widen_s1_q) begin
       widen_data_q <= widen_out;
       widen_inv_q  <= widen_inv;
@@ -232,11 +284,26 @@ module vec_fp_sum #(
       if (seed_load) b_q <= i_seed;
       else if (acc_cnt_q == 2'd0 && u_x_valid) b_q <= u_x_data;
       else if (acc_cnt_q == 2'd2 && u_x_valid) b_q <= acc1_q;
-      else if (i_add_valid && (acc_cnt_q == 2'd0 || u_add)) b_q <= i_add_result;
-      if (i_add_valid && u_cnt_next == 2'd2) acc1_q <= i_add_result;
+      else if (returning_q.valid && (acc_cnt_q == 2'd0 || u_add)) b_q <= node_result;
+      if (returning_q.valid && u_cnt_next == 2'd2) acc1_q <= node_result;
     end else if (!b_valid_q || add_done) begin
       // Without b_valid_q the value is unused, so only a valid one has to hold.
       b_q <= seed_load ? i_seed : i_add_result;
+    end
+  end
+
+  // Keep unused entries empty. The launch test then needs only the two
+  // live bits, independently of the positional occupancy.
+  always_ff @(posedge i_clk) begin
+    if (i_rst || i_open || i_take) begin
+      b_live_q <= 1'b0;
+      acc1_live_q <= 1'b0;
+    end else if (unordered_q) begin
+      if (seed_load) b_live_q <= 1'b1;
+      else if (acc_cnt_q == 2'd0 && u_x_valid) b_live_q <= u_x_live;
+      else if (acc_cnt_q == 2'd2 && u_x_valid) b_live_q <= acc1_live_q;
+      else if (acc_cnt_q == 2'd0 || u_add) b_live_q <= returning_q.valid && returning_q.live;
+      acc1_live_q <= u_cnt_next == 2'd2 && returning_q.live;
     end
   end
 
@@ -244,9 +311,9 @@ module vec_fp_sum #(
   assign ord_done = busy_q && drained_q && !a_valid_q && (b_valid_q || i_add_valid);
   assign u_done = busy_q && drained_q && !a_valid_q && !widen_s1_q && !widen_s2_q &&
       ((acc_cnt_q == 2'd1 && in_flight_q == 4'd0) ||
-       (acc_cnt_q == 2'd0 && in_flight_q == 4'd1 && i_add_valid));
+       (acc_cnt_q == 2'd0 && in_flight_q == 4'd1 && returning_q.valid));
   assign o_done = unordered_q ? u_done : ord_done;
-  assign o_result = (unordered_q ? (acc_cnt_q != 2'd0) : b_valid_q) ? b_q : i_add_result;
+  assign o_result = (unordered_q ? (acc_cnt_q != 2'd0) : b_valid_q) ? b_q : node_result;
   assign o_flags = flags_q | (i_add_valid ? i_add_flags : 5'd0);
 
 `ifndef SYNTHESIS
@@ -263,11 +330,12 @@ module vec_fp_sum #(
       p_count : assert (count_q <= (PtrBits + 1)'(DEPTH));
       p_ordered : assert (unordered_q || in_flight_q <= 4'd1);
       p_acc_cnt : assert (acc_cnt_q <= 2'd2);
-      p_done : assert (!o_done || (in_flight_q == 4'(i_add_valid) && count_q == 0));
+      p_done : assert (!o_done || (in_flight_q == 4'(node_return) && count_q == 0));
       p_free :
       assert (busy_q || (in_flight_q == 0 && !a_valid_q && !b_valid_q &&
                          acc_cnt_q == 0 && !widen_s1_q && !widen_s2_q));
-      p_result : assert (!i_add_valid || in_flight_q != 0);
+      p_result : assert (i_add_valid == (node_return && (!unordered_q || returning_q.add)));
+      p_add_live : assert (!i_add_valid || in_flight_q != 0);
       p_hold : assert (hold_q == (!unordered_q && wide_q && in_flight_q != 0));
     end
   end

@@ -17,7 +17,7 @@
 import ctypes
 import os
 import random
-from collections import Counter
+from collections import Counter, deque
 from functools import cache
 from typing import Any
 
@@ -289,8 +289,88 @@ def has_sum_unit(dut: Any) -> bool:
     return int(dut.SUM_UNIT.value) == 1 and int(dut.LANES.value) == 2
 
 
+@cache
+def sum_tree(
+    vlen: int, reg_data: bool, aw: int, dw: int, vl: int
+) -> list[tuple[int, int, int]]:
+    """Build (cycle, left, right) nodes before seeing a mask, data or DUT trace.
+
+    Leaf 0 is the seed, leaves 1..vl are source positions. Each new node
+    gets the next number. An arriving leaf has priority over a second
+    waiting partial. A returning node is available on the following clock.
+    """
+    # PRE, optional PRE2, SNAP, then one two-position beat per cycle.
+    # A destination-width group incurs READ, optional READ2 and CAPTURE,
+    # plus ADDRESS for mixed widths. A full FIFO stalls the producer only
+    # while there is enough buffered work to hide those gaps.
+    per_group = vlen // dw
+    gap = 2 + int(reg_data) + int(aw != dw)
+    latency = {16: 3, 32: 4, 64: 5}[dw]
+    available = deque([0])
+    arrivals = {}
+    returns: dict[int, int] = {}
+    turn = 0
+    for i in range(vl):
+        beat = 3 + int(reg_data) + i // 2 + i // per_group * gap
+        turn = max(turn + 1, beat + 1 + 2 * int(aw != dw))
+        arrivals[turn] = i + 1
+    nodes: list[tuple[int, int, int]] = []
+    cycle = 0
+    while len(nodes) < vl:
+        cycle += 1
+        assert cycle <= turn + (latency + 1) * vl
+        if cycle in returns:
+            available.append(returns[cycle])
+        if cycle in arrivals:
+            available.append(arrivals[cycle])
+        if len(available) >= 2:
+            left, right = available.pop(), available.popleft()
+            nodes.append((cycle, left, right))
+            returns[cycle + latency + 1] = vl + len(nodes)
+    return nodes
+
+
+def unordered_sum(
+    model: Model,
+    reg_data: bool,
+    aw: int,
+    dw: int,
+    vl: int,
+    vm: int,
+    vd: int,
+    vs2: int,
+    vs1: int,
+    rm: int,
+) -> tuple[int, list[tuple[int, int]], int]:
+    """Evaluate the positional tree, including exact widening and empty children."""
+    nodes = sum_tree(model.vlen, reg_data, aw, dw, vl)
+    values: list[int | None] = [model.elem(vs1, 0, dw)]
+    ROUNDING.value = rm
+    TININESS.value = 1
+    FLAGS.value = 0
+    for i in range(vl):
+        if not vm and not (model.regs[0] >> i) & 1:
+            values.append(None)
+            continue
+        x = model.elem(vs2, i, aw)
+        values.append(x if aw == dw else convert(x, aw, dw, "ff", False, rm))
+    pairs = []
+    for _, left, right in nodes:
+        a, b = values[left], values[right]
+        if a is None or b is None:
+            values.append(a if b is None else b)
+        else:
+            pairs.append((a, b))
+            values.append(fp_call(dw, "add", a, b))
+    result = values[-1]
+    assert result is not None
+    model.set_elem(vd, 0, dw, result)
+    write = nodes[-1][0] + {16: 3, 32: 4, 64: 5}[dw] + 1
+    return int(FLAGS.value), pairs, write
+
+
 class UnorderedSumOracle:
-    """Exact SoftFloat multiset-tree oracle for RVV vfredusum/vfwredusum."""
+    """Operand conservation for test_vec_fp_overlap's active-only input list."""
 
     def __init__(
         self,
@@ -310,6 +390,7 @@ class UnorderedSumOracle:
         self.owner = owner
         self.mask = (1 << dw) - 1
         self.expected_launches = len(active_elems)
+        self.pairs: list[tuple[int, int]] = []
         self.launches = 0
         self.flags = 0
         self.tokens: Counter[int] = Counter()
@@ -421,10 +502,11 @@ async def two_element_widening_sums(
     activity: dict[str, int],
     launch_cycles: list[int],
 ) -> None:
-    """Widen 1.0 and 2.0 into a sum from +0.0, in order: the result is 3.0.
+    """Widen 1.0 and 2.0 into a sum from +0.0 and check for 3.0.
 
-    The second addition takes the result of the first, and the ordered adder
-    reads each addition's operands until its result returns.
+    The second addition needs the first result. The ordered form holds its
+    operands through conversion and addition. The interleaved unit converts
+    both sources up front and launches two destination-width additions.
     """
     for name, f6 in (("wredusum", 0x31), ("wredosum", 0x33)):
         for sew, one, two, three in (
@@ -458,9 +540,10 @@ async def two_element_widening_sums(
             assert len(launch_cycles) == 2, f"{name}/{sew}: {launch_cycles}"
             if has_sum_unit(dut):
                 if name == "wredosum":
-                    # Nine cycles to convert, four or five to add, one to launch.
-                    assert launch_cycles[1] - launch_cycles[0] == (
-                        14 if sew == 16 else 15
+                    # Two cycles to widen, four or five to add, one to relaunch.
+                    assert (
+                        launch_cycles[1] - launch_cycles[0]
+                        == 2 + (4 if sew == 16 else 5) + 1
                     )
                 else:
                     # Unordered widening pipelines u_widen and launches same-width adds.
@@ -672,20 +755,14 @@ async def floating_point_families(dut: Any) -> None:
         )
         added = [i for i in range(vl) if vm or (model.regs[0] >> i) & 1]
         unordered_pipelined = sum_unit and name in {"redusum", "wredusum"}
-        usum_oracle = (
-            UnorderedSumOracle(
-                model.elem(vs1, 0, dw),
-                [model.elem(vs2, i, aw) for i in added],
-                aw,
-                dw,
-                rm,
+        if unordered_pipelined and vl:
+            expected_flags, expected_pairs, write_cycle = unordered_sum(
+                model, reg_data, aw, dw, vl, vm, vd, vs2, vs1, rm
             )
-            if unordered_pipelined and vl > 0
-            else None
-        )
-        expected_flags = execute(
-            model, name, sew, vl, vm, vd, vs2, vs1, scalar, f3 == 5, rm, start
-        )
+        else:
+            expected_flags = execute(
+                model, name, sew, vl, vm, vd, vs2, vs1, scalar, f3 == 5, rm, start
+            )
         if half_fma_boundary:
             assert model.elem(8, 10, 16) == 0x9003
             saw_half_fma_boundary = True
@@ -711,7 +788,7 @@ async def floating_point_families(dut: Any) -> None:
         dut.i_valid.value = 0
         got_flags = 0
         pulses = 0
-        for _ in range(100000):
+        for elapsed in range(1, 100001):
             if int(dut.o_flags_valid.value):
                 got_flags |= int(dut.o_flags.value)
                 pulses += 1
@@ -720,15 +797,15 @@ async def floating_point_families(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
         else:
             raise AssertionError(f"timeout {name}")
-        if usum_oracle is not None:
-            for la, lb in ordered_launch_pairs:
-                usum_oracle.launch(la, lb)
-            u_val, expected_flags = usum_oracle.finish()
-            model.set_elem(vd, 0, dw, u_val)
         context = (
             f"{name} f3={f3} sew={sew} lmul={lm} vl={vl} start={start} vm={vm} rm={rm} "
             f"overlap={overlap}"
         )
+        if unordered_pipelined and vl:
+            assert ordered_launch_pairs == expected_pairs, context
+            # Owner retirement follows the write. A nonzero flag pulse
+            # holds o_idle low for that one additional observation.
+            assert elapsed == write_cycle + 1 + int(bool(expected_flags)), context
         assert activity["inflight"] == 0, f"{context}: idle before lane drained"
         if name in {"redosum", "wredosum"} or (
             not sum_unit and name in {"redusum", "wredusum"}
@@ -742,7 +819,7 @@ async def floating_point_families(dut: Any) -> None:
             key = (name, sew, vm)
             reduction_checks[key] = reduction_checks.get(key, 0) + 1
             if dw >= 16:
-                # The unit skips an inactive element.
+                # With the unit each active element accounts for one add.
                 additions = len(added) if sum_unit else vl
                 assert len(ordered_launch_cycles) == additions, (
                     f"{context}: missing dedicated sum additions"
@@ -1727,7 +1804,7 @@ async def zerobubble_and_maskskip_corners(dut: Any) -> None:
 
 @cocotb.test()
 async def interleaved_usum_corners(dut: Any) -> None:
-    """Directed vfredosum/vfredusum/vfwredosum/vfwredusum corner & signed-zero suite."""
+    """Check sum trees, masks, signed zeros, rounding and exception flags."""
     vlen = len(dut.o_wdata)
     reg_data = int(dut.VRF_REG_DATA.value) == 1
     sum_unit = has_sum_unit(dut)
@@ -1856,18 +1933,17 @@ async def interleaved_usum_corners(dut: Any) -> None:
         for i, val in enumerate(elems):
             model.set_elem(vs2, i, aw, val)
         memory[:] = model.regs
-        added = [i for i in range(vstart, vl) if vm or (model.regs[0] >> i) & 1]
         unordered_pipe = sum_unit and name in {"redusum", "wredusum"}
-        oracle = (
-            UnorderedSumOracle(seed, [elems[i] for i in added], aw, dw, rm)
-            if unordered_pipe and vstart < vl
-            else None
-        )
-        exp_flags = (
-            execute(model, name, sew, vl, vm, vd, vs2, vs1, 0, False, rm, vstart)
-            if vstart < vl
-            else 0
-        )
+        if unordered_pipe and vstart < vl:
+            exp_flags, expected_pairs, write_cycle = unordered_sum(
+                model, reg_data, aw, dw, vl, vm, vd, vs2, vs1, rm
+            )
+        else:
+            exp_flags = (
+                execute(model, name, sew, vl, vm, vd, vs2, vs1, 0, False, rm, vstart)
+                if vstart < vl
+                else 0
+            )
         launches.clear()
         peak_inflight[0] = 0
         cur_inflight[0] = 0
@@ -1884,7 +1960,14 @@ async def interleaved_usum_corners(dut: Any) -> None:
         dut.i_valid.value = 0
         got_flags = 0
         pulses = 0
-        for _ in range(10000):
+        for elapsed in range(1, 10001):
+            if unordered_pipe and vstart < vl:
+                assert bool(dut.o_we.value) == (elapsed == write_cycle), (
+                    tag,
+                    elapsed,
+                    write_cycle,
+                )
+
             if int(dut.o_flags_valid.value):
                 got_flags |= int(dut.o_flags.value)
                 pulses += 1
@@ -1893,11 +1976,8 @@ async def interleaved_usum_corners(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
         else:
             raise AssertionError(f"timeout {tag}")
-        if oracle is not None:
-            for la, lb in launches:
-                oracle.launch(la, lb)
-            u_val, exp_flags = oracle.finish()
-            model.set_elem(vd, 0, dw, u_val)
+        if unordered_pipe and vstart < vl:
+            assert launches == expected_pairs, (tag, launches, expected_pairs)
         assert got_flags == exp_flags, f"{tag}: flags {got_flags:#x} != {exp_flags:#x}"
         assert pulses == (1 if exp_flags else 0), f"{tag}: pulses={pulses}"
         assert writes_seen[0] == (1 if vstart < vl else 0), (
@@ -1930,6 +2010,67 @@ async def interleaved_usum_corners(dut: Any) -> None:
         ca, cd = fp_consts(aw), fp_consts(dw)
         per_reg = vlen // aw
         vl_long = min(4 * per_reg, 32)
+        if name in {"redusum", "wredusum"}:
+            # Only the mask of an exact zero changes. In the interleaved
+            # tree the quiet NaN reaches -Inf before the seed does.
+            for mask in (0b111, 0b110):
+                res, fl, _ = await run_red(
+                    name,
+                    f6,
+                    sew,
+                    3,
+                    0,
+                    0,
+                    cd["pinf"],
+                    [0, ca["ninf"], ca["qnan"]],
+                    mask,
+                    tag=f"inf_{name}_{sew}_{mask}",
+                )
+                assert (res, fl) == (cd["qnan"], 0 if sum_unit else 0x10)
+                checked += 1
+                if aw == dw and sew in (16, 32):
+                    big = 0x7000 if sew == 16 else 0x4C00_0000
+                    res, fl, _ = await run_red(
+                        name,
+                        f6,
+                        sew,
+                        3,
+                        0,
+                        0,
+                        big,
+                        [0, big | ca["n0"], ca["one"]],
+                        mask,
+                        tag=f"finite_{sew}_{mask}",
+                    )
+                    assert (res, fl) == ((0, 1) if sum_unit else (ca["one"], 0))
+                    checked += 1
+            rng = random.Random(907 + vlen + aw + dw)
+            for rm in range(5):
+                for vl in (3, per_reg - 1, per_reg + 1, 8 * per_reg - 1, 8 * per_reg):
+                    mask = rng.getrandbits(vl)
+                    # Exercise arbitrary bits and a signaling seed with the same
+                    # mask. Both must write on the unmasked schedule.
+                    for special in (False, True):
+                        elems = [
+                            rng.choice(_special_fp_values(aw))
+                            if special
+                            else rng.getrandbits(aw)
+                            for _ in range(vl)
+                        ]
+                        seed = cd["snan"] if special else rng.getrandbits(dw)
+                        await run_red(
+                            name,
+                            f6,
+                            sew,
+                            vl,
+                            0,
+                            rm,
+                            seed,
+                            elems,
+                            mask,
+                            tag=f"random_{name}_{sew}_{vl}_{rm}_{mask:#x}",
+                        )
+                        checked += 1
         for rm in range(5):
             # 1. All -0.0 with -0.0 seed MUST produce -0.0 in ALL 5 rounding modes
             # (proves zero synthetic +0.0 is ever injected!).
