@@ -28,6 +28,7 @@ override EXTRA_CFLAGS += -DVPERF_STABLE_LAYOUT
 endif
 override EXTRA_CFLAGS += -DVSTR_STABLE_LAYOUT
 override EXTRA_LDFLAGS += -Wl,-u,compare_v_layout,-u,strlen_v_layout,-u,strchr_v_layout,-u,strcpy_v_layout,-u,gemm_v_layout,-u,softmax_v_layout,-u,saxpy_v_layout
+override EXTRA_LDFLAGS += -Wl,-u,sum_v_layout,-u,max_v_layout,-u,set_v_layout,-u,stride_v_layout,-u,mac_i16_v_layout
 override EXTRA_LDFLAGS += extra_workloads.o -Wl,--wrap=bench_crypto
 include ../../common/common.mk
 $(EXECUTABLE_ELF_FILE): extra_workloads.o

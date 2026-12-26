@@ -1,0 +1,5 @@
+{
+  "local-bf16-default-on": {
+    "description": "Single-solver formal task durations and peak memory measured with YOSYS_MAX_THREADS=1 in the pinned repository container (image a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78) with Zfbfmin, Zvfbfmin, and Zvfbfwma enabled by default."
+  }
+}

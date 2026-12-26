@@ -584,8 +584,8 @@ static NOINLINE void popcount_v(void)
 }
 
 /* Expose aliases without changing the compiler's original callback layout.
- * Strong string callbacks live in the appended section. The linker retains
- * these original slots through their layout aliases. */
+ * Strong callbacks live in appended sections. The linker retains the
+ * original slots through their layout aliases. */
 __asm__(".weak compare_v, strlen_v, strchr_v, strcpy_v, gemm_v, softmax_v, saxpy_v\n"
         ".globl compare_v_layout, strlen_v_layout, strchr_v_layout, strcpy_v_layout, "
         "gemm_v_layout, softmax_v_layout, saxpy_v_layout\n"
@@ -979,3 +979,14 @@ __asm__(".globl vperf_a8\n.set vperf_a8, a8\n"
         ".globl vperf_stride_s\n.set vperf_stride_s, stride_s\n"
         ".globl vperf_strlen_s\n.set vperf_strlen_s, strlen_s\n"
         ".globl vperf_sum_s\n.set vperf_sum_s, sum_s\n");
+
+#ifdef VSTR_STABLE_LAYOUT
+/* Keep the original integer and memory callbacks in their existing slots. */
+__asm__(".weak sum_v, max_v, set_v, stride_v, mac_i16_v\n"
+        ".globl sum_v_layout, max_v_layout, set_v_layout, stride_v_layout, mac_i16_v_layout\n"
+        ".set sum_v_layout, sum_v\n"
+        ".set max_v_layout, max_v\n"
+        ".set set_v_layout, set_v\n"
+        ".set stride_v_layout, stride_v\n"
+        ".set mac_i16_v_layout, mac_i16_v\n");
+#endif

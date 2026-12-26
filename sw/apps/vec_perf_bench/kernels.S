@@ -521,3 +521,115 @@ popcount_u64_rvv:
     bnez    a2, 1b
 2:  ret
     .size   popcount_u64_rvv, . - popcount_u64_rvv
+
+#ifdef VSTR_STABLE_LAYOUT
+    .section .vperf_short,"ax",@progbits
+
+// At Zvl128b or wider, e32/m8 always holds 32 elements. Load both halves
+// into disjoint groups so the first reduction can run during the second load.
+    .p2align 4
+    .globl  sum_v
+    .type   sum_v, @function
+sum_v:
+    li      a2, 32
+    vsetvli zero, a2, e32, m8, ta, ma
+    la      a0, vperf_a32
+    vle32.v v8, (a0)
+    addi    a0, a0, 128
+    vle32.v v16, (a0)
+    vmv.s.x v1, zero
+    vredsum.vs v1, v8, v1
+    vredsum.vs v1, v16, v1
+    vmv.x.s a0, v1
+    sw      a0, vperf_output, a1
+    ret
+    .size   sum_v, . - sum_v
+
+    .p2align 4
+    .globl  max_v
+    .type   max_v, @function
+max_v:
+    li      a2, 32
+    vsetvli zero, a2, e32, m8, ta, ma
+    la      a0, vperf_a32
+    vle32.v v8, (a0)
+    addi    a0, a0, 128
+    vle32.v v16, (a0)
+    // max(x, x) = x, so the first input also supplies the signed seed.
+    vredmax.vs v1, v8, v8
+    vredmax.vs v1, v16, v1
+    vmv.x.s a0, v1
+    sw      a0, vperf_output, a1
+    ret
+    .size   max_v, . - max_v
+
+// The destination is 64-byte aligned. Handle an aligned 256-byte prefix with
+// unrolled doubleword stores before vector admission, matching the medium-size
+// prefix in memcmp_rvv_bulk, and tail-call memset_rvv for any remaining bytes
+// or shorter lengths.
+    .p2align 4
+    .globl  set_v
+    .type   set_v, @function
+set_v:
+    ld      a2, vstr_length
+    la      a0, vstr_output
+    li      a1, 0x37
+    li      a4, 256
+    bltu    a2, a4, 1f
+    li      a5, 0x37373737
+    slli    a4, a5, 32
+    or      a5, a5, a4
+    .irp off, 0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248
+    sd      a5, \off(a0)
+    .endr
+    addi    a2, a2, -256
+    beqz    a2, 2f
+    addi    a0, a0, 256
+1:  tail    memset_rvv
+2:  ret
+    .size   set_v, . - set_v
+
+// e32/m8 selects 32 words at VLEN=128 (two strips with disjoint groups
+// v8 and v16) and all 64 words in a single strip at VLEN>=256.
+    .p2align 4
+    .globl  stride_v
+    .type   stride_v, @function
+stride_v:
+    li      a3, 64
+    vsetvli a4, a3, e32, m8, ta, ma
+    la      a0, vperf_a32
+    la      a1, vperf_output
+    li      a2, 8
+    vlse32.v v8, (a0), a2
+    vse32.v v8, (a1)
+    sub     a3, a3, a4
+    bnez    a3, 1f
+    ret
+1:  sh3add  a0, a4, a0
+    sh2add  a1, a4, a1
+    vlse32.v v16, (a0), a2
+    vse32.v v16, (a1)
+    ret
+    .size   stride_v, . - stride_v
+
+// At Zvl128b or wider, e16/m8 holds all 64 int16 elements in a single strip.
+// Zero-extend the low 16 bits to match uint16_t wrapping arithmetic.
+    .p2align 4
+    .globl  mac_i16_v
+    .type   mac_i16_v, @function
+mac_i16_v:
+    li      a2, 64
+    vsetvli zero, a2, e16, m8, ta, ma
+    la      a0, vperf_a16
+    la      a1, vperf_b16
+    vle16.v v8, (a0)
+    vle16.v v16, (a1)
+    vmul.vv v8, v8, v16
+    vmv.s.x v1, zero
+    vredsum.vs v1, v8, v1
+    vmv.x.s a0, v1
+    zext.h  a0, a0
+    sd      a0, vperf_output, a1
+    ret
+    .size   mac_i16_v, . - mac_i16_v
+#endif

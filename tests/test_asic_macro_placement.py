@@ -14,12 +14,14 @@
 
 """Check synthesis, placement and power connections against the elaborated SRAMs."""
 
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
-from collections import Counter
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -209,7 +211,25 @@ def _top_parameters(directory: Path, cpu_period: str) -> dict[str, str]:
     return params
 
 
-def _elaborate_platform_top(directory: Path, cpu_period: str) -> dict[str, list[Any]]:
+def _parallel_workers(limit: int = 2) -> int:
+    """Return bounded worker count for concurrent read-only Yosys elaborations."""
+    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return min(limit, int(raw))
+    cpus = os.cpu_count() or 1
+    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
+    if env_cores.isdigit() and int(env_cores) >= 1:
+        cpus = min(cpus, int(env_cores))
+    return max(1, min(limit, cpus))
+
+
+def _elaborate_platform_top(
+    directory: Path,
+    cpu_period: str,
+    *,
+    converted_sources: list[str] | None = None,
+    defines: str | None = None,
+) -> dict[str, list[Any]]:
     """Elaborate platform_top as the ASIC flow's synthesis reads it.
 
     Return its SRAM macro instances, as (hierarchical name, macro), and the
@@ -221,18 +241,21 @@ def _elaborate_platform_top(directory: Path, cpu_period: str) -> dict[str, list[
     yosys = shutil.which("yosys")
     if yosys is None or shutil.which("sv2v") is None:
         pytest.skip("yosys or sv2v is missing")
-    runner = YosysRunner(memory_images=False)
-    sources = runner.parse_filelist(runner.filelist)
-    # The flow's defines, source list and top parameters (asic/config.mk;
-    # asic/orfs.py prepare): sv2v for the NIC and MAC, then Yosys's frontend.
-    defines = "-DSYNTHESIS -DFROST_SRAM_MACROS" + "".join(
-        f" -I{include}" for include in sorted(runner.include_dirs)
-    )
-    converted = runner.convert_nic_sources(sources, directory, "-DSYNTHESIS", 300)
-    converted += [
-        str(ROOT / "asic/sram/frost_sram_1w1r.sv"),
-        str(ROOT / "asic/sram/frost_sram_2rw.sv"),
-    ]
+    if converted_sources is None or defines is None:
+        runner = YosysRunner(memory_images=False)
+        sources = runner.parse_filelist(runner.filelist)
+        # The flow's defines, source list and top parameters (asic/config.mk;
+        # asic/orfs.py prepare): sv2v for the NIC and MAC, then Yosys's frontend.
+        defines = "-DSYNTHESIS -DFROST_SRAM_MACROS" + "".join(
+            f" -I{include}" for include in sorted(runner.include_dirs)
+        )
+        converted = runner.convert_nic_sources(sources, directory, "-DSYNTHESIS", 300)
+        converted += [
+            str(ROOT / "asic/sram/frost_sram_1w1r.sv"),
+            str(ROOT / "asic/sram/frost_sram_2rw.sv"),
+        ]
+    else:
+        converted = list(converted_sources)
     params = _top_parameters(directory, cpu_period)
     netlist = directory / "platform_top.json"
     # The one-row approximation must not collapse the eight word banks of
@@ -330,14 +353,71 @@ def _elaborate_platform_top(directory: Path, cpu_period: str) -> dict[str, list[
     }
 
 
+@pytest.fixture(scope="module")
+def _platform_top_rams_cache(
+    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
+) -> dict[str, dict[str, list[Any]]]:
+    """Convert shared NIC sources once and elaborate selected clock configs concurrently."""
+    from test_run_yosys import YosysRunner
+
+    if shutil.which("yosys") is None or shutil.which("sv2v") is None:
+        pytest.skip("yosys or sv2v is missing")
+    needed: list[str] = []
+    for item in request.session.items:
+        callspec = getattr(item, "callspec", None)
+        if callspec is not None and "platform_top_rams" in callspec.params:
+            period = str(callspec.params["platform_top_rams"])
+            if period not in needed:
+                needed.append(period)
+    if not needed:
+        needed = ["", "2.5"]
+    shared_dir = tmp_path_factory.mktemp("platform_top_sv2v")
+    runner = YosysRunner(memory_images=False)
+    sources = runner.parse_filelist(runner.filelist)
+    defines = "-DSYNTHESIS -DFROST_SRAM_MACROS" + "".join(
+        f" -I{include}" for include in sorted(runner.include_dirs)
+    )
+    converted = runner.convert_nic_sources(sources, shared_dir, "-DSYNTHESIS", 300)
+    converted += [
+        str(ROOT / "asic/sram/frost_sram_1w1r.sv"),
+        str(ROOT / "asic/sram/frost_sram_2rw.sv"),
+    ]
+    work_dirs = {
+        period: tmp_path_factory.mktemp(f"platform_top_{idx}")
+        for idx, period in enumerate(needed)
+    }
+    workers = _parallel_workers(len(needed))
+    if workers > 1 and len(needed) > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {
+                period: pool.submit(
+                    _elaborate_platform_top,
+                    work_dirs[period],
+                    period,
+                    converted_sources=converted,
+                    defines=defines,
+                )
+                for period in needed
+            }
+            return {period: fut.result() for period, fut in futs.items()}
+    return {
+        period: _elaborate_platform_top(
+            work_dirs[period],
+            period,
+            converted_sources=converted,
+            defines=defines,
+        )
+        for period in needed
+    }
+
+
 @pytest.fixture(scope="module", params=["", "2.5"], ids=["common", "separate"])
 def platform_top_rams(
-    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
+    _platform_top_rams_cache: dict[str, dict[str, list[Any]]],
+    request: pytest.FixtureRequest,
 ) -> dict[str, list[Any]]:
     """Elaborate platform_top once per CPU clock configuration."""
-    return _elaborate_platform_top(
-        tmp_path_factory.mktemp("platform_top"), request.param
-    )
+    return _platform_top_rams_cache[str(request.param)]
 
 
 def test_soc_rejects_short_data_memory() -> None:

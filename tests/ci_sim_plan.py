@@ -17,12 +17,14 @@
 
 import argparse
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import astuple, dataclass
+import functools
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any
 
 from _pytest.mark.expression import Expression
@@ -90,11 +92,268 @@ class Case:
     skipped: bool
 
 
+_EXPR_TOKEN_RE = re.compile(r"\s*(?:(\()|(\))|((?:\w|:|\+|-|\.|\[|\]|\\|/)+))")
+_ORIG_REAL_PROGRAM_TEST_PARAMS = REAL_PROGRAM_TEST_PARAMS
+_ORIG_UNIT_TEST_PARAMS = UNIT_TEST_PARAMS
+_ORIG_DDR_TIER_EXCLUDE = DDR_TIER_EXCLUDE
+
+_CompiledCaseEntry = tuple[
+    str,
+    frozenset[str],
+    str,
+    str,
+    tuple[Any, ...],
+    tuple[Any, ...],
+    bool,
+]
+
+
+@functools.lru_cache(maxsize=512)
+def _compile_expression(expr: str) -> Expression:
+    """Compile and cache a pytest marker/keyword expression."""
+    return Expression.compile(expr)
+
+
+@functools.lru_cache(maxsize=512)
+def compile_keyword_matcher(expr: str) -> Callable[[str], bool]:
+    """Compile a pytest -k expression into a fast casefolded substring predicate.
+
+    Falls back to ``_pytest.mark.expression.Expression`` whenever the input
+    uses syntax beyond plain boolean combinations of identifiers (for example
+    keyword-argument calls or malformed syntax).
+    """
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    length = len(expr)
+    fallback = False
+    while pos < length:
+        if expr[pos] in (" ", "\t"):
+            pos += 1
+            continue
+        match = _EXPR_TOKEN_RE.match(expr, pos)
+        if match is None:
+            fallback = True
+            break
+        pos = match.end()
+        if match.group(1):
+            tokens.append(("(", "("))
+        elif match.group(2):
+            tokens.append((")", ")"))
+        else:
+            word = match.group(3)
+            if word in ("or", "and", "not"):
+                tokens.append((word, word))
+            else:
+                tokens.append(("IDENT", word.casefold()))
+
+    if not fallback:
+        if not tokens:
+            return lambda _text: False
+        idx = 0
+
+        def parse_or() -> tuple[str, Any] | None:
+            nonlocal idx
+            first = parse_and()
+            if first is None:
+                return None
+            parts = [first]
+            while idx < len(tokens) and tokens[idx][0] == "or":
+                idx += 1
+                nxt = parse_and()
+                if nxt is None:
+                    return None
+                parts.append(nxt)
+            if len(parts) == 1:
+                return parts[0]
+            return ("or", parts)
+
+        def parse_and() -> tuple[str, Any] | None:
+            nonlocal idx
+            first = parse_not()
+            if first is None:
+                return None
+            parts = [first]
+            while idx < len(tokens) and tokens[idx][0] == "and":
+                idx += 1
+                nxt = parse_not()
+                if nxt is None:
+                    return None
+                parts.append(nxt)
+            if len(parts) == 1:
+                return parts[0]
+            return ("and", parts)
+
+        def parse_not() -> tuple[str, Any] | None:
+            nonlocal idx
+            if idx >= len(tokens):
+                return None
+            kind, value = tokens[idx]
+            if kind == "not":
+                idx += 1
+                inner = parse_not()
+                return None if inner is None else ("not", inner)
+            if kind == "(":
+                idx += 1
+                inner = parse_or()
+                if inner is None or idx >= len(tokens) or tokens[idx][0] != ")":
+                    return None
+                idx += 1
+                return inner
+            if kind == "IDENT":
+                idx += 1
+                if idx < len(tokens) and tokens[idx][0] == "(":
+                    return None
+                return ("ident", value)
+            return None
+
+        tree = parse_or()
+        if tree is not None and idx == len(tokens):
+
+            def build(node: tuple[str, Any]) -> Callable[[str], bool]:
+                kind, payload = node
+                if kind == "ident":
+                    needle: str = payload
+                    return lambda text: needle in text
+                if kind == "not":
+                    sub = build(payload)
+                    return lambda text: not sub(text)
+                if kind == "and":
+                    subs = tuple(build(child) for child in payload)
+                    if len(subs) == 2:
+                        left, right = subs
+                        return lambda text: left(text) and right(text)
+                    return lambda text: all(fn(text) for fn in subs)
+                needles: list[str] = []
+                others: list[Callable[[str], bool]] = []
+                for child in payload:
+                    if child[0] == "ident":
+                        needles.append(child[1])
+                    else:
+                        others.append(build(child))
+                if needles:
+                    if len(needles) == 1:
+                        only = needles[0]
+
+                        def _match_single(text: str, _only: str = only) -> bool:
+                            return _only in text
+
+                        needle_fn: Callable[[str], bool] = _match_single
+                    else:
+                        search = re.compile(
+                            "|".join(re.escape(n) for n in needles)
+                        ).search
+
+                        def _match_any(text: str, _search: Any = search) -> bool:
+                            return _search(text) is not None
+
+                        needle_fn = _match_any
+
+                    if not others:
+                        return needle_fn
+                    others.insert(0, needle_fn)
+                if len(others) == 2:
+                    left_or, right_or = others
+                    return lambda text: left_or(text) or right_or(text)
+                or_subs = tuple(others)
+                return lambda text: any(fn(text) for fn in or_subs)
+
+            return build(tree)
+
+    compiled = _compile_expression(expr)
+
+    def _fallback_match(text: str) -> bool:
+        def matches_name(k: str, /, **kwargs: str | int | bool | None) -> bool:
+            return not kwargs and k.casefold() in text
+
+        return compiled.evaluate(matches_name)
+
+    return _fallback_match
+
+
+@functools.cache
+def _default_param_entries() -> tuple[_CompiledCaseEntry, ...]:
+    """Precompute immutable collection metadata for the default registry params."""
+    entries: list[_CompiledCaseEntry] = []
+    for params, node in (
+        (_ORIG_REAL_PROGRAM_TEST_PARAMS, "TestRealPrograms::test_real_program"),
+        (_ORIG_UNIT_TEST_PARAMS, "TestUnitTests::test_unit"),
+    ):
+        for param in params:
+            name = str(param.values[0])
+            marks = frozenset({"cocotb", "slow", *(m.name for m in param.marks)})
+            nodeid = f"tests/test_run_cocotb.py::{node}[{param.id}]"
+            entries.append(
+                (
+                    name,
+                    marks,
+                    nodeid,
+                    nodeid.casefold(),
+                    tuple(param.values),
+                    tuple((m.name, m.args, dict(m.kwargs)) for m in param.marks),
+                    name in _ORIG_DDR_TIER_EXCLUDE,
+                )
+            )
+    return tuple(entries)
+
+
+def _mark_set_matches(mark_expr: str, marks: frozenset[str]) -> bool:
+    compiled = _compile_expression(mark_expr)
+
+    def matches_mark(k: str, /, **kwargs: str | int | bool | None) -> bool:
+        return not kwargs and k in marks
+
+    return compiled.evaluate(matches_mark)
+
+
+@functools.lru_cache(maxsize=512)
+def _collected_default_cases(
+    tier: str, mark_expr: str, filter_expr: str
+) -> tuple[Case, ...]:
+    """Evaluate a row's selectors against the unmodified default registry."""
+    keyword_match = compile_keyword_matcher(filter_expr)
+    mark_cache: dict[frozenset[str], bool] = {}
+    is_ddr = tier == "ddr"
+    cases: list[Case] = []
+    for (
+        name,
+        marks,
+        nodeid,
+        text,
+        values,
+        param_marks,
+        ddr_excluded,
+    ) in _default_param_entries():
+        mark_ok = mark_cache.get(marks)
+        if mark_ok is None:
+            mark_ok = _mark_set_matches(mark_expr, marks)
+            mark_cache[marks] = mark_ok
+        if mark_ok and keyword_match(text):
+            cases.append(
+                Case(
+                    name,
+                    nodeid,
+                    values,
+                    param_marks,
+                    is_ddr and ddr_excluded,
+                )
+            )
+    return tuple(cases)
+
+
 def collected_cases(row: dict) -> list[Case]:
     """Apply the row's pytest expressions to the registry, in collection order."""
     tier, shard = row["mem_config"], row["shard"]
-    mark = Expression.compile(shard["pytest_mark"])
-    keyword = Expression.compile(shard_filter(shard, tier))
+    mark_expr = shard["pytest_mark"]
+    filter_expr = shard_filter(shard, tier)
+    if (
+        REAL_PROGRAM_TEST_PARAMS is _ORIG_REAL_PROGRAM_TEST_PARAMS
+        and UNIT_TEST_PARAMS is _ORIG_UNIT_TEST_PARAMS
+        and DDR_TIER_EXCLUDE is _ORIG_DDR_TIER_EXCLUDE
+    ):
+        return list(_collected_default_cases(tier, mark_expr, filter_expr))
+    mark = _compile_expression(mark_expr)
+    keyword_match = compile_keyword_matcher(filter_expr)
+    mark_cache: dict[frozenset[str], bool] = {}
     cases = []
     for params, node in (
         (REAL_PROGRAM_TEST_PARAMS, "TestRealPrograms::test_real_program"),
@@ -102,17 +361,19 @@ def collected_cases(row: dict) -> list[Case]:
     ):
         for param in params:
             name = str(param.values[0])
-            marks = {"cocotb", "slow", *(m.name for m in param.marks)}
+            marks = frozenset({"cocotb", "slow", *(m.name for m in param.marks)})
+            mark_ok = mark_cache.get(marks)
+            if mark_ok is None:
+
+                def matches_mark(k: str, /, **kwargs: str | int | bool | None) -> bool:
+                    return not kwargs and k in marks
+
+                mark_ok = mark.evaluate(matches_mark)
+                mark_cache[marks] = mark_ok
+            if not mark_ok:
+                continue
             nodeid = f"tests/test_run_cocotb.py::{node}[{param.id}]"
-            text = nodeid.casefold()
-
-            def matches_mark(k: str, /, **kwargs: str | int | bool | None) -> bool:
-                return not kwargs and k in marks
-
-            def matches_name(k: str, /, **kwargs: str | int | bool | None) -> bool:
-                return not kwargs and k.casefold() in text
-
-            if mark.evaluate(matches_mark) and keyword.evaluate(matches_name):
+            if keyword_match(nodeid.casefold()):
                 cases.append(
                     Case(
                         name,
