@@ -91,6 +91,12 @@ GROUPS = {
         "tests/test_riscv_vector_tests.py::test_native_rejects_modified_rtl",
     ],
     "dependencies": [
+        "tests/test_coremark_build.py::test_refused_profile[sw.elf]",
+        "tests/test_coremark_build.py::test_refused_profile[linux]",
+        *(
+            f"tests/test_coremark_regression.py::test_static_linux_install[{mode}]"
+            for mode in ("pgo", "tuned", "o3", "o3-rvc")
+        ),
         "tests/test_software_debug_profiles.py::test_custom_backends_rebuild_on_debug_profile_changes[coremark_pro]",
         "tests/test_riscv_vector_tests.py::test_frost_image_equivalence_and_bounds",
         "tests/test_arch_compliance.py::test_optional_vector_suite_matches_references",
