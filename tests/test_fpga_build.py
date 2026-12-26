@@ -60,6 +60,15 @@ def default_fp_switches(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _design_without_rvy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the tools for the design without RVY where a test names no design.
+
+    tests/test_fpga_rvy_build.py checks the default design.
+    """
+    monkeypatch.setattr(fpga_build, "DEFAULT_RVY", False)
+
+
+@pytest.fixture(autouse=True)
 def restore_board_environment() -> Iterator[None]:
     """Keep build.py's board selection from leaking into later application tests."""
     names = ("FROST_DDR_CAPACITY_LOG2_BYTES", "FROST_VECTOR")
@@ -3308,11 +3317,12 @@ def test_vcu118_vector_selection(
         ([], 200_000_000, None),
         (["--cpu-clock-hz", "100000000"], 100_000_000, "100000000"),
         (["--vector"], 162_500_000, None),
-        (["--rvy", "--vector"], 162_500_000, None),
+        (["--rvy", "--no-vector"], 100_000_000, "100000000"),
+        (["--rvy", "--vector"], 125_000_000, "125000000"),
         (
-            ["--rvy", "--vector", "--cpu-clock-hz", "125000000"],
-            125_000_000,
-            "125000000",
+            ["--rvy", "--no-rvy-hybrid", "--cpu-clock-hz", "162500000"],
+            162_500_000,
+            None,
         ),
         (
             ["--rvy", "--rvy-hybrid", "--vector", "--cpu-clock-hz", "100000000"],
@@ -3362,7 +3372,8 @@ def test_vcu118_records_the_clock_it_built(
     work = tmp_path / "work"
     record = json.loads((work / fpga_build.VCU118_NETLIST_CONFIG_NAME).read_text())
     assert record["cpu_clock_hz"] == clock
-    rvy, hybrid = "--rvy" in options, "--rvy-hybrid" in options
+    rvy = "--rvy" in options
+    hybrid = rvy and "--no-rvy-hybrid" not in options
     assert (record.get("rvy", False), record.get("rvy_hybrid", False)) == (rvy, hybrid)
 
     # A later start names no clock: it follows the netlist's.

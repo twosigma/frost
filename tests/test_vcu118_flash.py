@@ -404,11 +404,13 @@ def test_flash_packer_vector_selects_vector_dtb(
     assert out_vector.read_bytes()[dtb_off : dtb_off + len(vector_dtb)] == vector_dtb
     assert out_override.read_bytes()[dtb_off : dtb_off + len(custom_dtb)] == custom_dtb
 
-    captured: list[tuple[dict[str, Path], bool]] = []
+    captured: list[tuple[dict[str, Path], bool, bool]] = []
     monkeypatch.setattr(
         packer,
         "build_flash_image",
-        lambda _root, _out, comps, *, vector=False: captured.append((comps, vector)),
+        lambda _root, _out, comps, *, vector, rvy_hybrid: captured.append(
+            (comps, vector, rvy_hybrid)
+        ),
     )
     monkeypatch.setattr(
         sys,
@@ -416,7 +418,11 @@ def test_flash_packer_vector_selects_vector_dtb(
         ["make_flash_image.py", "-o", str(tmp_path / "cli.bin"), "--vector"],
     )
     packer.main()
-    assert captured == [({}, True)]
+    monkeypatch.setattr(sys, "argv", ["make_flash_image.py", "-o", "x.bin"])
+    packer.main()
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "--no-rvy-hybrid"])
+    packer.main()
+    assert captured == [({}, True, True), ({}, True, True), ({}, False, False)]
 
 
 def test_flash_vlen_selection_and_mismatch_refusal(
@@ -427,6 +433,7 @@ def test_flash_vlen_selection_and_mismatch_refusal(
     """Flash Makefile, make_flash_image.py, and program_flash.py support only default VLEN 256."""
     # Force the dry run to show the selected recipe even after building firmware.
     dtb_command = ["make", "-B", "-n", "-C", str(ROOT / "sw/uboot"), "dtb"]
+    dtb_command.append("RVY_HYBRID=0")
     # 1. sw/uboot/Makefile allows VLEN=256 (or omitted) with VECTOR=1 and refuses non-256 VLENs.
     for make_vars, expected_target, expected_err in (
         (["VECTOR=1", "VLEN=256"], "frost_vector.dtb", None),
@@ -558,7 +565,14 @@ def test_flash_vlen_selection_and_mismatch_refusal(
         mp.setattr(
             sys,
             "argv",
-            ["make_flash_image.py", "-o", str(tmp_path / "bad.bin"), "--vlen", "256"],
+            [
+                "make_flash_image.py",
+                "-o",
+                str(tmp_path / "bad.bin"),
+                "--no-vector",
+                "--vlen",
+                "256",
+            ],
         )
         with pytest.raises(SystemExit) as stopped:
             packer.main()
@@ -959,3 +973,76 @@ def test_vcu118_metadata_rejects_nul_separated_and_malformed_riscv_isa(
     )
     with pytest.raises(ValueError, match="riscv,isa must be a single"):
         meta_mod.fdt_cpu_isa_info(dtb_path.read_bytes())
+
+
+@pytest.mark.parametrize(
+    "options, variant, clock, output",
+    (
+        ([], "hybrid-linux-vector", 125_000_000, "frost_hybrid_vector.dtb"),
+        (["VECTOR=0"], "hybrid-linux", 100_000_000, "frost_hybrid.dtb"),
+        (
+            ["FPGA_CPU_CLK_FREQ=150000000"],
+            "hybrid-linux-vector",
+            150_000_000,
+            "frost_hybrid_vector.dtb",
+        ),
+    ),
+)
+def test_default_firmware_is_for_the_hybrid_design(
+    options: list[str], variant: str, clock: int, output: str
+) -> None:
+    """The flash firmware's tree is the default bitstream's, at its clock."""
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in ("FPGA_CPU_CLK_FREQ", "FROST_CPU_CLK_HZ", "VLEN")
+    }
+    command = ["make", "-B", "-n", "-C", str(ROOT / "sw/uboot"), "dtb", *options]
+    dry = subprocess.run(
+        command, capture_output=True, text=True, timeout=15, env=environment
+    )
+    assert dry.returncode == 0, dry.stderr
+    assert f"--variant {variant}" in dry.stdout
+    assert f"--cpu-clock-hz {clock}" in dry.stdout
+    assert output in dry.stdout
+
+
+def test_flash_tools_check_the_rvy_design(tmp_path: Path) -> None:
+    """A flash image needs the device tree of the design it is packed for."""
+    fake_repo = tmp_path / "repo"
+    for part in packer.PARTITIONS:
+        target = fake_repo / str(part["default_file"])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"X" * 64)
+    boot_image = load_module(
+        "frost_boot_image_flash_rvy_test",
+        "linux/buildroot-external/board/frost/frost_boot_image.py",
+    )
+    for hybrid, name in (
+        (True, packer.HYBRID_VECTOR_DTB_FILE),
+        (False, packer.VECTOR_DTB_FILE),
+    ):
+        dts = boot_image.gen_dts(
+            clk_hz=162_500_000,
+            initrd_range=None,
+            bootargs="",
+            model="flash",
+            mem_size=boot_image.RVY_MEM_LIMITS["vcu118"],
+            board="vcu118",
+            vector=True,
+            rvy_hybrid=hybrid,
+        )
+        work = tmp_path / f"tree-{int(hybrid)}"
+        work.mkdir()
+        (fake_repo / name).write_bytes(boot_image.compile_dtb(dts, work, "dtc"))
+    for hybrid in (True, False):
+        out = tmp_path / f"flash-{int(hybrid)}.bin"
+        packer.build_flash_image(fake_repo, out, vector=True, rvy_hybrid=hybrid)
+        programmer._check_flash_boot_vlen(out, expected_rvy_hybrid=hybrid)
+        with pytest.raises(ValueError, match="DTB extensions are not those of"):
+            programmer._check_flash_boot_vlen(out, expected_rvy_hybrid=not hybrid)
+    wrong = {"DTB": fake_repo / packer.VECTOR_DTB_FILE}
+    with pytest.raises(ValueError, match="not those of the RVY hybrid design"):
+        packer.build_flash_image(
+            fake_repo, tmp_path / "bad.bin", wrong, vector=True, rvy_hybrid=True
+        )

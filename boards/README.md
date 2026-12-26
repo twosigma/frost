@@ -143,11 +143,10 @@ channel still runs. Load software with the matching clock. The
 `PERF_COUNTERS` generic includes the profiling counters (`--perf-counters`).
 The X3 build includes the vector unit (`VECTOR`, at a `VLEN` of 256 bits) by
 default, and `./fpga/build/build.py x3 --no-vector` leaves it out (see the
-[FPGA guide](../fpga/README.md#vector-unit)). VCU118 leaves it off by default
-and offers an opt-in 256-bit vector build
-(`./fpga/build/build.py vcu118 --vector`, see
-[VCU118 guide](vcu118/README.md)) with matching `--vector` options in the
-loader and regression runner. `vec_state_test` runs on both boards. The
+[FPGA guide](../fpga/README.md#vector-unit)). So does the VCU118 build, but
+with `--no-rvy` only when `--vector` is given (see the
+[VCU118 guide](vcu118/README.md)); the loader and regression runner have
+matching `--vector` options. `vec_state_test` runs on both boards. The
 loader uses the recorded VCU118 vector width when available and requires
 an explicit `--vlen` to match it. Use `--vec-advertise` or
 `--no-vec-advertise` to override the advertisement state for this test.

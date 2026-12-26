@@ -33,15 +33,16 @@ to use the board's cache geometry for the tests.
 ## Board integration
 
 `vcu118_clock.sv` generates the CPU and CPU/4 clocks with an MMCM driven by
-`SYSCLK1_300`. The default scalar build and the opt-in vector build each use a
-fixed clock configuration selected at synthesis: 200 MHz scalar, 162.5 MHz
-vector. A scalar design that does not close timing at 200 MHz can be built with
-`build.py vcu118 --cpu-clock-hz 100000000`, the MMCM's slower scalar setting;
-the board is then run with `FROST_CPU_CLK_HZ=100000000`, which the loader
-passes to the application build, and the purecap firmware is built with
-`FPGA_CPU_CLK_FREQ=100000000`, which also sets the device tree's clocks
-(`dts/gen_device_tree.py --cpu-clock-hz`). The vector build's clock is fixed
-without RVY; with `--rvy` the option also takes 100, 125 or 150 MHz.
+`SYSCLK1_300`, in a configuration selected at synthesis. The default build, the
+RVY hybrid design with the vector unit, runs at 125 MHz, and with `--no-vector`
+at 100 MHz. `--no-rvy` builds the design without RVY: scalar at 200 MHz, or with
+`--vector` at 162.5 MHz. `--cpu-clock-hz` selects another MMCM setting: 100 or
+200 MHz for a scalar build, and 100, 125, 150 or 162.5 MHz for an RVY build with
+the vector unit; without RVY the vector build's clock is fixed. The loader takes
+the clock from the image's metadata. For an image without metadata, at another
+clock than its default, set `FROST_CPU_CLK_HZ`. The purecap firmware is built with
+`FPGA_CPU_CLK_FREQ`, which also sets the device tree's clocks
+(`dts/gen_device_tree.py --cpu-clock-hz`).
 The DDR controller uses its independent reference input. The optional GTY
 CPU clock wrapper is outside the active board file list.
 The networking build generates the GTY and SGMII PCS/PMA cores.
@@ -70,20 +71,20 @@ region. Configuration primitives remain at their fixed device sites. Peripheral
 pins span multiple SLRs; top-level reset and status logic is outside that
 hierarchy selection.
 
-The opt-in vector build (`./fpga/build/build.py vcu118 --vector`) includes the
+The vector build (the default, or `--no-rvy --vector`) includes the
 256-bit vector unit (`VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, advertising
 `misa.V`) and selects its MMCM clock configuration in synthesis, the DDR block
 design, and the embedded boot ROM. It applies `constr/vcu118_vector.xdc` after
 `constr/vcu118.xdc` across synthesis, optimization, and placement to move the
 vector-unit hierarchy (`gen_vector_unit.u_vec_unit`, including its register
-file) out of `pblock_slr2` into `pblock_vec_slr1` in SLR1. For `--vector`, the
+file) out of `pblock_slr2` into `pblock_vec_slr1` in SLR1. The
 first routing pass uses `AggressiveExplore`, followed by up to three
 improving `AggressiveExplore` physical-optimization passes after routing. With
-`--rvy` as well, `constr/vcu118_rvy_vector.xdc` follows it and lets the SoC
+RVY as well, `constr/vcu118_rvy_vector.xdc` follows it and lets the SoC
 peripherals leave SLR2, which the capability logic would otherwise fill; the
-10G MAC stays there, beside its transceiver. The
-default VCU118 build omits the vector unit and leaves `constr/vcu118.xdc`, the
-default scalar clock configuration, and the default implementation directives
+10G MAC stays there, beside its transceiver.
+`--no-rvy` alone omits the vector unit and leaves `constr/vcu118.xdc`, the
+rated scalar clock configuration, and the default implementation directives
 unchanged.
 
 The scalar VCU118 device tree advertises Zfbfmin by default. The opt-in VCU118
@@ -315,11 +316,12 @@ python3 fpga/program_bitstream/program_bitstream.py vcu118
 python3 fpga/load_software/load_software.py vcu118 hello_world
 ```
 
-For the opt-in vector configuration, pass `--vector` to the build, loader,
-and regression commands.
+For the design without RVY, pass `--no-rvy` to the build and
+`--no-rvy-hybrid` to the loader and regression commands, with `--vector` on each
+for its vector configuration.
 
 ```bash
-./fpga/build/build.py vcu118 --vector
+./fpga/build/build.py vcu118 --no-rvy --vector
 ```
 
 Repeat the programming command above before loading applications. On a
@@ -329,9 +331,9 @@ in the default list needs VLEN 256. See
 CoreMark-PRO sweep.
 
 ```bash
-python3 fpga/load_software/load_software.py vcu118 vec_state_test --vector
-python3 fpga/load_software/load_software.py vcu118 linux_boot --vector
-./fpga/hw_regression.py --board vcu118 --vector vec_state_test
+python3 fpga/load_software/load_software.py vcu118 vec_state_test --no-rvy-hybrid --vector
+python3 fpga/load_software/load_software.py vcu118 linux_boot --no-rvy-hybrid --vector
+./fpga/hw_regression.py --board vcu118 --no-rvy-hybrid --vector vec_state_test
 ```
 
 `build.py vcu118 --vector --vlen 128` (or `512`) builds the vector unit at
@@ -361,16 +363,10 @@ python3 fpga/load_software/load_software.py vcu118 opensbi_smoke
 python3 fpga/load_software/load_software.py vcu118 linux_boot
 ```
 
-The RVY hybrid bitstream (`build.py vcu118 --rvy --rvy-hybrid`) runs the same
-kernel and firmware. With `--rvy-hybrid` the loader names that build's extensions
-in the device tree and ends Linux's memory, and that of the test programs, below
-the capability tag table. The image's metadata records the design, so the option
-is needed only for an image without it:
-
-```bash
-FROST_CPU_CLK_HZ=100000000 \
-  python3 fpga/load_software/load_software.py vcu118 linux_boot --rvy-hybrid
-```
+The default RVY hybrid bitstream runs the same kernel and firmware as the design
+without RVY. For it the loader names that build's extensions in the device tree
+and ends Linux's memory, and that of the test programs, below the capability tag
+table.
 
 The purecap OpenSBI and U-Boot run on that bitstream as well when they are built
 with `make -C sw/uboot firmware FROST_PURECAP=1 FROST_PURECAP_HYBRID=1`. U-Boot
@@ -421,18 +417,21 @@ python3 fpga/flash/program_flash.py --boot-image /path/to/boot.bin \
 ```
 
 The U-Boot build fetches its pinned v2026.10 source revision into
-`sw/uboot/build/source`. OpenSBI uses the repository's FROST configuration;
-the device tree is compiled from `dts/frost_vcu118.dts`. For the opt-in vector
-build, pass `VECTOR=1` to build `bootrom` and `fsbl` for the vector clock
-configuration and compile `boards/vcu118/frost_vector.dtb` from
-`dts/frost_vcu118_vector.dts`, then pack with `--vector`:
+`sw/uboot/build/source`. OpenSBI uses the repository's FROST configuration.
+By default the firmware is for the default bitstream: `bootrom` and `fsbl` are
+built for its 125 MHz clock and `dts/gen_device_tree.py` writes the hybrid
+design's device tree. `VECTOR=0` is for the scalar hybrid design, and
+`FPGA_CPU_CLK_FREQ` for another clock. For the design without RVY, pass
+`RVY_HYBRID=0`, which compiles the device tree from `dts/frost_vcu118.dts`, or
+with `VECTOR=1` from `dts/frost_vcu118_vector.dts`, and pack with
+`--no-rvy-hybrid`:
 
 ```bash
-./scripts/frost.py run make -C sw/uboot firmware VECTOR=1
-python3 fpga/flash/make_flash_image.py --vector --output /path/to/boot_vector.bin
+./scripts/frost.py run make -C sw/uboot firmware RVY_HYBRID=0 VECTOR=1
+python3 fpga/flash/make_flash_image.py --no-rvy-hybrid --vector --output /path/to/boot_vector.bin
 ```
 
-Flash boot supports only the scalar build and the default `VLEN=256` vector
+Flash boot supports only the scalar builds and the default `VLEN=256` vector
 build (`make -C sw/uboot`, `make_flash_image.py`, and `program_flash.py`,
 including `--boot-only`, reject any non-256 VLEN); non-default `--vlen` widths
 (`128`, `512`) are supported over JTAG loading only.

@@ -68,19 +68,23 @@ and reuses passing simulation and proof results whose inputs are unchanged.
 
 ### RVY (CHERI) integration
 
-Add CHERI capabilities (RVY), following version 0.9.10.1 of the RISC-V CHERI
-specification, with a capability tag controller and a software revoker, so
-that the toolchains and Linux work for other RISC-V CHERI cores also apply to
-FROST. The design will build in three configurations:
+The CHERI capabilities (RVY) are in, following version 0.9.10.1 of the RISC-V
+CHERI specification, with a capability tag controller. The design builds in
+three configurations:
 
 - without RVY;
-- RVY hybrid, the intended default, which runs both integer-pointer RISC-V
-  code and CHERI code;
+- RVY hybrid, the default of the board builds, which runs both integer-pointer
+  RISC-V code and CHERI code;
 - RVY purecap.
 
-Shorten Verilator builds and CI so that CI covers all three. Close the design
-at its target clock, including the RVY load/store and register capability
-paths.
+What remains:
+
+- Close the RVY design at the boards' rated clocks, including the load/store
+  and register capability paths.
+- Follow version 0.9.11 of the specification.
+- Add a software revoker.
+- Shorten Verilator builds and CI so that CI can cover more of the three
+  configurations.
 
 Software for the hybrid build is expected to use the
 [profile strings](README.md#profile-strings) with `_zyhybrid_zylg` appended,

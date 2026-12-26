@@ -36,6 +36,7 @@ sys.path.insert(
 from frost_boot_image import DDR_BASE, dtb_memory_size  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
     VCU118_DEFAULT_VECTOR_VLEN,
+    verify_dtb_rvy_hybrid,
     verify_dtb_vector_config,
 )
 
@@ -78,6 +79,8 @@ PARTITIONS = [
 ]
 
 VECTOR_DTB_FILE = "boards/vcu118/frost_vector.dtb"
+HYBRID_DTB_FILE = "boards/vcu118/frost_hybrid.dtb"
+HYBRID_VECTOR_DTB_FILE = "boards/vcu118/frost_hybrid_vector.dtb"
 
 
 def make_header(load_addr: int, entry_addr: int, payload_len: int, crc32: int) -> bytes:
@@ -102,8 +105,14 @@ def build_flash_image(
     *,
     vector: bool = False,
     vlen: int | None = None,
+    rvy_hybrid: bool | None = None,
 ) -> None:
-    """Pack validated payloads into four nonoverlapping flash partitions."""
+    """Pack validated payloads into four nonoverlapping flash partitions.
+
+    ``rvy_hybrid`` selects and requires the RVY hybrid design's device tree
+    (True) or that of a design without it (False); None accepts either.
+    """
+    vector_dtb = HYBRID_VECTOR_DTB_FILE if rvy_hybrid else VECTOR_DTB_FILE
     if vlen is not None:
         if not vector:
             raise ValueError(
@@ -119,9 +128,11 @@ def build_flash_image(
     image = bytearray(b"\xff" * 0x400000)
     for part in PARTITIONS:
         name = str(part["name"])
-        default_file = (
-            VECTOR_DTB_FILE if name == "DTB" and vector else str(part["default_file"])
-        )
+        default_file = str(part["default_file"])
+        if name == "DTB" and vector:
+            default_file = vector_dtb
+        elif name == "DTB" and rvy_hybrid:
+            default_file = HYBRID_DTB_FILE
         source = (components or {}).get(name, repo_root / default_file)
         payload = source.read_bytes()
         capacity = {"FSBL": 0x13C00, "DTB": 0x20000}.get(name, 0x100000 - HEADER_SIZE)
@@ -136,7 +147,7 @@ def build_flash_image(
             if int(part["load_addr"]) + capacity > DDR_BASE + memory:
                 raise ValueError("DTB: memory bank does not cover the flash DTB slot")
             try:
-                verify_dtb_vector_config(
+                isa = verify_dtb_vector_config(
                     payload,
                     expected_vector=vector,
                     expected_vlen=effective_vlen,
@@ -146,6 +157,8 @@ def build_flash_image(
                 raise ValueError(
                     f"{error} (non-default VLENs are supported over JTAG loading only)"
                 ) from error
+            if rvy_hybrid is not None:
+                verify_dtb_rvy_hybrid(isa, rvy_hybrid, str(source))
         header = make_header(
             int(part["load_addr"]),
             int(part["entry_addr"]),
@@ -168,8 +181,15 @@ def main() -> None:
     parser.add_argument("--uboot", type=Path)
     parser.add_argument(
         "--vector",
-        action="store_true",
-        help="Use the opt-in VCU118 VLEN-256 vector DTB (boards/vcu118/frost_vector.dtb) when --dtb is omitted",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Take the VLEN-256 vector build's DTB when --dtb is omitted (default: on, but off with --no-rvy-hybrid)",
+    )
+    parser.add_argument(
+        "--rvy-hybrid",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Pack for the RVY hybrid design, build.py's default; --no-rvy-hybrid packs for an image built with --no-rvy",
     )
     parser.add_argument(
         "--vlen",
@@ -178,6 +198,8 @@ def main() -> None:
         help="Vector register length in bits (flash supports only default VLEN 256; non-default VLENs are supported over JTAG loading only)",
     )
     args = parser.parse_args()
+    if args.vector is None:
+        args.vector = args.rvy_hybrid
     if args.vlen is not None and not args.vector:
         parser.error(
             "--vlen requires --vector; flash supports only default VLEN 256 "
@@ -199,7 +221,10 @@ def main() -> None:
         if path is not None
     }
     try:
-        kwargs: dict[str, object] = {"vector": args.vector}
+        kwargs: dict[str, object] = {
+            "vector": args.vector,
+            "rvy_hybrid": args.rvy_hybrid,
+        }
         if args.vlen is not None:
             kwargs["vlen"] = args.vlen
         build_flash_image(

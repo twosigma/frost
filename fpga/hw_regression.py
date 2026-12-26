@@ -106,6 +106,7 @@ from sweep_coremark_pro import (  # noqa: E402
     serial_holders,
 )
 from vcu118_metadata import (  # noqa: E402
+    DEFAULT_RVY,
     fdt_cpu_isa_info,
     read_vcu118_bitstream_metadata,
     verify_dtb_vector_config,
@@ -4079,9 +4080,21 @@ def _main() -> int:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "Target an opt-in VCU118 vector build (162500000 Hz CPU clock, "
-            "vector stages enabled, --vector forwarded to load_software.py; "
-            "default: on for x3, off for vcu118)"
+            "The image has the vector unit (vector stages enabled, --vector "
+            "forwarded to load_software.py; default: on, but off for vcu118 with "
+            "--no-rvy-hybrid)"
+        ),
+    )
+    parser.add_argument(
+        "--rvy-hybrid",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "The image has the RVY hybrid design, build.py's default, and runs at "
+            "that design's slower default clock unless the image's metadata or "
+            f"{CPU_CLK_ENV} says otherwise (default: the recorded VCU118 image's "
+            "setting, else on). Pass --no-rvy-hybrid for an image built with "
+            "--no-rvy"
         ),
     )
     parser.add_argument(
@@ -4114,6 +4127,13 @@ def _main() -> int:
         parser.error(
             "pass --vector/--no-vector directly so the loader and judge use the same clock"
         )
+    if _loader_extra_has_option(args.loader_extra, ("--rvy-hybrid", "--no-rvy-hybrid")):
+        parser.error(
+            "pass --rvy-hybrid/--no-rvy-hybrid directly so the loader and judge use "
+            "the same clock"
+        )
+    if args.vector is None and board == "vcu118":
+        args.vector = DEFAULT_RVY if args.rvy_hybrid is None else args.rvy_hybrid
     vcu118_vector = board == "vcu118" and bool(args.vector)
 
     if args.vlen == 0 and args.vec_advertise:
@@ -4176,6 +4196,17 @@ def _main() -> int:
         except ValueError as error:
             parser.error(str(error))
         if vcu118_meta is not None:
+            recorded_hybrid = bool(vcu118_meta.get("rvy_hybrid", False))
+            if args.rvy_hybrid not in (None, recorded_hybrid):
+                parser.error(
+                    "recorded VCU118 bitstream is "
+                    + (
+                        "an RVY hybrid build; pass --rvy-hybrid"
+                        if recorded_hybrid
+                        else "not an RVY hybrid build; pass --no-rvy-hybrid"
+                    )
+                )
+            args.rvy_hybrid = recorded_hybrid
             if vcu118_meta["vector"] and not vcu118_vector:
                 parser.error(
                     f"recorded VCU118 bitstream is a vector build "
@@ -4183,7 +4214,8 @@ def _main() -> int:
                 )
             if not vcu118_meta["vector"] and vcu118_vector:
                 parser.error(
-                    "recorded VCU118 bitstream is scalar (not built with --vector)"
+                    "recorded VCU118 bitstream is scalar (not built with --vector); "
+                    "pass --no-vector"
                 )
             if (
                 vcu118_meta["vector"]
@@ -4203,6 +4235,16 @@ def _main() -> int:
                 parser.error(str(error))
             if recorded != board_clock_freq(board, {}, vector=vcu118_vector)[0]:
                 os.environ[CPU_CLK_ENV] = str(recorded)
+    # The loader takes the design from this variable. Scores are compared only at
+    # the rated clock of the design without RVY, so the RVY design's own clock is
+    # passed on as an override of it.
+    if args.rvy_hybrid is None:
+        args.rvy_hybrid = DEFAULT_RVY
+    os.environ["FROST_LINUX_RVY_HYBRID"] = "1" if args.rvy_hybrid else "0"
+    if args.rvy_hybrid and not os.environ.get(CPU_CLK_ENV, "").strip():
+        os.environ[CPU_CLK_ENV] = str(
+            board_clock_freq(board, {}, vector=vcu118_vector, rvy_hybrid=True)[0]
+        )
     if args.vec_advertise and args.vlen is None and "vec_state_test" in selected:
         try:
             board_vlen, _ = board_vector_config(

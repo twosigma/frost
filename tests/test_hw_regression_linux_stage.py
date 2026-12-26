@@ -82,6 +82,18 @@ def _load_hw_regression() -> ModuleType:
 
 hw = _load_hw_regression()
 
+
+@pytest.fixture(autouse=True)
+def _design_without_rvy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the tools for the design without RVY where a test names no design."""
+    monkeypatch.setattr(hw, "DEFAULT_RVY", False)
+    monkeypatch.setattr(load_software, "DEFAULT_RVY", False)
+    # main() writes these.
+    for name in ("FROST_LINUX_RVY_HYBRID", "FROST_CPU_CLK_HZ"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+
+
 # The site the transcript below comes from, in the docs' example addresses.
 NFSROOT = "192.0.2.1:/srv/nfs/debian"
 BOARD_IP = "192.0.2.2::192.0.2.1:255.255.255.0:frost:eth0:off"
@@ -2755,7 +2767,9 @@ def test_default_stage_dispatch_uses_selected_board(
         seen[stage] = {}
         return {"stage": stage, "status": "PASS", "elapsed": 0.0, "note": ""}
 
-    monkeypatch.setattr(hw, "run_sweep_stage", lambda *args: finish(hw.SWEEP_STAGE))
+    monkeypatch.setattr(
+        hw, "run_sweep_stage", lambda *args, **kwargs: finish(hw.SWEEP_STAGE)
+    )
     monkeypatch.setattr(
         hw, "run_ecc_stage", lambda *args, **kwargs: finish(hw.ECC_STAGE)
     )

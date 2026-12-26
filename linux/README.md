@@ -257,8 +257,10 @@ as `gcm_base(ctr-aes-lib,ghash-lib)` through `tcrypt mode=35`),
 `crc32-cryptoapi`, and `crc32c-cryptoapi` are loadable modules.
 [`crypto_selftest.py`](crypto_selftest.py) checks the expected `/proc/crypto`
 self-test set for the running kernel release (supporting both Linux 6.12's
-`arch/riscv/crypto` modules and Linux 7.3's `lib/crypto` drivers). The default
-VCU118 device tree describes its scalar configuration.
+`arch/riscv/crypto` modules and Linux 7.3's `lib/crypto` drivers). Without
+`--vector` the VCU118 device tree describes the scalar configuration. For the
+RVY hybrid design, `--rvy-hybrid` adds its extensions, and the memory must end
+below the capability tag table; `load_software.py` does both by default.
 
 The packed byte dot products have two draft names for the same encodings.
 The current draft calls the extension Zvdot4a8i, with `vdot4a*` mnemonics. Its
@@ -268,8 +270,8 @@ FROST's vector trees list both `zvqdotq` and `zvdot4a8i` in `riscv,isa` and
 does `FROST_VECTOR_DOT4=0`, so use one of them with a vector build that
 disables the instructions. `--zvqdotq` requires a vector device tree and is
 rejected with `FROST_VECTOR_DOT4=0`. `--zvdot4a8i` and `--no-zvdot4a8i` are
-other spellings of these two flags. X3 selects V by default, and VCU118
-requires `--vector`. With a supplied `--dtb`, `--zvqdotq` requires one of the
+other spellings of these two flags. The packer selects V by default for X3.
+For VCU118 it requires `--vector`. With a supplied `--dtb`, `--zvqdotq` requires one of the
 two names and `--no-zvqdotq` requires neither, in each ISA property present.
 Without either flag the supplied tree may list the names or omit them, except
 that `FROST_VECTOR_DOT4=0` requires neither. In `riscv,isa` these checks ignore

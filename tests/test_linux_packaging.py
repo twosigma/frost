@@ -1902,7 +1902,16 @@ def test_supplied_dtb_must_match_the_selected_platform(
     monkeypatch.delenv("FROST_LINUX_PREBUILT", raising=False)
     monkeypatch.setenv("FROST_LINUX_DTB", str(dtb))
     monkeypatch.setattr(
-        sys, "argv", [str(LOADER), "vcu118", "linux_boot", "--vector", "--build-only"]
+        sys,
+        "argv",
+        [
+            str(LOADER),
+            "vcu118",
+            "linux_boot",
+            "--vector",
+            "--no-rvy-hybrid",
+            "--build-only",
+        ],
     )
     with pytest.raises(SystemExit) as error:
         loader.main()
@@ -2020,7 +2029,16 @@ def test_prebuilt_uses_dtb_at_shim_address(
     monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
     monkeypatch.setenv("FROST_LINUX_PREBUILT", "1")
     monkeypatch.setattr(
-        sys, "argv", [str(LOADER), "vcu118", "linux_boot", "--vector", "--build-only"]
+        sys,
+        "argv",
+        [
+            str(LOADER),
+            "vcu118",
+            "linux_boot",
+            "--vector",
+            "--no-rvy-hybrid",
+            "--build-only",
+        ],
     )
     with pytest.raises(SystemExit) as error:
         loader.main()
@@ -2052,7 +2070,9 @@ def test_loader_rejects_vector_clock_when_vector_flag_is_omitted(
     )
     monkeypatch.setenv("FROST_CPU_CLK_HZ", "162500000")
     monkeypatch.setattr(
-        sys, "argv", [str(LOADER), "vcu118", "linux_boot", "--build-only"]
+        sys,
+        "argv",
+        [str(LOADER), "vcu118", "linux_boot", "--no-rvy-hybrid", "--build-only"],
     )
     with pytest.raises(SystemExit) as error:
         loader.main()
@@ -3214,7 +3234,8 @@ def test_load_software_packs_firmware_for_the_board_ddr(
     """Firmware builds receive the target's memory capacity."""
     loader = _load_script("linux_packaging_loader", LOADER)
     compile_app_for_board = loader.compile_app_for_board
-    monkeypatch.setattr(sys, "argv", ["load_software.py", board, app, "--build-only"])
+    argv = ["load_software.py", board, app, "--no-rvy-hybrid", "--build-only"]
+    monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(loader, "_linux_boot_preflight", lambda: None)
     monkeypatch.setattr(
         loader, "select_target", lambda *a, **k: pytest.fail("cable touched")

@@ -49,9 +49,13 @@ from debian_kernel import kernel_image  # noqa: E402
 from hw_defaults import CPU_ECC_READER_BOARDS  # noqa: E402
 from hw_target import add_target_args, select_target, validate_target_args  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
+    DEFAULT_RVY,
     VCU118_CPU_CLOCK_HZ_CHOICES,
+    VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ,
     VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES,
+    VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ,
     VCU118_DEFAULT_VECTOR_VLEN,
+    X3_RVY_CLOCK_DIV,
     Vcu118Target,
     read_vcu118_bitstream_metadata,
 )
@@ -307,18 +311,31 @@ def board_clock_freq(
     *,
     vector: bool = False,
     recorded: int | None = None,
+    rvy_hybrid: bool = False,
 ) -> tuple[int, bool]:
     """Return the board's CPU clock in Hz and whether FROST_CPU_CLK_HZ set it.
 
     ``recorded`` is the clock in the bitstream's metadata, when that is known:
     it is the design's, and a different FROST_CPU_CLK_HZ is refused.
+    ``rvy_hybrid`` selects build.py's slower default clock for that design.
     """
     vcu118_vector = board == "vcu118" and bool(vector)
-    rated = recorded or (
-        VCU118_VECTOR_CLOCK_FREQ
-        if vcu118_vector
-        else int(BOARD_CONFIG[board]["clock_freq"])
-    )
+    if recorded:
+        rated = recorded
+    elif rvy_hybrid and board == "x3":
+        rated = int(BOARD_CONFIG[board]["clock_freq"]) // X3_RVY_CLOCK_DIV
+    elif rvy_hybrid:
+        rated = (
+            VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ
+            if vcu118_vector
+            else VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ
+        )
+    else:
+        rated = (
+            VCU118_VECTOR_CLOCK_FREQ
+            if vcu118_vector
+            else int(BOARD_CONFIG[board]["clock_freq"])
+        )
     raw = environment.get(CPU_CLK_ENV, "").strip()
     if not raw:
         return rated, False
@@ -1490,10 +1507,10 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "Target an opt-in VCU118 vector build (162500000 Hz CPU clock, "
-            "default VLEN 256 unless --vlen selects 128 or 512, misa.V advertised, "
-            "vector apps other than vec_bf16_test enabled, V in Linux DTB; "
-            "default: on for x3, off for vcu118)"
+            "The image has the vector unit (default VLEN 256 unless --vlen selects "
+            "128 or 512, misa.V advertised, vector apps other than vec_bf16_test "
+            "enabled, V in Linux DTB; "
+            "default: on, but off for vcu118 with --no-rvy-hybrid)"
         ),
     )
     parser.add_argument(
@@ -1501,16 +1518,21 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "The programmed image has the RVY hybrid design (build.py --rvy "
-            "--rvy-hybrid): programs and Linux keep off its capability tag table, "
-            "and Linux's device tree names its extensions (default: the recorded "
-            "VCU118 image's setting, else FROST_LINUX_RVY_HYBRID, else off)"
+            "The programmed image has the RVY hybrid design, build.py's default: "
+            "programs and Linux keep off its capability tag table, and Linux's "
+            "device tree names its extensions (default: FROST_LINUX_RVY_HYBRID, "
+            "else the recorded VCU118 image's setting, else on). Pass "
+            "--no-rvy-hybrid for an image built with --no-rvy"
         ),
     )
     add_target_args(parser, managed=True)
     args = parser.parse_args()
     validate_target_args(parser, args)
-    env_rvy_hybrid = os.environ.get("FROST_LINUX_RVY_HYBRID", "").strip()
+    env_rvy_hybrid = (
+        ""
+        if args.list_targets
+        else os.environ.get("FROST_LINUX_RVY_HYBRID", "").strip()
+    )
     if env_rvy_hybrid not in ("", "0", "1"):
         parser.error("FROST_LINUX_RVY_HYBRID must be 0 or 1")
     if args.rvy_hybrid is None and env_rvy_hybrid:
@@ -1519,6 +1541,9 @@ def main() -> None:
         parser.error("FROST_LINUX_RVY_HYBRID conflicts with --rvy-hybrid")
     if args.board == "x3" and args.vector is False:
         parser.error("--no-vector is only supported for vcu118")
+    design_options = args.vector is not None or args.rvy_hybrid is not None
+    if args.vector is None and args.board == "vcu118":
+        args.vector = DEFAULT_RVY if args.rvy_hybrid is None else args.rvy_hybrid
     vcu118_vector = args.board == "vcu118" and bool(args.vector)
     if args.software_app is not None and args.software_app not in valid_apps_for_board(
         args.board, vector=vcu118_vector
@@ -1557,7 +1582,7 @@ def main() -> None:
         or args.debug
         or args.vlen is not None
         or args.vec_advertise is not None
-        or args.vector is not None
+        or design_options
     ):
         parser.error("--list-targets cannot be combined with build/debug options")
 
@@ -1695,7 +1720,8 @@ def main() -> None:
                 return int(vcu118_meta["vlen"])
             elif args.vector is True:
                 parser.error(
-                    "recorded VCU118 bitstream is scalar (not built with --vector)"
+                    "recorded VCU118 bitstream is scalar (not built with --vector); "
+                    "pass --no-vector"
                 )
             elif args.vlen and args.software_app in VEC_VLEN_APPS:
                 parser.error("recorded scalar VCU118 image requires --vlen 0")
@@ -1712,7 +1738,14 @@ def main() -> None:
         meta_vlen = check_vcu118_image(selected_target)
 
     # Settled here: a record read later only checks it.
-    rvy_hybrid = args.rvy_hybrid = bool(args.rvy_hybrid)
+    if args.rvy_hybrid is None:
+        args.rvy_hybrid = DEFAULT_RVY
+    rvy_hybrid = args.rvy_hybrid
+    if rvy_hybrid and args.software_app == "ddr_walk":
+        parser.error(
+            "ddr_walk covers all of DDR, and the RVY design's capability tag table "
+            "is there; it needs an image built with --no-rvy"
+        )
 
     # The firmware payloads use the recorded vector length in their device tree.
     linux_vlen: int | None = None
@@ -1802,9 +1835,14 @@ def main() -> None:
     board_config = BOARD_CONFIG[args.board]
     try:
         clock_freq, clock_overridden = board_clock_freq(
-            args.board, vector=vcu118_vector, recorded=recorded_clock
+            args.board,
+            vector=vcu118_vector,
+            recorded=recorded_clock,
+            rvy_hybrid=rvy_hybrid,
         )
-        rated_clock, _ = board_clock_freq(args.board, {}, vector=vcu118_vector)
+        rated_clock, _ = board_clock_freq(
+            args.board, {}, vector=vcu118_vector, rvy_hybrid=rvy_hybrid
+        )
     except ValueError as error:
         parser.error(str(error))
     if clock_overridden:

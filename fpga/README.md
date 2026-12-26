@@ -104,7 +104,8 @@ file that has no data words or more than the low BRAM's 65,536.
 | `--expected-build-config-sha256 HASH` | With `--skip-build`, require the configuration hash reported by `--build-only` for a single-ELF application |
 | `--vlen BITS` | Override `VEC_VLEN` for vector-width applications (`128`, `256`, or `512`; `vec_state_test` also accepts `0` for scalar). With `linux_boot` on a VCU118 `--vector` image built with `build.py --vlen`, names Zvl32b up to Zvl<BITS>b in the device tree |
 | `--vec-advertise` / `--no-vec-advertise` | Override `VEC_ADVERTISE` (`1` or `0`) for `vec_state_test` |
-| `--vector` / `--no-vector` | Select the VCU118 vector or scalar configuration. Vector mode selects the vector CPU clock, enables the vector-unit applications (except `vec_bf16_test`, which loads on X3 only), defaults `VEC_ADVERTISE` to `1`, and advertises V and the implemented Zv extensions in the generated Linux device tree. For X3 the loader always uses the vector configuration and has no option for an image built with `build.py x3 --no-vector`. |
+| `--rvy-hybrid` / `--no-rvy-hybrid` | Whether the image has the [RVY hybrid design](#rvy-design), `build.py`'s default. The default is the recorded VCU118 image's setting, else on |
+| `--vector` / `--no-vector` | Select the VCU118 vector or scalar configuration (default: vector, but scalar with `--no-rvy-hybrid`). Vector mode selects the vector CPU clock, enables the vector-unit applications (except `vec_bf16_test`, which loads on X3 only), defaults `VEC_ADVERTISE` to `1`, and advertises V and the implemented Zv extensions in the generated Linux device tree. For X3 the loader always uses the vector configuration and has no option for an image built with `build.py x3 --no-vector`. |
 
 `--debug` and `--skip-build` apply to single-ELF applications. With
 `--build-only`, composite applications `linux_boot` and `opensbi_smoke`
@@ -157,14 +158,15 @@ Ethernet keep their own clocks. By default the build uses one
 A second route can run if optimization after the first route fails to produce
 a final checkpoint. Divided-clock builds skip the root README utilization update.
 
-Loading and hardware regression assume the full-rate clock. For a divided
-build, set `FROST_CPU_CLK_HZ` to the actual clock; this also sets the clock in
+Loading and hardware regression assume the design's default clock: half rate
+for the default RVY design and full rate with `--no-rvy-hybrid`. For another
+divider, set `FROST_CPU_CLK_HZ` to the actual clock; this also sets the clock in
 the Linux device tree and turns off the full-rate benchmark score gates. Set
 `actual_hz` in Hz from the selected build configuration before running the
 examples below (or replace the parameter expansion with that integer value).
 
 ```bash
-./fpga/build/build.py x3 --cpu-clock-div 2
+./fpga/build/build.py x3 --cpu-clock-div 4
 ./fpga/program_bitstream/program_bitstream.py x3
 FROST_CPU_CLK_HZ="${actual_hz:?Set actual_hz from the selected configuration}" ./fpga/load_software/load_software.py x3 hello_world
 FROST_CPU_CLK_HZ="${actual_hz:?Set actual_hz from the selected configuration}" ./fpga/hw_regression.py --board x3 hello_world itlb_test
@@ -189,14 +191,14 @@ does not refresh the utilization table in the top-level README. The loader and
 vector configuration, including the device tree they build for Linux, so use
 the default image for vector applications and Linux.
 
-VCU118 leaves the vector unit off by default; `./fpga/build/build.py vcu118 --vector`
-enables it (`VLEN=256`, `VECTOR=1`, `VECTOR_ADVERTISE=1`), places
+VCU118 includes the vector unit by default, but with `--no-rvy` only when
+`--vector` is given. The build enables it (`VLEN=256`, `VECTOR=1`, `VECTOR_ADVERTISE=1`), places
 `gen_vector_unit.u_vec_unit` in its own SLR1 pblock (`pblock_vec_slr1`, via
 `boards/vcu118/constr/vcu118_vector.xdc`), selects the matching VCU118
 vector clock configuration in the MMCM, DDR block design, and boot ROM, and
 runs `AggressiveExplore` first-pass routing followed by up to three
 `AggressiveExplore` physical-optimization passes after routing. Load
-software and run regressions against that FPGA image with `--vector` (and
+software and run regressions against such an image with `--vector` (and
 `--vlen 128` or `512` when built at a non-default width). Non-default VLEN
 builds (`128`, `512`) are supported over JTAG loading only; SPI flash boot
 supports only scalar and default `VLEN=256` images.
@@ -298,51 +300,55 @@ layout.
 
 ## RVY design
 
-`--rvy` builds the RVY (CHERI capability) design: synthesis defines
-`FROST_RVY=1`, and the program that initialises the BRAM (the boot ROM on the
-VCU118, `hello_world` on the X3) is its purecap build, which needs the RVY LLVM
-(`FROST_RVY_LLVM`). The predecode
-images of the instruction memory are written for the same design: `common.mk`
-passes `--rvy` to `generate_imem_predecode_init.py`, so 16-bit instructions
-are expanded in RV64Y capability mode as the core expands them. An RVY hart
-runs purecap code only, and a hart without RVY has no capability instructions,
-so the two are paired by the build: `--bram-program integer|purecap` states the
-program explicitly and the wrong pairing is refused, as is a `FROST_RVY` or
-`FROST_PURECAP` in the environment that disagrees with the command line. Both
-settings are fixed at synthesis.
+By default `build.py` builds the RVY (CHERI capability) design with Zyhybrid and
+the vector unit: synthesis defines `FROST_RVY=1` and `FROST_RVY_HYBRID=1`. The
+hart leaves reset in Integer Pointer Mode, so its programs, firmware and Linux
+are the integer builds, the same as without RVY; capability code turns
+Capability Pointer Mode on. The vector unit checks each memory access against
+its authorising capability.
 
-`--rvy --rvy-hybrid` builds the Zyhybrid design: synthesis also defines
-`FROST_RVY_HYBRID=1`. That design leaves reset in Integer Pointer Mode, so its
-BRAM program is the integer build, the same as without RVY; the predecode
-images are still the RV64Y ones (`common.mk` with `FROST_RVY_HYBRID=1`), since
-its instruction memory holds the capability-mode fields and the core expands
-16-bit instructions again in Integer Pointer Mode. `--rvy-hybrid` is refused
-without `--rvy`, and an X3 checkpoint records it
-(`rvy_hybrid` in the netlist configuration).
+The RVY design does not yet close timing at the boards' rated clocks, so its
+default clock is slower:
 
-The X3 RVY design includes the vector unit, as the design without RVY does, and
-the VCU118 one includes it with `--vector`. The unit checks each memory access
-against its authorising capability. With `--vector` the VCU118 build also
-applies `boards/vcu118/constr/vcu118_rvy_vector.xdc`, which lets the SoC
-peripherals, except the 10G MAC, leave SLR2 to make room there for the
-capability logic.
+| Board | Default (RVY hybrid) | `--no-rvy` |
+|---|---|---|
+| X3 | 161.1 MHz, vector (`--cpu-clock-div 2`) | 322.3 MHz, vector |
+| VCU118 | 125 MHz, vector; 100 MHz with `--no-vector` | 200 MHz, scalar; 162.5 MHz with `--vector` |
 
-The RVY design does not yet close timing at the VCU118's 200 MHz. On that
-board `--cpu-clock-hz 100000000` builds the scalar design for the MMCM's slower
-setting (the board top's `CPU_CLK_HZ`, the block design's CPU and JTAG clock
-rates, and the boot ROM's UART and timer constants); run the board with
-`FROST_CPU_CLK_HZ=100000000`. The netlist record and the bitstream metadata name
-the clock, and a build started from a checkpoint keeps it. With `--vector` the
-clock is 162.5 MHz; an RVY build with the vector unit can also take 100, 125 or
-150 MHz (`--rvy --vector --cpu-clock-hz 125000000`), each an exact setting of the
-MMCM. Without `--rvy` the option is refused with `--vector`.
-The loader and `hw_regression.py` use the recorded clock of the image whose
-metadata they read, as they do its vector length, and refuse a different
-`FROST_CPU_CLK_HZ`. The metadata also records RVY: `load_software.py` builds
-programs and Linux's device tree for the recorded design, and `--rvy-hybrid`
-selects the hybrid design for an image without metadata, as on the X3.
-An RVY build, or one at a clock other than the rated one, does not update the
-utilization table in the root README.
+`--no-rvy` alone restores the design without RVY and all its defaults. The
+VCU118's `--cpu-clock-hz` takes 100, 125, 150 or 162.5 MHz for an RVY build with
+the vector unit, and 100 or 200 MHz for a scalar build. With RVY and the vector
+unit the VCU118 build also applies
+`boards/vcu118/constr/vcu118_rvy_vector.xdc`, which lets the SoC peripherals,
+except the 10G MAC, leave SLR2 to make room there for the capability logic.
+
+`--no-rvy-hybrid` builds the purecap-only design, which runs purecap code only.
+The program that initialises its BRAM (the boot ROM on the VCU118, `hello_world`
+on the X3) is the purecap build, which needs the RVY LLVM (`FROST_RVY_LLVM`).
+Design and program are paired by the build: `--bram-program integer|purecap`
+states the program explicitly and the wrong pairing is refused, as is a
+`FROST_RVY`, `FROST_RVY_HYBRID` or `FROST_PURECAP` in the environment that
+disagrees with the command line. All are fixed at synthesis.
+
+The predecode images of the instruction memory are written for the design:
+`common.mk` passes `--rvy` to `generate_imem_predecode_init.py`, so 16-bit
+instructions are expanded in RV64Y capability mode, and the hybrid design's core
+expands them again in Integer Pointer Mode.
+
+The capability tag table takes the top 1/128 of DDR, where every access faults.
+For the hybrid design, `load_software.py` ends the programs' and Linux's memory
+below it and names the design's extensions in Linux's device tree. The VCU118
+image's metadata records RVY, the vector length and the clock; the loader and
+`hw_regression.py` follow it, and refuse options that differ from it. Without
+metadata, as on the X3, they expect the default image: pass `--no-rvy-hybrid` for
+one built with `--no-rvy`, and set `FROST_CPU_CLK_HZ` for a clock other than the
+design's default. `ddr_walk` covers all of DDR and needs an image without RVY.
+The benchmark scores of an RVY image are reported without comparison, as the
+baselines are of the rated clocks.
+
+A build resumed from an X3 checkpoint must select the checkpoint's design; on the
+VCU118 it takes the design from the checkpoint. An RVY build, or one at a clock
+other than the rated one, does not update the utilization table in the root README.
 
 ## Profiling counters
 
@@ -592,8 +598,8 @@ preparation and flash reads. A larger `--timeout` extends that budget.
 On X3, `vec_crypto_exec_test` uses cached DDR for its vector operands.
 To place the program in cached DDR as well, select the stage with
 `./fpga/hw_regression.py --board x3 --loader-extra=--ddr vec_crypto_exec_test`.
-`vec_state_test` is registered for both X3 and VCU118. Pass `--vector` with
-`--board vcu118` for a VCU118 vector image. The runner adds vector-unit
+`vec_state_test` is registered for both X3 and VCU118. For a VCU118 vector
+image without RVY, pass `--no-rvy-hybrid --vector` with `--board vcu118`. The runner adds vector-unit
 stages, except `vec_bf16_test`, which only X3 takes, and uses the vector
 build's CPU clock. The default includes `vec_dot4_q4_bench`, which fails
 unless `VLEN` is 256, so on a 128-bit or 512-bit build name the stages to

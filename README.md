@@ -4,9 +4,12 @@
 
 FROST is a two-wide, out-of-order RISC-V processor for FPGAs, written in
 SystemVerilog. It implements RV64GCB with machine, supervisor, and user modes
-and Sv39 virtual memory. The X3 configuration adds V with VLEN 256. The
-VCU118 defaults to scalar. Its optional `--vector` build accepts `--vlen`
-128, 256, or 512 and defaults to 256. The AMD Alveo X3522PV configuration boots
+and Sv39 virtual memory. The board builds add V with VLEN 256 and the RVY
+(CHERI) capability instructions with Zyhybrid: the hart leaves reset in integer
+pointer mode, where existing software runs unchanged. `--no-rvy` builds
+without RVY, at a higher clock (see the
+[FPGA guide](fpga/README.md#rvy-design)). The VCU118 build accepts `--vlen`
+128, 256, or 512. The AMD Alveo X3522PV configuration boots
 Debian 13 with Debian's unmodified riscv64 kernel, mounting its root filesystem
 over NFS through its own 10 Gigabit Ethernet NIC. It runs
 [CoreMark](sw/apps/coremark/README.md) at 6.68 CoreMark/MHz.

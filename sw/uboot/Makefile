@@ -25,10 +25,40 @@ BUILD_DIR ?= $(CURDIR)/build
 SOURCE_DIR := $(BUILD_DIR)/source
 OUTPUT_DIR := $(BUILD_DIR)/out
 JOBS ?= 8
-VECTOR ?= 0
+# The firmware is for the default bitstream of build.py: the RVY hybrid design,
+# which runs integer firmware, with the vector unit. RVY_HYBRID=0 is for a
+# design without RVY (build.py --no-rvy), VECTOR for the vector unit in either.
+RVY_HYBRID ?= 1
+ifneq ($(filter-out 0 1,$(RVY_HYBRID))$(words $(RVY_HYBRID)),1)
+$(error RVY_HYBRID must be 0 or 1 (got '$(RVY_HYBRID)'))
+endif
+VECTOR ?= $(RVY_HYBRID)
 VLEN ?=
 
+ifeq ($(RVY_HYBRID),1)
+# The RVY build has several clocks (build.py --cpu-clock-hz); give another than
+# its default as FPGA_CPU_CLK_FREQ. The tree, and the memory below the
+# capability tag table in it, come from the board's generator.
+ifeq ($(filter 0 1,$(VECTOR)),)
+$(error VECTOR must be 0 or 1 (got '$(VECTOR)'))
+endif
 ifeq ($(VECTOR),1)
+ifneq ($(or $(VLEN),256),256)
+$(error VLEN=$(VLEN) is not supported for flash builds; flash supports only default VLEN 256 (non-default VLENs are supported over JTAG loading only))
+endif
+else ifneq ($(and $(filter command line override,$(origin VLEN)),$(VLEN)),)
+$(error VLEN requires VECTOR=1 (got VLEN='$(VLEN)', VECTOR='$(VECTOR)'))
+endif
+HYBRID_CLOCK := $(or $(strip $(FPGA_CPU_CLK_FREQ)),$(strip $(FROST_CPU_CLK_HZ)),$(if $(filter 1,$(VECTOR)),125000000,100000000))
+HYBRID_CLOCKS := $(if $(filter 1,$(VECTOR)),100000000 125000000 150000000 162500000,100000000 200000000)
+ifneq ($(filter $(HYBRID_CLOCKS),$(HYBRID_CLOCK)),$(HYBRID_CLOCK))
+$(error the RVY hybrid design runs at one of $(HYBRID_CLOCKS) Hz (got '$(HYBRID_CLOCK)'))
+endif
+VCU118_CLK_ARG := FPGA_CPU_CLK_FREQ=$(HYBRID_CLOCK)
+HYBRID_VARIANT := hybrid-linux$(if $(filter 1,$(VECTOR)),-vector)
+VCU118_DTS := $(BUILD_DIR)/frost_vcu118_$(HYBRID_VARIANT)_$(HYBRID_CLOCK).dts
+VCU118_DTB := ../../boards/vcu118/frost_hybrid$(if $(filter 1,$(VECTOR)),_vector).dtb
+else ifeq ($(VECTOR),1)
 VCU118_CLK_ARG := FPGA_CPU_CLK_FREQ=162500000
 $(if $(filter-out 162500000,$(FPGA_CPU_CLK_FREQ) $(FROST_CPU_CLK_HZ)),$(error VECTOR=1 flash firmware is for the 162500000 Hz build only))
 ifneq ($(or $(VLEN),256),256)
@@ -87,6 +117,15 @@ firmware: all dtb
 	python3 ../../linux/opensbi_build.py --out "$(BUILD_DIR)/opensbi" \
 	  --cross "$(CROSS_COMPILE)" --jobs $(JOBS)
 
+
+ifeq ($(RVY_HYBRID),1)
+# The clock is in the source's name only, so the tree is compiled every time.
+.PHONY: $(VCU118_DTB)
+$(VCU118_DTS): $(wildcard ../../boards/vcu118/dts/*)
+	mkdir -p "$(BUILD_DIR)"
+	python3 ../../boards/vcu118/dts/gen_device_tree.py --variant $(HYBRID_VARIANT) \
+	  --cpu-clock-hz $(HYBRID_CLOCK) -o "$@"
+endif
 
 dtb: $(VCU118_DTB)
 $(VCU118_DTB): $(VCU118_DTS)

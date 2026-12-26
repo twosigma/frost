@@ -76,13 +76,17 @@ from build_reports import (  # noqa: E402
 )
 from riscv_toolchain import default_riscv_prefix  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
+    DEFAULT_RVY,
     VCU118_CPU_CLOCK_HZ_CHOICES,
     VCU118_MEMORY_LINK_STAGES,
     VCU118_NETLIST_CONFIG_NAME,
+    VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ,
     VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES,
+    VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ,
     VCU118_SCALAR_CLOCK_FREQ,
     VCU118_SPLIT_MIN_LINK_STAGES,
     VCU118_VECTOR_CLOCK_FREQ,
+    X3_RVY_CLOCK_DIV,
     read_vcu118_netlist_config,
     write_vcu118_bitstream_metadata,
     write_vcu118_netlist_config,
@@ -426,6 +430,32 @@ CPU_CLOCK_DIV_CHOICES = (1, 2, 3, 4)
 # and neither step changes. The netlist record keeps the clock, and a build that
 # starts from a checkpoint takes it from there.
 VCU118_CPU_CLOCK_ENV = "FROST_VCU118_CPU_CLK_HZ"
+
+
+def resolve_design_defaults(args: argparse.Namespace) -> None:
+    """Fill the design options the command line leaves open.
+
+    The default design has RVY with Zyhybrid and the vector unit. The RVY
+    design does not close timing at the boards' rated clocks yet, so it takes
+    a slower clock by default. --no-rvy alone restores the design without RVY
+    and its defaults: the rated clock and, on the VCU118, no vector unit.
+    """
+    if args.rvy is None:
+        args.rvy = DEFAULT_RVY
+    if args.rvy_hybrid is None:
+        args.rvy_hybrid = args.rvy
+    if args.vector is None and args.board_name == "vcu118":
+        args.vector = args.rvy
+    if args.cpu_clock_div is None:
+        args.cpu_clock_div = (
+            X3_RVY_CLOCK_DIV if args.rvy and args.board_name == "x3" else 1
+        )
+    if args.cpu_clock_hz is None and args.rvy and args.board_name == "vcu118":
+        args.cpu_clock_hz = (
+            VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ
+            if args.vector
+            else VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ
+        )
 
 
 def resolve_vcu118_cpu_clock(
@@ -4143,9 +4173,10 @@ Examples:
         "--cpu-clock-div",
         type=int,
         choices=CPU_CLOCK_DIV_CHOICES,
-        default=1,
+        default=None,
         metavar="N",
-        help="Divide the x3 CPU clock of 322265625 Hz by N (default: 1). Larger values "
+        help="Divide the x3 CPU clock of 322265625 Hz by N (default: "
+        f"{X3_RVY_CLOCK_DIV}, or 1 with --no-rvy). Larger values "
         "select the fast validation flow. When running the board, set "
         "FROST_CPU_CLK_HZ to the divided frequency.",
     )
@@ -4159,9 +4190,11 @@ Examples:
         metavar="HZ",
         help="VCU118 CPU clock, one of "
         + ", ".join(str(hz) for hz in VCU118_CPU_CLOCK_HZ_CHOICES)
-        + " (default: the rated 200000000), or with --rvy --vector one of "
+        + f" without the vector unit (default: {VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ}, "
+        "or the rated 200000000 with --no-rvy), or with it one of "
         + ", ".join(str(hz) for hz in VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES)
-        + f" (default: {VCU118_VECTOR_CLOCK_FREQ}; fixed without --rvy). "
+        + f" (default: {VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ}; fixed at "
+        f"{VCU118_VECTOR_CLOCK_FREQ} with --no-rvy). "
         "It sets the board MMCM and the boot ROM's clock. When running "
         "the board, set FROST_CPU_CLK_HZ to it.",
     )
@@ -4192,10 +4225,9 @@ Examples:
         default=None,
         help="Include the vector unit (default VLEN 256 unless --vlen selects "
         "another, misa.V advertised) at synthesis "
-        "(default: on for x3, off for vcu118). On vcu118 this places the unit in "
-        "SLR1 and selects the 162500000 Hz CPU clock (with --rvy, "
-        "--cpu-clock-hz can select a slower one). --no-vector builds x3 "
-        "without the unit; resume with the checkpoint's choice",
+        "(default: on, but off for vcu118 with --no-rvy). On vcu118 this places "
+        "the unit in SLR1 and, with --no-rvy, selects the 162500000 Hz CPU clock. "
+        "--no-vector builds without the unit; resume x3 with the checkpoint's choice",
     )
     parser.add_argument(
         "--vlen",
@@ -4236,17 +4268,18 @@ Examples:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Build the RVY (CHERI capability) design: synthesis defines "
-        "FROST_RVY=1, and the BRAM program is its purecap build, which needs the "
-        "RVY LLVM (FROST_RVY_LLVM) (default: off)",
+        "FROST_RVY=1 (default: on). --no-rvy builds the design without RVY, at "
+        "the board's rated clock",
     )
     parser.add_argument(
         "--rvy-hybrid",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="With --rvy, build the Zyhybrid design: synthesis also defines "
+        help="Give the RVY design Zyhybrid: synthesis also defines "
         "FROST_RVY_HYBRID=1, and the BRAM program is the integer build with RV64Y "
         "predecode images (the design leaves reset in Integer Pointer Mode) "
-        "(default: off)",
+        "(default: on with RVY). --no-rvy-hybrid builds the purecap-only design, "
+        "whose BRAM program needs the RVY LLVM (FROST_RVY_LLVM)",
     )
     parser.add_argument(
         "--bram-program",
@@ -4378,6 +4411,8 @@ Examples:
         args.misaligned_hw = netlist_cfg["misaligned_hw"]
         args.memory_link_stages = link_stages
         args.split_cluster_slr1 = split_cluster
+    # A VCU118 build that starts from a checkpoint has its design from above.
+    resolve_design_defaults(args)
     if args.misaligned_hw is None:
         args.misaligned_hw = True
     if args.cpu_clock_div != 1 and board_name != "x3":

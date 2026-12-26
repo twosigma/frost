@@ -26,6 +26,7 @@ from vcu118_metadata import (
     VCU118_DEFAULT_VECTOR_VLEN,
     extract_dtb_from_flash_image,
     read_bitstream_sidecar,
+    verify_dtb_rvy_hybrid,
     verify_dtb_vector_config,
 )
 
@@ -35,11 +36,12 @@ def _check_flash_boot_vlen(
     *,
     expected_vector: bool | None = None,
     expected_vlen: int | None = None,
+    expected_rvy_hybrid: bool | None = None,
 ) -> None:
-    """Verify the flash boot image's packed DTB does not use a non-256 VLEN."""
+    """Verify the packed DTB's VLEN and, when it is known, the image's RVY design."""
     dtb_blob = extract_dtb_from_flash_image(boot)
     try:
-        verify_dtb_vector_config(
+        isa = verify_dtb_vector_config(
             dtb_blob,
             expected_vector=expected_vector,
             expected_vlen=expected_vlen
@@ -51,6 +53,8 @@ def _check_flash_boot_vlen(
         raise ValueError(
             f"{error} (non-default VLENs are supported over JTAG loading only)"
         ) from error
+    if expected_rvy_hybrid is not None:
+        verify_dtb_rvy_hybrid(isa, expected_rvy_hybrid, f"flash boot image {boot}")
 
 
 def main() -> None:
@@ -128,6 +132,11 @@ def main() -> None:
                 int(bit_meta["vlen"])
                 if bit_meta is not None
                 else (VCU118_DEFAULT_VECTOR_VLEN if args.vlen is not None else None)
+            ),
+            expected_rvy_hybrid=(
+                bool(bit_meta.get("rvy_hybrid", False))
+                if bit_meta is not None
+                else None
             ),
         )
     except (OSError, ValueError) as error:

@@ -52,6 +52,15 @@ fpga_build: Any = _load_fpga_build()
 
 
 @pytest.fixture(autouse=True)
+def _design_without_rvy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Build the design without RVY where a test names none.
+
+    test_default_design restores the default and checks it.
+    """
+    monkeypatch.setattr(fpga_build, "DEFAULT_RVY", False)
+
+
+@pytest.fixture(autouse=True)
 def _restore_build_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start without the build's variables; main() writes them to os.environ."""
     for name in ("FROST_RVY", "FROST_PURECAP", "FROST_RVY_LLVM", "FROST_RVY_HYBRID"):
@@ -115,10 +124,16 @@ def test_mismatched_design_and_bram_program_are_refused(
     (
         ("vcu118", "bootrom", [], "0", None),
         ("vcu118", "bootrom", ["--bram-program", "integer"], "0", None),
-        ("vcu118", "bootrom", ["--rvy"], "1", "1"),
-        ("vcu118", "bootrom", ["--rvy", "--bram-program", "purecap"], "1", "1"),
+        ("vcu118", "bootrom", ["--rvy", "--no-rvy-hybrid"], "1", "1"),
+        (
+            "vcu118",
+            "bootrom",
+            ["--rvy", "--no-rvy-hybrid", "--bram-program", "purecap"],
+            "1",
+            "1",
+        ),
         ("x3", "hello_world", [], "0", None),
-        ("x3", "hello_world", ["--rvy"], "1", "1"),
+        ("x3", "hello_world", ["--rvy", "--no-rvy-hybrid"], "1", "1"),
     ),
 )
 def test_build_exports_the_design_and_its_bram_program(
@@ -159,7 +174,7 @@ def test_rvy_design_takes_the_vector_unit(
 ) -> None:
     """Main hands synthesis both the VCU118 vector unit and RVY."""
     monkeypatch.setattr(fpga_build, "__file__", str(tmp_path / "build.py"))
-    options = ["--rvy", "--rvy-hybrid"] if hybrid else ["--rvy"]
+    options = ["--rvy", "--rvy-hybrid"] if hybrid else ["--rvy", "--no-rvy-hybrid"]
     monkeypatch.setattr(
         sys,
         "argv",
@@ -186,7 +201,7 @@ def test_rvy_design_takes_the_vector_unit(
     with pytest.raises(SystemExit) as stopped:
         fpga_build.main()
     assert stopped.value.code == 1
-    clock = fpga_build.VCU118_VECTOR_CLOCK_FREQ
+    clock = fpga_build.VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ
     assert observed == [("bootrom", clock, "1", "1", "1" if hybrid else None)]
 
 
@@ -234,11 +249,19 @@ def test_x3_netlist_configuration_records_rvy(
 @pytest.mark.parametrize(
     "options,environment,message",
     (
-        (["--rvy", "--bram-program", "integer"], {}, "does not match an RVY design"),
+        (
+            ["--rvy", "--no-rvy-hybrid", "--bram-program", "integer"],
+            {},
+            "does not match an RVY design",
+        ),
         (["--bram-program", "purecap"], {}, "does not match a design without RVY"),
         ([], {"FROST_RVY": "1"}, "FROST_RVY=1 in the environment conflicts"),
         ([], {"FROST_PURECAP": "1"}, "FROST_PURECAP=1 in the environment conflicts"),
-        (["--rvy"], {"FROST_PURECAP": "0"}, "FROST_PURECAP=0 in the environment"),
+        (
+            ["--rvy", "--no-rvy-hybrid"],
+            {"FROST_PURECAP": "0"},
+            "FROST_PURECAP=0 in the environment",
+        ),
     ),
 )
 def test_build_refuses_a_mismatched_pair_before_compiling(
@@ -509,7 +532,14 @@ def test_vcu118_mmcm_makes_each_clock_exactly() -> None:
             "100000000",
         ),
         # An RVY build with the vector unit can take a slower clock.
-        (["--rvy", "--vector"], {}, 162_500_000, None),
+        (["--rvy", "--vector"], {}, 125_000_000, "125000000"),
+        (["--rvy", "--no-vector"], {}, 100_000_000, "100000000"),
+        (
+            ["--rvy", "--no-vector", "--cpu-clock-hz", "200000000"],
+            {},
+            200_000_000,
+            None,
+        ),
         (
             ["--rvy", "--vector", "--cpu-clock-hz", "162500000"],
             {},
@@ -524,7 +554,7 @@ def test_vcu118_mmcm_makes_each_clock_exactly() -> None:
                 str(hz),
             )
             for hz in (100_000_000, 125_000_000, 150_000_000)
-            for hybrid in ([], ["--rvy-hybrid"])
+            for hybrid in (["--no-rvy-hybrid"], ["--rvy-hybrid"])
         ),
         # The vector build keeps its fixed clock and exports nothing.
         (["--vector"], {}, 162_500_000, None),
@@ -583,7 +613,7 @@ def test_vcu118_cpu_clock_reaches_the_boot_rom_and_synthesis(
         ("vcu118", ["--cpu-clock-hz", "133000000"], {}, "invalid choice"),
         (
             "vcu118",
-            ["--rvy", "--cpu-clock-hz", "125000000"],
+            ["--rvy", "--no-vector", "--cpu-clock-hz", "125000000"],
             {},
             "unsupported VCU118 CPU clock",
         ),
@@ -955,7 +985,7 @@ def test_build_exports_the_hybrid_design_and_its_bram_program(
     assert observed == [(app, "0", "1", "1")]
 
 
-@pytest.mark.parametrize("options", (["--rvy"], []))
+@pytest.mark.parametrize("options", (["--rvy", "--no-rvy-hybrid"], []))
 def test_build_without_hybrid_exports_no_hybrid_define(
     options: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1007,6 +1037,49 @@ def test_hybrid_build_refuses_wrong_combinations(
         fpga_build.main()
     assert stopped.value.code == 2
     assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "board, options, design, vector, clock",
+    (
+        ("vcu118", [], ("1", "1"), "1", 125_000_000),
+        ("vcu118", ["--no-vector"], ("1", "1"), "0", 100_000_000),
+        ("vcu118", ["--no-rvy-hybrid"], ("1", None), "1", 125_000_000),
+        ("vcu118", ["--no-rvy"], (None, None), "0", 200_000_000),
+        ("vcu118", ["--no-rvy", "--vector"], (None, None), "1", 162_500_000),
+        ("x3", [], ("1", "1"), "1", 322_265_625 // 2),
+        ("x3", ["--cpu-clock-div", "1"], ("1", "1"), "1", 322_265_625),
+        ("x3", ["--no-rvy"], (None, None), "1", 322_265_625),
+    ),
+)
+def test_default_design(
+    board: str,
+    options: list[str],
+    design: tuple[str | None, str | None],
+    vector: str,
+    clock: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The default is RVY with Zyhybrid and vector; --no-rvy restores the rest."""
+    default = sys.modules["vcu118_metadata"].DEFAULT_RVY
+    monkeypatch.setattr(fpga_build, "DEFAULT_RVY", default)
+    monkeypatch.setattr(fpga_build, "__file__", str(tmp_path / "build.py"))
+    monkeypatch.setattr(
+        sys, "argv", ["build.py", board, "--stop-after", "synth", *options]
+    )
+    observed: list[tuple[Any, ...]] = []
+
+    def compile_firmware(_root: Path, _output: Path, hz: int, **_: Any) -> bool:
+        environment = fpga_build.os.environ
+        rvy = environment.get("FROST_RVY"), environment.get("FROST_RVY_HYBRID")
+        observed.append((rvy, environment["FROST_VECTOR"], hz))
+        return False
+
+    monkeypatch.setattr(fpga_build, "compile_hello_world", compile_firmware)
+    with pytest.raises(SystemExit):
+        fpga_build.main()
+    assert observed == [(design, vector, clock)]
 
 
 def test_x3_netlist_configuration_records_hybrid(

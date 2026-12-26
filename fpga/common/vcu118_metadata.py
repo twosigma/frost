@@ -41,6 +41,15 @@ VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES = (
     150_000_000,
     VCU118_VECTOR_CLOCK_FREQ,
 )
+# Whether build.py builds the RVY hybrid design, and the software tools expect
+# it, unless the command line or an image's metadata says otherwise.
+DEFAULT_RVY = True
+# The CPU clock of a VCU118 RVY build unless another is chosen, with the vector
+# unit and without it: the fastest settings at which the design closes timing.
+VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ = 125_000_000
+VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ = 100_000_000
+# The X3's RVY build runs at half the board's CPU clock.
+X3_RVY_CLOCK_DIV = 2
 # Register stages on the cluster-memory links. The SLR1 cluster-memory floorplan
 # needs one register on each side of the SLR boundary.
 VCU118_MEMORY_LINK_STAGES = (0, 1, 2, 3)
@@ -715,6 +724,13 @@ def verify_dtb_vector_config(
         source=source,
     )
     return {token for tokens in properties.values() for token in tokens}
+
+
+def verify_dtb_rvy_hybrid(isa: set[str], expected: bool, source: str) -> None:
+    """Check that a DTB's extensions are those of a build with or without RVY."""
+    if ("zyhybrid" in isa) != expected:
+        design = "the RVY hybrid design" if expected else "a design without RVY"
+        raise ValueError(f"{source}: DTB extensions are not those of {design}")
 
 
 def extract_dtb_from_flash_image(flash_image: Path) -> bytes:

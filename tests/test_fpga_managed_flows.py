@@ -53,6 +53,15 @@ programmer = load_module(
 ecc = load_module("managed_ddr_ecc", "fpga/ddr_ecc/ddr_ecc_status.py")
 
 
+@pytest.fixture(autouse=True)
+def _design_without_rvy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the tools for the design without RVY where a test names no design.
+
+    test_loader_defaults_to_the_default_design restores the default and checks it.
+    """
+    monkeypatch.setattr(loader, "DEFAULT_RVY", False)
+
+
 @pytest.mark.parametrize("url", ["localhost:3121", "127.0.0.1:3219", "[::1]:3219"])
 def test_explicit_server_endpoint(url: str) -> None:
     """Explicit endpoints retain the caller's chosen host and port."""
@@ -3804,6 +3813,58 @@ def test_vcu118_software_takes_the_recorded_rvy_design(
     expected = "is an RVY hybrid build" if hybrid else "is not an RVY hybrid build"
     assert expected in capsys.readouterr().err
     assert not builds
+
+
+@pytest.mark.parametrize(
+    "board, options, hybrid, vector, clock",
+    (
+        ("vcu118", [], True, True, 125_000_000),
+        ("vcu118", ["--no-vector"], True, False, 100_000_000),
+        ("vcu118", ["--no-rvy-hybrid"], False, False, 200_000_000),
+        ("vcu118", ["--no-rvy-hybrid", "--vector"], False, True, 162_500_000),
+        ("x3", [], True, False, 322_265_625 // 2),
+        ("x3", ["--no-rvy-hybrid"], False, False, 322_265_625),
+    ),
+)
+def test_loader_defaults_to_the_default_design(
+    monkeypatch: pytest.MonkeyPatch,
+    board: str,
+    options: list[str],
+    hybrid: bool,
+    vector: bool,
+    clock: int,
+) -> None:
+    """Without metadata the loader expects the image build.py builds by default."""
+    default = sys.modules["vcu118_metadata"].DEFAULT_RVY
+    monkeypatch.setattr(loader, "DEFAULT_RVY", default)
+    monkeypatch.setattr(loader, "read_vcu118_bitstream_metadata", lambda _root: None)
+    monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
+    for name in ("FROST_CPU_CLK_HZ", "FROST_LINUX_RVY_HYBRID"):
+        monkeypatch.delenv(name, raising=False)
+    builds: list[tuple[int, bool, bool]] = []
+
+    def compile_app(_app: str, _dir: Path, hz: int, *_: Any, **build: Any) -> bool:
+        builds.append((hz, build.get("rvy_hybrid", False), build.get("vector", False)))
+        return True
+
+    monkeypatch.setattr(loader, "compile_app_for_board", compile_app)
+    argv = ["load", board, "hello_world", "--build-only", *options]
+    monkeypatch.setattr(sys, "argv", argv)
+    loader.main()
+    assert builds == [(clock, hybrid, vector)]
+
+
+def test_hybrid_design_refuses_the_whole_ddr_walk(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The DDR walk would write the capability tag table, where accesses fault."""
+    monkeypatch.delenv("FROST_LINUX_RVY_HYBRID", raising=False)
+    argv = ["load", "x3", "ddr_walk", "--build-only", "--rvy-hybrid"]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as rejected:
+        loader.main()
+    assert rejected.value.code == 2
+    assert "ddr_walk covers all of DDR" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("board, capacity", (("vcu118", 1 << 31), ("x3", 1 << 30)))
