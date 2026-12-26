@@ -229,6 +229,7 @@ class OverlapBench:
         self.forwarded_returns = 0
         self.measure_chain = False
         self.first_forward_cycle: int | None = None
+        self.forward_delay = 0
         self.return_to_launch: list[int] = []
         self.observe = False
         self.observations: list[dict[str, int]] = []
@@ -460,9 +461,7 @@ class OverlapBench:
             if int(dut.idx_q.value) == 0 and self.first_forward_cycle is not None:
                 lag = self.cycle - self.first_forward_cycle
                 self.return_to_launch.append(lag)
-                assert lag == 1, (
-                    "rounded return did not reach the next registered launch"
-                )
+                assert lag == self.forward_delay, (self.cycle, lag, self.forward_delay)
                 self.first_forward_cycle = None
         if (
             not reset
@@ -474,6 +473,9 @@ class OverlapBench:
             self.forwarded_returns += 1
             if self.measure_chain and int(dut.operand_idx.value) == 0:
                 self.first_forward_cycle = self.cycle
+                # A return in PRE must survive PRE2 and SNAP. In SNAP or
+                # EXTRACT it feeds the next registered launch directly.
+                self.forward_delay = 3 if int(dut.state.value) == 1 else 1
         addresses = int(dut.o_raddr.value)
         reads = sum(
             self.memory[(addresses >> (5 * k)) & 31] << (self.vlen * k)
@@ -947,6 +949,7 @@ async def dependent_rounded_beats(dut: Any) -> None:
                     b.memory[r] = sum(fp_value(rng, sew) << (sew * k) for k in range(n))
                 b.model.regs = b.memory.copy()
                 start = len(b.launches)
+                start_returns = len(b.return_to_launch)
                 b.measure_chain = True
                 families = (
                     "macc",
@@ -984,7 +987,21 @@ async def dependent_rounded_beats(dut: Any) -> None:
                 assert len(firsts) == 24
                 intervals = [right - left for left, right in zip(firsts, firsts[1:])]
                 gaps[sew].extend(intervals)
-                assert max(intervals) <= 10, "prepared dependency recurrence"
+                # Native arithmetic returns at +9. The second instruction
+                # can use a prepared read and launch one clock later. For
+                # subsequent instructions, a write from the previous owner
+                # of v16 invalidates the read. With eight pairs there are
+                # too few clocks to prepare it again before admission.
+                # PRE, PRE2 and SNAP put launch at admission +4.
+                beats = (length + 1) // 2
+                lane = 7 + 2
+                ready_gap = lane + 1
+                following = max(ready_gap, beats + 4)
+                expected = [ready_gap] + [following] * (len(chain) - 2)
+                assert intervals == expected, (sew, length, rm, intervals)
+                assert b.return_to_launch[start_returns:] == [
+                    gap - lane for gap in expected
+                ]
         await b.send(Instruction("macc", sew=sew, vl=n))
         admitted = b.accepted_cycles[-1]
         await b.drain()
@@ -1106,16 +1123,17 @@ async def dependent_rounded_beats(dut: Any) -> None:
             await b.drain()
     assert b.forwarded_admissions > 100
     assert b.forwarded_returns > 0
-    assert b.return_to_launch and set(b.return_to_launch) == {1}
+    assert 1 in b.return_to_launch
+    assert b.return_to_launch.count(3) == (5 * (24 - 2) if b.vlen == 512 else 0)
     dut._log.info(
         "Dependent FP: %d completions, %d forwarded admissions, %d immediate returns; "
-        "isolated %s; first-beat gaps %s; %d first-return-to-launch checks at one cycle",
+        "isolated %s; first-beat gaps %s; return-to-launch counts %s",
         b.completed,
         b.forwarded_admissions,
         b.forwarded_returns,
         isolated,
         {sew: (min(values), max(values)) for sew, values in gaps.items()},
-        len(b.return_to_launch),
+        dict(Counter(b.return_to_launch)),
     )
 
 
@@ -1183,40 +1201,58 @@ async def multi_producer_operands(dut: Any) -> None:
 
         # The older destination must cross the VRF read registers while the
         # younger destination comes from its retained rounded beats.
-        fill()
-        prod_a = Instruction("add", sew=sew, vl=n, vd=8, vs2=4)
-        prod_b = Instruction("add", sew=sew, vl=n, vd=16, vs2=12)
-        consumer_b = Instruction("add", sew=sew, vl=n, vd=20, vs2=8, vs1=16)
-        await b.send(prod_a, next_head=prod_b)
-        await b.send(prod_b, next_head=consumer_b)
-        assert len(b.expected) == 2
-        second_owner = b.producers[-1].owner
-        b.observations.clear()
-        b.observe = True
-        await b.send(consumer_b)
-        admission = b.observations[-1]
-        assert admission["live"] == 3 and admission["retiring"]
-        assert admission["write"] and admission["write_addr"] == 8
-        if b.registered_hazard:
-            assert admission["hazard"] or admission["age"] == 0
-        else:
-            assert admission["hazard"]
-        assert admission["forward_mask"] == 1 << 16
-        assert not admission["fast"] and admission["state_after"] == 1, (
-            "older source bypassed its VRF refresh"
-        )
-        assert int(dut.forward_sources_q.value) == 2
-        await b.drain()
-        assert any(
-            row["state"] in (8, 15)
-            and row["sources"] == 2
-            and row["forward_owner"] == second_owner
-            and row["operands_ready"]
-            for row in b.observations
-        ), "younger producer did not supply the second source"
-        b.observe = False
-    assert b.completed == 12
-    dut._log.info("Multi-producer FP: both directed cases matched at FP32 and FP64")
+        # With eight pairs, the younger producer's last launch coincides
+        # with the older producer's final write. Also send a seven-pair
+        # producer to keep admission on the final write itself.
+        for length in (n, n - 2) if n == 16 else (n,):
+            fill()
+            prod_a = Instruction("add", sew=sew, vl=n, vd=8, vs2=4)
+            prod_b = Instruction("add", sew=sew, vl=length, vd=16, vs2=12)
+            consumer_b = Instruction("add", sew=sew, vl=length, vd=20, vs2=8, vs1=16)
+            await b.send(prod_a, next_head=prod_b)
+            await b.send(prod_b, next_head=consumer_b)
+            assert len(b.expected) == 2
+            second_owner = b.producers[-1].owner
+            b.observations.clear()
+            b.observe = True
+            await b.send(consumer_b)
+            admission = b.observations[-1]
+            # The second producer can start two clocks after admission.
+            # The first writes its last pair nine clocks after that
+            # admission (native lane return plus registered write).
+            if length == 16:
+                release = b.observations[-2]
+                assert release["lanes"] == 3 and release["index"] == length - 2
+                assert not release["accepted"]
+                assert admission["live"] == 1 << second_owner
+                assert not admission["retiring"]
+                # A registered query at age zero only latches the address.
+                # Its first read sees the new value on the next clock.
+                assert admission["age"] == int(
+                    b.registered_hazard and not release["age"]
+                )
+            else:
+                release = admission
+            assert release["live"] == 3 and release["retiring"]
+            assert release["write"] and release["write_addr"] == 8
+            assert release["write_owner"] == 1 - second_owner
+            assert release["hazard"] == (not b.registered_hazard or release["age"] != 0)
+            assert admission["forward_mask"] == 1 << 16
+            assert not admission["fast"] and admission["state_after"] == 1, (
+                "older source bypassed its VRF refresh"
+            )
+            assert int(dut.forward_sources_q.value) == 2
+            await b.drain()
+            assert any(
+                row["state"] in (8, 15)
+                and row["sources"] == 2
+                and row["forward_owner"] == second_owner
+                and row["operands_ready"]
+                for row in b.observations
+            ), "younger producer did not supply the second source"
+            b.observe = False
+    assert b.completed == 12 + 3 * int(b.vlen == 512)
+    dut._log.info("Multi-producer FP: directed cases matched at FP32 and FP64")
 
 
 @cocotb.test()
@@ -1424,10 +1460,10 @@ async def check_flag_pair(b: OverlapBench, case: FlagCase) -> None:
                 break
         else:
             raise AssertionError(f"no forwarded launch for {case}")
-        # Without the extra return register, the producer's final beat writes
-        # and retires on the same edge the consumer launches its forwarded last
-        # beat; earlier beats still leave both instructions live at flush.
-        retired = int(case.last)
+        # The producer retires on the write edge that launches the consumer's
+        # final forwarded beat. Both FP64 elements at VLEN 128 share that beat.
+        retired = int(beat + 2 >= first.vl)
+        assert row["retiring"] == retired, case
         assert b.completed == before + retired and len(b.expected) == 2 - retired, case
         await b.tick(reset=True)
         assert not int(b.dut.o_flags_valid.value) and not int(b.dut.context_done.value)
@@ -1506,7 +1542,13 @@ async def test_fp_boundaries(dut: Any) -> None:
     assert checked == set(cases)
     bins = Counter((c.role, c.action) for c in checked)
     flushed = len(b.accepted_cycles) - b.completed
-    assert flushed == sum(1 if c.last else 2 for c in checked if c.action == "flush")
+    # Each reset cancels the consumer. The producer also gets canceled when
+    # the selected first beat has a successor.
+    assert flushed == sum(
+        1 + int(not c.last and b.vlen // c.width > 2)
+        for c in checked
+        if c.action == "flush"
+    )
     assert b.forwarded_admissions == 240
     dut._log.info(
         "FP boundaries accepted=%d checked=%d flushed=%d forwarded=%d pairs=%d %s",

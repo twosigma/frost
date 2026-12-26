@@ -1084,8 +1084,10 @@ The lane and standalone FMA checks also reject copies of a return with
 a corrupted result bit or inexact flag. The overlap checks track NV,
 UF+NX and OF+NX for each instruction separately. Only complete unmasked
 FP32/64 operations can forward. The masked dependency must wait for
-writeback. A reset cancels both pending owners and the bench checks 24
-quiet clocks. At VLEN 128 the two FP64 lanes share a single beat.
+writeback. A reset cancels each pending owner and the bench checks
+24 quiet clocks. The producer retires as the consumer launches its last
+forwarded beat. At VLEN 128 the two FP64 lanes share a single beat, so
+even a reset after the first launch cancels only the consumer.
 
 `vec_operand_widths` checks EEW=1 mask-source aliases, vector versus scalar
 source fields and the old destination read by widening multiply-accumulate,
@@ -5131,11 +5133,12 @@ against a queue model.
 The `vec_fp_overlap_v*` and `vec_fp_overlap_reg_v*` benches exercise two live
 owners, RAW/WAW/WAR stalls,
 masked and widened register groups, mixed return latencies, competing broadcast
-and arithmetic writes, precise flags and reset. FP32/FP64 ordered and unordered
-sums, including widening forms, admit only after older FP work completes and
-hold younger independent work until their own write. `vec_fp_overlap_sum_v*`,
-run by name, give sums their own unit. They require
-sums and independent FP work to run side by side, and hold readers and writers
+and arithmetic writes, precise flags and reset. With `FROST_VEC_SUM_UNIT=0`,
+FP32/FP64 ordered and unordered sums, including widening forms, wait for
+older FP work to complete and hold younger work until their own write.
+The default and the explicit `vec_fp_overlap_sum_v*` configurations give sums
+their own unit. They require sums and independent FP work to run side by
+side, and hold readers and writers
 of a sum's result until its write. They release its sources and mask once the
 elements are read, forward elements and seeds from a producer in flight, move a
 sum's result across lane returns and broadcast writes, run random conflicting
@@ -5146,11 +5149,19 @@ sweep FP32/64 arithmetic, vector and scalar forms, all rounding modes,
 exceptional values, scalar NaN boxing, source aliases and repeated destination
 reuse. Prepared candidates check first-beat recurrence, rounded return-to-launch
 distance, replacement, changed geometry, withdrawal and intervening writes.
+The 24-operation chains launch ten clocks apart when the consumer can
+capture the rounded return immediately. A full FP32 register at VLEN 512
+requires eight pairs. From the third operation on, writes to the same
+destination invalidate the prepared read. Setup then takes four clocks
+and the first beat issues twelve clocks after the previous first beat.
 Incomplete producers, mismatched element widths, and longer, masked or restarted
 consumers check the dependency fallback. Directed multi-producer cases check
 shrinking writers to one register followed by an intermediate-length consumer,
-and a consumer reading two live destinations through a VRF refresh and rounded
-forwarding. The `vec_fp_overlap_reg_v*` configurations build `vec_fp_exec` in
+and a consumer reading two destinations through a VRF refresh and rounded
+forwarding. At VLEN 512 the younger FP32 producer sends both seven and
+eight pairs. The consumer issues on the older producer's last write in
+the first case and one clock later in the second.
+The `vec_fp_overlap_reg_v*` configurations build `vec_fp_exec` in
 the CPU's `REGISTERED_HAZARD=1` and `PREDECODED_OVERLAP=1` mode, drive the
 `i_next_a`/`i_next_b` queue-head interface, and assert both fast and forwarded
 admissions. The
