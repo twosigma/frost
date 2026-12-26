@@ -496,7 +496,7 @@ module frost #(
       .CACHED_BASE(CACHED_BASE),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),
 `ifndef FROST_RVFI_PLATFORM
-      // The RVFI fixture retains its fixed-latency Normal memory interface.
+      // The RVFI fixture has its own uncached adapter and BRAM presenter.
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
       .NORMAL_FETCH_LINES(NORMAL_FETCH_LINES),
 `endif

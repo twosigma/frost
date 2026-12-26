@@ -273,8 +273,8 @@ module cpu_ooo #(
     output logic [XLEN-1:0] o_data_mem_addr,
     output logic [riscv_pkg::MemDataBits-1:0] o_data_mem_wr_data,
     output logic [riscv_pkg::MemStrbBits-1:0] o_data_mem_per_byte_wr_en,
-    // BRAM write strobes exclude MMIO and cached writes using registered tier
-    // flags. Peripherals use the unmasked o_data_mem_per_byte_wr_en.
+    // Local strobes select physical BRAM, including pages marked NC or IO.
+    // Peripherals use the unmasked o_data_mem_per_byte_wr_en.
     output logic [riscv_pkg::MemStrbBits-1:0] o_data_mem_bram_byte_wr_en,
     output logic o_data_mem_read_enable,
     // Cached tier (high-address region). Tier-routed write/read requests
@@ -379,7 +379,7 @@ module cpu_ooo #(
     output logic        o_dbg_parked,           // ...and sits in the park loop (no command running)
     output logic        o_dbg_cmd_err,          // the last command ended in an exception
     output logic        o_dbg_go_taken,         // the go redirect fired (drop i_dbg_go)
-    output logic        o_dbg_bram_store,       // a low-BRAM store landed this cycle (mirror)
+    output logic        o_dbg_bram_store,       // local BRAM port has active byte lanes
     output logic [31:0] o_dbg_bram_store_addr,
     output logic [ 7:0] o_dbg_bram_store_strb
 );
@@ -2898,7 +2898,7 @@ module cpu_ooo #(
   logic amo_mem_write_is_cached;
   logic amo_mem_write_done;
   logic amo_mem_write_error;
-  // Router-derived |o_data_mem_bram_byte_wr_en for the debug store mirror.
+  // Reduction of o_data_mem_bram_byte_wr_en for the local store snoop.
   logic data_mem_bram_write_any;
 
   // Slot-1 done-repair channels.
@@ -3641,8 +3641,8 @@ module cpu_ooo #(
   assign o_dbg_parked = csr_debug_mode && !dbg_cmd_active_q;
   assign o_dbg_cmd_err = dbg_cmd_err_q;
   assign o_dbg_go_taken = dbg_go_taken;
-  // Low-BRAM store snoop for the debug instruction mirror. Use the router's
-  // any-byte flag for timing.
+  // Snoop the local memory port. AXI systems mirror accepted writes at
+  // the BRAM slave, where the address and lanes include vector traffic.
   assign o_dbg_bram_store = data_mem_bram_write_any;
   assign o_dbg_bram_store_addr = o_data_mem_addr[31:0];
   assign o_dbg_bram_store_strb = o_data_mem_bram_byte_wr_en;
@@ -5015,7 +5015,7 @@ module cpu_ooo #(
 
     logic [XLEN-1:0] vec_unc_addr_xlen;
     logic vec_unc_launch, vec_unc_read_launch, vec_unc_write_launch;
-    logic vec_unc_is_dev, vec_unc_is_mem;
+    logic vec_unc_is_dev, vec_unc_is_mem, vec_unc_is_bram;
     logic vec_unc_read_active_q, vec_unc_write_active_q;
     logic vec_unc_fast_read_q, vec_unc_fast_write_done_q;
     logic vec_unc_port_grant_q;
@@ -5029,6 +5029,9 @@ module cpu_ooo #(
     assign vec_unc_write_launch = vec_unc_launch && vec_unc_req_write;
     assign vec_unc_is_dev = riscv_pkg::pma_device_quadrant(vec_unc_addr_xlen);
     assign vec_unc_is_mem = riscv_pkg::pma_memory_ok(vec_unc_addr_xlen);
+    // Neither the DDR alias nor DDR with the cached tier disabled is BRAM.
+    assign vec_unc_is_bram =
+        (vec_unc_addr_xlen - riscv_pkg::PmaUncachedBase) < riscv_pkg::PmaUncachedBytes;
 
     // Hold scalar load launches from load_queue while vec_head_mmu requests or
     // owns the shared uncached data port (all inputs are registered flops).
@@ -5106,9 +5109,9 @@ module cpu_ooo #(
     assign o_data_mem_per_byte_wr_en = (!VARIABLE_UNCACHED && vec_unc_write_launch) ?
         vec_unc_req_wstrb : router_data_mem_per_byte_wr_en;
     assign o_data_mem_bram_byte_wr_en = (!VARIABLE_UNCACHED && vec_unc_write_launch) ?
-        (vec_unc_is_dev ? '0 : vec_unc_req_wstrb) : router_data_mem_bram_byte_wr_en;
+        (vec_unc_is_bram ? vec_unc_req_wstrb : '0) : router_data_mem_bram_byte_wr_en;
     assign data_mem_bram_write_any = (!VARIABLE_UNCACHED && vec_unc_write_launch) ?
-        (!vec_unc_is_dev && (|vec_unc_req_wstrb)) : router_data_mem_bram_write_any;
+        (vec_unc_is_bram && (|vec_unc_req_wstrb)) : router_data_mem_bram_write_any;
     assign o_data_mem_read_enable = router_data_mem_read_enable ||
         (!VARIABLE_UNCACHED && vec_unc_read_launch);
     assign o_cached_read_ready = router_cached_read_ready && !vec_unc_fast_read_q;

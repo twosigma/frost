@@ -4770,7 +4770,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "data_mem_request_router.sby",
-        "Physical device and PBMT=IO staging, flush cancellation, and store-drain ordering",
+        "Low-BRAM store lanes across page types, physical device and PBMT=IO staging, "
+        "flush cancellation, and store-drain ordering",
         tasks=("bmc", "cover", "bmc_var_uncached", "cover_var_uncached"),
     ),
     FormalTarget(

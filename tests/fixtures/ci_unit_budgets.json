@@ -229,7 +229,7 @@
     "cpu_uncached_adapter": 27,
     "cpu_writethrough_adapter": 24,
     "data_mem_request_router": 27,
-    "data_mem_request_router_axi": 14,
+    "data_mem_request_router_axi": 15,
     "data_mem_response_mux": 15,
     "data_mem_response_mux_xilinx": 19,
     "dc_fifo": 20,
@@ -3257,6 +3257,22 @@
         "coherent_cpu_local_contention": 2304110592,
         "cpu_top_boundary": 2254462976
       }
+    },
+    {
+      "base_commit": "f0912e5042dccd0a8c76127af4f2fcb193531008",
+      "description": "Cold router simulations with random startup and eight build jobs. Wall seconds include the build and every test. Container peaks include file cache. The hosted measurements include coverage.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/cpu_ooo/memory/test_data_mem_request_router.py": "72015a5861c3283ced692097a2b19ba32f71795d66f1d1b6abd0ae0f8f84e400",
+        "verif/cocotb_tests/cpu_ooo/memory/test_data_mem_request_router_axi.py": "b19d3e9d7a15b01d39d7e8d8d491e57627bc2b323dd38c34e1e3222ce0219f9e"
+      },
+      "measured_seconds": {
+        "data_mem_request_router": 11.695,
+        "data_mem_request_router_axi": 14.805
+      },
+      "container_memory_peak_bytes": {
+        "data_mem_request_router": 395489280,
+        "data_mem_request_router_axi": 362872832
+      }
     }
   ],
   "hosted_measurements": [
@@ -3350,7 +3366,7 @@
     "Unit Tests B": 7017,
     "Unit Tests C": 2408,
     "Unit Tests D": 2366,
-    "Unit Tests E": 2319,
+    "Unit Tests E": 2320,
     "Unit Tests F": 6660,
     "Unit Tests G": 2361,
     "Unit Tests H": 2446,
