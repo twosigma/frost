@@ -19,7 +19,7 @@
  * RAS restores. In the out-of-order core these come from branch resolution and
  * ROB commit rather than an EX stage. Sources, in priority order: early
  * misprediction recovery, commit-time misprediction recovery, and correctly
- * predicted branch commits (slot 1, then slot 2).
+ * predicted branch commits (slot 1, deferred slot-2 hold, then slot 2).
  *
  * Correct conditional branches train the fast BTB's direction counter. With
  * COLD_RETURN set, a correct return or JAL installs its entry without
@@ -69,8 +69,20 @@ module ex_comb_synthesizer #(
     // Correctly-predicted branch commit path (BTB update only).
     input logic                                      i_correct_branch_commit_pending,
     input riscv_pkg::correct_branch_commit_capture_t i_correct_branch_commit_q,
-    // Held slot-2 training request, unmasked by early recovery. All other
-    // sources have priority; the producer clears it when served.
+    // Deferred slot-2 BTB-only hold entry (older than slot-2 capture),
+    // unmasked by early recovery. Served ahead of slot-2 capture whenever
+    // recovery and slot-1 BTB training are idle.
+    input logic                                      i_btb_s2_hold_valid,
+    input logic [                          XLEN-1:0] i_btb_s2_hold_pc,
+    input logic [                          XLEN-1:0] i_btb_s2_hold_branch_target,
+    input logic                                      i_btb_s2_hold_branch_taken,
+    input logic                                      i_btb_s2_hold_is_compressed,
+    input logic                                      i_btb_s2_hold_is_call,
+    input logic                                      i_btb_s2_hold_is_return,
+    input logic                                      i_btb_s2_hold_is_jal,
+    input logic                                      i_btb_s2_hold_is_jalr,
+    // Slot-2 training capture, unmasked by early recovery. Served directly
+    // when recovery, slot-1 BTB training, and the slot-2 hold are all idle.
     input logic                                      i_correct_branch_commit_pending_2_raw,
     input riscv_pkg::correct_branch_commit_capture_t i_correct_branch_commit_q_2,
 
@@ -125,6 +137,27 @@ module ex_comb_synthesizer #(
   logic early_mispredict_jump;
   assign early_mispredict_jump = i_early_mispredict_is_jalr || i_early_mispredict_is_jal;
 
+  // BTB training demand for each correct-commit candidate (matching
+  // misprediction_flush_controller's arbitration predicates).
+  logic s1_is_cond, s1_is_install, s1_wants_btb;
+  assign s1_is_cond = correct_branch_commit_q.is_branch && !correct_branch_commit_q.is_jal &&
+      !correct_branch_commit_q.is_jalr;
+  assign s1_is_install = COLD_RETURN && correct_branch_commit_q.is_branch &&
+      (correct_branch_commit_q.is_return || correct_branch_commit_q.is_jal);
+  assign s1_wants_btb = correct_branch_commit_pending && (s1_is_cond || s1_is_install);
+
+  logic hold_is_cond, hold_is_install, hold_wants_btb;
+  assign hold_is_cond = !i_btb_s2_hold_is_jal && !i_btb_s2_hold_is_jalr;
+  assign hold_is_install = COLD_RETURN && (i_btb_s2_hold_is_return || i_btb_s2_hold_is_jal);
+  assign hold_wants_btb = i_btb_s2_hold_valid && (hold_is_cond || hold_is_install);
+
+  logic s2_is_cond, s2_is_install, s2_wants_btb;
+  assign s2_is_cond = correct_branch_commit_q_2.is_branch && !correct_branch_commit_q_2.is_jal &&
+      !correct_branch_commit_q_2.is_jalr;
+  assign s2_is_install = COLD_RETURN && correct_branch_commit_q_2.is_branch &&
+      (correct_branch_commit_q_2.is_return || correct_branch_commit_q_2.is_jal);
+  assign s2_wants_btb = correct_branch_commit_pending_2_raw && (s2_is_cond || s2_is_install);
+
   // Build the late BTB candidate independently of early_mispredict_active.
   always_comb begin
     late_from_ex_comb = '0;
@@ -171,17 +204,15 @@ module ex_comb_synthesizer #(
               (mispredict_commit_q.is_compressed ? 64'd2 : 64'd4);
         end
       end
-    end else if (correct_branch_commit_pending) begin
+    end else if (s1_wants_btb) begin
       // Train correctly predicted conditional branches without a PC redirect.
-      if (correct_branch_commit_q.is_branch && !correct_branch_commit_q.is_jal &&
-          !correct_branch_commit_q.is_jalr) begin
+      if (s1_is_cond) begin
         late_from_ex_comb.btb_update = 1'b1;
         late_from_ex_comb.btb_update_pc = correct_branch_commit_q.pc;
         late_from_ex_comb.btb_update_target = correct_branch_commit_q.branch_target;
         late_from_ex_comb.btb_update_taken = correct_branch_commit_q.branch_taken;
         late_from_ex_comb.btb_update_compressed = correct_branch_commit_q.is_compressed;
-      end else if (COLD_RETURN && correct_branch_commit_q.is_branch &&
-                   (correct_branch_commit_q.is_return || correct_branch_commit_q.is_jal)) begin
+      end else begin
         // Install a correct return or JAL, so later fetches need no PD
         // redirect. branch_taken stays 0 because nothing recovers. A jump
         // update with branch_taken 0 is always an install; IF keeps the
@@ -198,20 +229,37 @@ module ex_comb_synthesizer #(
         late_from_ex_comb.btb_update_jump = 1'b1;
       end
 
-    end else if (correct_branch_commit_pending_2_raw) begin
-      // The slot-2 request stays visible during early recovery. The producer
-      // holds it until it is served, replaced by a newer capture, or dropped
-      // by a full flush or reset.
-      if (correct_branch_commit_q_2.is_branch && !correct_branch_commit_q_2.is_jal &&
-          !correct_branch_commit_q_2.is_jalr) begin
+    end else if (hold_wants_btb) begin
+      // Oldest deferred slot-2 BTB training request, held across recovery or
+      // slot-1 BTB contention.
+      if (hold_is_cond) begin
+        late_from_ex_comb.btb_update = 1'b1;
+        late_from_ex_comb.btb_update_pc = i_btb_s2_hold_pc;
+        late_from_ex_comb.btb_update_target = i_btb_s2_hold_branch_target;
+        late_from_ex_comb.btb_update_taken = i_btb_s2_hold_branch_taken;
+        late_from_ex_comb.btb_update_compressed = i_btb_s2_hold_is_compressed;
+      end else begin
+        // Install a deferred correct return or JAL from slot 2.
+        late_from_ex_comb.btb_update = 1'b1;
+        late_from_ex_comb.btb_update_pc = i_btb_s2_hold_pc;
+        late_from_ex_comb.btb_update_target = i_btb_s2_hold_branch_target;
+        late_from_ex_comb.btb_update_taken = 1'b1;
+        late_from_ex_comb.btb_update_compressed = i_btb_s2_hold_is_compressed;
+        late_from_ex_comb.btb_update_call = i_btb_s2_hold_is_call;
+        late_from_ex_comb.btb_update_return = i_btb_s2_hold_is_jalr && i_btb_s2_hold_is_return;
+        late_from_ex_comb.btb_update_jump = 1'b1;
+      end
+
+    end else if (s2_wants_btb) begin
+      // Direct pass-through for slot-2 capture when recovery, slot-1 BTB
+      // training, and the slot-2 hold register are all idle.
+      if (s2_is_cond) begin
         late_from_ex_comb.btb_update = 1'b1;
         late_from_ex_comb.btb_update_pc = correct_branch_commit_q_2.pc;
         late_from_ex_comb.btb_update_target = correct_branch_commit_q_2.branch_target;
         late_from_ex_comb.btb_update_taken = correct_branch_commit_q_2.branch_taken;
         late_from_ex_comb.btb_update_compressed = correct_branch_commit_q_2.is_compressed;
-      end else if (COLD_RETURN && correct_branch_commit_q_2.is_branch &&
-                   (correct_branch_commit_q_2.is_return ||
-                    correct_branch_commit_q_2.is_jal)) begin
+      end else begin
         // Install a correct return or JAL from slot 2 in the same way.
         late_from_ex_comb.btb_update = 1'b1;
         late_from_ex_comb.btb_update_pc = correct_branch_commit_q_2.pc;

@@ -536,7 +536,9 @@ commit-time full flush retires the owner at the commit pointer, both speculative
 pointers rewind to the retiring row while the commit pointer advances to the
 next row. The first new lookup reuses that row after any training read on the
 recovery edge. Commit trains conditional branches and non-return JALRs whose
-saved lookups covered their words, one per cycle with the same slot-2 hold,
+saved lookups covered their words, one per cycle, holding deferred slot-2
+trainings up to two deep in an oldest-first hold FIFO (`DUAL_HOLD=1`, each slot
+invalidated if its FTQ row is reused before draining),
 and frees JAL entries without training. The provider's direction counter
 moves toward the outcome. When the provider and alternate disagree, the
 two-bit usefulness counter moves up for a correct provider and down for an
@@ -2440,12 +2442,20 @@ BTB writes come from early recovery, commit-time recovery, and the correct
 commits of conditional branches and, with `ColdReturnRedirect` set, of returns
 and JALs.
 Each is a read-modify-write of a 2-bit counter.
-`ex_comb_synthesizer` picks one per cycle in that priority and `if_stage`
+`ex_comb_synthesizer` picks one per cycle in priority order — early recovery,
+commit-time recovery, slot-1 commit training, the deferred slot-2 BTB hold
+register (`btb_s2_hold_*_q` in `misprediction_flush_controller`), and direct
+slot-2 commit capture — and `if_stage`
 registers the update by one cycle before writing `fetch_btb_2w`, so training
 lands in order and back-to-back updates see each other via parallel early/late
-counter RMW banks. A slot-1 correct-commit update that loses its cycle is
-dropped, and a waiting slot-2 update is replaced by a newer one; both cost
-accuracy only. The backing BTB registers the selected JAL/JALR recovery update
+counter RMW banks. When a slot-2 BTB update is blocked by recovery or slot-1
+BTB training, `misprediction_flush_controller` moves it into the compact
+BTB-only hold register (kept decoupled from one-shot slot-2 checkpoint freeing
+and cleared on reset or a full flush), letting two consecutive dual-branch
+commits train both slot-2 BTB entries without dropping the first. A slot-1
+correct-commit update that loses its cycle is dropped, and a third overlapping
+slot-2 update overwrites the capture slot; both cost accuracy only. The backing
+BTB registers the selected JAL/JALR recovery update
 (or a registered PD refresh), reads its set, finds its way, and writes the set
 two cycles later; a refresh that misses writes nothing.
 

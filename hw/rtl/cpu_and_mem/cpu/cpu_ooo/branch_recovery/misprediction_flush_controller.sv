@@ -28,7 +28,9 @@
 
 (* keep_hierarchy = "yes" *)
 module misprediction_flush_controller #(
-    parameter int unsigned XLEN = riscv_pkg::XLEN
+    parameter int unsigned XLEN = riscv_pkg::XLEN,
+    // Match ex_comb_synthesizer's commit-time weak fast-BTB install policy.
+    parameter bit COLD_RETURN = riscv_pkg::ColdReturnRedirect
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -87,11 +89,21 @@ module misprediction_flush_controller #(
     output logic [riscv_pkg::NumCheckpoints-1:0] o_checkpoint_flush_free_mask,
     output logic o_checkpoint_free,
     output logic [riscv_pkg::CheckpointIdWidth-1:0] o_checkpoint_free_id,
-    // Slot-2 has an independent checkpoint-free channel and a held BTB
-    // training request. Export the raw pending bit for the late BTB candidate;
-    // correct_branch_2_served clears it when no higher-priority source wins.
+    // Slot-2 has an independent checkpoint-free channel, a compact BTB-only
+    // hold register for deferred updates, and a capture stage. Export the raw
+    // pending bit and hold state for the late BTB candidate without early
+    // recovery masking.
     output logic o_correct_branch_commit_pending_2_raw,
     output riscv_pkg::correct_branch_commit_capture_t o_correct_branch_commit_q_2,
+    output logic o_btb_s2_hold_valid,
+    output logic [XLEN-1:0] o_btb_s2_hold_pc,
+    output logic [XLEN-1:0] o_btb_s2_hold_branch_target,
+    output logic o_btb_s2_hold_branch_taken,
+    output logic o_btb_s2_hold_is_compressed,
+    output logic o_btb_s2_hold_is_call,
+    output logic o_btb_s2_hold_is_return,
+    output logic o_btb_s2_hold_is_jal,
+    output logic o_btb_s2_hold_is_jalr,
     output logic o_checkpoint_free_2,
     output logic [riscv_pkg::CheckpointIdWidth-1:0] o_checkpoint_free_id_2
 );
@@ -273,12 +285,13 @@ module misprediction_flush_controller #(
     end
   end
 
-  // Slot-2 correct-branch capture.
-  // Hold training until served, superseded by a newer slot-2 capture, or
-  // cleared by a full flush. Checkpoint free may fire only in the first held
-  // cycle and requires in_use plus a matching tag. A held record can outlive
-  // its checkpoint and ROB tag; repeating the free could release a new
-  // branch's checkpoint.
+  // Slot-2 correct-branch capture and decoupled BTB-only pending-hold stage.
+  // Checkpoint free fires strictly once on the capture's first cycle (via
+  // correct_branch_2_free_done_q) and requires in_use plus a matching tag.
+  // BTB training uses a compact, registered 1-entry hold buffer fed strictly
+  // from already-registered commit/recovery state (never from raw ROB commit
+  // inputs), forming a 2-entry oldest-first slot-2 queue across
+  // btb_s2_hold_*_q (oldest) and correct_branch_commit_q_2 (newest).
   (* max_fanout = 48 *) logic correct_branch_commit_pending_2;
   (* max_fanout = 64, extract_reset = "no" *)
   riscv_pkg::correct_branch_commit_capture_t correct_branch_commit_q_2;
@@ -287,6 +300,23 @@ module misprediction_flush_controller #(
   logic correct_branch_2_served;
   // Set after a held capture's first cycle, the only cycle its free may pulse.
   logic correct_branch_2_free_done_q;
+
+  // Compact BTB-only hold register for a deferred slot-2 BTB update.
+  (* max_fanout = 48 *) logic btb_s2_hold_valid_q;
+  (* extract_reset = "no" *) logic [XLEN-1:0] btb_s2_hold_pc_q;
+  (* extract_reset = "no" *) logic [XLEN-1:0] btb_s2_hold_branch_target_q;
+  (* extract_reset = "no" *) logic btb_s2_hold_branch_taken_q;
+  (* extract_reset = "no" *) logic btb_s2_hold_is_compressed_q;
+  (* extract_reset = "no" *) logic btb_s2_hold_is_call_q;
+  (* extract_reset = "no" *) logic btb_s2_hold_is_return_q;
+  (* extract_reset = "no" *) logic btb_s2_hold_is_jal_q;
+  (* extract_reset = "no" *) logic btb_s2_hold_is_jalr_q;
+
+  logic s1_wants_btb;
+  logic s2_wants_btb;
+  logic higher_btb_busy;
+  logic btb_s2_hold_served;
+  logic btb_s2_hold_load;
 
   always_ff @(posedge i_clk) begin
     if (i_rst || flush_all) correct_branch_commit_pending_2 <= 1'b0;
@@ -316,10 +346,57 @@ module misprediction_flush_controller #(
     end
   end
 
-  // Served when every higher-priority synthesizer arm is quiet this cycle.
+  // Determine BTB training demand strictly from registered commit captures,
+  // matching ex_comb_synthesizer's conditional and COLD_RETURN install rules.
+  assign s1_wants_btb = correct_branch_commit_pending &&
+      correct_branch_commit_q.is_branch &&
+      ((!correct_branch_commit_q.is_jal && !correct_branch_commit_q.is_jalr) ||
+       (COLD_RETURN &&
+        (correct_branch_commit_q.is_return || correct_branch_commit_q.is_jal)));
+  assign s2_wants_btb = correct_branch_commit_pending_2 &&
+      correct_branch_commit_q_2.is_branch &&
+      ((!correct_branch_commit_q_2.is_jal && !correct_branch_commit_q_2.is_jalr) ||
+       (COLD_RETURN &&
+        (correct_branch_commit_q_2.is_return || correct_branch_commit_q_2.is_jal)));
+
+  assign higher_btb_busy = early_mispredict_active || mispredict_recovery_pending || s1_wants_btb;
+  assign btb_s2_hold_served = btb_s2_hold_valid_q && !higher_btb_busy;
+  // Latch slot-2 capture into the hold register whenever it needs BTB training,
+  // cannot drain directly, and the hold slot is empty or draining this cycle.
+  assign btb_s2_hold_load = s2_wants_btb &&
+      (higher_btb_busy || btb_s2_hold_valid_q) &&
+      (!btb_s2_hold_valid_q || btb_s2_hold_served);
+
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      btb_s2_hold_valid_q <= 1'b0;
+    end else if (flush_all) begin
+      btb_s2_hold_valid_q <= 1'b0;
+    end else if (btb_s2_hold_load) begin
+      btb_s2_hold_valid_q <= 1'b1;
+    end else if (btb_s2_hold_served) begin
+      btb_s2_hold_valid_q <= 1'b0;
+    end
+  end
+
+  always_ff @(posedge i_clk) begin
+    if (btb_s2_hold_load) begin
+      btb_s2_hold_pc_q            <= correct_branch_commit_q_2.pc;
+      btb_s2_hold_branch_target_q <= correct_branch_commit_q_2.branch_target;
+      btb_s2_hold_branch_taken_q  <= correct_branch_commit_q_2.branch_taken;
+      btb_s2_hold_is_compressed_q <= correct_branch_commit_q_2.is_compressed;
+      btb_s2_hold_is_call_q       <= correct_branch_commit_q_2.is_call;
+      btb_s2_hold_is_return_q     <= correct_branch_commit_q_2.is_return;
+      btb_s2_hold_is_jal_q        <= correct_branch_commit_q_2.is_jal;
+      btb_s2_hold_is_jalr_q       <= correct_branch_commit_q_2.is_jalr;
+    end
+  end
+
+  // Clear slot-2 capture once it needs no BTB update, is served directly, or
+  // transfers into the hold register. When the hold is full and blocked by a
+  // higher-priority source, retain the newer capture here.
   assign correct_branch_2_served = correct_branch_commit_pending_2 &&
-      !early_mispredict_active && !mispredict_recovery_pending &&
-      !correct_branch_commit_pending;
+      (!s2_wants_btb || !btb_s2_hold_valid_q || !higher_btb_busy);
 
   // One-shot slot-2 checkpoint free (see the capture comment above).
   logic correct_branch_commit_checkpoint_live_2;
@@ -500,6 +577,15 @@ module misprediction_flush_controller #(
   assign o_correct_branch_commit_pending       = correct_branch_commit_pending;
   assign o_correct_branch_commit_pending_2_raw = correct_branch_commit_pending_2;
   assign o_correct_branch_commit_q_2           = correct_branch_commit_q_2;
+  assign o_btb_s2_hold_valid                   = btb_s2_hold_valid_q;
+  assign o_btb_s2_hold_pc                      = btb_s2_hold_pc_q;
+  assign o_btb_s2_hold_branch_target           = btb_s2_hold_branch_target_q;
+  assign o_btb_s2_hold_branch_taken            = btb_s2_hold_branch_taken_q;
+  assign o_btb_s2_hold_is_compressed           = btb_s2_hold_is_compressed_q;
+  assign o_btb_s2_hold_is_call                 = btb_s2_hold_is_call_q;
+  assign o_btb_s2_hold_is_return               = btb_s2_hold_is_return_q;
+  assign o_btb_s2_hold_is_jal                  = btb_s2_hold_is_jal_q;
+  assign o_btb_s2_hold_is_jalr                 = btb_s2_hold_is_jalr_q;
   assign o_correct_branch_commit_q             = correct_branch_commit_q;
   assign o_flush_pipeline                      = flush_pipeline;
   assign o_dispatch_flush                      = dispatch_flush;

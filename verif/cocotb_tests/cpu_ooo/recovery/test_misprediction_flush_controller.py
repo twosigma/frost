@@ -602,51 +602,81 @@ async def test_correct_branch_commit_frees_only_live_owned_checkpoint(
 
 @cocotb.test()
 async def test_held_slot2_free_is_one_shot_across_checkpoint_reuse(dut: Any) -> None:
-    """A held slot-2 record frees its checkpoint once, even if the id returns at its tag.
+    """Held slot-2 records free their checkpoints once, even if an ID returns at the same tag.
 
     C0: slot-1 X (tag 5, checkpoint 4) and slot-2 A (tag 6, checkpoint 0)
-    retire as correct branches. C1: slot-1 B (tag 7, checkpoint 2) retires, so
-    slot-1 training holds A's record; A's free pulses once. C2: checkpoint 0 is
-    free. C3: a new branch R holds checkpoint 0 at A's recycled ROB tag 6 while
-    A's record is still held; the record must not free R's live checkpoint. A
-    later slot-2 capture still gets its own free.
+    retire as correct branches. C1: slot-1 B (tag 7, checkpoint 2) and slot-2
+    A2 (tag 8, checkpoint 1) retire; A's free pulses once at C1 and A moves
+    into btb_s2_hold while A2 enters pending_2. C2: slot-1 C (tag 9,
+    checkpoint 3) retires so A stays in btb_s2_hold and A2 stays held in
+    pending_2; A2's free pulses once at C2. C3: checkpoints 0 and 1 are
+    reallocated at A and A2's recycled ROB tags while both records remain
+    held; neither may free a reallocated live checkpoint. A later slot-2
+    capture still gets its own free.
     """
     await _setup_test(dut)
 
-    in_use = (1 << 4) | (1 << 0) | (1 << 2)
-    owners = {4: 5, 0: 6, 2: 7}
+    in_use = (1 << 4) | (1 << 0) | (1 << 2) | (1 << 1) | (1 << 3)
+    owners = {4: 5, 0: 6, 2: 7, 1: 8, 3: 9}
     dut.i_checkpoint_in_use.value = in_use
     dut.i_checkpoint_owner_tag.value = _pack_checkpoint_owner_tags(owners)
-    _drive_commit(dut, {"valid": True, "tag": 5, "checkpoint_id": 4, "is_branch": True})
+    _drive_commit(
+        dut,
+        {"valid": True, "tag": 5, "checkpoint_id": 4, "pc": 0x1000, "is_branch": True},
+    )
     dut.i_rob_commit_correct_branch_raw.value = 1
     _drive_commit_2(
-        dut, {"valid": True, "tag": 6, "checkpoint_id": 0, "is_branch": True}
+        dut,
+        {"valid": True, "tag": 6, "checkpoint_id": 0, "pc": 0x1004, "is_branch": True},
     )
     dut.i_rob_commit_correct_branch_2_raw.value = 1
     await _advance_cycle(dut)  # C1
 
-    dut.i_rob_commit_correct_branch_2_raw.value = 0
-    _drive_commit(dut, {"valid": True, "tag": 7, "checkpoint_id": 2, "is_branch": True})
+    _drive_commit(
+        dut,
+        {"valid": True, "tag": 7, "checkpoint_id": 2, "pc": 0x1008, "is_branch": True},
+    )
     dut.i_rob_commit_correct_branch_raw.value = 1
+    _drive_commit_2(
+        dut,
+        {"valid": True, "tag": 8, "checkpoint_id": 1, "pc": 0x100C, "is_branch": True},
+    )
+    dut.i_rob_commit_correct_branch_2_raw.value = 1
     await _settle()
     assert dut.o_checkpoint_free_2.value, "A's checkpoint must be freed once"
     assert int(dut.o_checkpoint_free_id_2.value) == 0
     await _advance_cycle(dut)  # C2
 
+    # A is now in btb_s2_hold and A2 is in pending_2; keep slot 1 busy.
     in_use &= ~((1 << 4) | (1 << 0))
     dut.i_checkpoint_in_use.value = in_use
-    dut.i_rob_commit_correct_branch_raw.value = 0
+    _drive_commit(
+        dut,
+        {"valid": True, "tag": 9, "checkpoint_id": 3, "pc": 0x1010, "is_branch": True},
+    )
+    dut.i_rob_commit_correct_branch_raw.value = 1
+    dut.i_rob_commit_correct_branch_2_raw.value = 0
     await _settle()
-    assert not dut.o_checkpoint_free_2.value
+    assert dut.o_btb_s2_hold_valid.value
+    assert int(dut.o_btb_s2_hold_pc.value) == 0x1004
+    assert dut.o_checkpoint_free_2.value, "A2's checkpoint must be freed once"
+    assert int(dut.o_checkpoint_free_id_2.value) == 1
     await _advance_cycle(dut)  # C3
 
-    in_use |= 1 << 0
+    # Reallocate both recycled checkpoints at the exact same tags while A is in
+    # btb_s2_hold and A2 stays held in pending_2.
+    in_use |= (1 << 0) | (1 << 1)
     owners[0] = 6
+    owners[1] = 8
     dut.i_checkpoint_in_use.value = in_use
     dut.i_checkpoint_owner_tag.value = _pack_checkpoint_owner_tags(owners)
+    dut.i_rob_commit_correct_branch_raw.value = 0
     await _settle()
+    assert dut.o_btb_s2_hold_valid.value, (
+        "the scenario needs A held in btb_s2_hold at C3"
+    )
     assert dut.o_correct_branch_commit_pending_2_raw.value, (
-        "the scenario needs A's record still held at C3"
+        "the scenario needs A2's record still held in pending_2 at C3"
     )
     assert not dut.o_checkpoint_free_2.value, (
         "the held record freed a reallocated live checkpoint"
@@ -654,7 +684,8 @@ async def test_held_slot2_free_is_one_shot_across_checkpoint_reuse(dut: Any) -> 
 
     # A new slot-2 capture of R (tag 6, checkpoint 0) gets its own free.
     _drive_commit_2(
-        dut, {"valid": True, "tag": 6, "checkpoint_id": 0, "is_branch": True}
+        dut,
+        {"valid": True, "tag": 6, "checkpoint_id": 0, "pc": 0x1020, "is_branch": True},
     )
     dut.i_rob_commit_correct_branch_2_raw.value = 1
     await _advance_cycle(dut)
@@ -668,7 +699,7 @@ async def test_held_slot2_free_is_one_shot_across_checkpoint_reuse(dut: Any) -> 
 async def test_raw_slot2_training_pending_survives_early_recovery_until_service(
     dut: Any,
 ) -> None:
-    """Early recovery neither hides nor consumes the held slot-2 late candidate."""
+    """Early recovery neither hides nor consumes a deferred slot-2 late candidate."""
     await _setup_test(dut)
 
     _drive_commit_2(
@@ -689,6 +720,7 @@ async def test_raw_slot2_training_pending_survives_early_recovery_until_service(
 
     capture = _read_correct_branch_commit_q_2(dut)
     assert dut.o_correct_branch_commit_pending_2_raw.value
+    assert not dut.o_btb_s2_hold_valid.value
     assert capture["tag"] == 11
     assert capture["pc"] == 0x8400
     assert capture["branch_target"] == 0x8500
@@ -696,25 +728,33 @@ async def test_raw_slot2_training_pending_survives_early_recovery_until_service(
     assert capture["is_branch"]
     assert capture["is_compressed"]
 
-    # The raw output is the registered held state, not the early-qualified
-    # service pulse. It must stay visible combinationally and stay held over
-    # the edge while early recovery drives the BTB transaction.
+    # Early recovery blocks direct service on this cycle, so the capture stays
+    # visible combinationally and transfers into btb_s2_hold on the edge.
     _clear_inputs(dut)
     _drive_early_recovery(dut, True)
     await _settle()
     assert dut.o_correct_branch_commit_pending_2_raw.value
 
     await _advance_cycle(dut)
-    assert dut.o_correct_branch_commit_pending_2_raw.value
-    assert _read_correct_branch_commit_q_2(dut)["pc"] == 0x8400
+    assert not dut.o_correct_branch_commit_pending_2_raw.value
+    assert dut.o_btb_s2_hold_valid.value
+    assert int(dut.o_btb_s2_hold_pc.value) == 0x8400
+    assert int(dut.o_btb_s2_hold_branch_target.value) == 0x8500
+    assert dut.o_btb_s2_hold_branch_taken.value
+    assert dut.o_btb_s2_hold_is_compressed.value
 
-    # Once every higher-priority source is quiet, the internal served pulse
-    # consumes the held capture on this edge.
+    # While early recovery stays active, btb_s2_hold retains the entry.
+    await _advance_cycle(dut)
+    assert dut.o_btb_s2_hold_valid.value
+    assert int(dut.o_btb_s2_hold_pc.value) == 0x8400
+
+    # Once every higher-priority source is quiet, the hold entry drains on this edge.
     _drive_early_recovery(dut, False)
     await _settle()
-    assert dut.o_correct_branch_commit_pending_2_raw.value
+    assert dut.o_btb_s2_hold_valid.value
 
     await _advance_cycle(dut)
+    assert not dut.o_btb_s2_hold_valid.value
     assert not dut.o_correct_branch_commit_pending_2_raw.value
 
 
@@ -756,3 +796,268 @@ async def test_correct_commits_capture_call_and_return_class(dut: Any) -> None:
             await _advance_cycle(dut)
         assert not dut.o_correct_branch_commit_pending.value
         assert not dut.o_correct_branch_commit_pending_2_raw.value
+        assert not dut.o_btb_s2_hold_valid.value
+
+
+@cocotb.test()
+async def test_two_consecutive_both_cond_commits_drain_both_slot2_entries(
+    dut: Any,
+) -> None:
+    """Two consecutive dual-branch commits drain both slot-2 BTB updates without double-free."""
+    await _setup_test(dut)
+
+    in_use = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3)
+    owners = {0: 1, 1: 2, 2: 3, 3: 4}
+    dut.i_checkpoint_in_use.value = in_use
+    dut.i_checkpoint_owner_tag.value = _pack_checkpoint_owner_tags(owners)
+
+    # C0: commit (A1, B1)
+    _drive_commit(
+        dut,
+        {
+            "valid": True,
+            "tag": 1,
+            "checkpoint_id": 0,
+            "pc": 0xA100,
+            "branch_target": 0xA180,
+            "branch_taken": True,
+            "is_branch": True,
+        },
+    )
+    _drive_commit_2(
+        dut,
+        {
+            "valid": True,
+            "tag": 2,
+            "checkpoint_id": 1,
+            "pc": 0xB100,
+            "branch_target": 0xB180,
+            "branch_taken": False,
+            "is_branch": True,
+            "is_compressed": True,
+        },
+    )
+    dut.i_rob_commit_correct_branch_raw.value = 1
+    dut.i_rob_commit_correct_branch_2_raw.value = 1
+    await _advance_cycle(dut)  # C1: A1 trains; B1 frees ckpt 1 and moves to hold
+
+    assert dut.o_correct_branch_commit_pending.value
+    assert _read_correct_branch_commit_q(dut)["pc"] == 0xA100
+    assert dut.o_correct_branch_commit_pending_2_raw.value
+    assert _read_correct_branch_commit_q_2(dut)["pc"] == 0xB100
+    assert not dut.o_btb_s2_hold_valid.value
+    assert dut.o_checkpoint_free.value and int(dut.o_checkpoint_free_id.value) == 0
+    assert dut.o_checkpoint_free_2.value and int(dut.o_checkpoint_free_id_2.value) == 1
+
+    # C1: commit (A2, B2) back-to-back
+    _drive_commit(
+        dut,
+        {
+            "valid": True,
+            "tag": 3,
+            "checkpoint_id": 2,
+            "pc": 0xA200,
+            "branch_target": 0xA280,
+            "branch_taken": False,
+            "is_branch": True,
+        },
+    )
+    _drive_commit_2(
+        dut,
+        {
+            "valid": True,
+            "tag": 4,
+            "checkpoint_id": 3,
+            "pc": 0xB200,
+            "branch_target": 0xB280,
+            "branch_taken": True,
+            "is_branch": True,
+        },
+    )
+    await _advance_cycle(
+        dut
+    )  # C2: A2 trains; B1 in hold; B2 in pending_2 (frees ckpt 3)
+
+    _clear_inputs(dut)
+    dut.i_checkpoint_in_use.value = in_use
+    dut.i_checkpoint_owner_tag.value = _pack_checkpoint_owner_tags(owners)
+    await _settle()
+    assert dut.o_correct_branch_commit_pending.value
+    assert _read_correct_branch_commit_q(dut)["pc"] == 0xA200
+    assert dut.o_btb_s2_hold_valid.value
+    assert int(dut.o_btb_s2_hold_pc.value) == 0xB100
+    assert int(dut.o_btb_s2_hold_branch_target.value) == 0xB180
+    assert not dut.o_btb_s2_hold_branch_taken.value
+    assert dut.o_btb_s2_hold_is_compressed.value
+    assert dut.o_correct_branch_commit_pending_2_raw.value
+    assert _read_correct_branch_commit_q_2(dut)["pc"] == 0xB200
+    assert dut.o_checkpoint_free.value and int(dut.o_checkpoint_free_id.value) == 2
+    assert dut.o_checkpoint_free_2.value and int(dut.o_checkpoint_free_id_2.value) == 3
+
+    await _advance_cycle(
+        dut
+    )  # C3: B1 drains from hold; B2 shifts into hold; no free_2!
+    assert not dut.o_correct_branch_commit_pending.value
+    assert dut.o_btb_s2_hold_valid.value
+    assert int(dut.o_btb_s2_hold_pc.value) == 0xB100
+    assert dut.o_correct_branch_commit_pending_2_raw.value
+    assert _read_correct_branch_commit_q_2(dut)["pc"] == 0xB200
+    assert not dut.o_checkpoint_free_2.value
+
+    await _advance_cycle(dut)  # C4: B2 drains from hold; pending_2 clear; no free_2!
+    assert dut.o_btb_s2_hold_valid.value
+    assert int(dut.o_btb_s2_hold_pc.value) == 0xB200
+    assert int(dut.o_btb_s2_hold_branch_target.value) == 0xB280
+    assert dut.o_btb_s2_hold_branch_taken.value
+    assert not dut.o_correct_branch_commit_pending_2_raw.value
+    assert not dut.o_checkpoint_free_2.value
+
+    await _advance_cycle(dut)  # C5: completely drained
+    assert not dut.o_btb_s2_hold_valid.value
+    assert not dut.o_correct_branch_commit_pending_2_raw.value
+    assert not dut.o_checkpoint_free_2.value
+
+
+@cocotb.test()
+async def test_btb_s2_hold_survives_commit_recovery_and_clears_on_full_flush_and_reset(
+    dut: Any,
+) -> None:
+    """btb_s2_hold survives commit recovery, drains afterwards, and clears on full flush/reset."""
+    await _setup_test(dut)
+
+    # Defer slot-2 branch behind a slot-1 branch.
+    _drive_commit(dut, {"valid": True, "tag": 1, "pc": 0xC100, "is_branch": True})
+    _drive_commit_2(
+        dut,
+        {
+            "valid": True,
+            "tag": 2,
+            "pc": 0xC200,
+            "branch_target": 0xC280,
+            "branch_taken": True,
+            "is_branch": True,
+        },
+    )
+    dut.i_rob_commit_correct_branch_raw.value = 1
+    dut.i_rob_commit_correct_branch_2_raw.value = 1
+    await _advance_cycle(dut)  # C1: pending_1=C100, pending_2=C200
+
+    # Launch commit-time misprediction for next cycle while C200 moves into hold.
+    _clear_inputs(dut)
+    _drive_commit(dut, {"valid": True, "tag": 3, "pc": 0xC300, "is_branch": True})
+    dut.i_rob_commit_misprediction_raw.value = 1
+    await _advance_cycle(dut)  # C2: mispredict_recovery_pending=1, hold=C200
+
+    _clear_inputs(dut)
+    await _settle()
+    assert dut.o_mispredict_recovery_pending.value
+    assert dut.o_btb_s2_hold_valid.value
+    assert int(dut.o_btb_s2_hold_pc.value) == 0xC200
+
+    await _advance_cycle(dut)  # C3: recovery ends, hold still present to drain now
+    assert not dut.o_mispredict_recovery_pending.value
+    assert dut.o_btb_s2_hold_valid.value
+    assert int(dut.o_btb_s2_hold_pc.value) == 0xC200
+
+    await _advance_cycle(dut)  # C4: drained cleanly
+    assert not dut.o_btb_s2_hold_valid.value
+
+    # Verify full flush (FENCE.I / trap / xRET) clears btb_s2_hold cleanly.
+    for flush_kind in ("trap", "mret", "fence"):
+        _clear_inputs(dut)
+        _drive_commit(dut, {"valid": True, "tag": 4, "pc": 0xD100, "is_branch": True})
+        _drive_commit_2(dut, {"valid": True, "tag": 5, "pc": 0xD200, "is_branch": True})
+        dut.i_rob_commit_correct_branch_raw.value = 1
+        dut.i_rob_commit_correct_branch_2_raw.value = 1
+        await _advance_cycle(dut)
+        _clear_inputs(dut)
+        await _raise_full_flush(
+            dut,
+            trap=flush_kind == "trap",
+            mret=flush_kind == "mret",
+            fence_i=flush_kind == "fence",
+        )
+        # During the full-flush cycle itself, hold was loaded at the edge before
+        # flush_all asserted; the flush edge clears hold to 0.
+        await _lower_full_flush(dut)
+        assert not dut.o_btb_s2_hold_valid.value
+
+    # Verify single-cycle reset clears btb_s2_hold cleanly.
+    _clear_inputs(dut)
+    _drive_commit(dut, {"valid": True, "tag": 6, "pc": 0xE100, "is_branch": True})
+    _drive_commit_2(dut, {"valid": True, "tag": 7, "pc": 0xE200, "is_branch": True})
+    dut.i_rob_commit_correct_branch_raw.value = 1
+    dut.i_rob_commit_correct_branch_2_raw.value = 1
+    await _advance_cycle(dut)
+    _clear_inputs(dut)
+    dut.i_rst.value = 1
+    await _advance_cycle(dut)
+    dut.i_rst.value = 0
+    await _settle()
+    assert not dut.o_btb_s2_hold_valid.value
+
+
+@cocotb.test()
+async def test_btb_s2_hold_respects_cold_return_policy(dut: Any) -> None:
+    """Non-training slot 1 does not trigger hold; JAL/return deferral matches COLD_RETURN."""
+    await _setup_test(dut)
+    cold_return = bool(int(dut.COLD_RETURN.value))
+
+    # Non-return JALR in slot 1 alongside conditional slot 2: slot 2 serves
+    # directly on C1 without ever populating btb_s2_hold.
+    _drive_commit(
+        dut,
+        {
+            "valid": True,
+            "tag": 1,
+            "pc": 0xF100,
+            "is_branch": True,
+            "is_jalr": True,
+            "is_return": False,
+        },
+    )
+    _drive_commit_2(dut, {"valid": True, "tag": 2, "pc": 0xF200, "is_branch": True})
+    dut.i_rob_commit_correct_branch_raw.value = 1
+    dut.i_rob_commit_correct_branch_2_raw.value = 1
+    await _advance_cycle(dut)
+    _clear_inputs(dut)
+    await _advance_cycle(dut)
+    assert not dut.o_btb_s2_hold_valid.value
+    assert not dut.o_correct_branch_commit_pending_2_raw.value
+
+    # Slot-1 conditional blocks slot-2 JAL, return, and non-return JALR:
+    # non-return JALR never loads hold; JAL and return load hold iff COLD_RETURN=1.
+    for is_jal, is_jalr, is_ret, expect_hold in (
+        (False, True, False, False),
+        (True, False, False, cold_return),
+        (False, True, True, cold_return),
+    ):
+        _clear_inputs(dut)
+        _drive_commit(dut, {"valid": True, "tag": 3, "pc": 0xF300, "is_branch": True})
+        _drive_commit_2(
+            dut,
+            {
+                "valid": True,
+                "tag": 4,
+                "pc": 0xF400,
+                "branch_target": 0xF480,
+                "branch_taken": True,
+                "is_branch": True,
+                "is_jal": is_jal,
+                "is_jalr": is_jalr,
+                "is_return": is_ret,
+            },
+        )
+        dut.i_rob_commit_correct_branch_raw.value = 1
+        dut.i_rob_commit_correct_branch_2_raw.value = 1
+        await _advance_cycle(dut)
+        _clear_inputs(dut)
+        await _advance_cycle(dut)
+        assert bool(dut.o_btb_s2_hold_valid.value) is expect_hold
+        if expect_hold:
+            assert int(dut.o_btb_s2_hold_pc.value) == 0xF400
+            assert bool(dut.o_btb_s2_hold_is_jal.value) is is_jal
+            assert bool(dut.o_btb_s2_hold_is_jalr.value) is is_jalr
+            assert bool(dut.o_btb_s2_hold_is_return.value) is is_ret
+            await _advance_cycle(dut)
+            assert not dut.o_btb_s2_hold_valid.value
