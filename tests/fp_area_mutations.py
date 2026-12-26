@@ -343,8 +343,8 @@ MUTATIONS = (
         "vec_int_mask_vstart",
         "bmc",
         "vec_int_exec",
-        ".i_first(idx_q == vstart_q)",
-        ".i_first(idx_q == 0)",
+        ".i_first(ms_first_q)",
+        ".i_first(ms_first_q && (vstart_q == 16'd0))",
         "assert (suffix_matches)",
     ),
     Mutation(

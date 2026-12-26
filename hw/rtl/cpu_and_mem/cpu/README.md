@@ -2102,12 +2102,13 @@ this lane for two 32-bit accumulations per beat. `vec_mask_unit` runs the mask-r
 logical operations, `vcpop.m`, `vfirst.m`, `vmsbf.m`, `vmsif.m`, `vmsof.m`,
 `viota.m` and `vid.v` as a series of one-cycle steps, 64 mask bits or one
 64-bit word of elements each, keeping the running count, the first-bit flag and
-the element index from one step of an instruction to the next. This general
-unit remains the standalone reference. The integer executor uses `vec_mask_bit`
-for one mask bit per launch on scans, iota and ID. Packed logic still writes
-from both snapshots, using the `vs2` snapshot for both operands when both mask
-sources name one register. The vector unit handles scalar count and first
-separately.
+the element index from one step of an instruction to the next. The integer
+executor (`vec_int_exec`) uses `vec_mask_unit` for 64-bit streaming on scans
+(`vmsbf.m`, `vmsif.m`, `vmsof.m`), `viota.m` and `vid.v`; `vec_mask_bit`
+remains as the standalone scalar (one-bit, SEW64) reference. Packed logic
+still writes from both snapshots, using the `vs2` snapshot for both operands
+when both mask sources name one register. The vector unit handles scalar count
+and first separately.
 `vec_red_unit` runs the integer reductions and the widening sums,
 parameterized over `LANES` 64-bit words per step (`LANES` in `{1, 2, 4}`):
 per-node active flags skip inactive elements without widening them to 64-bit
@@ -2226,9 +2227,11 @@ integer and widening-sum reductions up to four 64-bit lanes per cycle (128 bits
 at VLEN 128, 256 bits at VLEN 256/512) through the pipelined reduction tree,
 runs the mask logical instructions (`vmand.mm`
 through `vmxnor.mm` and their `vmmv`, `vmclr`, `vmset` and `vmnot` aliases) on
-64 packed mask bits per beat, and executes one element at a time for divide,
-carry and borrow, extension, fixed point,
-the mask scans (`vmsbf`, `vmsif`, `vmsof`, `viota` and `vid`) and permutations.
+64 packed mask bits per beat, streams mask prefix scans (`vmsbf.m`, `vmsif.m`,
+`vmsof.m`) at 64 mask bits per beat and `viota.m`/`vid.v` at one 64-bit
+destination word (`64/SEW` elements) per beat through `vec_mask_unit`, and
+executes one element at a time for divide, carry and borrow, extension, fixed
+point and permutations.
 When both mask sources name one register, the packed logic uses the
 `vs2` snapshot for both operands. This makes `vmset` and `vmclr` independent
 of the initial contents of the register file's read-port copies.

@@ -54,6 +54,7 @@ def test_matrix_geometry() -> None:
         assert table[f"vdiv_e{sew}"].beats == 256 // sew
     assert table["mask_half_e8"].divisor == 2
     assert table["mask_logic"].beats == 4
+    assert table["mask_prefix"].beats == 1 and table["mask_prefix"].divisor == 2
     assert table["dot4_m4_chain"].beats == 16
     for name in (
         "vle32_m8_warm",

@@ -22,11 +22,11 @@
 // - Drives independent i_rdata on gold vs dut before age 2, proving
 //   u_int_exec never samples registered VRF data earlier than two cycles
 //   after instruction acceptance (for both non-reductions and reductions).
-// - For all non-reduction integer operations (and empty reductions), proves
-//   exact cycle-by-cycle equality of all 10 u_int_exec outputs (o_idle,
-//   o_stream_ready, o_final_read, o_finishing, o_sat, o_we every cycle;
-//   o_raddr whenever !o_idle; o_waddr/o_wbe/o_wdata whenever o_we) plus
-//   idle-output invariants.
+// - For all non-reduction, non-mask-unit integer operations (and empty
+//   reductions), proves exact cycle-by-cycle equality of all 10 u_int_exec
+//   outputs (o_idle, o_stream_ready, o_final_read, o_finishing, o_sat, o_we
+//   every cycle; o_raddr whenever !o_idle; o_waddr/o_wbe/o_wdata whenever o_we)
+//   plus idle-output invariants.
 // - For nonempty integer reductions (where dut intentionally uses 128/256-bit
 //   wide beats and SEW-aware early exit), proves transactional equivalence at
 //   gold's and dut's respective return times (dut completes <= gold, single
@@ -35,10 +35,24 @@
 //   invariants) AND proves stage-by-stage inductive arithmetic equivalence of
 //   dut.u_red (LANES=2 at VLEN 128; LANES=4 at VLEN 256/512) against an
 //   independent RVV 1.0 reference across all 10 reduction ops and 4 SEWs.
-// - Discharges u_mask via vec_mask_bit_equiv_v{128,256,512}_prove after
-//   asserting exact launch domain and input equality; unmodified identical
-//   leaves (u_mul, u_fixed, u_div) share completed payloads under checked
-//   launch input equality.
+// - For mask prefix scans (vmsbf/vmsof/vmsif), viota.m, and vid.v (where dut
+//   streams 64-bit beats through concrete, uncut vec_mask_unit in
+//   MS_FEED/MS_WAIT and exits empty bodies in PRE), captures vs2, v0, and old
+//   vd independently from dut_rdata at age-2 SNAP, proves strict earlier
+//   completion (d_ms_rem < g_ms_rem, where d_ms_rem is an upper bound when a
+//   masked-off final iota/ID beat suppresses the trailing write), proves
+//   concrete u_mask pipeline stages (s0, s1, found_q/count_q/index_q, o_result)
+//   against an independent per-element RVV 1.0 reference, and checks every
+//   cycle's registered executor boundary outputs (exact two-way o_we equality
+//   catching both omitted and spurious writes, o_waddr, shifted o_wbe, and
+//   enabled o_wdata) plus complete beat coverage at o_idle. Direct-input
+//   vid.v with vstart > 0 (disallowed by CPU dispatch) intentionally produces
+//   RVV 1.0 architectural element indices i on dut rather than gold's 0-based
+//   i - vstart. Standalone packed vec_mask_unit arithmetic across all SEWs and
+//   carries is also proved in vec_mask_bit_equiv, and concrete vstart/reseed
+//   sequences are checked in vec_int_mask_vstart. Unmodified identical leaves
+//   (u_mul, u_fixed, u_div) share completed payloads under checked launch input
+//   equality.
 
 localparam int IntLanes = VLEN / 64;
 localparam int IntLaneBits = $clog2(IntLanes);
@@ -47,6 +61,7 @@ localparam int IntRedActW = 8 * IntRedLanes;
 localparam int IntRedShiftBase = (IntRedLanes == 4) ? 5 : 4;
 localparam int IntRedRegShift = (VLEN == 512) ? 1 : 0;
 localparam int IntMaskBits = $clog2(VLEN);
+localparam int IntMaskCountBits = $clog2(VLEN + 1);
 
 // ---------------------------------------------------------------------------
 // 0. Independent RVV 1.0 reduction reference functions (no shared RTL helpers)
@@ -175,6 +190,80 @@ function automatic logic [2:0] ref_red_stages(input logic [1:0] sew);
   end
 endfunction
 
+// Independent RVV 1.0 mask-unit reference functions (no shared RTL helpers).
+function automatic logic [63:0] ref_mask_slice_a(input logic [VLEN-1:0] vs2, input logic scan,
+                                                 input logic [1:0] sew, input logic [5:0] beat);
+  logic [63:0] res;
+  logic [15:0] base, e_idx;
+  res  = 64'd0;
+  base = 16'(beat) << (3 - sew);
+  if (scan) begin
+    for (int j = 0; j < 64; j++) begin
+      e_idx  = {10'(beat[IntLaneBits-1:0]), 6'(j)};
+      res[j] = vs2[e_idx[IntMaskBits-1:0]];
+    end
+  end else begin
+    for (int k = 0; k < 8; k++) begin
+      if (k < (8 >> sew)) begin
+        e_idx  = base + 16'(k);
+        res[k] = vs2[e_idx[IntMaskBits-1:0]];
+      end
+    end
+  end
+  ref_mask_slice_a = res;
+endfunction
+
+function automatic logic [63:0] ref_mask_slice_act(
+    input logic [VLEN-1:0] v0, input logic vm, input logic scan, input logic [1:0] sew,
+    input logic [15:0] vl_v, input logic [15:0] vstart_v, input logic [5:0] beat);
+  logic [63:0] res;
+  logic [15:0] base, e_idx;
+  res  = 64'd0;
+  base = 16'(beat) << (3 - sew);
+  if (scan) begin
+    for (int j = 0; j < 64; j++) begin
+      e_idx  = {10'(beat[IntLaneBits-1:0]), 6'(j)};
+      res[j] = (e_idx >= vstart_v) && (e_idx < vl_v) && (vm || v0[e_idx[IntMaskBits-1:0]]);
+    end
+  end else begin
+    for (int k = 0; k < 8; k++) begin
+      e_idx = base + 16'(k);
+      res[k] = (k < (8 >> sew)) && (e_idx >= vstart_v) && (e_idx < vl_v) &&
+          (vm || v0[e_idx[IntMaskBits-1:0]]);
+    end
+  end
+  ref_mask_slice_act = res;
+endfunction
+
+function automatic logic [63:0] ref_mask_id_abs(input logic [5:0] beat, input logic [1:0] sew);
+  logic [63:0] res;
+  logic [15:0] base, e_idx;
+  res  = 64'd0;
+  base = 16'(beat) << (3 - sew);
+  case (sew)
+    2'd0: begin
+      for (int k = 0; k < 8; k++) begin
+        e_idx = base + 16'(k);
+        res[8*k+:8] = e_idx[7:0];
+      end
+    end
+    2'd1: begin
+      for (int k = 0; k < 4; k++) begin
+        e_idx = base + 16'(k);
+        res[16*k+:16] = e_idx[15:0];
+      end
+    end
+    2'd2: begin
+      for (int k = 0; k < 2; k++) begin
+        e_idx = base + 16'(k);
+        res[32*k+:32] = {16'd0, e_idx};
+      end
+    end
+    default: res = {48'd0, base};
+  endcase
+  ref_mask_id_abs = res;
+endfunction
+
 // ---------------------------------------------------------------------------
 // 1. Auxiliary ghost trackers (reset-initialized, zero assumptions)
 // ---------------------------------------------------------------------------
@@ -194,8 +283,153 @@ logic [4:0] red_dut_waddr_q;
 logic [Bytes-1:0] red_dut_wbe_q;
 logic [63:0] red_dut_wdata_q;
 logic [6:0] red_r1_beat_q, red_ex_beat_q;
+logic mask_txn_q, mask_empty_q, mask_scan_q, mask_id_q;
+logic [31:0] mask_insn_q;
+logic [ 1:0] mask_sew_q;
+logic [ 2:0] mask_lmul_q;
+logic [15:0] mask_vl_q, mask_vstart_q;
+logic [4:0] mask_vd_q, mask_vs2_q;
+vec_pkg::mask_op_e mask_op_exp_q;
+logic [5:0] mask_start_beat_q, mask_last_beat_q;
+logic mask_snap_done_q, mask_carry_valid_q, mask_wb_all_done_q;
+logic [VLEN-1:0] mask_snap_vs2_q, mask_snap_v0_q, mask_snap_vd_q;
+logic mask_ref_found_q;
+logic [IntMaskCountBits-1:0] mask_ref_count_q, mask_ref_index_q;
+logic [63:0] mask_ref_res_q;
+logic mask_exp_we_q;
+logic [4:0] mask_exp_waddr_q;
+logic [Bytes-1:0] mask_exp_wbe_q;
+logic [63:0] mask_exp_wdata_q;
+
+// Combinational Stage-2 and writeback reference computation for mask_txn_q.
+logic [5:0] mask_s1_beat_c;
+logic mask_s2_found_next_c;
+logic [IntMaskCountBits-1:0] mask_s2_count_next_c, mask_s2_index_next_c;
+logic [63:0] mask_s2_res_next_c;
+logic mask_wb_we_next_c;
+logic [4:0] mask_wb_waddr_next_c;
+logic [Bytes-1:0] mask_wb_wbe_next_c;
+logic [63:0] mask_wb_wdata_next_c;
+
+always_comb begin
+  logic [63:0] s1_a_c, s1_act_c, wb_act_c, wb_old_c;
+  logic [7:0] wb_bbe_c;
+  logic s1_first_c, hit_c;
+  logic [IntMaskCountBits:0] c_wide_c, idx_wide_c;
+  mask_s1_beat_c = (dut.state == 5'd30) ? (dut.ms_beat_q - 6'd2) :
+      (dut.u_mask.s0_valid ? (mask_last_beat_q - 6'd1) : mask_last_beat_q);
+  s1_first_c = (mask_s1_beat_c == mask_start_beat_q);
+  s1_a_c = ref_mask_slice_a(mask_snap_vs2_q, mask_scan_q, mask_sew_q, mask_s1_beat_c);
+  s1_act_c = ref_mask_slice_act(
+    mask_snap_v0_q,
+    mask_insn_q[25],
+    mask_scan_q,
+    mask_sew_q,
+    mask_vl_q,
+    mask_vstart_q,
+    mask_s1_beat_c
+  );
+  mask_s2_found_next_c = s1_first_c ? 1'b0 : mask_ref_found_q;
+  c_wide_c = {1'b0, s1_first_c ? IntMaskCountBits'(0) : mask_ref_count_q};
+  idx_wide_c = {1'b0, s1_first_c ? IntMaskCountBits'(0) : mask_ref_index_q};
+  mask_s2_res_next_c = 64'd0;
+  hit_c = 1'b0;
+  case (mask_op_exp_q)
+    vec_pkg::VK_SBF, vec_pkg::VK_SIF, vec_pkg::VK_SOF: begin
+      for (int j = 0; j < 64; j++) begin
+        hit_c = s1_act_c[j] && s1_a_c[j];
+        if (!mask_s2_found_next_c) begin
+          if (mask_op_exp_q == vec_pkg::VK_SBF) mask_s2_res_next_c[j] = s1_act_c[j] && !hit_c;
+          else if (mask_op_exp_q == vec_pkg::VK_SIF) mask_s2_res_next_c[j] = s1_act_c[j];
+          else mask_s2_res_next_c[j] = hit_c;
+        end
+        if (hit_c) mask_s2_found_next_c = 1'b1;
+      end
+    end
+    vec_pkg::VK_IOTA: begin
+      case (mask_sew_q)
+        2'd0: begin
+          for (int k = 0; k < 8; k++) begin
+            mask_s2_res_next_c[8*k+:8] = c_wide_c[7:0];
+            if (s1_act_c[k] && s1_a_c[k]) c_wide_c = c_wide_c + (IntMaskCountBits + 1)'(1);
+          end
+        end
+        2'd1: begin
+          for (int k = 0; k < 4; k++) begin
+            mask_s2_res_next_c[16*k+:16] = 16'(c_wide_c);
+            if (s1_act_c[k] && s1_a_c[k]) c_wide_c = c_wide_c + (IntMaskCountBits + 1)'(1);
+          end
+        end
+        2'd2: begin
+          for (int k = 0; k < 2; k++) begin
+            mask_s2_res_next_c[32*k+:32] = 32'(c_wide_c);
+            if (s1_act_c[k] && s1_a_c[k]) c_wide_c = c_wide_c + (IntMaskCountBits + 1)'(1);
+          end
+        end
+        default: begin
+          mask_s2_res_next_c = 64'(c_wide_c[IntMaskCountBits-1:0]);
+          if (s1_act_c[0] && s1_a_c[0]) c_wide_c = c_wide_c + (IntMaskCountBits + 1)'(1);
+        end
+      endcase
+    end
+    default: begin  // vec_pkg::VK_ID
+      case (mask_sew_q)
+        2'd0: begin
+          for (int k = 0; k < 8; k++) begin
+            mask_s2_res_next_c[8*k+:8] = idx_wide_c[7:0];
+            idx_wide_c = idx_wide_c + (IntMaskCountBits + 1)'(1);
+          end
+        end
+        2'd1: begin
+          for (int k = 0; k < 4; k++) begin
+            mask_s2_res_next_c[16*k+:16] = 16'(idx_wide_c);
+            idx_wide_c = idx_wide_c + (IntMaskCountBits + 1)'(1);
+          end
+        end
+        2'd2: begin
+          for (int k = 0; k < 2; k++) begin
+            mask_s2_res_next_c[32*k+:32] = 32'(idx_wide_c);
+            idx_wide_c = idx_wide_c + (IntMaskCountBits + 1)'(1);
+          end
+        end
+        default: begin
+          mask_s2_res_next_c = 64'(idx_wide_c[IntMaskCountBits-1:0]);
+          idx_wide_c = idx_wide_c + (IntMaskCountBits + 1)'(1);
+        end
+      endcase
+    end
+  endcase
+  mask_s2_count_next_c = c_wide_c[IntMaskCountBits-1:0];
+  mask_s2_index_next_c = idx_wide_c[IntMaskCountBits-1:0];
+
+  wb_act_c = ref_mask_slice_act(
+    mask_snap_v0_q,
+    mask_insn_q[25],
+    mask_scan_q,
+    mask_sew_q,
+    mask_vl_q,
+    mask_vstart_q,
+    dut.ms_wb_beat_q
+  );
+  wb_old_c = mask_snap_vd_q[64*int'(dut.ms_wb_beat_q[IntLaneBits-1:0])+:64];
+  wb_bbe_c = 8'd0;
+  for (int unsigned b = 0; b < 8; b++) wb_bbe_c[b] = wb_act_c[3'(b>>mask_sew_q)];
+  mask_wb_we_next_c = mask_scan_q || (|wb_bbe_c);
+  mask_wb_waddr_next_c =
+      mask_scan_q ? mask_vd_q : (mask_vd_q + 5'(dut.ms_wb_beat_q >> IntLaneBits));
+  mask_wb_wbe_next_c = (mask_scan_q ? Bytes'(8'hff) : Bytes'(wb_bbe_c)) <<
+      {dut.ms_wb_beat_q[IntLaneBits-1:0], 3'b000};
+  if (mask_scan_q) begin
+    mask_wb_wdata_next_c = (wb_act_c & mask_ref_res_q) | (~wb_act_c & wb_old_c);
+  end else if (mask_id_q) begin
+    mask_wb_wdata_next_c = ref_mask_id_abs(dut.ms_wb_beat_q, mask_sew_q);
+  end else begin
+    mask_wb_wdata_next_c = mask_ref_res_q;
+  end
+end
 
 wire red_pre_launch = (gold.state == 5'd1) && gold.reduce_op && gold.body;
+wire mask_pre_launch = (gold.state == 5'd1) && (gold.mask_scan || gold.iota || gold.id_op);
 wire red_mode = red_pre_launch || red_txn_q;
 
 always @(posedge i_clk) begin
@@ -220,6 +454,34 @@ always @(posedge i_clk) begin
     red_dut_wdata_q <= '0;
     red_r1_beat_q <= 7'd0;
     red_ex_beat_q <= 7'd0;
+    mask_txn_q <= 1'b0;
+    mask_empty_q <= 1'b0;
+    mask_scan_q <= 1'b0;
+    mask_id_q <= 1'b0;
+    mask_insn_q <= 32'd0;
+    mask_sew_q <= 2'd0;
+    mask_lmul_q <= 3'd0;
+    mask_vl_q <= 16'd0;
+    mask_vstart_q <= 16'd0;
+    mask_vd_q <= 5'd0;
+    mask_vs2_q <= 5'd0;
+    mask_op_exp_q <= vec_pkg::VK_SBF;
+    mask_start_beat_q <= 6'd0;
+    mask_last_beat_q <= 6'd0;
+    mask_snap_done_q <= 1'b0;
+    mask_carry_valid_q <= 1'b0;
+    mask_wb_all_done_q <= 1'b0;
+    mask_snap_vs2_q <= '0;
+    mask_snap_v0_q <= '0;
+    mask_snap_vd_q <= '0;
+    mask_ref_found_q <= 1'b0;
+    mask_ref_count_q <= '0;
+    mask_ref_index_q <= '0;
+    mask_ref_res_q <= 64'd0;
+    mask_exp_we_q <= 1'b0;
+    mask_exp_waddr_q <= 5'd0;
+    mask_exp_wbe_q <= '0;
+    mask_exp_wdata_q <= 64'd0;
   end else begin
     if (gold.accept) begin
       int_stream_seen <= 1'b0;
@@ -260,6 +522,62 @@ always @(posedge i_clk) begin
         red_dut_wrote_q <= 1'b0;
       end
     end
+
+    if (mask_pre_launch) begin
+      mask_txn_q <= 1'b1;
+      mask_empty_q <= !gold.body;
+      mask_scan_q <= gold.mask_scan;
+      mask_id_q <= gold.id_op;
+      mask_insn_q <= gold.insn_q;
+      mask_sew_q <= gold.sew_q;
+      mask_lmul_q <= gold.lmul_q;
+      mask_vl_q <= gold.vl_q;
+      mask_vstart_q <= gold.vstart_q;
+      mask_vd_q <= gold.raddr_q[2];
+      mask_vs2_q <= gold.raddr_q[0];
+      mask_op_exp_q <= gold.mask_op;
+      mask_start_beat_q <= dut.ms_start_beat_d;
+      mask_last_beat_q <= dut.ms_end_beat_d;
+      mask_snap_done_q <= 1'b0;
+      mask_carry_valid_q <= 1'b0;
+      mask_wb_all_done_q <= !gold.body;
+      mask_ref_found_q <= 1'b0;
+      mask_ref_count_q <= '0;
+      mask_ref_index_q <= '0;
+      mask_ref_res_q <= 64'd0;
+      mask_exp_we_q <= 1'b0;
+      mask_exp_waddr_q <= 5'd0;
+      mask_exp_wbe_q <= '0;
+      mask_exp_wdata_q <= 64'd0;
+    end else if (mask_txn_q) begin
+      if (!mask_empty_q && dut.state == 5'd3) begin
+        // Independently capture age-2 VRF inputs directly from dut_rdata at SNAP.
+        mask_snap_done_q <= 1'b1;
+        mask_snap_vs2_q  <= dut_rdata[0];
+        mask_snap_vd_q   <= dut_rdata[2];
+        mask_snap_v0_q   <= dut_rdata[3];
+      end
+      if (!mask_empty_q && (dut.state == 5'd30 || dut.state == 5'd31) && dut.u_mask.s1_valid) begin
+        mask_carry_valid_q <= 1'b1;
+        mask_ref_found_q   <= mask_s2_found_next_c;
+        mask_ref_count_q   <= mask_s2_count_next_c;
+        mask_ref_index_q   <= mask_s2_index_next_c;
+        mask_ref_res_q     <= mask_s2_res_next_c;
+      end
+      if (!mask_empty_q && (dut.state == 5'd30 || dut.state == 5'd31) && dut.u_mask.o_valid) begin
+        mask_exp_we_q    <= mask_wb_we_next_c;
+        mask_exp_waddr_q <= mask_wb_waddr_next_c;
+        mask_exp_wbe_q   <= mask_wb_wbe_next_c;
+        mask_exp_wdata_q <= mask_wb_wdata_next_c;
+        if (dut.ms_wb_beat_q == mask_last_beat_q) mask_wb_all_done_q <= 1'b1;
+      end else begin
+        mask_exp_we_q <= 1'b0;
+      end
+      if (gold.state == 5'd4 && gold.idx_q >= gold.limit_q) begin
+        mask_txn_q <= 1'b0;
+        mask_exp_we_q <= 1'b0;
+      end
+    end
   end
 end
 
@@ -267,14 +585,14 @@ end
 // 2. Leaf & combinational congruence contract wires (connect -nomap in .sby)
 // ---------------------------------------------------------------------------
 wire int_mul_ret_eq = gold.mul_ovalid && dut.mul_ovalid;
-wire int_mask_ret_eq = gold.mask_valid && dut.mask_valid;
 wire int_fix_ret_eq = gold.fixed_valid && dut.fixed_valid;
 wire int_div_ret_eq = gold.div_valid && dut.div_valid;
 
 (* keep *) wire [191:0] int_mul_gold = eng_mul_val;
 (* keep *) wire [191:0] int_mul_dut = int_mul_ret_eq ? eng_mul_val : eng_mul_other;
+// Only gold's 1-bit vec_mask_bit payload is cut; dut.u_mask (64-bit
+// vec_mask_unit) stays completely concrete and is verified end-to-end below.
 (* keep *) wire [63:0] int_mask_gold = misc_value[63:0];
-(* keep *) wire [63:0] int_mask_dut = int_mask_ret_eq ? misc_value[63:0] : div_value[63:0];
 // Share red_txn_val_q ONLY on gold's and dut's respective final reduction
 // return edges during an active reduction transaction; otherwise independent.
 // The concrete dut.u_red datapath (se -> s1 -> s2 -> s3 -> s4 -> acc_cut) is
@@ -409,23 +727,95 @@ always_comb begin
   end
 end
 
+// Exact remaining cycles until gold o_idle, and sound upper bound for dut
+// (dut may return one cycle earlier when a masked-off final iota/ID beat
+// suppresses we_q).
+logic [15:0] g_ms_rem, d_ms_rem, g_ms_rem_e;
+always_comb begin
+  g_ms_rem_e = (gold.limit_q > gold.idx_q) ? (gold.limit_q - gold.idx_q) : 16'd0;
+  g_ms_rem   = 16'd0;
+  if (mask_empty_q) begin
+    case (gold.state)
+      5'd2: g_ms_rem = 16'd3;
+      5'd3: g_ms_rem = 16'd2;
+      5'd4: g_ms_rem = 16'd1;
+      default: g_ms_rem = 16'd0;
+    endcase
+  end else begin
+    case (gold.state)
+      5'd2: g_ms_rem = (g_ms_rem_e * 16'd13) + 16'd3;
+      5'd3: g_ms_rem = (g_ms_rem_e * 16'd13) + 16'd2;
+      5'd4: g_ms_rem = (g_ms_rem_e == 16'd0) ? 16'd1 : ((g_ms_rem_e * 16'd13) + 16'd1);
+      5'd5: g_ms_rem = g_ms_rem_e * 16'd13;
+      5'd6: g_ms_rem = (g_ms_rem_e * 16'd13) - 16'd1;
+      5'd7: g_ms_rem = (g_ms_rem_e * 16'd13) - 16'd2;
+      5'd8: g_ms_rem = (g_ms_rem_e * 16'd13) - 16'd3;
+      5'd9: g_ms_rem = (g_ms_rem_e * 16'd13) - 16'd4;
+      5'd14: g_ms_rem = (g_ms_rem_e * 16'd13) - 16'd5;
+      5'd15: g_ms_rem = (g_ms_rem_e * 16'd13) - (g_msk_v[0] ? 16'd6 : g_msk_v[1] ? 16'd7 : 16'd8);
+      5'd19: g_ms_rem = (g_ms_rem_e * 16'd13) - 16'd9;
+      5'd20: g_ms_rem = (g_ms_rem_e * 16'd13) - 16'd10;
+      5'd21: g_ms_rem = (g_ms_rem_e * 16'd13) - 16'd11;
+      default: g_ms_rem = 16'd0;
+    endcase
+  end
+
+  d_ms_rem = 16'd0;
+  if (!mask_empty_q) begin
+    case (dut.state)
+      5'd2: d_ms_rem = 16'(dut.ms_last_beat_q - dut.ms_start_beat_q) + 16'd7;
+      5'd3: d_ms_rem = 16'(dut.ms_last_beat_q - dut.ms_start_beat_q) + 16'd6;
+      5'd30: d_ms_rem = 16'(dut.ms_last_beat_q - dut.ms_beat_q) + 16'd5;
+      5'd31: d_ms_rem = d_msk_v[0] ? 16'd4 : d_msk_v[1] ? 16'd3 : 16'd2;
+      5'd0: d_ms_rem = dut.we_q ? 16'd1 : 16'd0;
+      default: d_ms_rem = 16'd0;
+    endcase
+  end
+end
+
 // ---------------------------------------------------------------------------
-// 4. One-frame inductive assertions (lockstep non-reduction + transactional red)
+// 4. One-frame inductive assertions (lockstep + transactional red / mask)
 // ---------------------------------------------------------------------------
 always_comb begin
   logic [2:0] d_stages;
-  logic [15:0] e_idx;
+  logic [15:0] e_idx, ms_base, ms_wb_base;
+  logic [9:0] ms_id_exp;
+  logic [5:0] ms_sr_b0, ms_sr_b1;
   logic exp_act;
   logic [4:0] eff_waddr;
   logic [Bytes-1:0] eff_wbe;
   logic [VLEN-1:0] eff_wdata;
-  d_stages  = 3'd0;
-  e_idx     = 16'd0;
-  exp_act   = 1'b0;
+  logic [5:0] ms_fed;
+  logic [63:0] ms_a_ref, ms_act_ref, ms_x1_ref, ms_low_ref, ms_bel_ref;
+  logic [3:0] ms_pref_ref[8];
+  logic [3:0] ms_wpop_ref;
+  logic ms_f1_ref;
+  logic [6:0] ms_done_beats;
+  logic [15:0] ms_id_lane_exp;
+  d_stages = 3'd0;
+  e_idx = 16'd0;
+  ms_base = 16'd0;
+  ms_wb_base = 16'd0;
+  ms_id_exp = 10'd0;
+  ms_sr_b0 = 6'd0;
+  ms_sr_b1 = 6'd0;
+  exp_act = 1'b0;
   eff_waddr = 5'd0;
-  eff_wbe   = '0;
+  eff_wbe = '0;
   eff_wdata = '0;
+  ms_fed = 6'd0;
+  ms_a_ref = 64'd0;
+  ms_act_ref = 64'd0;
+  ms_x1_ref = 64'd0;
+  ms_low_ref = 64'd0;
+  ms_bel_ref = 64'd0;
+  for (int k = 0; k < 8; k++) ms_pref_ref[k] = 4'd0;
+  ms_wpop_ref = 4'd0;
+  ms_f1_ref = 1'b0;
+  ms_done_beats = 7'd0;
+  ms_id_lane_exp = 16'd0;
   if (seen) begin
+    assert (!(red_txn_q && mask_txn_q));
     // Age-2 registered VRF sampling invariants (matches engine_prove contract).
     assert (int_age_q <= 2'd2);
     if (ist == 5'd1) assert (int_age_q == 2'd0);
@@ -445,9 +835,9 @@ always_comb begin
       assert (!dut.o_stream_ready && !dut.o_final_read && !dut.o_finishing &&
               !dut.o_sat && !dut.o_we);
 
-    if (!red_txn_q) begin
+    if (!red_txn_q && !mask_txn_q) begin
       // ---------------------------------------------------------------------
-      // 4a. Non-reductions, empty reductions, IDLE, and PRE (before divergence)
+      // 4a. Non-reduction, non-mask-unit ops, empty reductions, IDLE, and PRE
       // ---------------------------------------------------------------------
       assert (!red_dut_wrote_q);
       assert (ist <= 5'd21 || (ist inside {5'd24, 5'd25, 5'd29}));
@@ -461,7 +851,7 @@ always_comb begin
       assert (dut.red_rem_q == 4'd0);
       assert (g_mul_v == d_mul_v);
       assert (g_fix_v == d_fix_v);
-      assert (g_msk_v == d_msk_v);
+      assert (g_msk_v == 3'd0 && d_msk_v == 3'd0);
       assert ({gold.u_div.busy_q, gold.u_div.o_valid} == {dut.u_div.busy_q, dut.u_div.o_valid});
       assert (gold.u_div.state_q <= 3'd4 && gold.u_div.state_q == dut.u_div.state_q);
       if (gold.u_div.state_q == 3'd1) begin
@@ -512,9 +902,6 @@ always_comb begin
       end else begin
         assert (g_mul_v == 7'd0);
       end
-      if (ist == 5'd15 && gold.mask_op_sel)
-        assert ($onehot(g_msk_v));
-        else assert (g_msk_v == 3'd0);
       if (ist == 5'd18 ||
           (ist == 5'd15 && !gold.simple_op && !gold.mask_op_sel &&
            !gold.reduce_op && !gold.multiply_op && !gold.divide_op))
@@ -528,6 +915,7 @@ always_comb begin
       if (ist != 5'd0) begin
         assert (gold.insn_q[6:0] == 7'h57 && riscv_pkg::vector_int_exec_ok(gold.insn_q));
         assert (gold.vl_q <= 16'(VLEN) && gold.limit_q <= 16'(VLEN));
+        assert (16'(gold.vlmax_q) <= (16'(VLEN) >> gold.sew_q) && gold.vl_q <= 16'(gold.vlmax_q));
         assert ({gold.insn_q, gold.sew_q, gold.lmul_q, gold.rm_q, gold.vl_q, gold.vstart_q,
                  gold.idx_q, gold.out_idx_q, gold.limit_q, gold.vlmax_q, gold.scalar_q,
                  gold.raddr_q} ==
@@ -546,8 +934,17 @@ always_comb begin
             assert (gold.wide_reduce == dut.wide_reduce);
             assert (gold.raddr_q[3] == 5'd0);
           end
+          if (mask_pre_launch) begin
+            assert (dut.mask_unit_op && gold.mask_scan == dut.mask_scan &&
+                    gold.iota == dut.iota && gold.id_op == dut.id_op &&
+                    gold.mask_op == dut.mask_op);
+            assert (gold.idx_q == gold.vstart_q && gold.limit_q == gold.vl_q);
+            assert (gold.raddr_q[3] == 5'd0 && gold.raddr_q[2] == gold.vd &&
+                    gold.raddr_q[1] == gold.vs1 && gold.raddr_q[0] == gold.vs2);
+          end
         end else begin
           assert (!gold.reduce_op && !dut.reduce_op);
+          assert (!(gold.mask_scan || gold.iota || gold.id_op) && !dut.mask_unit_op);
           assert ({gold.mask_dest_q, gold.compress_q, gold.dw_q} ==
                   {dut.mask_dest_q, dut.compress_q, dut.dw_q});
         end
@@ -647,16 +1044,7 @@ always_comb begin
           assert (gold.u_mul.i_z == dut.u_mul.i_z);
           else assert (gold.u_mul.i_op == vec_pkg::VM_MULH);
       end
-      assert (gold.u_mask.i_valid == dut.u_mask.i_valid);
-      if (gold.u_mask.i_valid) begin
-        assert (gold.mask_scan || gold.iota || gold.id_op);
-        assert (gold.u_mask.i_op >= vec_pkg::VK_SBF && gold.u_mask.i_op <= vec_pkg::VK_ID);
-        assert (gold.u_mask.i_sew == vec_pkg::SEW64);
-        assert (gold.u_mask.i_act[63:1] == 0 && gold.u_mask.i_a[63:1] == 0 &&
-                gold.u_mask.i_b[63:1] == 0);
-        assert ({gold.u_mask.i_first, gold.u_mask.i_op, gold.u_mask.i_a[0], gold.u_mask.i_act[0]} ==
-                {dut.u_mask.i_first, dut.u_mask.i_op, dut.u_mask.i_a, dut.u_mask.i_act});
-      end
+      assert (!gold.u_mask.i_valid && !dut.u_mask.i_valid);
       assert (gold.u_fixed.i_valid == dut.u_fixed.i_valid);
       if (gold.u_fixed.i_valid) begin
         assert ({gold.u_fixed.i_op, gold.u_fixed.i_sew, gold.u_fixed.i_aw, gold.u_fixed.i_vxrm,
@@ -671,11 +1059,13 @@ always_comb begin
         assert ({gold.u_div.i_signed, gold.u_div.i_rem, gold.u_div.i_a, gold.u_div.i_b} ==
                 {dut.u_div.i_signed, dut.u_div.i_rem, dut.u_div.i_a, dut.u_div.i_b});
       end
-    end else begin
+    end else if (red_txn_q) begin
       // ---------------------------------------------------------------------
       // 4b. Active nonempty integer reduction transaction (red_txn_q == 1)
       // ---------------------------------------------------------------------
       d_stages = ref_red_stages(red_sew_q);
+
+      assert (!(gold.mask_scan || gold.iota || gold.id_op) && !dut.mask_unit_op);
 
       assert (int_age_q >= 2'd1);
       assert (!gold.o_idle);
@@ -877,6 +1267,326 @@ always_comb begin
         assert (gold.waddr_q == eff_waddr);
         assert (gold.wbe_q == eff_wbe);
         assert (gold.wdata_q == eff_wdata);
+      end
+    end else begin
+      // ---------------------------------------------------------------------
+      // 4c. Active mask-unit transaction (vmsbf/vmsof/vmsif/viota/vid)
+      // ---------------------------------------------------------------------
+      assert (!red_dut_wrote_q);
+      assert (int_age_q >= 2'd1);
+      assert (!gold.o_idle);
+      if (!i_rst) assert (!gold.accept && !dut.accept);
+      assert (!gold.o_sat && !dut.o_sat);
+      assert (!gold.o_stream_ready && !dut.o_stream_ready);
+      assert (!gold.o_final_read && !dut.o_final_read);
+      assert (gold.gm_read_q == 2'd0 && gold.gm_valid_q == 7'd0 &&
+              gold.red_read_q == 2'd0 && gold.red_last_sr_q == 6'd0 &&
+              gold.final_read_q == 9'd0);
+      assert (dut.gm_read_q == 2'd0 && dut.gm_valid_q == 7'd0 &&
+              dut.red_read_q == 2'd0 && dut.red_last_sr_q == 6'd0 &&
+              dut.final_read_q == 9'd0 && dut.mul_rem_q == 4'd0 &&
+              dut.red_rem_q == 4'd0);
+      assert (g_mul_v == 7'd0 && d_mul_v == 7'd0);
+      assert (g_red_v == 6'd0 && d_red_v == 6'd0);
+      assert (g_fix_v == 5'd0 && d_fix_v == 5'd0);
+      assert (!gold.u_div.busy_q && !gold.u_div.o_valid && !dut.u_div.busy_q && !dut.u_div.o_valid);
+      assert (!gold.mul_lane_valid && !dut.mul_lane_valid);
+      assert (!gold.u_red.i_valid && !dut.u_red.i_valid);
+      assert (!gold.u_fixed.i_valid && !dut.u_fixed.i_valid);
+      assert (!gold.u_div.i_valid && !dut.u_div.i_valid);
+
+      // Immutable transaction configuration invariants on both gold and dut.
+      assert (mask_insn_q[6:0] == 7'h57 && riscv_pkg::vector_int_exec_ok(mask_insn_q));
+      assert (mask_vl_q <= (16'(VLEN) >> mask_sew_q) && mask_vl_q <= 16'(VLEN));
+      assert (mask_empty_q == (mask_vstart_q >= mask_vl_q));
+      assert (gold.insn_q == mask_insn_q && dut.insn_q == mask_insn_q);
+      assert (gold.sew_q == mask_sew_q && dut.sew_q == mask_sew_q);
+      assert (gold.lmul_q == mask_lmul_q && dut.lmul_q == mask_lmul_q);
+      assert (gold.vl_q == mask_vl_q && dut.vl_q == mask_vl_q);
+      assert (gold.vstart_q == mask_vstart_q && dut.vstart_q == mask_vstart_q);
+      assert (gold.limit_q == mask_vl_q);
+      assert (gold.vd == mask_vd_q && dut.vd == mask_vd_q);
+      assert (gold.vs2 == mask_vs2_q && dut.vs2 == mask_vs2_q);
+      assert (gold.mask_scan == mask_scan_q && dut.mask_scan == mask_scan_q);
+      assert (gold.id_op == mask_id_q && dut.id_op == mask_id_q);
+      assert ((gold.mask_scan || gold.iota || gold.id_op) && dut.mask_unit_op);
+      assert (gold.mask_op == mask_op_exp_q && dut.mask_op == mask_op_exp_q);
+      assert (mask_op_exp_q >= vec_pkg::VK_SBF && mask_op_exp_q <= vec_pkg::VK_ID);
+      assert (g_ms_rem >= 16'd1 && d_ms_rem < g_ms_rem);
+
+      // Complete registered executor boundary writeback verification on EVERY
+      // cycle of mask_txn_q: exact two-way o_we catches both omitted and
+      // spurious writes; address, shifted byte enables, and every enabled byte
+      // of o_wdata are checked against the independent RVV 1.0 reference.
+      assert (dut.o_we == mask_exp_we_q);
+      if (mask_exp_we_q) begin
+        assert (dut.o_waddr == mask_exp_waddr_q);
+        assert (dut.o_wbe == mask_exp_wbe_q);
+        assert (mask_exp_wbe_q != '0);
+        for (int unsigned b = 0; b < Bytes; b++) begin
+          if (mask_exp_wbe_q[b]) assert (dut.o_wdata[8*b+:8] == mask_exp_wdata_q[8*(b&7)+:8]);
+        end
+      end
+
+      if (mask_empty_q) begin
+        // Empty body (vstart >= vl): dut exits in PRE with zero writes while
+        // gold traverses PRE_RD -> SNAP -> ADDRESS -> IDLE with zero writes.
+        assert (ist inside {5'd2, 5'd3, 5'd4});
+        assert (gold.idx_q == mask_vstart_q && !gold.we_q && g_msk_v == 3'd0);
+        assert (!gold.u_mask.i_valid);
+        assert (dut.state == 5'd0 && !dut.we_q && !mask_exp_we_q && mask_wb_all_done_q &&
+                d_msk_v == 3'd0 && !dut.u_mask.i_valid);
+      end else begin
+        // Nonempty body: prove exact beat bounds, independent age-2 SNAP
+        // capture from dut_rdata, concrete u_mask pipeline stages and carry
+        // state, complete registered boundary writebacks, and completion
+        // strictly ahead of gold.
+        assert (mask_vl_q != 16'd0 && mask_vstart_q < mask_vl_q);
+        assert (mask_start_beat_q ==
+                (mask_scan_q ? 6'(mask_vstart_q >> 6) : 6'(mask_vstart_q >> (3 - mask_sew_q))));
+        assert (mask_last_beat_q ==
+                (mask_scan_q ? 6'((mask_vl_q - 16'd1) >> 6) :
+                 6'((mask_vl_q - 16'd1) >> (3 - mask_sew_q))));
+        assert (mask_start_beat_q <= mask_last_beat_q);
+        if (mask_scan_q)
+          assert (mask_last_beat_q < 6'(IntLanes));
+          else assert (mask_last_beat_q <= 6'(Bytes - 1));
+        assert (dut.ms_start_beat_q == mask_start_beat_q && dut.ms_last_beat_q == mask_last_beat_q);
+        assert (dut.ml_first_beat_q == IntLaneBits'(mask_vstart_q >> 6));
+        assert (dut.ml_last_beat_q == IntLaneBits'((mask_vl_q - 16'd1) >> 6));
+        assert (dut.ml_last_bit_q == 6'(mask_vl_q - 16'd1));
+        assert (dut.ms_vstart_lo_q ==
+                ((mask_sew_q == 2'd0) ? mask_vstart_q[2:0] :
+                 (mask_sew_q == 2'd1) ? {1'b0, mask_vstart_q[1:0]} :
+                 (mask_sew_q == 2'd2) ? {2'b00, mask_vstart_q[0]} : 3'd0));
+        assert (dut.ms_last_lo_q ==
+                ((mask_sew_q == 2'd0) ? 3'(mask_vl_q - 16'd1) :
+                 (mask_sew_q == 2'd1) ? {1'b0, 2'(mask_vl_q - 16'd1)} :
+                 (mask_sew_q == 2'd2) ? {2'b00, 1'(mask_vl_q - 16'd1)} : 3'd0));
+
+        // Gold element-by-element state invariants.
+        assert (ist inside {5'd2, 5'd3, 5'd4, 5'd5, 5'd6, 5'd7, 5'd8, 5'd9,
+                            5'd14, 5'd15, 5'd19, 5'd20, 5'd21});
+        assert ((ist == 5'd2) == (dut.state == 5'd2));
+        assert ((ist == 5'd3) == (dut.state == 5'd3));
+        if (ist == 5'd2)
+          assert (int_age_q == 2'd1);
+          else assert (int_age_q == 2'd2);
+        if (ist inside {5'd2, 5'd3}) begin
+          assert (gold.idx_q == mask_vstart_q);
+          assert (dut.raddr_q == {5'd0, mask_vd_q, mask_insn_q[19:15], mask_vs2_q});
+          assert (gold.raddr_q == dut.raddr_q);
+        end else if (ist == 5'd4) begin
+          assert (gold.idx_q >= mask_vstart_q && gold.idx_q <= mask_vl_q);
+        end else begin
+          assert (gold.idx_q >= mask_vstart_q && gold.idx_q < mask_vl_q);
+        end
+        if (ist == 5'd15)
+          assert ($onehot(g_msk_v));
+          else assert (g_msk_v == 3'd0);
+        if (ist inside {5'd9, 5'd14, 5'd15, 5'd19}) assert (!gold.sat_q);
+        if (ist != 5'd20) assert (!gold.we_q);
+
+        // DUT 64-bit mask-unit state, snapshot, and completion invariants.
+        assert (dut.state inside {5'd0, 5'd2, 5'd3, 5'd30, 5'd31});
+        assert (mask_snap_done_q == !(dut.state inside {5'd2, 5'd3}));
+        assert (mask_wb_all_done_q == (dut.state == 5'd0));
+        if (mask_snap_done_q) begin
+          assert (dut.mask2_q == mask_snap_vs2_q);
+          assert (dut.mask0_q == mask_snap_v0_q);
+          if (mask_scan_q) assert (dut.regs_q[2] == mask_snap_vd_q);
+        end
+        assert (mask_carry_valid_q ==
+                (dut.state == 5'd0 ||
+                 ((dut.state == 5'd30 || dut.state == 5'd31) &&
+                  (d_msk_v[2] || dut.ms_wb_beat_q > mask_start_beat_q))));
+        if (dut.state inside {5'd2, 5'd3}) begin
+          assert (!dut.we_q && !mask_exp_we_q && d_msk_v == 3'd0 && !dut.u_mask.i_valid);
+          assert (dut.ms_first_q && dut.ms_beat_q == mask_start_beat_q &&
+                  dut.ms_wb_beat_q == mask_start_beat_q);
+        end else if (dut.state == 5'd30) begin
+          assert (dut.u_mask.i_valid);
+          assert (dut.ms_beat_q >= mask_start_beat_q && dut.ms_beat_q <= mask_last_beat_q);
+          ms_fed = dut.ms_beat_q - mask_start_beat_q;
+          assert (dut.ms_first_q == (ms_fed == 6'd0));
+          if (ms_fed == 6'd0) begin
+            assert (d_msk_v == 3'b000 && dut.ms_wb_beat_q == mask_start_beat_q && !dut.we_q &&
+                    !mask_exp_we_q);
+          end else if (ms_fed == 6'd1) begin
+            assert (d_msk_v == 3'b001 && dut.ms_wb_beat_q == mask_start_beat_q && !dut.we_q &&
+                    !mask_exp_we_q);
+          end else if (ms_fed == 6'd2) begin
+            assert (d_msk_v == 3'b011 && dut.ms_wb_beat_q == mask_start_beat_q && !dut.we_q &&
+                    !mask_exp_we_q);
+          end else begin
+            assert (d_msk_v == 3'b111 && dut.ms_wb_beat_q == dut.ms_beat_q - 6'd3);
+            if (ms_fed == 6'd3) assert (!dut.we_q && !mask_exp_we_q);
+          end
+
+          // Concrete u_mask input verification against independent SNAP data.
+          assert (dut.u_mask.i_first == (dut.ms_beat_q == mask_start_beat_q));
+          assert (dut.u_mask.i_op == mask_op_exp_q);
+          assert (dut.u_mask.i_sew == vec_pkg::sew_e'(mask_sew_q));
+          assert (dut.u_mask.i_b == 64'd0);
+          ms_a_ref = ref_mask_slice_a(mask_snap_vs2_q, mask_scan_q, mask_sew_q, dut.ms_beat_q);
+          ms_act_ref = ref_mask_slice_act(
+            mask_snap_v0_q,
+            mask_insn_q[25],
+            mask_scan_q,
+            mask_sew_q,
+            mask_vl_q,
+            mask_vstart_q,
+            dut.ms_beat_q
+          );
+          assert (dut.u_mask.i_act == ms_act_ref);
+          if (mask_scan_q) begin
+            assert (dut.u_mask.i_a == ms_a_ref);
+          end else begin
+            assert (dut.u_mask.i_a[63:8] == 56'd0);
+            for (int k = 0; k < 8; k++) begin
+              if (k < (8 >> mask_sew_q)) assert (dut.u_mask.i_a[k] == ms_a_ref[k]);
+            end
+          end
+        end else if (dut.state == 5'd31) begin
+          assert (!dut.u_mask.i_valid && !dut.ms_first_q);
+          assert (d_msk_v != 3'b000 && d_msk_v != 3'b101);
+          assert (dut.ms_wb_beat_q >= mask_start_beat_q && dut.ms_wb_beat_q <= mask_last_beat_q);
+          assert ((7'(dut.ms_wb_beat_q) + 7'($countones(
+              d_msk_v
+          ))) == (7'(mask_last_beat_q) + 7'd1));
+          if (d_msk_v == 3'b100)
+            assert (dut.ms_wb_beat_q == mask_last_beat_q);
+            else if (d_msk_v[2]) assert (dut.ms_wb_beat_q < mask_last_beat_q);
+          if (!d_msk_v[2] || dut.ms_wb_beat_q == mask_start_beat_q)
+            assert (!dut.we_q && !mask_exp_we_q);
+        end else begin
+          // dut.state == IDLE during mask_txn_q: all beats [start..last] done.
+          assert (d_msk_v == 3'd0 && !dut.u_mask.i_valid);
+          assert (dut.ms_wb_beat_q == 6'(mask_last_beat_q + 6'd1));
+          if (dut.o_idle) assert (!dut.we_q && !mask_exp_we_q);
+        end
+
+        // Concrete uncut dut.u_mask stage-0, stage-1, carry-state, and o_result
+        // inductive invariants against the independent RVV 1.0 reference.
+        if (dut.state == 5'd30 || dut.state == 5'd31) begin
+          ms_sr_b0 = (dut.state == 5'd30) ? (dut.ms_beat_q - 6'd1) : mask_last_beat_q;
+          ms_sr_b1 = (dut.state == 5'd30) ? (dut.ms_beat_q - 6'd2) :
+              (d_msk_v[0] ? (mask_last_beat_q - 6'd1) : mask_last_beat_q);
+          if (d_msk_v[0]) begin
+            ms_a_ref = ref_mask_slice_a(mask_snap_vs2_q, mask_scan_q, mask_sew_q, ms_sr_b0);
+            ms_act_ref = ref_mask_slice_act(
+              mask_snap_v0_q,
+              mask_insn_q[25],
+              mask_scan_q,
+              mask_sew_q,
+              mask_vl_q,
+              mask_vstart_q,
+              ms_sr_b0
+            );
+            assert (dut.u_mask.s0_first == (ms_sr_b0 == mask_start_beat_q));
+            assert (dut.u_mask.s0_op == mask_op_exp_q);
+            assert (dut.u_mask.s0_sew == vec_pkg::sew_e'(mask_sew_q));
+            assert (dut.u_mask.s0_act == ms_act_ref);
+            if (mask_scan_q) begin
+              assert (dut.u_mask.s0_a == ms_a_ref);
+            end else begin
+              assert (dut.u_mask.s0_a[63:8] == 56'd0);
+              for (int k = 0; k < 8; k++) begin
+                if (k < (8 >> mask_sew_q)) assert (dut.u_mask.s0_a[k] == ms_a_ref[k]);
+              end
+              assert (dut.ms_act_sr_q[0] == ms_act_ref[7:0]);
+            end
+          end
+          if (d_msk_v[1]) begin
+            ms_a_ref = ref_mask_slice_a(mask_snap_vs2_q, mask_scan_q, mask_sew_q, ms_sr_b1);
+            ms_act_ref = ref_mask_slice_act(
+              mask_snap_v0_q,
+              mask_insn_q[25],
+              mask_scan_q,
+              mask_sew_q,
+              mask_vl_q,
+              mask_vstart_q,
+              ms_sr_b1
+            );
+            ms_x1_ref = ms_a_ref & ms_act_ref;
+            assert (dut.u_mask.s1_first == (ms_sr_b1 == mask_start_beat_q));
+            assert (dut.u_mask.s1_op == mask_op_exp_q);
+            assert (dut.u_mask.s1_sew == vec_pkg::sew_e'(mask_sew_q));
+            assert (dut.u_mask.s1_act == ms_act_ref);
+            if (mask_scan_q) begin
+              ms_f1_ref  = 1'b0;
+              ms_low_ref = 64'd0;
+              ms_bel_ref = 64'd0;
+              for (int j = 0; j < 64; j++) begin
+                ms_bel_ref[j] = !ms_f1_ref && !ms_x1_ref[j];
+                ms_low_ref[j] = !ms_f1_ref && ms_x1_ref[j];
+                if (ms_x1_ref[j]) ms_f1_ref = 1'b1;
+              end
+              assert (dut.u_mask.s1_any == ms_f1_ref);
+              assert (dut.u_mask.s1_lowest == ms_low_ref);
+              assert (dut.u_mask.s1_below == ms_bel_ref);
+            end else begin
+              ms_wpop_ref = 4'd0;
+              for (int k = 0; k < 8; k++) begin
+                ms_pref_ref[k] = ms_wpop_ref;
+                if (k < (8 >> mask_sew_q) && ms_x1_ref[k]) ms_wpop_ref = ms_wpop_ref + 4'd1;
+              end
+              for (int k = 0; k < 8; k++) assert (dut.u_mask.s1_prefix[k] == ms_pref_ref[k]);
+              assert (dut.u_mask.s1_word_pop == ms_wpop_ref);
+              assert (dut.ms_act_sr_q[1] == ms_act_ref[7:0]);
+            end
+          end
+        end
+
+        if (mask_carry_valid_q) begin
+          assert (dut.u_mask.found_q == mask_ref_found_q);
+          assert (dut.u_mask.count_q == mask_ref_count_q);
+          assert (dut.u_mask.index_q == mask_ref_index_q);
+          if (mask_id_q) begin
+            ms_done_beats = (dut.state == 5'd0) ?
+                ((7'(mask_last_beat_q) - 7'(mask_start_beat_q)) + 7'd1) :
+                ((7'(dut.ms_wb_beat_q) - 7'(mask_start_beat_q)) + (d_msk_v[2] ? 7'd1 : 7'd0));
+            assert (mask_ref_index_q == IntMaskCountBits'(ms_done_beats << (3 - mask_sew_q)));
+          end
+        end
+
+        if ((dut.state == 5'd30 || dut.state == 5'd31) && dut.mask_valid) begin
+          assert (dut.u_mask.o_result == mask_ref_res_q);
+          if (!mask_scan_q) begin
+            ms_act_ref = ref_mask_slice_act(
+              mask_snap_v0_q,
+              mask_insn_q[25],
+              1'b0,
+              mask_sew_q,
+              mask_vl_q,
+              mask_vstart_q,
+              dut.ms_wb_beat_q
+            );
+            assert (dut.ms_wb_elem_act == ms_act_ref[7:0]);
+            if (mask_id_q) begin
+              // Prove absolute RVV 1.0 index independently of dut.mask_result.
+              ms_wb_base = 16'(dut.ms_wb_beat_q - mask_start_beat_q) << (3 - mask_sew_q);
+              case (mask_sew_q)
+                2'd0:
+                for (int k = 0; k < 8; k++) begin
+                  ms_id_lane_exp = ms_wb_base + 16'(k);
+                  assert (mask_ref_res_q[8*k+:8] == ms_id_lane_exp[7:0]);
+                end
+                2'd1:
+                for (int k = 0; k < 4; k++) begin
+                  ms_id_lane_exp = ms_wb_base + 16'(k);
+                  assert (mask_ref_res_q[16*k+:16] == ms_id_lane_exp[15:0]);
+                end
+                2'd2:
+                for (int k = 0; k < 2; k++) begin
+                  ms_id_lane_exp = ms_wb_base + 16'(k);
+                  assert (mask_ref_res_q[32*k+:32] == {16'd0, ms_id_lane_exp});
+                end
+                default: assert (mask_ref_res_q == {48'd0, ms_wb_base});
+              endcase
+            end
+          end
+        end
       end
     end
   end

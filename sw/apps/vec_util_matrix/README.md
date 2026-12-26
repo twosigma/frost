@@ -106,9 +106,9 @@ result store and drain. Subtracting short-window cycles can yield more than
 100% when the control incurs an extra miss. The paired differences remain
 available separately for studying overhead. Active cycles are a diagnostic.
 
-The divisor is one for full beats, two for alternating e8 lanes or
-16 useful bytes of a 32-byte memory beat, eight for an e32 element per
-memory beat and 64 for a single prefix bit per 64 mask slots. Serial
+The divisor is one for full beats, two for alternating e8 lanes, 32 useful
+prefix bits in a 64-bit mask-unit beat, or 16 useful bytes of a 32-byte memory
+beat, and eight for an e32 element per memory beat. Serial
 integer and FP operations count an enabled element launch. Their low
 percentages reflect the interval between launches. These ratios do not
 measure the fraction of cycles spent inside an iterative unit. Masks,

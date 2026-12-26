@@ -325,7 +325,6 @@ int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_mul.o_wide g
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_mul.o_result g_integration.g_int_exec.g_contracts.int_mul_dut[63:0]
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_mul.o_wide g_integration.g_int_exec.g_contracts.int_mul_dut[191:64]
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_mask.o_result g_integration.g_int_exec.g_contracts.int_mask_gold
-int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_mask.o_result g_integration.g_int_exec.g_contracts.int_mask_dut
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_red.o_acc g_integration.g_int_exec.g_contracts.int_red_gold
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_red.o_acc g_integration.g_int_exec.g_contracts.int_red_dut
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_fixed.o_result g_integration.g_int_exec.g_contracts.int_fix_gold[63:0]

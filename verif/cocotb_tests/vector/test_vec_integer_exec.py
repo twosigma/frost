@@ -1535,3 +1535,255 @@ async def mask_alias_boundaries(dut: Any) -> None:
             dut, model, bins, key, "saddu", 0x20, 4, 8, 4, 1, vl, vd, 0, 1, 0
         )
     bins.report()
+
+
+@cocotb.test()
+async def mask_unit_64b_stream(dut: Any) -> None:
+    """Verify 64-bit vec_mask_unit streaming for vmsbf/vmsof/vmsif, viota.m and vid.v."""
+    rng = random.Random(0x64B5CA)
+    vlen = len(dut.i_xw_data)
+    full = (1 << vlen) - 1
+    model = Model(vlen)
+    await start_integer(dut)
+    for reg in range(32):
+        model.regs[reg] = rng.getrandbits(vlen)
+        dut.i_xw_en.value = 1
+        dut.i_xw_addr.value = reg
+        dut.i_xw_data.value = model.regs[reg]
+        await FallingEdge(dut.i_clk)
+    dut.i_xw_en.value = 0
+
+    async def run_mask_op(
+        name: str,
+        code: int,
+        sew: int,
+        lm_code: int,
+        lm: float,
+        vl: int,
+        start: int,
+        vm: int,
+        vd: int,
+        vs2: int,
+        *,
+        src_val: int | None = None,
+        v0_val: int | None = None,
+        old_vd: int | None = None,
+    ) -> tuple[int, list[tuple[int, int]]]:
+        updates: dict[int, int] = {}
+        if v0_val is not None:
+            updates[0] = v0_val & full
+        if src_val is not None:
+            updates[vs2] = src_val & full
+        if old_vd is not None:
+            nregs = max(1, int(lm)) if name in {"iota", "id"} else 1
+            for off in range(nregs):
+                updates[vd + off] = (old_vd ^ (off * 0x5A5A5A5A)) & full
+        for reg, val in sorted(updates.items()):
+            model.regs[reg] = val
+            dut.i_xw_en.value = 1
+            dut.i_xw_addr.value = reg
+            dut.i_xw_data.value = val
+            await FallingEdge(dut.i_clk)
+        dut.i_xw_en.value = 0
+
+        execute(model, name, sew, lm, vl, vm, vd, code, vs2, 0, False, 0, start)
+        dut.i_vsew.value = sew.bit_length() - 4
+        dut.i_vlmul.value = lm_code
+        dut.i_vl.value = vl
+        dut.i_vstart.value = start
+        dut.i_rs1.value = 0
+        dut.i_vxrm.value = 0
+        dut.i_insn.value = (
+            0x14 << 26 | vm << 25 | vs2 << 20 | code << 15 | 2 << 12 | vd << 7 | 0x57
+        )
+        assert int(dut.o_idle.value)
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+
+        ctx = (
+            f"{name} sew={sew} lm={lm} vl={vl} start={start} vm={vm} vd={vd} vs2={vs2}"
+        )
+        writes: list[tuple[int, int]] = []
+        for cycles in range(256):
+            assert not int(dut.o_unsupported.value), ctx
+            assert not int(dut.o_sat.value), ctx
+            if int(dut.aux_we.value):
+                waddr = int(dut.aux_waddr.value)
+                wbe = int(dut.aux_wbe.value)
+                assert wbe != 0, f"zero byte enable write: {ctx}"
+                writes.append((waddr, wbe))
+            if int(dut.o_idle.value):
+                break
+            await FallingEdge(dut.i_clk)
+        else:
+            raise AssertionError(f"timeout: {ctx}")
+
+        for reg in range(32):
+            dut.i_xr_addr.value = reg
+            await FallingEdge(dut.i_clk)
+            got = int(dut.o_xr_data.value)
+            assert got == model.regs[reg], (
+                f"{ctx} v{reg}: got={got:#x} exp={model.regs[reg]:#x}"
+            )
+        return cycles, writes
+
+    # 1. Mask prefix scans (vmsbf/vmsof/vmsif): boundaries, masking, v0/vs2
+    #    aliasing, reseeding and constant operand-independent latency.
+    scan_ops = [("msbf", 1), ("msof", 2), ("msif", 3)]
+    scan_overheads: set[int] = set()
+    scan_bounds = [
+        (0, 0),
+        (5, 5),
+        (1, 0),
+        (63, 0),
+        (64, 0),
+        (65, 0),
+        (vlen - 1, 0),
+        (vlen, 0),
+        (2, 1),
+        (65, 63),
+        (65, 64),
+        (vlen, 63),
+        (vlen, vlen - 1),
+    ]
+    scan_patterns = [
+        0,
+        1,
+        1 << 63,
+        1 << 64,
+        (1 << 3) | (1 << 63) | (1 << 64) | (1 << (vlen - 2)),
+        full,
+    ]
+    checked = 0
+    for name, code in scan_ops:
+        for idx_b, (vl, start) in enumerate(scan_bounds):
+            beats = 0 if start >= vl else (vl - 1) // 64 - start // 64 + 1
+            for vm in (1, 0):
+                pairs = [(16, 8), (16, 0), (0, 8)] if vm else [(16, 8), (16, 0)]
+                vd, vs2 = pairs[idx_b % len(pairs)]
+                latencies: set[int] = set()
+                for pat in scan_patterns:
+                    v0_val = (
+                        full
+                        if vm
+                        else rng.choice([0, full, ~pat & full, rng.getrandbits(vlen)])
+                    )
+                    if vs2 == 0:
+                        src_val = v0_val
+                    else:
+                        pre_bit = (1 << (start - 1)) if start > 0 else 0
+                        tail_bit = (1 << vl) if vl < vlen else 0
+                        src_val = pat | pre_bit | tail_bit
+                    old_vd = rng.getrandbits(vlen) | 1 | (1 << (vlen - 1))
+                    cyc, writes = await run_mask_op(
+                        name,
+                        code,
+                        8,
+                        3,
+                        8,
+                        vl,
+                        start,
+                        vm,
+                        vd,
+                        vs2,
+                        src_val=src_val,
+                        v0_val=v0_val,
+                        old_vd=old_vd,
+                    )
+                    assert len(writes) == beats, (name, vl, start, writes, beats)
+                    latencies.add(cyc)
+                    if beats:
+                        scan_overheads.add(cyc - beats)
+                    checked += 1
+                assert len(latencies) == 1, (
+                    f"operand-dependent scan latency {name} vl={vl} start={start} "
+                    f"vm={vm}: {latencies}"
+                )
+    assert len(scan_overheads) == 1, f"non-streaming scan cadence: {scan_overheads}"
+
+    # 2. viota.m and vid.v across all SEWs (8/16/32/64), LMUL=1/8..8,
+    #    mid-beat vstart/vl, empty bodies, sparse masks (zero-enable beat skip),
+    #    back-to-back reseeding, and operand-independent vs2 latency.
+    iota_overheads: set[int] = set()
+    lm_table = [(5, 0.125), (6, 0.25), (7, 0.5), (0, 1), (1, 2), (2, 4), (3, 8)]
+    for sew in (8, 16, 32, 64):
+        epb = 64 // sew
+        for lm_code, lm in lm_table:
+            if sew > 64 * lm:
+                continue
+            vlmax = int((vlen // sew) * lm)
+            if vlmax == 0:
+                continue
+            vd = 8
+            vs2 = 24
+            bounds = sorted(
+                {
+                    (0, 0),
+                    (1, 1),
+                    (min(epb + 1, vlmax), 0),
+                    (vlmax, 0),
+                    (vlmax, min(epb - 1, vlmax)),
+                    (vlmax, min(epb, vlmax)),
+                    (vlmax, max(0, vlmax - 1)),
+                }
+            )
+            for vl, start in bounds:
+                beats = 0 if start >= vl else (vl - 1) // epb - start // epb + 1
+                for name, code in (("iota", 16), ("id", 17)):
+                    op_vs2 = 0 if name == "id" else vs2
+                    for vm in (1, 0):
+                        v0_cases = (
+                            [full]
+                            if vm
+                            else [0, 1 | (1 << max(0, vl - 1)), rng.getrandbits(vlen)]
+                        )
+                        for v0_val in v0_cases:
+                            src_cases: list[int | None] = (
+                                [0, full] if name == "iota" else [None]
+                            )
+                            latencies = set()
+                            for iota_src in src_cases:
+                                cyc, _ = await run_mask_op(
+                                    name,
+                                    code,
+                                    sew,
+                                    lm_code,
+                                    lm,
+                                    vl,
+                                    start,
+                                    vm,
+                                    vd,
+                                    op_vs2,
+                                    src_val=iota_src,
+                                    v0_val=v0_val,
+                                    old_vd=rng.getrandbits(vlen),
+                                )
+                                latencies.add(cyc)
+                                if vm and beats:
+                                    iota_overheads.add(cyc - beats)
+                                checked += 1
+                            assert len(latencies) == 1, (
+                                f"operand-dependent {name} latency sew={sew} lm={lm} "
+                                f"vl={vl} start={start} vm={vm}: {latencies}"
+                            )
+    assert len(iota_overheads) == 1, f"non-streaming iota/id cadence: {iota_overheads}"
+
+    # 3. Back-to-back reseeding transitions without reset between instructions.
+    await run_mask_op("iota", 16, 32, 0, 1, vlen // 32, 0, 1, 8, 24, src_val=full)
+    await run_mask_op("iota", 16, 32, 0, 1, vlen // 32, 1, 1, 8, 24, src_val=0)
+    await run_mask_op("msbf", 1, 8, 3, 8, vlen, 0, 1, 16, 8, src_val=1)
+    await run_mask_op("msbf", 1, 8, 3, 8, vlen, 3, 1, 16, 8, src_val=0)
+    await run_mask_op("id", 17, 8, 3, 8, vlen, 0, 1, 8, 0)
+    await run_mask_op("id", 17, 8, 3, 8, vlen, 65, 1, 8, 0)
+    await run_mask_op(
+        "iota", 16, 16, 1, 2, 2 * (vlen // 16), 0, 1, 8, 0, v0_val=full, src_val=full
+    )
+    await run_mask_op("id", 17, 16, 1, 2, 2 * (vlen // 16), 3, 1, 8, 0)
+    dut._log.info(
+        "mask_unit_64b_stream VLEN=%d: %d cases matched; scan_ov=%s iota_ov=%s",
+        vlen,
+        checked + 8,
+        scan_overheads,
+        iota_overheads,
+    )
