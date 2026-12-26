@@ -186,7 +186,7 @@ module fp_div_unit (
   assign setup_fast_exit = pow2_div_hit || pow4_sqrt_hit;
 
   // ===========================================================================
-  // DIV / SQRT step: radix-16 divide and radix-4 square root sharing trial[1..3]
+  // DIV / SQRT step: parallel radix-16 divide and radix-4 square-root paths
   // ===========================================================================
   logic [51:0] sqrt_rad;
   logic [54:0] sqrt_q3p1;
@@ -199,34 +199,44 @@ module fp_div_unit (
   assign sqrt_t2 = {2'b0, quo[52:0], 4'b0100};
   assign sqrt_t3 = {1'b0, sqrt_q3p1, 3'b001};
 
+  // Radix-16 divide trials: all fifteen multiples in parallel.
   logic [RW-1:0] rem16;
-  logic [RW-1:0] sub_b  [1:15];
-  logic [  RW:0] trial  [  16];
+  logic [  RW:0] trial        [16];
   logic [  15:1] nonneg;
-  logic [3:0] div_digit, digit;
-  logic [1:0] d_sqrt;
+  logic [   3:0] digit;
+  logic [RW-1:0] div_rem_next;
 
-  assign rem16    = {rem[RW-5:0], is_sqrt ? sqrt_rad[51:48] : 4'b0};
-  assign sub_b[1] = is_sqrt ? sqrt_t1 : mult[1];
-  assign sub_b[2] = is_sqrt ? sqrt_t2 : mult[2];
-  assign sub_b[3] = is_sqrt ? sqrt_t3 : mult[3];
-  for (genvar m = 4; m < 16; m++) begin : gen_sub_b
-    assign sub_b[m] = mult[m];
-  end
-
-  // A zero quotient or root digit keeps the entire shifted remainder.
+  assign rem16    = {rem[RW-5:0], 4'b0};
+  // A zero quotient digit keeps the entire shifted remainder.
   assign trial[0] = {1'b0, rem16};
   for (genvar m = 1; m < 16; m++) begin : gen_trial
-    assign trial[m]  = {1'b0, rem16} - {1'b0, sub_b[m]};
+    assign trial[m]  = {1'b0, rem16} - {1'b0, mult[m]};
     assign nonneg[m] = !trial[m][RW];
   end
 
   always_comb begin
-    div_digit = '0;
-    for (int m = 1; m < 16; m++) div_digit = div_digit + 4'(nonneg[m]);
+    digit = '0;
+    for (int m = 1; m < 16; m++) digit = digit + 4'(nonneg[m]);
   end
-  assign d_sqrt = nonneg[3] ? 2'd3 : (nonneg[2] ? 2'd2 : (nonneg[1] ? 2'd1 : 2'd0));
-  assign digit  = is_sqrt ? {2'b0, d_sqrt} : div_digit;
+  assign div_rem_next = trial[digit][RW-1:0];
+
+  // Dedicated radix-4 square-root trials decoupled from the divide array.
+  logic [RW-1:0] sqrt_rem16;
+  logic [  RW:0] sqrt_trial    [4];
+  logic [   3:1] sqrt_nonneg;
+  logic [   1:0] d_sqrt;
+  logic [RW-1:0] sqrt_rem_next;
+
+  assign sqrt_rem16 = {rem[RW-5:0], sqrt_rad[51:48]};
+  assign sqrt_trial[0] = {1'b0, sqrt_rem16};
+  assign sqrt_trial[1] = {1'b0, sqrt_rem16} - {1'b0, sqrt_t1};
+  assign sqrt_trial[2] = {1'b0, sqrt_rem16} - {1'b0, sqrt_t2};
+  assign sqrt_trial[3] = {1'b0, sqrt_rem16} - {1'b0, sqrt_t3};
+  assign sqrt_nonneg[1] = !sqrt_trial[1][RW];
+  assign sqrt_nonneg[2] = !sqrt_trial[2][RW];
+  assign sqrt_nonneg[3] = !sqrt_trial[3][RW];
+  assign d_sqrt = sqrt_nonneg[3] ? 2'd3 : (sqrt_nonneg[2] ? 2'd2 : (sqrt_nonneg[1] ? 2'd1 : 2'd0));
+  assign sqrt_rem_next = sqrt_trial[d_sqrt][RW-1:0];
 
   // Parallel update of 3Q + 1 -> 3(4Q + d) + 1 for d in 0..3.
   logic [54:0] q3p1_m1, q3p1_p1, q3p1_next;
@@ -506,7 +516,7 @@ module fp_div_unit (
         if (rem_zero_exit) begin
           quo <= quo << shift_rem;
         end else begin
-          rem   <= trial[digit][RW-1:0];
+          rem   <= is_sqrt ? sqrt_rem_next : div_rem_next;
           steps <= steps - 5'd1;
           if (is_sqrt) begin
             mult[2] <= {7'b0, sqrt_rad[47:0], 4'b0};
