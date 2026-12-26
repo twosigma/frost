@@ -2311,17 +2311,25 @@ Reads through the mapping that stored, and reads after a fence or around
 through the other mapping may return the old or the new dword, as the ISA does
 not order them.
 `speculative_l0_hit_probe_inval_branch_flush` runs a slow `div` and a
-mispredicted `bne`, each trial at a new branch address because the predictor
-keeps what it learned across the reset. On the wrong path are a store to the
-sector and two loads of L0 dword 0 whose address depends on the divide: they
-hit the L0 and wait until the flush kills them. A measuring run finds the flush
-cycle, and a coherent DMA write to dword 0 starts at offsets around the one
-that puts its line invalidate on that cycle. The L0 suppresses a lookup hit in
-the cycle a line invalidate names its line, so a hit, the invalidate and the
-flush never share a cycle. The case asserts that, and counts a hit one cycle
-before a flush and invalidate that share a cycle, and a hit and flush followed
-by the invalidate. The wrong path must never retire and every correct-path load
-must return the DMA data. The case ends with the queued variants of the
+mispredicted `bne`. Each trial boots at a new address, because the predictor
+keeps what it learned across the reset, and a trial whose branch it still
+guesses right is run again. The divide waits on a device read that the bench
+answers only once the memory port is idle, so that no instruction fetch delays
+the DMA probe when the branch flushes. On the wrong path are a store to the
+sector, two loads of L0 dword 0 whose address depends on the divide, and a jump
+to itself. The loads hit the L0 before the flush kills them. Trials without DMA
+add instructions ahead of the loads or of the branch until a hit comes in the
+flush cycle, and one of the four variants then adds two more ahead of the
+branch, to move the flush past the hits. A coherent DMA write to dword 0 then
+aims its line invalidate from three cycles before the flush to three after,
+correcting each start by the invalidate that the previous trial measured. The
+L0 suppresses a lookup hit in the cycle a line invalidate names its line, so a
+hit, the invalidate and the flush never share a cycle. The case asserts that,
+and counts a hit one cycle before a flush and invalidate that share a cycle,
+and a hit and flush followed by the invalidate. A fault that removes the flush
+gate from the L0 fast path is caught by the RTL assertions rather than by the
+bench's own checks. The wrong path must never retire and every correct-path
+load must return the DMA data. The case ends with the queued variants of the
 `l1d_lookup_cpu` store and DMA race.
 `l0_store_drain_during_cut_hold` holds a device read ahead of a plain cached
 `sd` or `sb` to a warm L0 dword, then starts a coherent DMA write to the
