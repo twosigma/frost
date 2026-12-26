@@ -158,6 +158,9 @@ def _reference(board: str = "x3") -> cm.Record:
                 parsed = parse_linux_coremark_report(
                     _posix(seed, 20000).replace("-O3", _flags(mode)), seed
                 )
+                parsed = replace(
+                    parsed, compiler=f"{parsed.compiler} (riscv64-linux-musl)"
+                )
                 images = {"elf": "e" * 64}
             else:
                 parsed = parse_bare_coremark_report(_bare_report(mode, seed), seed)
@@ -873,6 +876,22 @@ def test_iteration_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     for board, vector in (("x3", True), ("vcu118", True), ("vcu118", False)):
         hz, _ = hw.board_clock_freq(board, {}, vector=vector)
         assert hw.coremark_iterations(board, hz) * 1_000_000 >= 10 * 8 * hz
+
+
+@pytest.mark.parametrize("fault", ["code model", "C library"])
+def test_record_matches_guide_description(fault: str) -> None:
+    """Reject two valid measurements that contradict the guide."""
+    run = _reference()
+    for i, row in enumerate(run.measurements):
+        if row.variant != "linux-o3-rvc":
+            continue
+        if fault == "code model":
+            row = replace(row, flags=row.flags.replace(" -mcmodel=medany", ""))
+        else:
+            row = replace(row, compiler=row.compiler.replace("musl", "gnu"))
+        run.measurements[i] = row
+    with pytest.raises(ValueError, match="linux-o3-rvc differs from the guide"):
+        coremark_docs.documents(run, REPO_ROOT)
 
 
 def test_publish_updates_all_views(tmp_path: Path) -> None:
