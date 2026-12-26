@@ -15,7 +15,7 @@
  */
 
 // Drive real decoder, registered pre-write reads and byte retirement. All
-// operands, mask bits and the old accumulator are independent.
+// source registers, the common activity bit and rounding mode are free.
 module vec_fixed_mul_div_cases #(
     parameter int W = 32
 ) (
@@ -52,8 +52,8 @@ module vec_fixed_mul_div_cases #(
   // rounding inputs. No property or premise relates two instances.
   for (genvar op = 32; op <= 63; op++) begin : g_op
     // These are exactly the two domains checked in the transaction below.
-    // In the integer form 46 and 47 are narrowing clips. In the multiply
-    // form 46 and 63 are legal only with a scalar second operand.
+    // This partition takes 46 and 63 only with a scalar and includes
+    // reserved 62.vv. See vec_mixed_mac for the legal forms of 62 and 63.
     if (op <= 35 || op == 39 || op == 42 || op == 43 ||
       (W < 64 && (op == 46 || op == 47))) begin : g_fixed
       vec_fixed_mul_div_equiv_formal #(

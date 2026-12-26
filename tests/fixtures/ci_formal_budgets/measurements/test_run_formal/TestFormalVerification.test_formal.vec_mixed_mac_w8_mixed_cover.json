@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_mixed_mac_w8_mixed_cover]": {
+    "seconds": 29.279,
+    "source": "local-vec-mixed-mac",
+    "memory_peak_bytes": 512282624,
+    "memory_source": "local-vec-mixed-mac"
+  }
+}

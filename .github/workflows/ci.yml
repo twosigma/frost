@@ -3461,6 +3461,7 @@ jobs:
             timeout_minutes: 360
             pytest_filter: >-
               test_formal[rs_payload_twin_bmc_operands]
+              or test_formal[vec_mixed_mac_
               or test_formal[vec_unit_prepare_write_port_bmc]
               or test_formal[wfi_commit_guard_armed_cover]
               or test_formal[wfi_commit_guard_cover]

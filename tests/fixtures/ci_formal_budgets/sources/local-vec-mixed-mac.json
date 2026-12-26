@@ -1,0 +1,5 @@
+{
+  "local-vec-mixed-mac": {
+    "description": "Each vec_mixed_mac task ran alone through test_run_formal.py in a fresh project container with eight build jobs. Seconds are user and system CPU time for the complete runner and its children, rounded up to milliseconds. Peak bytes come from cgroup v2 memory.peak."
+  }
+}

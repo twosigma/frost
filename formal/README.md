@@ -5110,6 +5110,7 @@ two owners. Induction allows 600 seconds and cover allows 300 seconds.
 - `fp_leaf_ieee_equiv` — Independent normalized integer, ratio, root bracket and midpoint table checks for all production formats.
 - `vec_opve_head_bounds` — Check OP-VE fast and waited bounds against the saved head, including stalls, flushes and retries.
 - `vec_fixed_mul_div_equiv` — Check byte dot signedness, widening products, division, rounding and sticky saturation through integer writeback.
+- `vec_mixed_mac` — Check signed and unsigned widening multiply-accumulate operands, returns and masked writes for vwmaccus.vx and vwmaccsu.vv/vx.
 - `vec_crypto_bypass` — Check dependent crypto issue timing, registered sources, youngest-wins WAW+RAW bypass and architectural byte retirement through drain.
   The two-command induction proves that the queue never acquires a packed dot
   or joined FP owner. The safety tasks model both the engine and crypto idle
@@ -5199,22 +5200,44 @@ tininess and special-case oracle at writeback. The 3,540-second limit for
 `scalar64_bmc` covers 2.2 times its 1,244.025-second local pass scaled by
 1.28 for three workers. All nine covers retain 72 frames.
 
-Integer writeback covers select dot products, widening forms, minimum
-signed products and exceptional division operands at reset. All completion
-covers wait until after reset. Their predicates persist after retirement,
-so the cover engine retains all 140 frames and queries frame 139. BMC
-checks every frame for each legal opcode and form. The split instances
-share arbitrary source values, activity and rounding mode, and retain
-both vector and scalar inputs wherever legal. BTORMC checks the
-disjunction of all violations at each frame. The independent quotient
-and remainder check starts at the two input magnitudes and checks every
-one of 64 long-division steps, then the signed result or zero-divisor
-rule. For widening and fractional products a concrete multiplier checks
-the signed partial-product equations. The executor checks the operand
-pins, packing, accumulation, rounding, saturation and byte writes using
-arbitrary partial products. The signed high-half product for SEW 64 is
-bounded by the product of two 32-bit signed magnitudes. Dot products
-keep their actual byte multipliers and independent sum. A widening byte
+`vec_mixed_mac` checks three mixed-sign widening forms at SEW 8, 16 and
+32. Function 62 (`vwmaccus.vx`) multiplies signed vs2 by an unsigned
+scalar. Function 63 (`vwmaccsu.vv` and `vwmaccsu.vx`) multiplies unsigned
+vs2 by signed vs1 or a signed scalar. Each BMC task drives one full
+VLEN 128 source group at LMUL 1 and vstart zero. Both vectors, the scalar,
+the two old destination registers, vm and every mask bit are independent.
+The checks compare the extended multiplier inputs, multiply those checked
+inputs, add each old destination element modulo `2^(2*SEW)`, and verify
+both returns and registered writes including every byte enable.
+
+Reset is cycle 0 and issue is cycle 1. Reads at 2 and 3 take two clocks
+to reach the seven-stage multiplier. Returns at 11 and 12 reach the
+registered write port at 12 and 13. The 24 frames include ten more idle
+clocks, a full read-to-write latency, through cycle 23. The port must
+hold the final address, enables and data with write disabled. Each
+20-frame cover task witnesses both destination writes for all three forms.
+Adjacent vector elements +1 and −1 must produce +2 and −2, so repeating
+a scalar cannot witness the vector form. The six tasks run in Core and
+vector serial 1. Each 180-second limit exceeds 2.2 × 1.10 times the
+longest measured run of 34.272 CPU seconds including the runner.
+
+The 140-frame `vec_fixed_mul_div_equiv` covers select dot products,
+widening forms, minimum signed products and exceptional division operands
+at reset. Completion persists after retirement, so the cover search
+queries frame 139. BMC checks every frame with shared source values,
+activity and rounding mode. Its multiply partition takes function 63
+only with a scalar and also includes the reserved vector form of 62.
+The division check covers fast exits and power-of-two divisors, then
+checks alignment and each radix-4 step against two radix-2 restoring
+steps. It checks the signed result or zero-divisor rule at retirement.
+
+For widening and fractional products in this partition a concrete
+multiplier checks the signed partial-product equations. The executor
+checks the operand pins, packing, accumulation, rounding, saturation and
+byte writes using arbitrary partial products. The signed high-half
+product for SEW 64 is bounded by the product of two 32-bit signed
+magnitudes. Dot checks compare the signed byte inputs and use arbitrary
+byte products after checking their equations separately. A widening byte
 index must be unsigned so slots four through seven address the upper
 half of the activity vector. Both production `vec_int_exec.sv` and the
 frozen reference `gold_vec_int_exec.sv` include this one-line
