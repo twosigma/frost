@@ -12,9 +12,9 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Validate single-context CoreMark measurements from the Debian console."""
+"""Validate single-context CoreMark measurements from bare metal and Debian."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import re
 
 from sw.apps import coremark_report as port
@@ -63,3 +63,10 @@ def parse_linux_coremark_report(chunk: str, seed_set: str) -> CoreMarkReport:
         flags=port._field(chunk, "Compiler flags"),
         memory_location=port._field(chunk, "Memory location"),
     )
+
+
+def parse_bare_coremark_report(log: str, seed_set: str) -> CoreMarkReport:
+    """Keep the final CRC that the shared bare-metal parser validates."""
+    (report,) = port.parse_coremark_reports(log, seed_set=seed_set)
+    final_crc = port._field(log, "[0]crcfinal").lower()
+    return CoreMarkReport(**asdict(report), final_crc=final_crc[2:])

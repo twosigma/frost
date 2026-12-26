@@ -26,7 +26,7 @@ incompatible compiler version. See the [Spike guide](iss/README.md) for profile 
 
 | Build variable | Purpose |
 | --- | --- |
-| `COREMARK_PGO=0` | Build without the branch profiles, with `-mtune=sifive-7-series` and static-layout and LTO flags instead (default `1`) |
+| `COREMARK_PGO=0` | Keep the default tuning and omit the branch profiles (default `1`) |
 | `COREMARK_PLAIN=1` | Use GCC's `-O3` without tuning, profiles or explicit loop unrolling. The final `-fstrict-aliasing` cancels the common flags' `-fno-strict-aliasing` |
 | `MEM_CONFIG=ddr` | Place code and static data in cached DDR. The default scalar stack stays in BRAM |
 | `COREMARK_DDR_STACK=1` | Place the stack and workspace in cached DDR too. Requires `MEM_CONFIG=ddr`. The program reports `DDR (stack)`. The reservation is `FROST_DDR_STACK_BYTES` (default 1 MiB) |
@@ -82,27 +82,54 @@ that score by the CPU clock in MHz for CoreMark/MHz. The CPU-facing code and
 data BRAM ports run at the same clock as the CPU (1:1). Use a hardware build
 without the optional profiling counters.
 
-On the X3, with the [hardware regression environment](../../../fpga/README.md#hardware-regression)
-set up:
+Set up the [FPGA runner](../../../fpga/README.md#hardware-regression).
+Run the following commands from the repository root. The first runs every
+pair. The second runs only Debian with plain GCC `-O3`.
 
 ```bash
-ITERATIONS=25000 COREMARK_SEED_SET=performance ./fpga/hw_regression.py --board x3 coremark
-ITERATIONS=25000 COREMARK_SEED_SET=validation ./fpga/hw_regression.py --board x3 coremark
+./fpga/hw_regression.py --board x3 coremark
+./fpga/hw_regression.py --board x3 --coremark-variant linux-o3
 ```
 
-The examples use 25,000 iterations to allow some margin over the ten-second
-minimum. Check the duration of each run. Set `ITERATIONS` to adjust the duration
-and keep the other build settings the same across the two runs. The runner judges
-each data set independently. It requires the benchmark's validation line, matching
-CRCs and at least ten seconds' worth of CPU ticks. The performance stage uses
-the completed iteration count and elapsed ticks from UART to calculate its
-rate. The validation stage reports its verdict.
+Use any entry in this table with `--coremark-variant`. Repeat the option
+to select more than one pair. Each selection runs performance and validation.
+
+| Environment | Tuned with profiles | Tuned without profiles | Plain GCC `-O3` |
+| --- | --- | --- | --- |
+| On-chip code, data and stack | `bram-pgo` | `bram-tuned` | `bram-o3` |
+| Cached DDR code, data and stack, translation off | `ddr-pgo` | `ddr-tuned` | `ddr-o3` |
+| Cached DDR in user mode with 4 KiB Sv39 pages | `sv39-pgo` | `sv39-tuned` | `sv39-o3` |
+| Debian, single process on CPU 0 | `linux-pgo` | `linux-tuned` | `linux-o3` |
+| Debian, compressed instructions on CPU 0 | — | — | `linux-o3-rvc` |
+
+The last Debian row adds compressed instructions to the plain Linux build. Both use
+`-mcmodel=medany`. Selecting Linux includes the Debian checks and requires
+the [NFS root](../../../docs/debian_nfsroot.md#coremark-executables).
+Selecting only bare-metal variants requires no Linux setup.
+
+The runner sets the memory and compiler options and runs both data sets.
+Leave the build variables unset when using these selectors.
+Set `FROST_CPU_CLK_HZ` to the actual CPU clock if it differs from the target
+default. The runner chooses enough iterations for ten seconds at eight
+iterations per second per MHz or the board's usual iteration count, whichever
+is larger. To reproduce a particular duration, set `ITERATIONS` to the count
+in the record for that program at the same clock. Both ports use this count.
+
+The [X3 record](scores.json) gives the commit of the checkout that built
+the programs, the target, CPU and DDR clocks, compiler, flags, image hashes,
+iterations, time and CRCs. The four reference
+CRCs cover the seed, list, matrix and state in that order. The final CRC
+also depends on the iteration count. The [runner options](../../../fpga/README.md#coremark-results)
+cover comparisons and partial records. To replace the record and regenerate
+both README files from a successful complete X3 run, use
+`python3 -m fpga.coremark_docs sw/apps/coremark/coremark-results-x3.json`.
 
 `scripts/coremark_sweep.py` runs and archives cycle-exact simulations across
 seed sets, link orders, compressed code and memory tiers. Each simulation
 uses one iteration and a synthetic timer. The sweep compares the cycle
 counts of validated runs. These diagnostics are ineligible for benchmark
-scoring.
+scoring. The sweep option `--pgo 0` uses the same tuning as the profiled
+build. Compare sweeps only when the recorded compiler flags match.
 
 The native simulator and demo require the UART log to open with the port's
 blank line and a single startup banner. The banner must agree with the
@@ -111,13 +138,12 @@ precede the terminal `<<PASS>>` line.
 
 ## Benchmark results
 
-CoreMark® 1.0 on the X3 (Alveo X3522PV): the 17 builds of one comparison, from
-highest to lowest. All rows use the same hardware build, without the optional
-profiling counters, one CoreMark context (one benchmark thread) and Bootlin's GCC
-16.2.0 (2026.08-1). The score is the throughput of the first completed run with
-the performance data, divided by the core clock. The last column gives the
-throughput of the validation run on the same scale. Every run took at least ten
-seconds and passed validation.
+The [CoreMark® 1.0 record](scores.json) covers one complete run of the
+regression on the X3 (Alveo X3522PV). All 13 builds use the same hardware
+without the optional profiling counters, one benchmark thread and GCC 16.2.0.
+The table sorts the scores by throughput on the performance data, divided by
+the CPU clock in MHz. The last column gives the validation throughput on the
+same scale. Each run lasts at least ten seconds and passes validation.
 
 | Where it runs | How it is compiled | CoreMark/MHz | Validation iterations/s/MHz |
 | --- | --- | ---: | ---: |
@@ -126,18 +152,14 @@ seconds and passed validation.
 | Bare metal, DDR with the MMU on | Tuned flags and a CoreMark profile | 5.98 | 5.90 |
 | Bare metal, on-chip memory | Tuned flags, no profile | 5.95 | 5.89 |
 | Bare metal, DDR | Tuned flags, no profile | 5.94 | 5.90 |
-| Bare metal, on-chip memory | `COREMARK_PGO=0` flags, no profile | 5.77 | 5.74 |
 | Debian Linux | Tuned flags and a CoreMark profile | 5.73 | 5.67 |
 | Bare metal, DDR with the MMU on | Tuned flags, no profile | 5.68 | 5.63 |
-| Bare metal, DDR | `COREMARK_PGO=0` flags, no profile | 5.55 | 5.52 |
 | Bare metal, DDR | Plain `-O3` | 5.54 | 5.48 |
 | Bare metal, on-chip memory | Plain `-O3` | 5.53 | 5.49 |
 | Debian Linux | Tuned flags, no profile | 5.42 | 5.37 |
-| Bare metal, DDR with the MMU on | `COREMARK_PGO=0` flags, no profile | 5.33 | 5.28 |
 | Bare metal, DDR with the MMU on | Plain `-O3` | 5.30 | 5.23 |
 | Debian Linux | Plain `-O3`, compressed instructions | 5.14 | 5.10 |
 | Debian Linux | Plain `-O3` | 5.07 | 5.05 |
-| Debian Linux | `COREMARK_PGO=0` flags, no profile | 5.03 | 4.98 |
 
 How it is compiled, without compressed instructions unless the row says so:
 
@@ -148,15 +170,11 @@ How it is compiled, without compressed instructions unless the row says so:
   without `-fbranch-probabilities`, `-fprofile-correction` and
   `-Wno-missing-profile`. The Linux build also drops
   `-Wno-error=coverage-mismatch`.
-- **`COREMARK_PGO=0` flags, no profile:** the options that this build variable
-  selected at the time of the measurement. The Linux build used the same
-  options. They add link-time optimization and other code-layout flags and use a
-  different `-mtune`.
 - **Plain `-O3`:** the architecture and ABI flags and `-O3`, without
   `-funroll-loops`, tuning flags or a profile. Strict aliasing stays on, as
   `-O3` implies.
 - **Plain `-O3`, compressed instructions:** the same with the C extension in
-  `-march` and with GCC's default code model.
+  `-march`.
 
 Where it runs. CoreMark's 2,000-byte work buffer is on the stack in every row:
 
@@ -167,48 +185,40 @@ Where it runs. CoreMark's 2,000-byte work buffer is on the stack in every row:
   translation. The benchmark's pages are 4 KiB, and virtual and physical
   addresses are equal.
 - **Debian Linux:** a program on one CPU under Debian 13 with Debian's riscv64
-  kernel, statically linked with glibc. Its code, data and stack are in cached
+  kernel, statically linked with musl. Its code, data and stack are in cached
   DDR4, with the MMU on.
 
 Bare metal uses FROST's port and counts CPU cycles. Linux uses CoreMark's own
-POSIX port and `clock_gettime`. Bare metal ran 20,000 timed iterations for each
-data set. On Linux, CoreMark itself chose 11,000.
-
-The bare-metal DDR builds put the stack in DDR with
-`-Wl,--defsym=__frost_ddr_stack_bytes=0x100000`. The bare-metal launcher that
-turns the MMU on and the scripts that build and start the Linux programs are not
-part of this repository.
-
-The CPU-facing on-chip memory ports and the L1 and L2 caches run at the core
-clock (1:1). The DDR4 memory clock was 8.3 times the core clock. Scores from DDR
-depend on that ratio.
+POSIX port and `clock_gettime`. The record lists the iteration count for
+each data set. The bare-metal DDR builds reserve a 1 MiB stack. The CPU-facing
+on-chip memory ports and the L1 and L2 caches run at the core clock (1:1).
+The DDR4 memory clock is 8.3 times the core clock. DDR scores depend on that
+ratio.
 
 <details>
 <summary>The same results in CoreMark's reporting format</summary>
 
-Each line gives the compiler's target and optimization flags, the run settings,
-the memory placement and the clock ratios. The lines leave out include paths,
-linker script arguments and defines of the port, such as the clock, the memory
-sizes and the text that the program prints about itself.
+Each line gives the performance score, compiler options, memory placement
+and clock ratios. It omits include paths (`-I`), linker scripts (`-T`), UART
+and profiling counter settings, the CPU clock, capacity defines, the DDR
+capacity symbol and the strings that the port prints about itself.
+
+<!-- coremark-reports -->
 
 ```text
-CoreMark/MHz 1.0 : 6.68 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo / On-chip code, data and stack, 1:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 6.43 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo / DDR4 code, data and stack, MMU off, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.98 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc -Wl,--wrap=main --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.95 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo / On-chip code, data and stack, 1:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.94 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo / DDR4 code, data and stack, MMU off, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.77 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fno-crossjumping -freorder-blocks-and-partition -flto --param max-completely-peeled-insns=0 --param max-completely-peel-times=0 -mtune=sifive-7-series / On-chip code, data and stack, 1:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 6.68 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 6.43 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU off, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.98 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 -Wl,--wrap=main / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.95 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.94 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU off, 8.3:1 memory, 1:1 cache
 CoreMark/MHz 1.0 : 5.73 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -Wno-error=coverage-mismatch -mtune=generic-ooo -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.68 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc -Wl,--wrap=main --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.55 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fno-crossjumping -freorder-blocks-and-partition -flto --param max-completely-peeled-insns=0 --param max-completely-peel-times=0 -mtune=sifive-7-series / DDR4 code, data and stack, MMU off, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.54 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc -fstrict-aliasing / DDR4 code, data and stack, MMU off, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.53 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc -fstrict-aliasing / On-chip code, data and stack, 1:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.68 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 -Wl,--wrap=main / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.54 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU off, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.53 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
 CoreMark/MHz 1.0 : 5.42 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.33 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc -Wl,--wrap=main --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fno-crossjumping -freorder-blocks-and-partition -flto --param max-completely-peeled-insns=0 --param max-completely-peel-times=0 -mtune=sifive-7-series / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.30 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc -Wl,--wrap=main -fstrict-aliasing / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.30 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 -Wl,--wrap=main / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
 CoreMark/MHz 1.0 : 5.14 / GCC 16.2.0 -O3 -march=rv64imafdc_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -static -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
 CoreMark/MHz 1.0 : 5.07 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.03 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fno-crossjumping -freorder-blocks-and-partition -flto --param max-completely-peeled-insns=0 --param max-completely-peel-times=0 -mtune=sifive-7-series -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
 ```
 
 </details>
@@ -217,13 +227,14 @@ CoreMark is a registered trademark of the Standard Performance Evaluation
 Corporation (SPEC). The results follow the benchmark's
 [run and reporting rules](https://github.com/eembc/coremark#run-rules).
 
-The default build in on-chip memory in detail, 20,000 iterations per data set.
-Only the run with the performance data gives a CoreMark score:
+### The default build in on-chip memory in detail
 
-| Data set | `seedcrc` | Iterations/s/MHz | UART iterations/s | Cycles/iteration | Total ticks | Elapsed (s) |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Performance | `0xe9f5` | 6.68 (6.682513) | 1076.772108 | 149,644.30 | 2,992,886,066 | 18.574 |
-| Validation | `0x18f2` | 6.63 (6.633589) | 1068.888808 | 150,747.96 | 3,014,959,292 | 18.711 |
+Only the run with the performance data gives a CoreMark score.
+
+| Data set | `seedcrc` | Iterations | Iterations/s/MHz | Iterations/s | Cycles/iteration | Total ticks | Elapsed (s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Performance | `0xe9f5` | 20,000 | 6.68 (6.682513) | 1076.772109 | 149,644.30 | 2,992,886,066 | 18.574 |
+| Validation | `0x18f2` | 20,000 | 6.63 (6.633589) | 1068.888807 | 150,747.96 | 3,014,959,292 | 18.711 |
 
 The single-iteration Verilator BRAM correctness run for that configuration
 measured 157,726 ticks.
