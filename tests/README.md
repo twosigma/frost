@@ -2002,8 +2002,8 @@ and supplies its tagged write before control entry.
 A second case also waits for the dependent loads or stores to queue
 before returning the older read. It holds a DMA write's invalidating
 probe behind a local SC in `LocalWaitWrite`. It releases the younger read
-when the L1D accepts the SC. Aligned load access faults or registered
-misaligned store faults then deny the first SC result slot.
+when the SC arms. Aligned load access faults or registered misaligned
+store faults then deny the first SC result slot.
 With and without a machine software interrupt (MSIP) drain, the
 case checks that the held probe overlaps the slot denial and that the tagged
 write completes before the cache captures the probe and returns `R` within
