@@ -696,8 +696,16 @@ module zvkt_exec_formal #(
             assert (
                 !gen_copy[c].gen_fp_slide.dut.u_lane.entry_valid_q
                 && gen_copy[c].gen_fp_slide.dut.u_lane.select_valid_q == 0
+                && !gen_copy[c].gen_fp_slide.dut.u_lane.o_valid
+                && gen_copy[c].gen_fp_slide.dut.u_lane.u_div.state == 0
+                && gen_copy[c].gen_fp_slide.dut.u_lane.u_estimate.valid_q == 0
+                && !gen_copy[c].gen_fp_slide.dut.u_lane.u_estimate.o_valid
                 && !gen_copy[c].gen_fp_slide.dut.g_lane[1].u_lane.entry_valid_q
                 && gen_copy[c].gen_fp_slide.dut.g_lane[1].u_lane.select_valid_q == 0
+                && !gen_copy[c].gen_fp_slide.dut.g_lane[1].u_lane.o_valid
+                && gen_copy[c].gen_fp_slide.dut.g_lane[1].u_lane.u_div.state == 0
+                && gen_copy[c].gen_fp_slide.dut.g_lane[1].u_lane.u_estimate.valid_q == 0
+                && !gen_copy[c].gen_fp_slide.dut.g_lane[1].u_lane.u_estimate.o_valid
             );
           end
         end
@@ -708,9 +716,16 @@ module zvkt_exec_formal #(
         if (started && !rst) begin
           assert (
               gen_copy[c].gen_fp_slide.dut.tag_count_q == 0
-              && !gen_copy[c].gen_fp_slide.dut.return_valid_q
               && !gen_copy[c].gen_fp_slide.dut.stream_we_q
               && !gen_copy[c].gen_fp_slide.dut.broadcast_pending_q
+              && !gen_copy[c].gen_fp_slide.dut.cmp_q
+              && !gen_copy[c].gen_fp_slide.dut.cmp_reserved_q
+              && !gen_copy[c].gen_fp_slide.dut.cmp_prod_done_q
+              && !gen_copy[c].gen_fp_slide.dut.redminmax_q
+              && !gen_copy[c].gen_fp_slide.dut.mm_active_q
+              && !gen_copy[c].gen_fp_slide.dut.mm_prod_done_q
+              && gen_copy[c].gen_fp_slide.dut.mm_flt_q == 0
+              && !gen_copy[c].gen_fp_slide.dut.mask_skip_q
           );
           // WAIT_RESULT, STREAM, DRAIN, BCAST_FORMAT and BCAST_WRITE.
           assert (

@@ -62,7 +62,7 @@ wire lock_en = seen && !changed_mode;
     if (lock_en) begin \
       assert (G_L.o_valid == D_L.o_valid); \
       assert (G_L.o_valid == due[K_IDX][0]); \
-      if (gold.state >= 4) \
+      if (gold.state >= 4 || gold.mm_active_q) \
         assert ({G_L.o_ready, G_L.o_ready_next, G_L.o_latency} == \
                 {D_L.o_ready, D_L.o_ready_next, D_L.o_latency}); \
       assert (G_L.entry_valid_q == D_L.entry_valid_q); \
@@ -251,6 +251,11 @@ wire serial_wait = gst == 11 && !gold.ordered_sum_q && !gold.stream_q;
 wire [6:0] r0_plus = due[0] != 0 ? remaining[0] + 7'd1 : 7'd0;
 wire [6:0] r1_plus = due[1] != 0 ? remaining[1] + 7'd1 : 7'd0;
 wire [6:0] max_plus = r0_plus >= r1_plus ? r0_plus : r1_plus;
+localparam int LockMaskBits = $clog2(VLEN);
+localparam int LockByteBits = $clog2(Bytes);
+localparam int LockHeadByteBits = LockByteBits > 7 ? LockByteBits : 7;
+wire [3:0] mm_due_count = 4'(due[0][0]) + 4'(due[0][1]) + 4'(due[0][2]) + 4'(due[0][3]) +
+    4'(due[1][0]) + 4'(due[1][1]) + 4'(due[1][2]) + 4'(due[1][3]);
 
 // Decode legality helper on the captured instruction so induction keeps
 // the in-flight instruction inside the legal FP domain.
@@ -287,9 +292,15 @@ always_comb begin
     assert (gst <= 17 && gst != 16);
     if (!REG_DATA) assert (gst != 2 && gst != 6);
     assert ({gold.state, gold.tag_count_q, gold.tag_head_q, gold.tag_tail_q,
-             gold.return_valid_q, gold.return_remaining_q, gold.u_contexts.valid_q} ==
+             gold.return_remaining_q, gold.u_contexts.valid_q,
+             gold.cmp_q, gold.cmp_reserved_q, gold.cmp_prod_done_q,
+             gold.redminmax_q, gold.mm_active_q, gold.mm_prod_done_q,
+             gold.mm_cnt_q, gold.mm_flt_q, gold.mm_pmu_q, gold.mask_skip_q} ==
             {dut.state, dut.tag_count_q, dut.tag_head_q, dut.tag_tail_q,
-             dut.return_valid_q, dut.return_remaining_q, dut.u_contexts.valid_q});
+             dut.return_remaining_q, dut.u_contexts.valid_q,
+             dut.cmp_q, dut.cmp_reserved_q, dut.cmp_prod_done_q,
+             dut.redminmax_q, dut.mm_active_q, dut.mm_prod_done_q,
+             dut.mm_cnt_q, dut.mm_flt_q, dut.mm_pmu_q, dut.mask_skip_q});
     // These callers leave read-ahead disabled. Its controls stay clear from
     // reset, so every register boundary takes the original address stages.
     assert (!gold.roll_q && !gold.force_addr_q && !gold.swapped_q &&
@@ -339,8 +350,10 @@ always_comb begin
       assert (gold.query_valid_q);
       if (i_prepare || i_valid) assert (gold.query_same);
     end
-    if (gst == 15) begin
+    if (gst == 15 || gold.mm_active_q) begin
       assert (gold.lane_ready_q == dut.lane_ready_q);
+    end
+    if (gst == 15) begin
       assert (gold.order_ok_q == dut.order_ok_q);
     end
 
@@ -453,11 +466,12 @@ always_comb begin
       assert ({gold.u_lane.i_kind, gold.u_lane.i_op, gold.u_lane.i_aw, gold.u_lane.i_bw,
                gold.u_lane.i_dw, gold.u_lane.i_rm, gold.u_lane.i_signed,
                gold.u_lane.i_neg_prod, gold.u_lane.i_neg_add,
-               gold.u_lane.i_a, gold.u_lane.i_b, gold.u_lane.i_c} ==
+               gold.u_lane.i_a, gold.u_lane.i_b} ==
               {dut.u_lane.i_kind, dut.u_lane.i_op, dut.u_lane.i_aw, dut.u_lane.i_bw,
                dut.u_lane.i_dw, dut.u_lane.i_rm, dut.u_lane.i_signed,
                dut.u_lane.i_neg_prod, dut.u_lane.i_neg_add,
-               dut.u_lane.i_a, dut.u_lane.i_b, dut.u_lane.i_c});
+               dut.u_lane.i_a, dut.u_lane.i_b});
+      if (!gold.redminmax_q) assert (gold.u_lane.i_c == dut.u_lane.i_c);
     end
     if (gold.lane_launch[1]) begin
       assert ({gold.g_lane[1].u_lane.i_kind, gold.g_lane[1].u_lane.i_op,
@@ -465,13 +479,14 @@ always_comb begin
                gold.g_lane[1].u_lane.i_dw, gold.g_lane[1].u_lane.i_rm,
                gold.g_lane[1].u_lane.i_signed, gold.g_lane[1].u_lane.i_neg_prod,
                gold.g_lane[1].u_lane.i_neg_add, gold.g_lane[1].u_lane.i_a,
-               gold.g_lane[1].u_lane.i_b, gold.g_lane[1].u_lane.i_c} ==
+               gold.g_lane[1].u_lane.i_b} ==
               {dut.g_lane[1].u_lane.i_kind, dut.g_lane[1].u_lane.i_op,
                dut.g_lane[1].u_lane.i_aw, dut.g_lane[1].u_lane.i_bw,
                dut.g_lane[1].u_lane.i_dw, dut.g_lane[1].u_lane.i_rm,
                dut.g_lane[1].u_lane.i_signed, dut.g_lane[1].u_lane.i_neg_prod,
                dut.g_lane[1].u_lane.i_neg_add, dut.g_lane[1].u_lane.i_a,
-               dut.g_lane[1].u_lane.i_b, dut.g_lane[1].u_lane.i_c});
+               dut.g_lane[1].u_lane.i_b});
+      if (!gold.redminmax_q) assert (gold.g_lane[1].u_lane.i_c == dut.g_lane[1].u_lane.i_c);
     end
 
     // Active instruction registers and decode legality.
@@ -497,7 +512,13 @@ always_comb begin
       end else begin
         assert (gold.sew_q >= 2'd1);
       end
-      assert (gold.stream_q == vec_pkg::vector_fp_stream(gold.insn_q));
+      assert (gold.stream_q == (vec_pkg::vector_fp_stream(
+          gold.insn_q
+      ) || (gold.f6 >= 6'h18 && gold.f6 <= 6'h1f) ||
+          (gold.insn_q[14:12] != 5 && (gold.f6 == 6'h05 || gold.f6 == 6'h07))));
+      assert (gold.cmp_q == (gold.f6 >= 6'h18 && gold.f6 <= 6'h1f));
+      assert (gold.redminmax_q == (gold.insn_q[14:12] != 5 &&
+              (gold.f6 == 6'h05 || gold.f6 == 6'h07)));
       assert (gold.broadcast_q == (gold.insn_q[31:26] == 6'h17 && gold.insn_q[25]));
       assert (gold.u_contexts.overlap_q[gold.context_q] == vec_pkg::vector_fp_overlap(gold.insn_q));
       assert ({gold.insn_q, gold.sew_q, gold.rm_q, gold.vl_q, gold.idx_q, gold.limit_q,
@@ -508,8 +529,31 @@ always_comb begin
                dut.scalar_q, dut.stream_q, dut.broadcast_q, dut.first_snapshot_q,
                dut.forward_sources_q, dut.forward_owner_q, dut.acc_flags_q,
                dut.idx_done_q, dut.raddr_q});
-      if (gold.reduce_op_d) assert (!gold.stream_q && !gold.broadcast_q);
+      if (gold.reduce_op_d)
+        assert (!gold.broadcast_q && (gold.stream_q == (gold.f6 == 6'h05 || gold.f6 == 6'h07)));
       if (gst == 1 && gold.reduce_op_d) assert (gold.idx_q == 0);
+      if (gst inside {1, 2, 3}) begin
+        assert (gold.idx_done_q == (gold.idx_q >= gold.limit_q));
+        assert (gold.first_snapshot_q == (gold.stream_q && gold.idx_q == 0 && gold.limit_q != 0));
+      end
+      if (gst == 1)
+        assert (!gold.mask_skip_q);
+        else assert (gold.mask_skip_q == gold.mask_skip_d);
+      if (gold.mask_skip_q) begin
+        if (gst inside {4, 5, 6, 7, 8, 15}) begin
+          assert (gold.group_active_q == dut.group_active_q);
+          if (!(gst == 4 && gold.idx_done_q)) assert (gold.cur_grp_q == dut.cur_grp_q);
+        end
+        if (gst inside {6, 7, 8, 15}) assert (gold.cur_grp_beats_q == dut.cur_grp_beats_q);
+        if (gst == 15) begin
+          assert ({gold.skip_next_group_end_q, gold.skip_next_final_q} ==
+                  {dut.skip_next_group_end_q, dut.skip_next_final_q});
+          if (!gold.skip_next_final_q) begin
+            assert (gold.skip_next_idx_q == dut.skip_next_idx_q);
+            if (gold.skip_next_group_end_q) assert (gold.skip_next_grp_q == dut.skip_next_grp_q);
+          end
+        end
+      end
       if (gold.forwardable_q[gold.context_q]) begin
         assert (gold.vl_q == gold.forward_vl_q[gold.context_q] &&
                 gold.sew_q == gold.forward_sew_q[gold.context_q] &&
@@ -550,14 +594,10 @@ always_comb begin
           assert (gold.u_ordered_sum.widening == dut.u_ordered_sum.widening);
           assert (gold.u_ordered_sum.widening == (gold.aw != gold.dw));
         end
-      end
-      if (gst >= 4) begin
         assert ({gold.lane_kind_q, gold.lane_op_q, gold.lane_rm_q, gold.lane_signed_q,
-                 gold.lane_neg_prod_q, gold.lane_neg_add_q, gold.swap_ab_q,
-                 gold.dest_a_q, gold.mask_q} ==
+                 gold.lane_neg_prod_q, gold.lane_neg_add_q, gold.swap_ab_q, gold.dest_a_q} ==
                 {dut.lane_kind_q, dut.lane_op_q, dut.lane_rm_q, dut.lane_signed_q,
-                 dut.lane_neg_prod_q, dut.lane_neg_add_q, dut.swap_ab_q,
-                 dut.dest_a_q, dut.mask_q});
+                 dut.lane_neg_prod_q, dut.lane_neg_add_q, dut.swap_ab_q, dut.dest_a_q});
         assert ({gold.lane_kind_q, gold.lane_op_q,
                  gold.lane_neg_prod_q, gold.lane_neg_add_q, gold.swap_ab_q, gold.dest_a_q} ==
                 {gold.lane_kind, gold.lane_op,
@@ -580,6 +620,9 @@ always_comb begin
         if (gold.lane_kind_q inside {1, 2}) assert (gold.dw != 0);
         if (gold.lane_kind_q == 2) assert (!gold.u_contexts.overlap_q[gold.context_q]);
       end
+      if (gst >= 4) begin
+        assert (gold.mask_q == dut.mask_q);
+      end
       if (gst == 17) begin
         assert (gold.broadcast_q);
         assert ({gold.broadcast_byte_q, gold.broadcast_limit_q, gold.broadcast_live_q,
@@ -594,7 +637,8 @@ always_comb begin
         assert ({gold.a_q, gold.b_q, gold.c_q, gold.active_q, gold.flags_q} ==
                 {dut.a_q, dut.b_q, dut.c_q, dut.active_q, dut.flags_q});
       end
-      if (gst != 1 && gold.reduce_op && (gold.idx_q != 0 || (gst inside {9, 10, 11, 12, 13})))
+      if (gst != 1 && gold.reduce_op && !gold.redminmax_q &&
+          (gold.idx_q != 0 || (gst inside {9, 10, 11, 12, 13})))
         assert (gold.acc_q == dut.acc_q);
       if (gst inside {10, 11, 12, 13}) assert (gold.write_q == dut.write_q);
       if (gst == 10) assert (gold.take_b_q == dut.take_b_q);
@@ -602,7 +646,7 @@ always_comb begin
         assert ({gold.ordered_next_a_q, gold.ordered_next_active_q} ==
                 {dut.ordered_next_a_q, dut.ordered_next_active_q});
       if (gst inside {12, 13}) assert (gold.result_q == dut.result_q);
-      if ((gst == 8 || gst == 15) && gold.stream_q)
+      if ((gst inside {2, 3, 6, 7, 8, 15}) && gold.stream_q)
         assert (gold.stream_offsets_q == dut.stream_offsets_q);
       if (gst == 15) begin
         assert (gold.stream_q && gold.stream_active_q == dut.stream_active_q);
@@ -613,25 +657,73 @@ always_comb begin
       end
     end
 
+    // Streamed FP compare and pipelined min/max reduction invariants.
+    assert (!(gold.cmp_q && gold.redminmax_q));
+    if (!gold.cmp_q) assert (!gold.cmp_reserved_q && !gold.cmp_prod_done_q);
+    if (!gold.redminmax_q) assert (!gold.mm_active_q && !gold.mm_prod_done_q && gold.mm_flt_q == 0);
+    if (gold.cmp_q) begin
+      assert (gold.u_contexts.valid_q == (2'b01 << gold.context_q) &&
+              !gold.u_contexts.overlap_q[gold.context_q]);
+      assert (gold.u_contexts.finished_q[gold.context_q] == gold.cmp_prod_done_q);
+      assert (gold.cmp_prod_done_q == (gst == 0));
+      assert (gold.vd == dut.vd && gold.context_q == dut.context_q);
+      assert (!gold.stream_we_q && !gold.broadcast_pending_q);
+      if ((gst inside {1, 2, 3}) || (gst == 4 && gold.idx_done_q))
+        assert (!gold.cmp_reserved_q && !gold.cmp_prod_done_q && gold.tag_count_q == 0);
+      if (gold.cmp_prod_done_q || gold.tag_count_q != 0) assert (gold.cmp_reserved_q);
+      if (gst == 0 || gst >= 4) begin
+        assert ({gold.mask_accum_q, gold.mask_wbe_q, gold.cmp_ne_q} ==
+                {dut.mask_accum_q, dut.mask_wbe_q, dut.cmp_ne_q});
+      end
+    end
+    if (gold.redminmax_q) begin
+      assert (gold.u_contexts.valid_q == (2'b01 << gold.context_q) &&
+              !gold.u_contexts.overlap_q[gold.context_q]);
+      assert (gold.tag_count_q == 0 && !gold.stream_we_q && !gold.broadcast_pending_q);
+      assert (gold.u_contexts.finished_q[gold.context_q] ==
+              (gold.mm_active_q && gold.mm_prod_done_q));
+      assert (gold.vd == dut.vd && gold.context_q == dut.context_q);
+      if (gst == 0) assert (gold.mm_active_q && gold.mm_prod_done_q);
+      assert (gold.mm_active_q ==
+              (gst == 0 || (gst inside {5, 6, 7, 8, 15}) || (gst == 4 && !gold.idx_done_q)));
+      if (!gold.mm_active_q) assert (!gold.mm_prod_done_q && gold.mm_flt_q == 0);
+      if (gold.mm_active_q) begin
+        assert (gold.mm_prod_done_q == (gst == 0));
+        assert (gold.mm_cnt_q <= 2'd3);
+        assert ({gold.dw, gold.aw, gold.bw, gold.lane_kind_q, gold.lane_op_q, gold.lane_rm_q,
+                 gold.lane_signed_q, gold.lane_neg_prod_q, gold.lane_neg_add_q, gold.mm_flags_q} ==
+                {dut.dw, dut.aw, dut.bw, dut.lane_kind_q, dut.lane_op_q, dut.lane_rm_q,
+                 dut.lane_signed_q, dut.lane_neg_prod_q, dut.lane_neg_add_q, dut.mm_flags_q});
+        assert (gold.lane_kind_q == 1 && (gold.lane_op_q == 4'd3 || gold.lane_op_q == 4'd4) &&
+                gold.dw >= 1);
+        for (int i = 0; i < 3; i++)
+        if (2'(i) < gold.mm_cnt_q) assert (gold.mm_acc_q[i] == dut.mm_acc_q[i]);
+      end
+    end
+
     // Writeback and tag FIFO payload lockstep + exact pending_q conservation.
     // Older context tags always occupy a contiguous prefix of the tag FIFO.
     assert (!(gst == 13 && (gold.stream_we_q || gold.broadcast_pending_q)));
-    wb0 = 6'(gold.return_valid_q && !gold.return_context_q) +
-          6'(gold.stream_we_q && !gold.stream_context_q) +
+    wb0 = 6'(gold.stream_we_q && !gold.stream_context_q) +
           6'(gold.broadcast_pending_q && !gold.broadcast_context_q) +
-          6'(gst == 13 && gold.write_q && !gold.context_q);
-    wb1 = 6'(gold.return_valid_q && gold.return_context_q) +
-          6'(gold.stream_we_q && gold.stream_context_q) +
+          6'(gst == 13 && gold.write_q && !gold.context_q) +
+          6'(gold.cmp_reserved_q && !gold.context_q) +
+          6'(gold.mm_active_q && !gold.context_q);
+    wb1 = 6'(gold.stream_we_q && gold.stream_context_q) +
           6'(gold.broadcast_pending_q && gold.broadcast_context_q) +
-          6'(gst == 13 && gold.write_q && gold.context_q);
+          6'(gst == 13 && gold.write_q && gold.context_q) +
+          6'(gold.cmp_reserved_q && gold.context_q) +
+          6'(gold.mm_active_q && gold.context_q);
     if (gold.u_contexts.valid_q == 2'b00) begin
       assert (wb0 == 6'd0 && wb1 == 6'd0 && gold.tag_count_q == 6'd0);
     end else if (gold.u_contexts.valid_q == 2'b01) begin
-      assert (wb1 == 6'd0 && gold.u_contexts.pending_q[0] == gold.tag_count_q + wb0);
+      assert (wb1 == 6'd0 &&
+              gold.u_contexts.pending_q[0] == (gold.cmp_q ? 6'd0 : gold.tag_count_q) + wb0);
       for (int k = 0; k < 32; k++)
       if (5'(k - gold.tag_head_q) < gold.tag_count_q) assert (!gold.tag_context_q[k]);
     end else if (gold.u_contexts.valid_q == 2'b10) begin
-      assert (wb0 == 6'd0 && gold.u_contexts.pending_q[1] == gold.tag_count_q + wb1);
+      assert (wb0 == 6'd0 &&
+              gold.u_contexts.pending_q[1] == (gold.cmp_q ? 6'd0 : gold.tag_count_q) + wb1);
       for (int k = 0; k < 32; k++)
       if (5'(k - gold.tag_head_q) < gold.tag_count_q) assert (gold.tag_context_q[k]);
     end else begin
@@ -652,13 +744,19 @@ always_comb begin
               {dut.serial_waddr_q, dut.serial_wdata_q, dut.serial_wbe_q});
       if (gold.broadcast_pending_q) assert (gold.broadcast_context_q == dut.broadcast_context_q);
     end
-    if (gold.return_valid_q) begin
-      assert ({gold.return_byte_q, gold.return_context_q, gold.return_vd_q, gold.return_dw_q,
-               gold.return_active_q, gold.return_flags_q} ==
-              {dut.return_byte_q, dut.return_context_q, dut.return_vd_q, dut.return_dw_q,
-               dut.return_active_q, dut.return_flags_q});
-      for (int l = 0; l < 2; l++)
-      if (gold.return_active_q[l]) assert (gold.return_data_q[l] == dut.return_data_q[l]);
+    if (gold.tag_count_q != 0) begin
+      assert ({gold.head_idx_q, gold.head_byte_q, gold.head_waddr_q,
+               gold.head_active_q, gold.head_context_q, gold.head_dw_q} ==
+              {dut.head_idx_q, dut.head_byte_q, dut.head_waddr_q,
+               dut.head_active_q, dut.head_context_q, dut.head_dw_q});
+      assert (gold.head_idx_q == gold.tags_q[gold.tag_head_q][LockMaskBits-1:0]);
+      assert (gold.head_byte_q ==
+              LockHeadByteBits'(gold.tags_q[gold.tag_head_q] << gold.tag_dw_q[gold.tag_head_q]));
+      assert (gold.head_waddr_q == gold.tag_vd_q[gold.tag_head_q] +
+              5'((gold.tags_q[gold.tag_head_q] << gold.tag_dw_q[gold.tag_head_q]) >> LockByteBits));
+      assert (gold.head_active_q == gold.tag_active_q[gold.tag_head_q]);
+      assert (gold.head_context_q == gold.tag_context_q[gold.tag_head_q]);
+      assert (gold.head_dw_q == gold.tag_dw_q[gold.tag_head_q]);
     end
     if (gold.stream_we_q) begin
       assert ({gold.stream_context_q, gold.stream_waddr_q, gold.stream_wbe_q} ==
@@ -687,18 +785,28 @@ always_comb begin
     if (serial_wait) begin
       assert (gold.return_remaining_q == 0);
       assert (gold.tag_count_q == 0 && due[1] == 0 && !iter_busy[1] && $onehot(due[0]));
-      assert (!gold.return_valid_q && !gold.stream_we_q && !gold.broadcast_pending_q);
+      assert (!gold.stream_we_q && !gold.broadcast_pending_q);
       assert (gold.u_contexts.valid_q == (2'b01 << gold.context_q) &&
               !gold.u_contexts.overlap_q[gold.context_q]);
+    end else if (gold.redminmax_q) begin
+      assert (gold.return_remaining_q == 0 && gold.tag_count_q == 0);
+      assert (!iter_busy[0] && !iter_busy[1]);
+      assert (due[0][65:4] == 0 && due[1][65:4] == 0);
+      assert (gold.mm_flt_q == mm_due_count);
+      if (gold.mm_active_q)
+        assert (gold.mm_cnt_q != 0 || gold.mm_flt_q != 0);
+        else assert (beat_union == 0);
     end else begin
       if (gst != 0 && !gold.u_contexts.overlap_q[gold.context_q]) begin
         assert (gold.u_contexts.valid_q == (2'b01 << gold.context_q));
         if (!gold.stream_q) assert (!iter_busy[0] && !iter_busy[1]);
-        if (!iter_busy[0] && !iter_busy[1]) assert (gold.tag_count_q == 0 && beat_union == 0);
+        if (!iter_busy[0] && !iter_busy[1]) begin
+          if (!gold.cmp_q) assert (gold.tag_count_q == 0 && beat_union == 0);
+        end
       end
       if (gst != 0 && !gold.stream_q && !gold.broadcast_q) begin
         assert (gold.tag_count_q == 0 && beat_union == 0 && !iter_busy[0] && !iter_busy[1] &&
-                !gold.return_valid_q && !gold.stream_we_q && !gold.broadcast_pending_q);
+                !gold.stream_we_q && !gold.broadcast_pending_q);
         assert (gold.u_contexts.valid_q == (2'b01 << gold.context_q) &&
                 !gold.u_contexts.overlap_q[gold.context_q]);
       end
@@ -777,7 +885,7 @@ always_comb begin
     if (gst == 15 && gold.order_ok_q && gold.lane_latency != 0) begin
       assert (gold.lane_latency >= gold.return_remaining_q);
     end
-    if (gst == 15) begin
+    if (gst == 15 || gold.mm_active_q) begin
       assert (gold.lane_ready_q == gold.lane_readies);
       assert (dut.lane_ready_q == dut.lane_readies);
     end
@@ -851,10 +959,8 @@ always_comb begin
       if (dst inside {5'd1, 5'd2, 5'd3} || (dst == 5'd4 && dut.idx_done_q))
         assert (!dut.cmp_reserved_q);
       if (!dut.cmp_reserved_q)
-        assert (dut.tag_count_q == 6'd0 && !dut.return_valid_q &&
-                dut.return_remaining_q == 5'd0 && beat_union == 66'd0);
+        assert (dut.tag_count_q == 6'd0 && dut.return_remaining_q == 5'd0 && beat_union == 66'd0);
       assert (dut.return_remaining_q == max_plus[4:0]);
-      if (dut.return_valid_q) assert (dut.return_context_q == d_ctx);
       rank = 6'd0;
       for (int b = 0; b < 4; b++) begin
         if (beat_union[b]) begin
@@ -867,7 +973,7 @@ always_comb begin
     end else if (dut.redminmax_q) begin
       assert (!dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
               !dut.stream_we_q && d_is_mm &&
-              dut.tag_count_q == 6'd0 && !dut.return_valid_q &&
+              dut.tag_count_q == 6'd0 &&
               dut.return_remaining_q == 5'd0);
       assert (dut.u_contexts.valid_q == (2'b01 << d_ctx));
       assert (dut.u_contexts.pending_q[d_ctx] == 6'(dut.mm_active_q));
@@ -889,7 +995,7 @@ always_comb begin
     end else begin
       assert (dst == 5'd0 && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
               !dut.mm_active_q && !dut.mm_prod_done_q && dut.mm_flt_q == 4'd0 &&
-              dut.tag_count_q == 6'd0 && !dut.return_valid_q &&
+              dut.tag_count_q == 6'd0 &&
               dut.return_remaining_q == 5'd0 && beat_union == 66'd0);
       if (dut.stream_we_q) begin
         assert (dut.u_contexts.valid_q == (2'b01 << d_ctx) &&

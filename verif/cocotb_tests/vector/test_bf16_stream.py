@@ -179,7 +179,7 @@ async def score_stream(dut: Any) -> None:
                     expected = execute(word, image, check=softfloat)
                     assert not expected.trap
                     advance = rolling and image.start == 0 and image.vl > 8
-                    first = (7 + 2 * registered) if image.start else (4 + registered)
+                    first = (6 + 2 * registered) if image.start else (3 + registered)
                     last = cycle + 3 + registered
                     for i in range(
                         image.start & ~1, image.vl if image.start < image.vl else 0, 2
@@ -187,7 +187,7 @@ async def score_stream(dut: Any) -> None:
                         groups = (i * 4 // size) - (image.start * 4 // size)
                         t = cycle + first + (i - (image.start & ~1)) // 2
                         if not advance:
-                            t += groups * (4 + registered)
+                            t += groups * (3 + registered)
                         last = max(last, t)
                         active = addr = enable = data = results = flags = 0
                         for lane in range(2):
@@ -214,8 +214,8 @@ async def score_stream(dut: Any) -> None:
                             assert t not in launches
                             launches[t] = active
                             returns[t + 9] = active, results, flags, owner
-                            writes[t + 11] = addr, enable, data, owner
-                            last = t + 11
+                            writes[t + 10] = addr, enable, data, owner
+                            last = t + 10
                     finish = max(finish + 1, last + 1)
                     done[finish] = owner, expected.delta
                     owner ^= 1
@@ -243,11 +243,11 @@ async def score_stream(dut: Any) -> None:
                             assert ((int(bus.value) ^ bits) >> (lane * width)) % (
                                 1 << width
                             ) == 0
-            assert int(dut.return_valid_q.value) == (cycle - 1 in returns)
-            if cycle - 1 in returns:
-                _, _, flags, slot = returns[cycle - 1]
-                assert int(dut.return_flags_q.value) == ((flags & 31) | (flags >> 5))
-                assert int(dut.return_context_q.value) == slot
+            assert int(dut.stream_result.value) == (cycle in returns)
+            if cycle in returns:
+                _, _, flags, slot = returns[cycle]
+                assert int(dut.beat_flags.value) == ((flags & 31) | (flags >> 5))
+                assert int(dut.head_context_q.value) == slot
             addresses = int(dut.o_raddr.value)
             reads = 0
             for port in range(4):

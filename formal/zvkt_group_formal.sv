@@ -117,13 +117,29 @@ module zvkt_group_formal #(
     always_ff @(posedge i_clk) begin
       if (started && !rst) begin
         assert (!gen_copy[0].dut.u_fp_exec.u_lane.entry_valid_q &&
-                gen_copy[0].dut.u_fp_exec.u_lane.select_valid_q == 0);
+                gen_copy[0].dut.u_fp_exec.u_lane.select_valid_q == 0 &&
+                !gen_copy[0].dut.u_fp_exec.u_lane.o_valid &&
+                gen_copy[0].dut.u_fp_exec.u_lane.u_div.state == 0 &&
+                gen_copy[0].dut.u_fp_exec.u_lane.u_estimate.valid_q == 0 &&
+                !gen_copy[0].dut.u_fp_exec.u_lane.u_estimate.o_valid);
         assert (!gen_copy[0].dut.u_fp_exec.g_lane[1].u_lane.entry_valid_q &&
-                gen_copy[0].dut.u_fp_exec.g_lane[1].u_lane.select_valid_q == 0);
+                gen_copy[0].dut.u_fp_exec.g_lane[1].u_lane.select_valid_q == 0 &&
+                !gen_copy[0].dut.u_fp_exec.g_lane[1].u_lane.o_valid &&
+                gen_copy[0].dut.u_fp_exec.g_lane[1].u_lane.u_div.state == 0 &&
+                gen_copy[0].dut.u_fp_exec.g_lane[1].u_lane.u_estimate.valid_q == 0 &&
+                !gen_copy[0].dut.u_fp_exec.g_lane[1].u_lane.u_estimate.o_valid);
         assert (!gen_copy[1].dut.u_fp_exec.u_lane.entry_valid_q &&
-                gen_copy[1].dut.u_fp_exec.u_lane.select_valid_q == 0);
+                gen_copy[1].dut.u_fp_exec.u_lane.select_valid_q == 0 &&
+                !gen_copy[1].dut.u_fp_exec.u_lane.o_valid &&
+                gen_copy[1].dut.u_fp_exec.u_lane.u_div.state == 0 &&
+                gen_copy[1].dut.u_fp_exec.u_lane.u_estimate.valid_q == 0 &&
+                !gen_copy[1].dut.u_fp_exec.u_lane.u_estimate.o_valid);
         assert (!gen_copy[1].dut.u_fp_exec.g_lane[1].u_lane.entry_valid_q &&
-                gen_copy[1].dut.u_fp_exec.g_lane[1].u_lane.select_valid_q == 0);
+                gen_copy[1].dut.u_fp_exec.g_lane[1].u_lane.select_valid_q == 0 &&
+                !gen_copy[1].dut.u_fp_exec.g_lane[1].u_lane.o_valid &&
+                gen_copy[1].dut.u_fp_exec.g_lane[1].u_lane.u_div.state == 0 &&
+                gen_copy[1].dut.u_fp_exec.g_lane[1].u_lane.u_estimate.valid_q == 0 &&
+                !gen_copy[1].dut.u_fp_exec.g_lane[1].u_lane.u_estimate.o_valid);
       end
     end
   end
@@ -156,14 +172,20 @@ module zvkt_group_formal #(
       // stay quiet.
       assert (gen_copy[0].dut.u_fp_exec.u_contexts.valid_q == 0);
       assert (gen_copy[0].dut.u_fp_exec.tag_count_q == 0);
-      assert (!gen_copy[0].dut.u_fp_exec.return_valid_q &&
-              !gen_copy[0].dut.u_fp_exec.stream_we_q &&
-              !gen_copy[0].dut.u_fp_exec.broadcast_pending_q);
+      assert (!gen_copy[0].dut.u_fp_exec.stream_we_q &&
+              !gen_copy[0].dut.u_fp_exec.broadcast_pending_q &&
+              !gen_copy[0].dut.u_fp_exec.cmp_q &&
+              !gen_copy[0].dut.u_fp_exec.redminmax_q &&
+              !gen_copy[0].dut.u_fp_exec.mm_active_q &&
+              !gen_copy[0].dut.u_fp_exec.mask_skip_q);
       assert (gen_copy[1].dut.u_fp_exec.u_contexts.valid_q == 0);
       assert (gen_copy[1].dut.u_fp_exec.tag_count_q == 0);
-      assert (!gen_copy[1].dut.u_fp_exec.return_valid_q &&
-              !gen_copy[1].dut.u_fp_exec.stream_we_q &&
-              !gen_copy[1].dut.u_fp_exec.broadcast_pending_q);
+      assert (!gen_copy[1].dut.u_fp_exec.stream_we_q &&
+              !gen_copy[1].dut.u_fp_exec.broadcast_pending_q &&
+              !gen_copy[1].dut.u_fp_exec.cmp_q &&
+              !gen_copy[1].dut.u_fp_exec.redminmax_q &&
+              !gen_copy[1].dut.u_fp_exec.mm_active_q &&
+              !gen_copy[1].dut.u_fp_exec.mask_skip_q);
       assert (gen_copy[1].dut.u_crypto_exec.state == 0);
       assert (gen_copy[0].dut.seq_valid_q == gen_copy[1].dut.seq_valid_q);
       assert (gen_copy[0].dut.seq_started_q == gen_copy[1].dut.seq_started_q);

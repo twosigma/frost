@@ -1303,3 +1303,306 @@ async def cmp_and_redminmax_corners(dut: Any) -> None:
         checked,
         vlen,
     )
+
+
+@cocotb.test()
+async def zerobubble_and_maskskip_corners(dut: Any) -> None:
+    """Verify zero-bubble startup/output, sparse/all-zero mask skip, and slide constant time."""
+    vlen = len(dut.o_wdata)
+    reg_data = int(dut.VRF_REG_DATA.value) == 1
+    lanes = int(dut.LANES.value)
+    model = Model(vlen)
+    memory = [0] * 32
+    stats = dict(writes=0, launches=0, inflight=0)
+
+    async def memory_port() -> None:
+        stage1 = 0
+        while True:
+            await FallingEdge(dut.i_clk)
+            addresses = int(dut.o_raddr.value)
+            reads = sum(
+                memory[(addresses >> (5 * k)) & 31] << (vlen * k) for k in range(4)
+            )
+            we = int(dut.o_we.value)
+            addr = int(dut.o_waddr.value)
+            data = int(dut.o_wdata.value)
+            enable = int(dut.o_wbe.value)
+            launch = int(dut.lane_launch.value).bit_count()
+            ret = int(dut.lane_returns.value).bit_count()
+            if int(dut.i_rst.value):
+                stats.update({k: 0 for k in stats})
+            else:
+                stats["inflight"] += launch - ret
+                assert stats["inflight"] >= 0
+                stats["writes"] += we
+                stats["launches"] += launch
+            await RisingEdge(dut.i_clk)
+            await Timer(1, unit="ns")
+            if we:
+                for byte in range(vlen // 8):
+                    if enable >> byte & 1:
+                        mask = 255 << (8 * byte)
+                        memory[addr] = (memory[addr] & ~mask) | (data & mask)
+            if reg_data:
+                dut.i_rdata.value = stage1
+                stage1 = reads
+            else:
+                dut.i_rdata.value = reads
+
+    start_clock_in_reset(dut, 10)
+    for pin in (
+        "i_valid",
+        "i_prepare",
+        "i_insn",
+        "i_vl",
+        "i_vstart",
+        "i_scalar",
+        "i_frm",
+        "i_rdata",
+    ):
+        getattr(dut, pin).value = 0
+    dut.i_sew.value = 2
+    dut.i_rw_mask.value = 0xFFFFFFFF
+    dut.i_wr_mask.value = 0xFFFFFFFF
+    cocotb.start_soon(memory_port())
+    for _ in range(3):
+        await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+
+    async def run_one(
+        name: str,
+        f6: int,
+        f3: int,
+        sew: int,
+        vl: int,
+        vm: int,
+        vd: int,
+        vs2: int,
+        vs1: int,
+        scalar: int,
+        start: int,
+        label: str,
+    ) -> int:
+        memory[:] = model.regs
+        expected_flags = execute(
+            model, name, sew, vl, vm, vd, vs2, vs1, scalar, f3 == 5, 0, start
+        )
+        stats.update({k: 0 for k in stats})
+        dut.i_insn.value = (
+            f6 << 26 | vm << 25 | vs2 << 20 | vs1 << 15 | f3 << 12 | vd << 7 | 0x57
+        )
+        dut.i_sew.value = sew.bit_length() - 4
+        dut.i_vl.value = vl
+        dut.i_vstart.value = start
+        dut.i_scalar.value = scalar
+        dut.i_frm.value = 0
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+        got_flags = 0
+        pulses = 0
+        cycles = 1
+        for _ in range(25000):
+            if int(dut.o_flags_valid.value):
+                got_flags |= int(dut.o_flags.value)
+                pulses += 1
+            if int(dut.o_idle.value):
+                break
+            await FallingEdge(dut.i_clk)
+            cycles += 1
+        else:
+            raise AssertionError(f"timeout {label}")
+        ctx = f"{label} ({name} sew={sew} vl={vl} vstart={start} vm={vm} vd={vd} vs2={vs2} vs1={vs1})"
+        assert stats["inflight"] == 0, f"{ctx}: non-zero inflight at idle"
+        assert got_flags == expected_flags, (
+            f"{ctx}: flags {got_flags:#x} != {expected_flags:#x}"
+        )
+        assert pulses == (1 if expected_flags else 0), f"{ctx}: pulses={pulses}"
+        for r in range(32):
+            assert memory[r] == model.regs[r], (
+                f"{ctx}: v{r} {memory[r]:#x} != {model.regs[r]:#x}"
+            )
+        return cycles
+
+    rng = random.Random(20261226 + vlen + lanes)
+    checked = 0
+
+    def fill_snan_and_valid(sew: int, vd: int, vs2: int, vs1: int, count: int) -> None:
+        specials = _special_fp_values(sew)
+        for r in range(32):
+            model.regs[r] = rng.getrandbits(vlen)
+        for i in range(count):
+            # Alternate sNaN with finite values so any accidental masked launch raises NV
+            a_v = specials[15] if i % 3 == 0 else specials[6 + (i % 4)]
+            b_v = specials[16] if i % 5 == 0 else specials[2 + (i % 7)]
+            model.set_elem(vs2, i, sew, a_v)
+            model.set_elem(vs1, i, sew, b_v)
+            model.set_elem(vd, i, sew, specials[i % len(specials)])
+
+    # 1. All-zero v0 across m1/m4/m8 (including div/sqrt/widen/narrow/cmp/redmax).
+    for sew in (16, 32, 64):
+        per_reg = vlen // sew
+        for name, f6, f3, vs1_val, lm in (
+            ("add", 0x00, 1, 16, 1),
+            ("add", 0x00, 1, 16, 4),
+            ("macc", 0x2C, 1, 16, 8),
+            ("div", 0x20, 1, 16, 4),
+            ("sqrt", 0x13, 1, 0, 4),
+            ("eq", 0x18, 1, 16, 4),
+            ("redmax", 0x07, 1, 3, 4),
+        ):
+            vl = lm * per_reg
+            fill_snan_and_valid(sew, 24, 8, vs1_val if name != "sqrt" else 16, vl)
+            model.regs[0] = 0
+            cyc = await run_one(
+                name, f6, f3, sew, vl, 0, 24, 8, vs1_val, 0, 0, f"allzero_{name}_m{lm}"
+            )
+            if name in ("div", "sqrt"):
+                assert cyc <= 7 + int(reg_data), (name, sew, lm, cyc)
+            checked += 1
+
+    # 2. Sparse masks + stray prestart/tail v0 bits + final-reg masked-skip.
+    for sew in (16, 32, 64):
+        per_reg = vlen // sew
+        vl_m4 = 4 * per_reg
+        vl_m8 = 8 * per_reg
+        mask_all = (1 << vlen) - 1
+        sparse_cases = [
+            ("only_bit0", vl_m4, 0, 1),
+            ("only_mid_reg", vl_m4, 0, 1 << (2 * per_reg + 1)),
+            ("only_last_elem", vl_m4, 0, 1 << (vl_m4 - 1)),
+            ("final_reg_skipped", vl_m4, 0, (1 << 0) | (1 << (per_reg + 1))),
+            ("skip_middle_regs", vl_m8, 0, (1 << 1) | (1 << (7 * per_reg - 1))),
+            (
+                "stray_prestart_tail_zero",
+                vl_m4 - 2,
+                per_reg + 1,
+                mask_all ^ (((1 << (vl_m4 - 2 - (per_reg + 1))) - 1) << (per_reg + 1)),
+            ),
+            (
+                "stray_prestart_tail_one",
+                vl_m4 - 1,
+                per_reg + 1,
+                (
+                    mask_all
+                    & ~(((1 << (vl_m4 - 1 - (per_reg + 1))) - 1) << (per_reg + 1))
+                )
+                | (1 << (2 * per_reg + 1)),
+            ),
+            (
+                "odd_vstart_skip_to_end",
+                vl_m4,
+                3,
+                (1 << 0) | (1 << 1) | (1 << 2) | (1 << (3 * per_reg)),
+            ),
+            ("vstart_eq_vl_stray", per_reg, per_reg, mask_all),
+            ("vl_zero_stray", 0, 0, mask_all),
+        ]
+        for name, f6, f3, vs1_arg in (
+            ("add", 0x00, 1, 16),
+            ("macc", 0x2C, 1, 16),
+            ("div", 0x20, 1, 16),
+            ("sqrt", 0x13, 1, 0),
+        ):
+            for tag, vl, start, v0_pat in sparse_cases:
+                if vl > 8 * per_reg or (vl > 4 * per_reg and name in ("div", "sqrt")):
+                    continue
+                fill_snan_and_valid(sew, 24, 8, 16, max(vl, 1))
+                model.regs[0] = v0_pat & mask_all
+                await run_one(
+                    name,
+                    f6,
+                    f3,
+                    sew,
+                    vl,
+                    0,
+                    24,
+                    8,
+                    vs1_arg,
+                    0,
+                    start,
+                    f"sparse_{name}_{tag}",
+                )
+                checked += 1
+
+    # 3. Widening and narrowing masked-skip across multiple registers (raddr recomputation!).
+    for sew in (16, 32):
+        per_reg = vlen // sew
+        vl = 2 * per_reg  # LMUL=2 -> wide dest/src spans 4 regs
+        mask_all = (1 << vlen) - 1
+        wide_narrow_masks = [
+            0,
+            1 << (vl - 1),
+            (1 << 0) | (1 << (per_reg + 1)),
+            (1 << (per_reg // 2 + 1)) | (1 << (vl - 2)),
+            mask_all ^ (((1 << (vl - 3)) - 1) << 3),
+        ]
+        for name, f6, f3, vs1_arg in (
+            ("wadd", 0x30, 1, 4),
+            ("wadd_w", 0x34, 1, 4),
+            ("wmacc", 0x3C, 1, 4),
+            ("cvt12", 0x12, 1, 12),  # vfwcvt.f.f.v
+            ("cvt20", 0x12, 1, 20),  # vfncvt.f.f.w
+            ("cvt17", 0x12, 1, 17),  # vfncvt.x.f.w
+        ):
+            aw, dw, _, _ = geometry(name, sew)
+            for m_idx, v0_pat in enumerate(wide_narrow_masks):
+                for start in (0, 3):
+                    for r in range(32):
+                        model.regs[r] = rng.getrandbits(vlen)
+                    sp_a = _special_fp_values(aw)
+                    sp_b = _special_fp_values(sew)
+                    sp_d = _special_fp_values(dw)
+                    for i in range(vl):
+                        model.set_elem(8, i, aw, sp_a[i % len(sp_a)])
+                        if name not in ("cvt12", "cvt20", "cvt17"):
+                            model.set_elem(4, i, sew, sp_b[(i * 3 + 1) % len(sp_b)])
+                        model.set_elem(16, i, dw, sp_d[(i * 5 + 2) % len(sp_d)])
+                    model.regs[0] = v0_pat & mask_all
+                    await run_one(
+                        name,
+                        f6,
+                        f3,
+                        sew,
+                        vl,
+                        0,
+                        16,
+                        8,
+                        vs1_arg,
+                        0,
+                        start,
+                        f"wn_{name}_m{m_idx}_s{start}",
+                    )
+                    checked += 1
+
+    # 4. Zvkt constant-time non-skip verification on vfslide1up.vf & vfslide1down.vf.
+    for sew in (16, 32, 64):
+        per_reg = vlen // sew
+        nan_box = ((1 << (64 - sew)) - 1) << sew if sew < 64 else 0
+        sc = nan_box | _special_fp_values(sew)[6]
+        for name, f6 in (("slide1up", 0x0E), ("slide1down", 0x0F)):
+            for lm in (1, 2):
+                vl = lm * per_reg
+                cycle_counts = []
+                for v0_pat in (
+                    0,
+                    (1 << vlen) - 1,
+                    int("55" * (vlen // 8), 16),
+                    1 << (vl - 1),
+                ):
+                    fill_snan_and_valid(sew, 24, 8, 16, vl)
+                    model.regs[0] = v0_pat & ((1 << vlen) - 1)
+                    cyc = await run_one(
+                        name, f6, 5, sew, vl, 0, 24, 8, 0, sc, 0, f"zvkt_{name}_m{lm}"
+                    )
+                    cycle_counts.append(cyc)
+                    checked += 1
+                assert len(set(cycle_counts)) == 1, (
+                    f"Zvkt timing leak on {name} sew={sew} m{lm}: {cycle_counts}"
+                )
+
+    dut._log.info(
+        "%d zero-bubble, sparse/all-zero mask-skip & Zvkt slide checks passed (VLEN=%d)",
+        checked,
+        vlen,
+    )

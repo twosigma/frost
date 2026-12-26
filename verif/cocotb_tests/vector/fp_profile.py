@@ -159,7 +159,7 @@ async def capture(dut: Any, clock: Any, path: str) -> None:
         "fp_stream_step": fp.stream_step,
         "fp_operands_ready": fp.operands_ready,
         "fp_tag_count_q": fp.tag_count_q,
-        "fp_return_valid_q": fp.return_valid_q,
+        "fp_stream_result": fp.stream_result,
         "fp_stream_we_q": fp.stream_we_q,
         "fp_o_we": fp.o_we,
         "fp_o_idle": fp.o_idle,

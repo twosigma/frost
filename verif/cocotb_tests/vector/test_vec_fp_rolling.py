@@ -136,7 +136,9 @@ def enabled_bytes(be: int) -> int:
 class Record:
     """One generation, including old operands and the complete reference result."""
 
-    def __init__(self, model: Model, op: Op, number: int, edge: int):
+    def __init__(
+        self, model: Model, op: Op, number: int, edge: int, rolling: bool = False
+    ):
         """Run the scalar oracle on the pre-instruction image."""
         self.op = op
         self.number = number
@@ -197,14 +199,19 @@ class Record:
         if self.red and op.vl:
             model.set_elem(op.vd, 0, dw, acc)
         self.writes = Producer.from_result(self.owner, op, model, self.mask).writes
+        self.mask_skip = not self.red and not op.vm and not (rolling and op.rolls())
+        if self.red or self.op.start >= self.last:
+            self.expected_beats: list[int] = []
+        elif self.mask_skip:
+            self.expected_beats = sorted(self.active)
+        else:
+            self.expected_beats = list(range(self.start, self.last, 2))
         self.finished = False
         self.canceled = False
 
     def expect_steps(self) -> int:
-        """Count pairs including masked holes."""
-        if self.red or self.op.start >= self.last:
-            return 0
-        return (self.last - self.start + 1) // 2
+        """Count pairs visited by STREAM (skipping empty masked beats when enabled)."""
+        return len(self.expected_beats)
 
 
 def read(pin: Any) -> int:
@@ -265,7 +272,6 @@ class Bench:
         records = []
         pending: deque[Record] = deque()
         returns: dict[int, tuple[Record, int, int]] = {}
-        formatted: dict[int, tuple[Record, int]] = {}
         writes: dict[int, Record] = {}
         current = None
         p = 0
@@ -410,12 +416,13 @@ class Bench:
                             current.canceled = True
                             self.cancels.append(t)
                     if state == 15:
-                        assert idx & ~1 == current.start + 2 * current.steps, (
+                        beat = current.expected_beats[current.steps]
+                        assert idx & ~1 == beat, (
                             t,
                             idx,
+                            beat,
                             current.op,
                         )
-                        beat = idx & ~1
                         slots = current.active.get(beat, 0)
                         assert active == slots and lane == (slots if step else 0), (
                             t,
@@ -445,7 +452,7 @@ class Bench:
                             assert last not in returns
                             returns[last] = (current, beat, lane)
                             if last != -1:
-                                writes[last + 2] = current
+                                writes[last + 1] = current
                             current.debt += 1
                             for lane_index in range(2):
                                 if lane >> lane_index & 1:
@@ -509,7 +516,7 @@ class Bench:
                     assert not lane and not ordered and not step
                 if take:
                     assert current is None
-                    current = Record(self.model, ops[p], p, t)
+                    current = Record(self.model, ops[p], p, t, rolling=self.rolling)
                     records.append(current)
                     pending.append(current)
                     assert len(pending) <= 3
@@ -520,7 +527,7 @@ class Bench:
                 if -1 in returns and read(d.lane_returns):
                     assert len(returns) == 1
                     returns[t] = returns.pop(-1)
-                    writes[t + 2] = returns[t][0]
+                    writes[t + 1] = returns[t][0]
                 if t in returns:
                     item, beat, slots = returns.pop(t)
                     assert read(d.lane_returns) == slots
@@ -543,14 +550,11 @@ class Bench:
                                 == item.exceptions[beat + lane_index]
                             )
                             flags |= item.exceptions[beat + lane_index]
-                    formatted[t + 1] = (item, flags)
+                    assert read(d.stream_result) == 1
+                    assert read(d.head_context_q) == item.owner
+                    assert read(d.beat_flags) == flags
                 else:
                     assert not read(d.stream_result)
-                assert read(d.return_valid_q) == (t in formatted)
-                if t in formatted:
-                    item, flags = formatted.pop(t)
-                    assert read(d.return_context_q) == item.owner
-                    assert read(d.return_flags_q) == flags
                 assert read(d.stream_we_q) == (t in writes)
             if we:
                 addr, be, data = read(d.o_waddr), read(d.o_wbe), read(d.o_wdata)
@@ -587,7 +591,6 @@ class Bench:
                 current = None
                 self.model.regs = memory.copy()
                 returns.clear()
-                formatted.clear()
                 pending.clear()
                 writes.clear()
             d.i_clk.value = 1
@@ -618,7 +621,7 @@ class Bench:
                     wr |= pins[r.number]["i_wr_mask"]
                 assert (read(d.o_rw_mask), read(d.o_wr_mask)) == (rw, wr)
             if p == len(ops) and not pending and (reset_at is None or t >= reset_at):
-                assert not returns and not formatted and not writes
+                assert not returns and not writes
                 assert memory == self.model.regs, (t, self.current)
                 post += 1
                 if post >= (25 if reset_at is not None else 3):
@@ -687,12 +690,14 @@ async def measure(
             ]
         else:
             aw, dw, _, _ = geometry(op.name, op.sew)
-            refill = 0 if b.rolling and op.rolls() else 4 if aw == dw else 5
+            short_roll = b.rolling and op.rolls() and max(aw, dw) == 64
+            first_launch = 5 if short_roll else 4
+            refill = 0 if b.rolling and op.rolls() else 3 if aw == dw else 4
             expected = [
-                5 + k + refill * (k // (128 // max(aw, dw)))
+                first_launch + k + refill * (k // (128 // max(aw, dw)))
                 for k in range((op.vl + 1) // 2)
             ]
-            assert first.write_edges == [x + first.latency + 2 for x in expected], (
+            assert first.write_edges == [x + first.latency + 1 for x in expected], (
                 name,
                 first.write_edges,
             )
@@ -895,7 +900,7 @@ async def boundaries(dut: Any) -> None:
                 [Op(name, sew=sew, lm=2, vl=2 * width, start=start)], image(start)
             )
             if start < 2 * width:
-                assert b.steps[0] == 9
+                assert b.steps[0] == 8
             else:
                 assert not b.writes and not b.steps
     # A dependency only in the second source word, even on short heads.
@@ -910,11 +915,11 @@ async def boundaries(dut: Any) -> None:
             ],
             words,
         )
-        assert records[1].edge == records[0].write_edges[-1] == 19
+        assert records[1].edge == records[0].write_edges[-1] == 17
         assert records[1].op.pins()["i_rw_mask"] == 0x30330
         assert (
             b.writes[-1][0]
-            == ({8: 38, 9: 39, 16: 42} if b.rolling else {8: 38, 9: 43, 16: 46})[vl]
+            == ({8: 34, 9: 35, 16: 38} if b.rolling else {8: 34, 9: 38, 16: 41})[vl]
         )
         if vl == 16:
             assert b.model.regs[17] == int("40000000" * 8, 16)
@@ -1044,7 +1049,7 @@ async def boundaries(dut: Any) -> None:
     )
     assert [f for _, f in b.reports] == [5, 3, 0, 8]
     assert [t for t, _ in b.reports] == (
-        [39, 60, 64, 108] if b.rolling else [43, 68, 72, 116]
+        [37, 57, 61, 103] if b.rolling else [40, 63, 67, 109]
     )
     emit("flags", reports=b.reports)
     words = [0] * 32

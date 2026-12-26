@@ -141,8 +141,8 @@ module vec_fp_modes_formal (
   // Every write of raddr_q other than the load at acceptance.
   localparam int Address = 4, Stream = 15;
   wire bf16 = riscv_pkg::vector_bf16(x.insn_q);
-  wire step = x.state == Stream && x.stream_step && x.group_end && x.step_registers &&
-      !x.final_stream;
+  wire step = x.state == Stream && x.stream_step && x.eff_group_end && x.step_registers &&
+      !x.eff_final_stream && (!x.mask_skip || (4'(x.skip_next_grp_q) == (4'(x.cur_grp_q) + 4'd1)));
   wire [4:0] sources = {
     x.bf_roll_request, x.request_next, x.prefetch_candidate, x.state == Address, step
   };

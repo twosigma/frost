@@ -191,16 +191,15 @@ module bf16_walk #(
     logic [255:0] bytes_out;
     logic [4:0] raised;
   } beat_t;
-  beat_t pipe[11], launch, returned;
+  beat_t pipe[10], launch, returned;
   logic [5:0] inflight;
   logic [1:0][5:0] debt;
   logic [4:0] front, back;
   wire walking = dut.state == 15;
   wire advance = walking && !dut.stall_beat;
   wire fire = advance && |live;
-  wire write_due = |pipe[10].lanes;
+  wire write_due = |pipe[9].lanes;
   wire return_due = |pipe[8].lanes;
-  wire submit = |pipe[9].lanes;
   wire last = index + 2 >= active.vl;
   always_comb begin
     launch = '0;
@@ -253,7 +252,7 @@ module bf16_walk #(
     end
     inflight = 0;
     debt = '0;
-    for (int t = 0; t < 11; t++)
+    for (int t = 0; t < 10; t++)
     if (|pipe[t].lanes) begin
       if (t < 9) inflight++;
       debt[pipe[t].slot] = debt[pipe[t].slot] + 1'b1;
@@ -265,28 +264,28 @@ module bf16_walk #(
     if (reset) begin
       front <= 0;
       back  <= 0;
-      for (int t = 0; t < 11; t++) pipe[t] <= '0;
+      for (int t = 0; t < 10; t++) pipe[t] <= '0;
     end else begin
       if (fire) back <= back + 1'b1;
       if (return_due) front <= front + 1'b1;
       pipe[0] <= launch;
-      for (int t = 1; t < 11; t++) pipe[t] <= t == 9 ? returned : pipe[t-1];
+      for (int t = 1; t < 10; t++) pipe[t] <= t == 9 ? returned : pipe[t-1];
     end
     if (past_valid) begin
       assert (dut.tag_count_q == inflight && dut.tag_head_q == front && dut.tag_tail_q == back);
       assert (dut.lane_launch == launch.lanes && dut.lane_returns == pipe[8].lanes);
       assert (dut.reserve_write == fire && dut.stream_result == return_due);
-      assert (dut.return_valid_q == submit && we == write_due);
+      assert (we == write_due);
       if (return_due) begin
         assert (dut.tag_active_q[front] == pipe[8].lanes);
         assert (dut.tag_context_q[front] == pipe[8].slot);
+        assert (dut.head_active_q == pipe[8].lanes && dut.head_context_q == pipe[8].slot);
+        assert (dut.beat_flags == returned.raised);
       end
-      if (submit)
-        assert (dut.return_context_q == pipe[9].slot && dut.return_flags_q == pipe[9].raised);
       if (we) begin
-        assert (addr == pipe[10].regno && be == pipe[10].enables);
-        assert (dut.stream_context_q == pipe[10].slot && wr[addr]);
-        for (int k = 0; k < 32; k++) if (be[k]) assert (data[8*k+:8] == pipe[10].bytes_out[8*k+:8]);
+        assert (addr == pipe[9].regno && be == pipe[9].enables);
+        assert (dut.stream_context_q == pipe[9].slot && wr[addr]);
+        for (int k = 0; k < 32; k++) if (be[k]) assert (data[8*k+:8] == pipe[9].bytes_out[8*k+:8]);
       end
       if (walking) begin
         assert (dut.beat_idx == index && dut.stream_active_q == live && dut.stream_step == advance);
@@ -358,7 +357,7 @@ module bf16_walk #(
     completion = occupied[oldest] &&
         (finished[oldest] || (end_of_command && oldest == dut.context_q)) &&
         !(fire && oldest == dut.context_q) &&
-        (debt[oldest] == 0 || (debt[oldest] == 1 && write_due && pipe[10].slot == oldest));
+        (debt[oldest] == 0 || (debt[oldest] == 1 && write_due && pipe[9].slot == oldest));
     expected_rw = 0;
     expected_wr = 0;
     blocked = 0;
@@ -383,7 +382,7 @@ module bf16_walk #(
       done_q <= completion;
       id_q <= oldest;
       done_flags <= completion ? accrued[oldest] : 0;
-      if (submit) accrued[pipe[9].slot] <= accrued[pipe[9].slot] | pipe[9].raised;
+      if (return_due) accrued[pipe[8].slot] <= accrued[pipe[8].slot] | returned.raised;
       if (end_of_command) finished[dut.context_q] <= 1;
       if (completion) begin
         occupied[oldest] <= 0;
@@ -450,27 +449,27 @@ module bf16_walk_cover #(
     // Recycle the first slot on W0. The second MAC is disjoint, but
     // the third needs the first destination. It starts at element 7
     // and leaves an empty command waiting behind it. With no stalls
-    // the launches are on cycles 7, 13 and 27, with W0 on cycle 18.
+    // the launches are on cycles 6, 11 and 24, with W0 on cycle 16.
     // A late command stays queued until acceptance or reset.
     localparam int Restart  = 33;
-    localparam int LastBeat = Restart + (riscv_pkg::VectorBf16Rolling && REG_DATA ? 38 : 73);
+    localparam int LastBeat = Restart + (riscv_pkg::VectorBf16Rolling && REG_DATA ? 37 : 65);
 `ifdef BF16_WALK_STRESS
     // The two stress inputs are free every cycle in the safety model.
     // For witnesses, offer stall and token loss independently at the
     // first swap. A stall can retry on the next cycle. With neither
     // selected the same driver can still fill the ring without a gap.
-    (* keep *)wire stall_input = cycle == Restart + 9 && scenario[0];
-    (* keep *)wire drop_input = cycle == Restart + 9 && scenario[1];
+    (* keep *)wire stall_input = cycle == Restart + 8 && scenario[0];
+    (* keep *)wire drop_input = cycle == Restart + 8 && scenario[1];
 `endif
     always_comb begin
       rst = cycle == 0 || cycle == Restart || cycle == LastBeat + 9;
-      offer = cycle == 1 || cycle == 2 || cycle == 8 || cycle == 18 ||
+      offer = cycle == 1 || cycle == 2 || cycle == 8 || cycle == 16 ||
           cycle == Restart + 1 || cycle == LastBeat;
       case (cycle)
         1: choice = 3;
         2: choice = 4;
         8: choice = 6;
-        18: choice = 5;
+        16: choice = 5;
         // Start a fresh tag ring. Either alias or a scalar MAC fills
         // it with 32 beats. Offer a disjoint successor on the earliest
         // final beat so its launch precedes the last return. Reset
