@@ -4763,8 +4763,8 @@ The Vector programs job selects `vec_dot4_v256` and `vec_dot4_disabled_v256`
 once on the BRAM axis. Its arithmetic and crypto group covers both in toggle
 runs. The `vec_dot4_v128` and `vec_dot4_v512` variants stay CLI-only. All
 three enabled tests keep whole register images in cached DDR. They check all
-seven encodings of the packed byte dot products (Zvdot4a8i, also named
-Zvqdotq), both source orders for mixed-sign vv, all e32 groups, mask and tail
+seven encodings of the `Zvdot4a8i` packed byte dot products (formerly `Zvqdotq`),
+both source orders for mixed-sign vv, all e32 groups, mask and tail
 policies, wraparound, `vstart` and precise illegal traps. Sums worked out by
 hand cover byte extremes, lane order and accumulator wrap at m2. Each
 encoding must also trap with SEW 8, 16 or 64, with `vill` set, with a restart
