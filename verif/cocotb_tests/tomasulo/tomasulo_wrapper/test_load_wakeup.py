@@ -26,9 +26,11 @@ from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
 
 from .test_tomasulo_wrapper import (
     FU_ALU,
+    FU_DIV,
     FU_MUL,
     RS_INT,
     RS_MEM,
+    RS_MUL,
     _parse_instr_op_enum,
     make_int_req,
     make_store_req,
@@ -507,3 +509,154 @@ async def test_integer_load_recovery_and_reuse(dut: Any) -> None:
             assert retired == expected, (full, deferred, iteration, retired, expected)
             assert iface.rob_empty
         assert {producer, consumer} <= reused
+
+
+@cocotb.test()
+async def test_mul_load_wakeup(dut: Any) -> None:
+    """Check MUL_RS early load wakeup across lane occupancy, dispatch, stalls, and flushes."""
+    iface, _ = await setup_test(dut)
+    mask64 = (1 << 64) - 1
+    value = 0x0000_0005_8123_4567
+    other = 0x0000_0000_0000_0013
+    expected_mul = (value * other) & mask64
+    low32 = (value * other) & 0xFFFF_FFFF
+    expected_mulw = (low32 | (mask64 ^ 0xFFFF_FFFF)) if (low32 >> 31) else low32
+
+    cases = (
+        [
+            ("MUL", occ, sw, d, "", "")
+            for occ, sw in product(range(3), (False, True))
+            for d in (-3, -1, 0, 1, 2)
+        ]
+        + [
+            ("MUL", occ, False, -3, fl, st)
+            for occ in range(3)
+            for fl, st in (
+                ("", "resident"),
+                ("", "stage2"),
+                ("partial", ""),
+                ("producer", ""),
+                ("survivor", ""),
+                ("full", ""),
+            )
+        ]
+        + [
+            ("MULW", occ, sw, -3, "", "")
+            for occ, sw in product(range(3), (False, True))
+        ]
+    )
+
+    for op_name, occupied, swapped, delay, flush, stall in cases:
+        await iface.reset_dut()
+        iface.set_fu_ready(RS_MEM, True)
+        iface.set_fu_ready(RS_MUL, True)
+        oldest = await iface.dispatch(make_int_req(rd=1))
+        fillers = [await iface.dispatch(make_int_req(rd=r)) for r in (2, 3)]
+        producer = await iface.dispatch(make_int_req(rd=4))
+        consumer = await iface.dispatch(make_int_req(rd=5))
+        iface.drive_rs_dispatch(
+            rs_type=RS_MEM,
+            rob_tag=producer,
+            op=OPS["LOAD"],
+            mem_size=3,
+            mem_signed=False,
+            src1_ready=True,
+            src1_value=0x2000,
+            src2_ready=True,
+            src3_ready=True,
+            use_imm=True,
+            imm=0,
+        )
+        await iface.step()
+        iface.clear_rs_dispatch()
+        for _ in range(30):
+            if iface.read_lq_mem_request()["en"]:
+                break
+            await iface.step()
+        else:
+            raise AssertionError("producer load never launched")
+        await iface.step()
+
+        issues: list[int] = []
+        completions: list[int] = []
+        for cycle in range(-4, 24):
+            iface.clear_rs_dispatch()
+            iface.clear_dispatch_bypasses()
+            iface.clear_lq_mem_response()
+            iface.clear_all_fu_completes()
+            if cycle == delay + 1:
+                iface.drive_dispatch_bypass(1 + int(swapped), producer)
+            iface.set_fu_ready(
+                RS_MUL,
+                not (
+                    (stall == "resident" and cycle < 5)
+                    or (stall == "stage2" and 2 <= cycle < 5)
+                ),
+            )
+            if cycle == delay:
+                iface.drive_rs_dispatch(
+                    rs_type=RS_MUL,
+                    rob_tag=consumer,
+                    op=OPS[op_name],
+                    src1_ready=swapped,
+                    src1_value=other,
+                    src1_tag=producer,
+                    src2_ready=not swapped,
+                    src2_value=other,
+                    src2_tag=producer,
+                    src3_ready=True,
+                )
+            if cycle == 0:
+                iface.drive_lq_mem_response(value, dword=True)
+                for slot, tag in zip((FU_ALU, FU_DIV), fillers[:occupied]):
+                    iface.drive_fu_complete(slot, tag, value=0xBAD0 + tag)
+            if cycle == 1 and flush:
+                if flush == "full":
+                    iface.drive_flush_all()
+                else:
+                    iface.drive_flush_en(
+                        {
+                            "partial": producer,
+                            "producer": oldest,
+                            "survivor": consumer,
+                        }[flush]
+                    )
+            await Timer(1, unit="ps")
+            if cycle == 1:
+                assert bool(dut.mul_rs_early_load_injected.value) == (occupied < 2), (
+                    op_name,
+                    occupied,
+                    swapped,
+                    delay,
+                    flush,
+                    stall,
+                )
+                assert bool(dut.mul_rs_early_load_injected.value) == bool(
+                    dut.mem_rs_early_load_injected.value
+                ), (op_name, occupied, swapped, delay, flush, stall)
+            issue = iface.read_rs_issue_for(RS_MUL)
+            if issue["valid"] and issue["rob_tag"] == consumer:
+                assert flush in ("", "survivor")
+                assert not (flush and cycle <= 1)
+                assert issue["src1_value"] == (other if swapped else value)
+                assert issue["src2_value"] == (value if swapped else other)
+                issues.append(cycle)
+            for signal in (dut.o_cdb, dut.o_cdb_2):
+                packet = unpack_cdb_broadcast(int(signal.value))
+                if packet.valid and packet.tag == consumer:
+                    assert not packet.exception
+                    completions.append(packet.value)
+            await iface.step()
+            if cycle == 1:
+                iface.clear_flush_all()
+                iface.clear_flush_en()
+
+        context = (op_name, occupied, swapped, delay, flush, stall, issues, completions)
+        expected_val = expected_mul if op_name == "MUL" else expected_mulw
+        assert len(issues) == (1 if flush in ("", "survivor") else 0), context
+        assert completions == ([expected_val] if flush in ("", "survivor") else []), (
+            context
+        )
+        if delay == -3 and not flush and not stall:
+            expected_cycle = 2 if occupied < 2 else 3
+            assert issues == [expected_cycle], context

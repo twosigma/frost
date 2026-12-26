@@ -2352,7 +2352,8 @@ flow compile the portable branch. Some benches, including
 `data_mem_response_mux_xilinx`, exercise the Xilinx primitives.
 
 For the load queue, Tomasulo wrapper and SoC, run each comparison's
-`prove` and `cover` tasks with the following commands.
+`prove` and `cover` tasks (plus `product_prove` and `product_cover` for
+`issue_valid_pins` with `CL_PRODUCT_WAKEUP=1`) with the following commands.
 
 ```bash
 ./scripts/frost.py formal --target lq_state_pins
@@ -3102,13 +3103,14 @@ reaching port-0 ALU2 redirect (`p_alu_held_result_presents_via_alu2`,
 `p_alu_redirect_port1_idle`, `p_alu_redirect_packet`), held-ALU-result commit
 stalls (`p_commit_waits_for_held_alu_result`,
 `p_commit_2_waits_for_held_alu_result`), and staged faulting loads in
-`mem_wakeup_merge`. `bmc_depth6` checks all 778 station and non-commit-bus
+`mem_wakeup_merge`. `bmc_depth6` checks all 781 station and non-commit-bus
 wrapper assertions with 63 assumptions and free `i_fu_complete_*` ports.
 The wrapper and `tomasulo_wbuf` both count seven input equalities for the
 station copies. Each of the three stations receives matching bypass valid
 bits and tags, and all four recovery hold copies match the common hold.
 A non-faulting load reaches its staged result at frame 6, so
-`p_int_early_load_matches_mem`, `p_fp_early_load_matches_mem`,
+`p_int_early_load_matches_mem`, `p_mul_early_load_matches_mem`,
+`p_fp_early_load_matches_mem`,
 `p_early_load_accepted_or_recovering`, and `p_early_load_really_broadcasts`
 are not exercised at depth 4 or 6. The three commit-bus properties
 (`p_registered_native_fence_implies_flush`,
@@ -3116,7 +3118,7 @@ are not exercised at depth 4 or 6. The three commit-bus properties
 `p_rename_wins_over_commit`) are proved to depth 10 in
 `tomasulo_wrapper_commit_bus`, a separate environment that supplies the ROB's
 one-class allocation and slot-2 rename contracts. `bmc_wakeup_depth6` checks
-all 44 `mem_wakeup_merge` assertions at depth 6 (including the four
+all 55 `mem_wakeup_merge` assertions at depth 6 (including the five
 `duplicates_registered_lane` checks) with unused test-injection ports
 `i_fu_complete_0..7` tied to zero (matching `cpu_ooo`) and
 `TOMASULO_WRAPPER_LQ_SQ_DISJOINT` matching `instr_operand_classifier`'s
@@ -3197,7 +3199,7 @@ same limits.
 
 | Task | Depth | Assertions | Covers | Allowance (s) |
 | --- | ---: | ---: | ---: | ---: |
-| `bmc` | 4 | 796 | 21 | 2,400 |
+| `bmc` | 4 | 799 | 21 | 2,400 |
 | `cover` | 4 | 0 | 9 | 2,400 |
 | `wbuf_bmc` | 12 | 13 | 0 | 14,340 |
 | `wbuf_unchecked_bmc` | 12 | 2 | 0 | 13,080 |
@@ -3926,8 +3928,8 @@ Debug entry and synchronous exceptions have separate take rules.
 | `pm_mode_select` | Ssnpm: for every 64-bit base and immediate, every mode including the never-produced 01, and every other input, `coherent_store_pm_select`'s store PMA verdict and untranslated store completion, which apply the mode to terms of the issued operands, equal the physical map on the transformed base page adjusted by the offset sign and carry, and the completion regions on the transformed sum, with error responses and write-through memory on and off and three cached ranges; the trap value latched before the transform, with its mode, gives the value with the transform first, and `riscv_pkg::exception_tval` equals a selection by cause written out in the harness. Checks DDR apertures of 1, 2, 64 and 128 GiB |
 | `coherent_store_pma_twin` | The store page decoder's primitive form (the LUT6s that test seven groups of upper base bits for all zeros and all ones, and the final LUT5) equals its portable form at the 1 GiB and 2 GiB DDR sizes, where its bounded-map form holds those primitives. Both forms open undefined values, verify matching compiled ports and prove every comparison point including the LUT cone, within a 60-second limit (see Primitive twins) |
 | `issue_lane_tag_bit` | Compare a generic pair of issue tags with the Xilinx LUT5 and LUT6 pair and a truth table for the first free CDB lane. Every data bit is free. All eight combinations of valid bits and load take have witnesses. |
-| `issue_valid_pins` | Compares the wrapper's live-source OR and both INT issue valids, retaining the portable `mem_wakeup_merge` and the wrapper's eligibility logic. Checks tags and packet equality on valid lanes with early wakeup enabled and disabled. An eligible load takes the first free lane only when wakeup is enabled and no store completes. Depth-2 proof and cover check all 16 live masks, all combinations of occupancy, load eligibility and store completion, and each blocker alone. Each task has a 90-second limit. |
-| `cl_product_wakeup` | An early carry-less product in INT_RS's lane 1 is the completion the arbiter grants in that cycle, with the same tag and value, unless a flush in that cycle drops it. A dropped product is not granted, and the same flush covers every younger reader of it. All issue tag copies hold that tag, both issue valids equal the data lanes' valids, the registered broadcast of a granted product follows on lane 0, a registered or merged packet keeps lane 1, and dispatch's view of lane 1 omits the product. A product takes the lane exactly when both registered lanes are idle, the load queue neither held nor took a result the cycle before and the FP admission guard is open, in recovery too. Flush, recovery and hold inputs reach the offer only through registers. This proof covers the packet and the dispatch view; `rs_dispatch_defer` covers the station's match and deferral equations on that view, and the `tomasulo_cl_product_wakeup` simulation covers issue cycles end to end. The shim's tracker, the MUL adapter, the arbiter and the lane merges are real; every other unit's outputs, the flushes and the operation stream are free. The only assumption is reset in the first cycle. `prove` and `cover` use the Xilinx LUT cells, `portable_prove` and `portable_cover` the generic form. `prove_cl2` and `cover_cl2` use the LUT cells with two-stage carry-less multiplies, as in the core, whose tags enter the tracker in the stage that names the next completion. The other tasks use three-stage ones. |
+| `issue_valid_pins` | Compares the wrapper's live-source OR and both INT issue valids, retaining the portable `mem_wakeup_merge` and the wrapper's eligibility logic. Checks tags and packet equality on valid lanes with early wakeup enabled and disabled. An eligible load takes the first free lane only when wakeup is enabled and no store completes. `prove` and `cover` check `CL_PRODUCT_WAKEUP=0` (`LUT4` `16'haaea`) across all 16 live masks, all 16 combinations of occupancy, load eligibility and store completion, and each blocker alone; `product_prove` and `product_cover` check `CL_PRODUCT_WAKEUP=1` (`LUT5` `32'hffff_aaea`) across all 32 combinations including the early multiply offer pin. Each task has a 90-second limit. |
+| `cl_product_wakeup` | An early multiply product in INT_RS's lane 1 is the completion the arbiter grants on lane 0 in that cycle, with the same tag and value, unless a flush in that cycle drops it. A dropped product is not granted, and the same flush covers every younger reader of it. All issue tag copies hold that tag, both issue valids equal the data lanes' valids, the registered broadcast of a granted product follows on lane 0, consecutive early multiplies preserve lane 0's registered broadcast and issue tag while lane 1 is idle, a busy lane 1 or staged load keeps lane 1 unchanged, and dispatch's view of lane 1 omits the product. Any completing multiply (integer or carry-less) takes lane 1 exactly when registered lane 1 is idle, the load queue neither held nor took a result the cycle before and the FP admission guard is open, in recovery too. Flush, recovery and hold inputs reach the offer only through registers. This proof covers the packet and the dispatch view; `rs_dispatch_defer` covers the station's match and deferral equations on that view, and the `tomasulo_cl_product_wakeup` simulation covers issue cycles end to end. The shim's tracker, the MUL adapter, the arbiter and the lane merges are real; every other unit's outputs, the flushes and the operation stream are free. The only assumptions are reset in the first cycle and the load-queue contract that a cycle with no staged or captured load leaves no staged load on the next cycle. `prove` and `cover` use the Xilinx LUT cells, `portable_prove` and `portable_cover` the generic form. `prove_cl2` and `cover_cl2` use the LUT cells with two-stage carry-less multiplies, as in the core, whose tags enter the tracker in the stage that names the next completion. The other tasks use three-stage ones. |
 | `cdb_live_value_restore` | Check independent grants and tree words on both lanes at widths 1, 7, 32, FLEN and 65. Witness both tree fallbacks and both orders of distinct live ALU values. The arbiter's grant legality is checked separately. |
 | `cdb_fp_progress` | Arbiter-input presentation under the ROB completion budget, not the latency of an FP operation: a result held on the FP_ADD, FP_MUL or FP_DIV input of `cdb_arbiter` is passed over only while both lanes carry results of higher priority. If at most 62 other results are delivered during the wait, that happens in at most 31 cycles before the arbiter grants the result a lane, unless a kill ends the wait first. The budget is an assumption: 31 other live instructions and 31 allocated later, each completing once, in an interval without recovery and with the vector input to slot 6 idle. `rob_occupancy` proves the two limits of 31. The proof does not check that each instruction completes once, and it does not cover the FP pipeline, its result FIFO, the adapters, the slot-6 multiplexer, competing vector results or recovery. Covers reach each slot waiting and a kill. |
 | `cdb_arbiter` | The two-lane grant tree equals a reference priority scan. Grants are one-hot per lane, disjoint, at most two, and only to valid requesters, and a kill clears both CDB valid bits and the visible grants. Assumes the ALU value-source rule: a live value belongs to a valid completion and equals its value, and otherwise the fallback value does |
@@ -4977,14 +4979,16 @@ one-hot index winner matches a direct lowest-index scan.
 including no-winner fallback, repeated look-ahead during a stall, and
 translation. Both the index-priority and one-hot tasks run without assumptions.
 
-The wrapper inventories include four admission assertions: two lane-vector
-identities inside INT_RS and two exported-copy identities in the wrapper.
-The full depth-6 counts are 778 assertions (814 with dispatch repair); the
-concrete counts are 792 and 828. The assumption counts are 63 and 69 in
-the depth-6 models. Three admission covers increase the concrete inventory
-to 21, or 18 after the three separately checked ALU-result covers are removed.
-The safety depths, predicates, assumptions and partitions are unchanged.
-The ordinary concrete cover search extends to depth 24 for admission reopening.
+The wrapper inventories include four admission assertions (two lane-vector
+identities inside INT_RS and two exported-copy identities in the wrapper) and
+three MUL_RS early-load assertions (`p_mul_early_load_matches_mem` and two
+issue-tag copy identities). The full depth-6 counts are 781 assertions (817
+with dispatch repair); the concrete counts are 795 and 831. The assumption
+counts are 63 and 69 in the depth-6 models. Three admission covers increase the
+concrete inventory to 21, or 18 after the three separately checked ALU-result
+covers are removed. The safety depths, predicates, assumptions and partitions
+are unchanged. The ordinary concrete cover search extends to depth 24 for
+admission reopening.
 
 ### Fetch proof decomposition measurements
 

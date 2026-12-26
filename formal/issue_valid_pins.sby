@@ -1,10 +1,14 @@
 [tasks]
-prove
-cover
+prove base
+cover base
+product_prove product
+product_cover product
 
 [options]
 prove: mode prove
 cover: mode cover
+product_prove: mode prove
+product_cover: mode cover
 depth 2
 timeout 90
 
@@ -14,6 +18,7 @@ smtbmc boolector
 [script]
 read -sv -D SYNTHESIS riscv_pkg.sv cdb_arbiter.sv mem_wakeup_merge.sv tomasulo_wrapper.sv
 read -formal -sv issue_valid_pins.sv
+product: chparam -set CL_PRODUCT_WAKEUP 1 issue_valid_side
 hierarchy -top issue_valid_side
 script free_undefined.ys
 select -assert-none c:u_mem_live_valid c:u_int_issue_valid_0 c:*u_int_issue_valid_1
@@ -30,6 +35,8 @@ read_verilog -formal +/xilinx/cells_sim.v
 read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv cdb_arbiter.sv mem_wakeup_merge.sv tomasulo_wrapper.sv
 read -formal -sv issue_valid_pins.sv
 design -copy-from portable -as issue_valid_portable issue_valid_side
+product: chparam -set CL_PRODUCT_WAKEUP 1 issue_valid_side
+product: chparam -set CL_PRODUCT_WAKEUP 1 issue_valid_pins
 hierarchy -top issue_valid_pins
 script free_undefined.ys
 select -assert-count 1 t:issue_valid_portable
@@ -37,7 +44,9 @@ select -assert-count 1 t:issue_valid_side
 select -assert-count 2 c:u_int_issue_wakeup_merge t:*mem_wakeup_merge* %i
 select -assert-count 2 c:u_mem_live_valid t:*LUT4* %i
 select -assert-count 2 c:u_int_issue_valid_0 t:*LUT3* %i
-select -assert-count 2 c:*u_int_issue_valid_1 t:*LUT4* %i
+base: select -assert-count 2 c:*u_int_issue_valid_1 t:*LUT4* %i
+product: select -assert-count 1 c:*u_int_issue_valid_1 t:*LUT5* %i
+product: select -assert-count 1 c:*u_int_issue_valid_1 t:*LUT4* %i
 delete t:commit_bus_pipeline t:dispatch_rs_router t:coherent_atomic_select t:lq_coherence_port t:sc_pending_unit
 delete t:reorder_buffer t:register_alias_table t:reservation_station t:int_alu_shim t:fu_cdb_adapter t:int_muldiv_shim
 delete t:load_queue t:store_queue t:sq_early_addr_pipeline t:dmmu t:sdp_dist_ram t:fp_shim t:tomasulo_perf_counters
@@ -52,6 +61,7 @@ cutpoint w:*.*.mem_source_live w:*.*.int_rs_issue_cdb_valid w:*.*.int_rs_issue_c
 cutpoint w:*.*.int_rs_issue_cdb_tag w:*.*.int_rs_issue_cdb_2_tag
 cutpoint w:*.*.lq_fu_complete_staged w:*.*.lq_fu_complete w:*.*.uncached_store_complete
 cutpoint w:*.*.store_misalign_fu_complete_reg w:*.*.sc_valid_wakeup_q w:*.*.mem_adapter_result_pending
+product: cutpoint w:*.early.mul_shim_out w:*.early.int_b2b_allow_q w:*.early.gen_cl_wakeup.int_cl_tag_prepared_q w:*.early.cdb_bus_2_int_rs_valid
 delete t:$anyseq @original_free %d
 connect -nounset -set p.early.mem_source_live,p.late.mem_source_live live,live
 connect -nounset -set x.early.mem_source_live,x.late.mem_source_live live,live
@@ -81,6 +91,10 @@ connect -nounset -set x.early.sc_valid_wakeup_q,x.late.sc_valid_wakeup_q sc_vali
 connect -nounset -set x.early.mem_adapter_result_pending,x.late.mem_adapter_result_pending adapter_pending,adapter_pending
 connect -nounset -set x0,x1 x.early.int_issue_wakeup_0,x.early.int_issue_wakeup_1
 connect -nounset -set x_late0,x_late1 x.late.int_issue_wakeup_0,x.late.int_issue_wakeup_1
+product: connect -nounset -set p.early.mul_shim_out,x.early.mul_shim_out mul_out,mul_out
+product: connect -nounset -set p.early.int_b2b_allow_q,x.early.int_b2b_allow_q admit,admit
+product: connect -nounset -set p.early.gen_cl_wakeup.int_cl_tag_prepared_q,x.early.gen_cl_wakeup.int_cl_tag_prepared_q tag_prepared,tag_prepared
+product: connect -nounset -set p.early.cdb_bus_2_int_rs_valid,x.early.cdb_bus_2_int_rs_valid occupied1,occupied1
 cd ..
 setattr -unset keep
 setattr -unset dont_touch
@@ -89,8 +103,10 @@ check -assert
 prep -top issue_valid_pins
 select -assert-none t:$assume t:$*ff* t:$*latch* t:$mem* t:$anyseq a:init
 select -assert-none t:$check r:FLAVOR=assume %i
-select -assert-count 10 t:$check r:FLAVOR=assert %i
-select -assert-count 37 t:$check r:FLAVOR=cover %i
+base: select -assert-count 10 t:$check r:FLAVOR=assert %i
+base: select -assert-count 37 t:$check r:FLAVOR=cover %i
+product: select -assert-count 11 t:$check r:FLAVOR=assert %i
+product: select -assert-count 53 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

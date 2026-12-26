@@ -10571,17 +10571,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "tomasulo_load_wakeup": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_load_wakeup",
         hdl_toplevel_module="tomasulo_wrapper",
-        description=("Early load wakeup across dispatch, CDB contention, and recovery"),
+        description=(
+            "Early load wakeup across MEM_RS, INT_RS, and MUL_RS covering dispatch, "
+            "CDB contention, stalls, and recovery"
+        ),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
     "tomasulo_cl_product_wakeup": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_cl_product_wakeup",
         hdl_toplevel_module="tomasulo_wrapper",
         description=(
-            "Integer wakeup on carry-less products a cycle before their broadcast: "
-            "issue cycles and operands on both ports and sources, occupied lanes "
-            "and loads, stalls, dispatch in one or two slots beside the product, "
-            "flushes around the grant, tag reuse and random programs"
+            "Integer wakeup on multiply products a cycle before their broadcast "
+            "on idle CDB lane 1: issue cycles and operands on both ports and sources, "
+            "single vs dual occupied lanes, consecutive multiplies, staged loads, "
+            "stalls, dispatch in one or two slots beside the product, flushes "
+            "around the grant, tag reuse and random programs"
         ),
         verilator_extra_args=(
             "-GSPLIT_RS_DISPATCH=1",

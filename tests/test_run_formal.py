@@ -306,6 +306,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("cl_product_wakeup", "cover_cl2"): 300,
     ("issue_valid_pins", "prove"): 90,
     ("issue_valid_pins", "cover"): 90,
+    ("issue_valid_pins", "product_prove"): 90,
+    ("issue_valid_pins", "product_cover"): 90,
     ("mmio_read_pins", "prove"): 90,
     ("mmio_read_pins", "cover"): 90,
     ("rob_serializer", "prove"): 90,
@@ -2213,7 +2215,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "cl_product_wakeup.sby",
-        "INT_RS's early carry-less product is the completion granted in that cycle "
+        "INT_RS's early multiply product is the completion granted in that cycle "
         "unless a flush drops it, and its tag, issue valids and dispatch view agree "
         "in both cell forms and at both carry-less depths.",
         tasks=(
@@ -2228,8 +2230,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "issue_valid_pins.sby",
         "Portable and Xilinx memory completion and INT issue valids agree with "
-        "early load wakeup enabled and disabled.",
-        tasks=("prove", "cover"),
+        "early load wakeup enabled and disabled, with and without early multiply wakeup.",
+        tasks=("prove", "cover", "product_prove", "product_cover"),
     ),
     FormalTarget(
         "mmio_read_pins.sby",
@@ -5920,6 +5922,7 @@ SBY_TASKS = [
     ("half_cover", "half cover"),
     ("half_bmc", "half bmc"),
     ("product_bmc", "product bmc"),
+    ("product_prove", "product prove"),
     ("product_cover", "product cover"),
     ("wide_bmc", "wide bmc"),
     ("wide_cover", "wide cover"),
@@ -14182,7 +14185,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "prove_cl2",
             "cover_cl2",
         ],
-        "issue_valid_pins": ["prove", "cover"],
+        "issue_valid_pins": ["prove", "cover", "product_prove", "product_cover"],
         "mmio_read_pins": ["prove", "cover"],
         "lq_state_pins": ["prove", "cover"],
         "lq_sector_holders": ["cover"],

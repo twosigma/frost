@@ -129,7 +129,7 @@ depth6: setundef -undriven -anyseq
 # p_native_fence_copy_matches_non_translation_flush and
 # p_rename_wins_over_commit) are proved to depth 10 in
 # tomasulo_wrapper_commit_bus with the ROB's one-class and slot-2 rename
-# contracts. bmc_wakeup_depth6 checks all 44 mem_wakeup_merge assertions.
+# contracts. bmc_wakeup_depth6 checks all 55 mem_wakeup_merge assertions.
 depth6_bmc_all: chformal -assert -remove tomasulo_wrapper/c:p_registered_native_fence_implies_flush tomasulo_wrapper/c:p_native_fence_copy_matches_non_translation_flush tomasulo_wrapper/c:p_rename_wins_over_commit *mem_wakeup_merge*/*
 bmc_wakeup_depth6: chformal -assert -remove t:$check r:FLAVOR=assert %i *mem_wakeup_merge*/* %d
 depth6: setattr -mod -unset keep_hierarchy *
@@ -156,11 +156,11 @@ depth6_cover: chformal -assert -remove
 cover_depth6: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_d6_env_* %d
 cover_wakeup_depth6: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_d6_w_* %d
 cover_fu_depth6: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_d6_fu_* %d
-bmc_depth6: select -assert-count 778 t:$check r:FLAVOR=assert %i
+bmc_depth6: select -assert-count 781 t:$check r:FLAVOR=assert %i
 bmc_depth6: select -assert-count 63 t:$check r:FLAVOR=assume %i
-bmc_wakeup_depth6: select -assert-count 44 t:$check r:FLAVOR=assert %i
+bmc_wakeup_depth6: select -assert-count 55 t:$check r:FLAVOR=assert %i
 depth6_wakeup: select -assert-count 64 t:$check r:FLAVOR=assume %i
-fp_repair_bmc_depth6: select -assert-count 814 t:$check r:FLAVOR=assert %i
+fp_repair_bmc_depth6: select -assert-count 817 t:$check r:FLAVOR=assert %i
 fp_repair_bmc_depth6: select -assert-count 69 t:$check r:FLAVOR=assume %i
 cover_depth6: select -assert-count 63 t:$check r:FLAVOR=assume %i
 cover_depth6: select -assert-count 4 t:$check r:FLAVOR=cover %i
@@ -219,10 +219,10 @@ cover_alu_granted: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_po
 cover_alu_held: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_port0_through_alu2_held %d
 cover_alu_head: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_head_done_result_held %d
 alu_issue: select -assert-count 1 t:$check r:FLAVOR=cover %i
-bmc: select -assert-count 792 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 795 t:$check r:FLAVOR=assert %i
 bmc: select -assert-count 21 t:$check r:FLAVOR=cover %i
 fp_repair_bmc: select -assert-count 21 t:$check r:FLAVOR=cover %i
-fp_repair_bmc: select -assert-count 828 t:$check r:FLAVOR=assert %i
+fp_repair_bmc: select -assert-count 831 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

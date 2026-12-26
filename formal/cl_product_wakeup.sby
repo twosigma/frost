@@ -60,8 +60,8 @@ delete t:multiplier t:dsp_tiled_multiplier_unsigned t:cl_multiplier t:$paramod*c
 flatten
 setundef -undriven -anyseq
 prep -top tomasulo_wrapper
-select -assert-count 13 t:$check r:FLAVOR=assert %i
-select -assert-count 11 t:$check r:FLAVOR=cover %i
+select -assert-count 14 t:$check r:FLAVOR=assert %i
+select -assert-count 12 t:$check r:FLAVOR=cover %i
 # The offer is built from registers: no flush, recovery or hold input reaches
 # it through combinational cells. The same search finds the inputs behind the
 # wrapper's own flush enable.
