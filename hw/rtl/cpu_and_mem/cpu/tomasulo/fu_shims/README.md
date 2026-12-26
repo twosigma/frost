@@ -11,17 +11,17 @@ depends on how many operations its unit can have in flight.
 | Shim | RS | Units | Unit latency (cycles) | In flight |
 |------|----|-------|-----------------------|-----------|
 | `int_alu_shim` (two copies) | INT_RS | ALU | 0 (combinational) | n/a |
-| `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-8 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 5 (6 with `MUL_LOW_EARLY=0`), MULH/MULHSU/MULHU 6, MULW 2 (3 with `MULW_TWO_STAGE=0`), CLMUL/CLMULH/CLMULR 2 (3 with `CL_TWO_STAGE=0`), DIV/REM 2 to 24, word DIV/REM 2 to 14, `vset*` 1 | Up to 6 multiplies (`DIRECT_MUL=1`; 4 with `DIRECT_MUL=0`), 1 divide or `vset*` |
+| `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-8 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 4 (6 with `MUL_LOW_EARLY=0`), MULH/MULHSU/MULHU 6, MULW 1 (3 with `MULW_TWO_STAGE=0`), CLMUL/CLMULH/CLMULR 2 (3 with `CL_TWO_STAGE=0`), DIV/REM 2 to 24, word DIV/REM 2 to 14, `vset*` 1 | Up to 6 multiplies (`DIRECT_MUL=1`; 4 with `DIRECT_MUL=0`), 1 divide or `vset*` |
 | `fp_shim` | FP_RS | `fp_fma_pipe` (FADD, FSUB, FMUL, FMA), inlined 2-stage fast scalar FP pipeline (FSGNJ, FMIN/FMAX/FMINM/FMAXM, FEQ/FLT/FLE/FLTQ/FLEQ, FCLASS, FMV, FLI, VARITH_F), `fp_div_unit` (FDIV, FSQRT) and `fp_engine` (conversions and FROUND) | 7 FMA pipelined; 2 fast pipelined (plus 1 shared-FIFO write cycle, 0 skid cycles when idle); 9 / 12 / 19 for FDIV.H/S/D and 11 / 18 / 32 for FSQRT.H/S/D (5 for power-of-2 divisors or exact power-of-4 roots, 7+ for registered zero-remainder exits); operand-dependent on the slim engine (see below) | Up to 16 across both trackers, the 8-entry fast skid FIFO and the result FIFO, plus one on the engine or divider |
 
 The wrapper sets `int_muldiv_shim.DIRECT_MUL=1`. Each multiply result reaches
 the adapter in the cycle its arithmetic unit produces it. The registered CDB
-and consumer issue stage add two cycles: dependent MUL issues are seven cycles
+and consumer issue stage add two cycles: dependent MUL issues are six cycles
 apart (eight with `MUL_LOW_EARLY=0`), dependent MULH/MULHSU/MULHU issues eight,
-dependent MULW operations four (five with `MULW_TWO_STAGE=0`), and dependent
+dependent MULW operations three (five with `MULW_TWO_STAGE=0`), and dependent
 carry-less operations four. Early multiply wakeup can let an eligible
 `INT_RS` consumer issue one cycle sooner for any multiply. With the default
-pipelines that is three cycles after `MULW` or a carry-less multiply, six
+pipelines that is two cycles after `MULW`, three after a carry-less multiply, five
 after `MUL`, and seven after `MULH*`. The shim supplies the next result's tag
 a cycle early (`o_mul_next_tag`). See
 [early multiply wakeup](../tomasulo_wrapper/README.md#early-carry-less-products).
@@ -72,11 +72,14 @@ One MUL_RS issue port drives the multipliers and the divider. The full-width
 multiplier accepts one operation per cycle and takes `riscv_pkg::MulPipeDepth`
 cycles (6 at XLEN=64). With `MUL_LOW_EARLY=1` (the default), 64-bit `MUL` taps
 `u_multiplier.o_product_low_early` (the tiled core's registered low XLEN bits)
-one cycle before `S_final`, completing in 5 cycles. A dedicated 32-bit unit
-computes MULW in 2 cycles with `MULW_TWO_STAGE=1` (the default) via
-`mul_low_half`, which registers three 16x16 products of the station's operands
-in the issue cycle, then their sum. The fourth product starts at bit 32 and is
-not needed. With `MULW_TWO_STAGE=0`, MULW uses a 3-cycle unsigned tiled core
+two cycles before `S_final`, completing in 4 cycles. Four 32×32 partial
+products need two registered reduction levels. A register delays the full
+product to meet the high correction at its original edge. The shim retains
+the parameter name `MULW_TWO_STAGE` for compatibility. Its default value of
+1 selects the single-cycle `mul_low_half`. A 17×17 product and the low 15 bits
+of two cross terms suffice modulo 2^32. A carry-save reduction and two
+parallel seven-bit sums with carry selection feed the output register.
+With `MULW_TWO_STAGE=0`, MULW uses a 3-cycle unsigned tiled core
 whose first stage registers the operands (`INPUT_REGISTER`). `MULW_TWO_STAGE`
 has no effect with `SHORT_WORD_OPS=0`. The carry-less multiplier computes
 CLMUL, CLMULH, and CLMULR in 2 cycles. It reduces groups of eight multiplier
@@ -88,17 +91,15 @@ cycles. The parameter defaults to `riscv_pkg::ClMulTwoStage`, which is 1.
 The multiply path has one tag tracker, a shift register as deep as the
 full-width unit. MULW and carry-less operations enter the tracker partway
 down to align their data with the shared tail, and with `MUL_LOW_EARLY=1`
-64-bit `MUL` enters at stage 1. If a live operation is about to enter the
-target stage, the shorter operation waits.
-Six-stage operations enter the head (stage 0), so a 5-stage `MUL` waits when a
-6-stage multiply issued one cycle before it. A 3-cycle operation waits when a
-6-stage multiply issued three cycles before it or a 5-stage `MUL` two cycles
-before it. A 2-cycle operation enters one stage further down and waits when a
-6-stage multiply issued four cycles before it, a 5-stage `MUL` three cycles
-before it, or a 3-cycle short multiply of the other kind one cycle before it.
-MULW and carry-less multiplies that both take 2 cycles never wait for each
-other. This busy term depends on the opcode; the RS presents its registered
-opcode independently of `ready`.
+64-bit `MUL` enters at stage 2. In the default configuration, high products
+enter at 0, carry-less products at 4 and MULW at 5. An operation entering
+stage N > 0 waits if stage N−1 holds a live operation. For example, a high
+product blocks a low product two cycles later and a word product five cycles
+later. A carry-less product blocks a word product issued one cycle later.
+A previously flushed entry can be overwritten. The RS presents the registered
+opcode independently of `ready`. The next-tag preview uses the tag at stage 4
+if live, otherwise the incoming word issue tag. Only a valid completion uses
+this preview.
 
 With `DIRECT_MUL=0`, multiply back-pressure (`o_fu_busy`) limits live
 operations plus result-FIFO occupancy to four so the four-entry FIFO cannot
@@ -334,8 +335,8 @@ direct checks with `CL_TWO_STAGE=1`, `MULW_TWO_STAGE=0`, and `MUL_LOW_EARLY=0`.
 The `*_mulw2` tasks run with `MULW_TWO_STAGE=1`, `CL_TWO_STAGE=0`, and
 `MUL_LOW_EARLY=1`, and the `*_mulw2_cl2` tasks set all three (`MULW_TWO_STAGE=1`,
 `CL_TWO_STAGE=1`, `MUL_LOW_EARLY=1`), matching the core defaults and covering
-the 6-stage-to-5-stage `MUL` collision guard. The base tasks clear all three
-switches. `mul_low_half` proves the two-stage MULW product for every operand
+the 6-stage-to-4-stage `MUL` collision guard. The base tasks clear all three
+switches. `mul_low_half` proves the one-cycle MULW product for every operand
 pair.
 `int_muldiv_shim_direct` checks exact result cycles, mixed operations, flushes,
 and tag reuse against integer models. The benches take MUL and MULW latencies

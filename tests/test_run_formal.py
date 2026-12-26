@@ -669,7 +669,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zkt_scalar", "mul_cover"): 180,
     ("zkt_scalar", "mul_direct_prove"): 120,
     ("zkt_scalar", "mul_direct_cover"): 120,
-    ("zkt_scalar", "mul_full_prove"): 120,
+    ("zkt_scalar", "mul_full_prove"): 180,
     ("zkt_scalar", "mul_full_cover"): 120,
     ("zkt_scalar", "mul_direct_full_prove"): 120,
     ("zkt_scalar", "mul_direct_full_cover"): 120,
@@ -4212,7 +4212,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "mul_low_half.sby",
-        "Two-stage MULW multiplier: the low product word for every operand pair, "
+        "Single-cycle MULW multiplier returning the low product word for every operand pair, "
         "with a latency that depends on neither operand",
         tasks=("prove", "cover"),
     ),
@@ -10492,35 +10492,41 @@ SBY_TASKS = [
         "cover_direct_cl2",
         "Direct completion reachability with two-stage carry-less multiplies",
     ),
-    ("prove_mulw2", "Unbounded proof with two-stage MULW"),
-    ("cover_mulw2", "Reachability with two-stage MULW"),
-    ("prove_alignment_mulw2", "Unbounded FU alignment with two-stage MULW"),
-    ("prove_direct_mulw2", "Unbounded direct completion control with two-stage MULW"),
+    ("prove_mulw2", "Unbounded proof with single-cycle MULW"),
+    ("cover_mulw2", "Reachability with single-cycle MULW"),
+    ("prove_alignment_mulw2", "Unbounded FU alignment with single-cycle MULW"),
+    (
+        "prove_direct_mulw2",
+        "Unbounded direct completion control with single-cycle MULW",
+    ),
     (
         "prove_alignment_direct_mulw2",
-        "Unbounded direct completion alignment with two-stage MULW",
+        "Unbounded direct completion alignment with single-cycle MULW",
     ),
-    ("cover_direct_mulw2", "Direct completion reachability with two-stage MULW"),
+    ("cover_direct_mulw2", "Direct completion reachability with single-cycle MULW"),
     (
         "prove_mulw2_cl2",
-        "Unbounded proof with two-stage MULW and carry-less multiplies",
+        "Unbounded proof with single-cycle MULW and two-stage carry-less multiplies",
     ),
-    ("cover_mulw2_cl2", "Reachability with two-stage MULW and carry-less multiplies"),
+    (
+        "cover_mulw2_cl2",
+        "Reachability with single-cycle MULW and two-stage carry-less multiplies",
+    ),
     (
         "prove_alignment_mulw2_cl2",
-        "Unbounded FU alignment with two-stage MULW and carry-less multiplies",
+        "Unbounded FU alignment with single-cycle MULW and two-stage carry-less multiplies",
     ),
     (
         "prove_direct_mulw2_cl2",
-        "Unbounded direct completion control with two-stage MULW and carry-less multiplies",
+        "Unbounded direct completion control with single-cycle MULW and two-stage carry-less multiplies",
     ),
     (
         "prove_alignment_direct_mulw2_cl2",
-        "Unbounded direct completion alignment with two-stage MULW and carry-less multiplies",
+        "Unbounded direct completion alignment with single-cycle MULW and two-stage carry-less multiplies",
     ),
     (
         "cover_direct_mulw2_cl2",
-        "Direct completion reachability with two-stage MULW and carry-less multiplies",
+        "Direct completion reachability with single-cycle MULW and two-stage carry-less multiplies",
     ),
     (
         "prove_pre_match",

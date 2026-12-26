@@ -126,8 +126,11 @@ execution; decompression has no data-register inputs.
 
 `int_muldiv_shim`'s `MULW_TWO_STAGE=1` replaces the 32-bit word multiplier with
 `mul_low_half`. Its proof leaves both operands free in every cycle and shows a
-valid result exactly two cycles after each launch that no reset cancels, so
-MULW's latency depends on neither operand there either.
+valid result one cycle after every launch unless reset cancels it.
+`zkt_products` checks both the single-cycle word result and the four-cycle
+low-64 tap against launch history. Only the arithmetic datapath sees
+the partial products and carry. The completion-slot guard and next-tag
+selection use the operation and tracker state.
 
 Division/remainder, memory, conditional branches, ordinary CSR accesses and
 general floating-point arithmetic are outside the scalar Zkt list; the seed
