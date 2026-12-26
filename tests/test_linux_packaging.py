@@ -26,6 +26,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -1086,6 +1087,396 @@ def test_bf16_device_tree(monkeypatch: pytest.MonkeyPatch, rolling: str) -> None
     for tokens in (isa_off[1].split("_"), re.findall(r'"([^"]+)"', ext_off[1])):
         assert {"zfh", "zfhmin", "zvfhmin"}.issubset(tokens)
         assert bf16.isdisjoint(tokens)
+
+
+def _strip_dts_isa_token(dts: str, prop: str, token: str) -> str:
+    """Remove a single extension token from one CPU ISA property in a DTS."""
+    if prop == "riscv,isa":
+        match = re.search(r'(riscv,isa = ")([^"]+)(";)', dts)
+        assert match is not None
+        needle = f"_{token}"
+        assert needle in match.group(2)
+        updated = match.group(2).replace(needle, "", 1)
+        return (
+            dts[: match.start()]
+            + match.group(1)
+            + updated
+            + match.group(3)
+            + dts[match.end() :]
+        )
+    assert prop == "riscv,isa-extensions"
+    match = re.search(r"(riscv,isa-extensions = )([^;]+)(;)", dts, re.S)
+    assert match is not None
+    needle = f'"{token}", '
+    if needle in match.group(2):
+        updated = match.group(2).replace(needle, "", 1)
+    else:
+        alt = f', "{token}"'
+        assert alt in match.group(2)
+        updated = match.group(2).replace(alt, "", 1)
+    return (
+        dts[: match.start()]
+        + match.group(1)
+        + updated
+        + match.group(3)
+        + dts[match.end() :]
+    )
+
+
+def _add_dts_isa_token(dts: str, prop: str, token: str) -> str:
+    """Append a single extension token to one CPU ISA property in a DTS."""
+    if prop == "riscv,isa":
+        match = re.search(r'(riscv,isa = ")([^"]+)(";)', dts)
+        assert match is not None
+        updated = f"{match.group(2)}_{token}"
+        return (
+            dts[: match.start()]
+            + match.group(1)
+            + updated
+            + match.group(3)
+            + dts[match.end() :]
+        )
+    assert prop == "riscv,isa-extensions"
+    match = re.search(r"(riscv,isa-extensions = )([^;]+)(;)", dts, re.S)
+    assert match is not None
+    updated = f'{match.group(2)}, "{token}"'
+    return (
+        dts[: match.start()]
+        + match.group(1)
+        + updated
+        + match.group(3)
+        + dts[match.end() :]
+    )
+
+
+def _drop_dts_isa_property(dts: str, prop: str) -> str:
+    """Remove either riscv,isa or riscv,isa-extensions from a DTS."""
+    pattern = (
+        r'\n[ \t]*riscv,isa = "[^"]+";'
+        if prop == "riscv,isa"
+        else r"\n[ \t]*riscv,isa-extensions = [^;]+;"
+    )
+    edited, count = re.subn(pattern, "", dts, count=1, flags=re.S)
+    assert count == 1
+    return edited
+
+
+def test_vcu118_metadata_per_property_isa_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Per-property ISA helpers keep riscv,isa and riscv,isa-extensions distinct."""
+    for name in (
+        "FROST_ZFBFMIN",
+        "FROST_VECTOR_ZVFBFMIN",
+        "FROST_VECTOR_ZVFBFWMA",
+        "FROST_VECTOR_BF16_ROLLING",
+        "FROST_VECTOR_ZVFH",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    packer = _load_module(SBI_PACKER)
+    meta = _load_module(REPO_ROOT / "fpga/common/vcu118_metadata.py")
+    base_dts = packer.gen_dts(
+        clk_hz=packer.X3_CLK_HZ,
+        initrd_range=None,
+        bootargs="",
+        model="per-prop",
+        board="x3",
+        vector=True,
+    )
+    divergent_dts = _strip_dts_isa_token(base_dts, "riscv,isa-extensions", "zvfbfwma")
+    divergent_dtb = packer.compile_dtb(divergent_dts, tmp_path, "dtc")
+
+    info = meta.fdt_cpu_isa_info(divergent_dtb)
+    assert list(info["properties"]) == ["riscv,isa", "riscv,isa-extensions"]
+    assert "zvfbfwma" in info["properties"]["riscv,isa"]
+    assert "zvfbfwma" not in info["properties"]["riscv,isa-extensions"]
+
+    per_prop = meta.verify_dtb_vector_properties(
+        divergent_dtb, expected_vector=True, expected_vlen=256, source="divergent"
+    )
+    assert list(per_prop) == ["riscv,isa", "riscv,isa-extensions"]
+    assert "zvfbfwma" in per_prop["riscv,isa"]
+    assert "zvfbfwma" not in per_prop["riscv,isa-extensions"]
+    # Union interface remains intact for discovery callers.
+    union = meta.verify_dtb_vector_config(
+        divergent_dtb, expected_vector=True, expected_vlen=256, source="divergent"
+    )
+    assert "zvfbfwma" in union
+    assert union == per_prop["riscv,isa"] | per_prop["riscv,isa-extensions"]
+
+    for dropped, kept in (
+        ("riscv,isa", "riscv,isa-extensions"),
+        ("riscv,isa-extensions", "riscv,isa"),
+    ):
+        single_dtb = packer.compile_dtb(
+            _drop_dts_isa_property(base_dts, dropped), tmp_path, "dtc"
+        )
+        single = meta.verify_dtb_vector_properties(
+            single_dtb, expected_vector=True, expected_vlen=256, source=kept
+        )
+        assert list(single) == [kept]
+        assert {"zfbfmin", "zvfbfmin", "zvfbfwma"}.issubset(single[kept])
+
+
+@pytest.mark.parametrize(
+    ("board", "vector"),
+    [("x3", True), ("vcu118", True), ("vcu118", False), ("x3", False)],
+)
+def test_supplied_dtb_bf16_checked_per_property(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    board: str,
+    vector: bool,
+) -> None:
+    """Supplied DTB validation checks BF16 extensions in each ISA property individually."""
+    for name in (
+        "FROST_ZFBFMIN",
+        "FROST_VECTOR_ZVFBFMIN",
+        "FROST_VECTOR_ZVFBFWMA",
+        "FROST_VECTOR_BF16_ROLLING",
+        "FROST_VECTOR_ZVFH",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    packer = _load_module(SBI_PACKER)
+    monkeypatch.setattr(packer, "build_shim", lambda *args: b"\x13\x00\x00\x00")
+    monkeypatch.setattr(packer, "write_images", lambda *args: 0)
+    clk_hz = (
+        packer.X3_CLK_HZ
+        if board == "x3"
+        else (packer.VCU118_VECTOR_CLK_HZ if vector else packer.VCU118_CLK_HZ)
+    )
+    base_dts = packer.gen_dts(
+        clk_hz=clk_hz,
+        initrd_range=None,
+        bootargs="",
+        model="bf16-check",
+        board=board,
+        vector=vector,
+    )
+    base_dtb = packer.compile_dtb(base_dts, tmp_path, "dtc")
+
+    def validate(dts: str) -> None:
+        dtb = packer.compile_dtb(dts, tmp_path, "dtc")
+        packer.validate_platform_dtb(
+            dtb,
+            board=board,
+            vector=vector,
+            vlen=256,
+            clk_hz=clk_hz,
+            mem_limit=packer.MEM_SIZE,
+            source="supplied.dtb",
+        )
+
+    # Intact supplied DTB passes both direct validation and packer CLI.
+    validate(base_dts)
+    fw = tmp_path / "fw"
+    image = tmp_path / "Image"
+    fw.write_bytes(b"fw")
+    image.write_bytes(_linux_image(packer, 0x400000))
+    intact_path = tmp_path / "intact.dtb"
+    intact_path.write_bytes(base_dtb)
+    cli_base = [
+        "--firmware",
+        str(fw),
+        "--payload",
+        str(image),
+        "--board",
+        board,
+        "--vector" if vector else "--no-vector",
+        "--clk",
+        str(clk_hz),
+    ]
+    assert (
+        packer.main(
+            [*cli_base, "--dtb", str(intact_path), "--out", str(tmp_path / "out_ok")]
+        )
+        == 0
+    )
+
+    # Deleting any published BF16 token from either property alone must fail.
+    published = ("zfbfmin", "zvfbfmin", "zvfbfwma") if vector else ("zfbfmin",)
+    for ext in published:
+        for prop in ("riscv,isa-extensions", "riscv,isa"):
+            mutated = _strip_dts_isa_token(base_dts, prop, ext)
+            with pytest.raises(
+                ValueError,
+                match=f"DTB {prop} BF16 extensions disagree with the qualified build",
+            ):
+                validate(mutated)
+        # Also verify end-to-end CLI rejection when riscv,isa-extensions drops ext.
+        bad_path = tmp_path / f"drop_{ext}.dtb"
+        bad_path.write_bytes(
+            packer.compile_dtb(
+                _strip_dts_isa_token(base_dts, "riscv,isa-extensions", ext),
+                tmp_path,
+                "dtc",
+            )
+        )
+        with pytest.raises(
+            ValueError,
+            match="DTB riscv,isa-extensions BF16 extensions disagree with the qualified build",
+        ):
+            packer.main(
+                [
+                    *cli_base,
+                    "--dtb",
+                    str(bad_path),
+                    "--out",
+                    str(tmp_path / f"out_bad_{ext}"),
+                ]
+            )
+
+    # Single-property DTBs still pass when complete and fail when missing a BF16 token.
+    check_ext = "zvfbfwma" if vector else "zfbfmin"
+    for dropped, kept in (
+        ("riscv,isa", "riscv,isa-extensions"),
+        ("riscv,isa-extensions", "riscv,isa"),
+    ):
+        sole = _drop_dts_isa_property(base_dts, dropped)
+        validate(sole)
+        with pytest.raises(
+            ValueError,
+            match=f"DTB {kept} BF16 extensions disagree with the qualified build",
+        ):
+            validate(_strip_dts_isa_token(sole, kept, check_ext))
+
+    if vector:
+        # Generic packing preserves the optional DOT4 policy when BF16 matches.
+        no_zvqdotq = _strip_dts_isa_token(
+            _strip_dts_isa_token(base_dts, "riscv,isa", "zvqdotq"),
+            "riscv,isa-extensions",
+            "zvqdotq",
+        )
+        validate(no_zvqdotq)
+        no_dot4 = _strip_dts_isa_token(
+            _strip_dts_isa_token(no_zvqdotq, "riscv,isa", "zvdot4a8i"),
+            "riscv,isa-extensions",
+            "zvdot4a8i",
+        )
+        validate(no_dot4)
+
+        # Versioned BF16 token in riscv,isa parses normally; riscv,isa-extensions stays exact.
+        versioned_isa = base_dts.replace("_zvfbfwma_", "_zvfbfwma1p0_", 1)
+        assert versioned_isa != base_dts
+        validate(versioned_isa)
+        versioned_ext = base_dts.replace('"zvfbfwma"', '"zvfbfwma1p0"', 1)
+        assert versioned_ext != base_dts
+        with pytest.raises(
+            ValueError,
+            match="DTB riscv,isa-extensions BF16 extensions disagree with the qualified build",
+        ):
+            validate(versioned_ext)
+
+
+def test_supplied_dtb_non_bf16_partial_rolling_and_disabled_zvfh_per_property(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Valid non-BF16, partial, rolling, and Zvfh=0 builds check each property alone."""
+    switches = (
+        "FROST_ZFBFMIN",
+        "FROST_VECTOR_ZVFBFMIN",
+        "FROST_VECTOR_ZVFBFWMA",
+        "FROST_VECTOR_BF16_ROLLING",
+        "FROST_VECTOR_ZVFH",
+    )
+    packer = _load_module(SBI_PACKER)
+
+    def set_env(**values: str) -> None:
+        for name in switches:
+            monkeypatch.delenv(name, raising=False)
+        for name, value in values.items():
+            monkeypatch.setenv(name, value)
+
+    def make_and_check(*, board: str, vector: bool, clk_hz: int) -> tuple[str, Any]:
+        dts = packer.gen_dts(
+            clk_hz=clk_hz,
+            initrd_range=None,
+            bootargs="",
+            model="bf16-nondefault",
+            board=board,
+            vector=vector,
+        )
+
+        def check(text: str) -> None:
+            packer.validate_platform_dtb(
+                packer.compile_dtb(text, tmp_path, "dtc"),
+                board=board,
+                vector=vector,
+                vlen=256,
+                clk_hz=clk_hz,
+                mem_limit=packer.MEM_SIZE,
+                source="nondefault.dtb",
+            )
+
+        check(dts)
+        return dts, check
+
+    # 1. Valid non-BF16 vector build: injecting any BF16 token into one property fails.
+    set_env(
+        FROST_ZFBFMIN="0",
+        FROST_VECTOR_ZVFBFMIN="0",
+        FROST_VECTOR_ZVFBFWMA="0",
+    )
+    vec_off_dts, check_vec_off = make_and_check(
+        board="vcu118", vector=True, clk_hz=packer.VCU118_VECTOR_CLK_HZ
+    )
+    for ext in ("zfbfmin", "zvfbfmin", "zvfbfwma"):
+        for prop in ("riscv,isa", "riscv,isa-extensions"):
+            with pytest.raises(
+                ValueError,
+                match=f"DTB {prop} BF16 extensions disagree with the qualified build",
+            ):
+                check_vec_off(_add_dts_isa_token(vec_off_dts, prop, ext))
+
+    # 2. Valid non-BF16 scalar build: injecting zfbfmin into one property fails.
+    set_env(FROST_ZFBFMIN="0")
+    scalar_off_dts, check_scalar_off = make_and_check(
+        board="vcu118", vector=False, clk_hz=packer.VCU118_CLK_HZ
+    )
+    for prop in ("riscv,isa", "riscv,isa-extensions"):
+        with pytest.raises(
+            ValueError,
+            match=f"DTB {prop} BF16 extensions disagree with the qualified build",
+        ):
+            check_scalar_off(_add_dts_isa_token(scalar_off_dts, prop, "zfbfmin"))
+
+    # 3. Rolling BF16 (unpublished): any BF16 token in one property alone fails.
+    set_env(FROST_VECTOR_BF16_ROLLING="1")
+    rolling_dts, check_rolling = make_and_check(
+        board="x3", vector=True, clk_hz=packer.X3_CLK_HZ
+    )
+    for prop in ("riscv,isa", "riscv,isa-extensions"):
+        with pytest.raises(
+            ValueError,
+            match=f"DTB {prop} BF16 extensions disagree with the qualified build",
+        ):
+            check_rolling(_add_dts_isa_token(rolling_dts, prop, "zvfbfwma"))
+
+    # 4. Partial qualified BF16 (minima only, no MAC): single-property overclaim or drop fails.
+    set_env(FROST_VECTOR_ZVFBFWMA="0")
+    minima_dts, check_minima = make_and_check(
+        board="x3", vector=True, clk_hz=packer.X3_CLK_HZ
+    )
+    for prop in ("riscv,isa", "riscv,isa-extensions"):
+        with pytest.raises(
+            ValueError,
+            match=f"DTB {prop} BF16 extensions disagree with the qualified build",
+        ):
+            check_minima(_add_dts_isa_token(minima_dts, prop, "zvfbfwma"))
+        with pytest.raises(
+            ValueError,
+            match=f"DTB {prop} BF16 extensions disagree with the qualified build",
+        ):
+            check_minima(_strip_dts_isa_token(minima_dts, prop, "zvfbfmin"))
+
+    # 5. Disabled Zvfh: advertising zvfh in either property alone fails naming that property.
+    set_env(FROST_VECTOR_ZVFH="0")
+    no_zvfh_dts, check_no_zvfh = make_and_check(
+        board="x3", vector=True, clk_hz=packer.X3_CLK_HZ
+    )
+    for prop in ("riscv,isa", "riscv,isa-extensions"):
+        with pytest.raises(ValueError, match=f"DTB {prop} advertises disabled Zvfh"):
+            check_no_zvfh(_add_dts_isa_token(no_zvfh_dts, prop, "zvfh"))
 
 
 @pytest.mark.parametrize("vlen", [128, 256, 512])
@@ -3193,6 +3584,299 @@ def test_linux_boot_make_repacks_for_shim_flags_and_rejects_empty_dot4(
         res_again = run_make(**extra)
         assert res_again.returncode == 0, res_again.stdout + res_again.stderr
         assert len(shim_log.read_text().splitlines()) == before_calls + 1
+
+
+def _wait_fs_tick(directory: Path, ref_mtime_ns: int) -> None:
+    """Wait until a new file in directory receives an mtime strictly past ref_mtime_ns."""
+    probe = directory / ".mtime-probe"
+    for _ in range(200):
+        probe.write_bytes(b"")
+        mtime_ns = probe.stat().st_mtime_ns
+        probe.unlink()
+        if mtime_ns > ref_mtime_ns:
+            return
+        time.sleep(0.005)
+
+
+def _setup_incremental_pack_app(
+    tmp_path: Path, app: str
+) -> tuple[Path, Path, Path, Any]:
+    """Build a hermetic incremental make fixture for linux_boot or opensbi_smoke."""
+    shim_log = tmp_path / "shim_gcc.log"
+    for name, script in (
+        (
+            "shim-gcc",
+            "#!/bin/sh\n"
+            f'printf "%s\\n" "$*" >> "{shim_log}"\n'
+            'while [ "$#" -gt 1 ]; do\n'
+            '    if [ "$1" = -o ]; then echo shim > "$2"; exit 0; fi\n'
+            "    shift\n"
+            "done\n"
+            "exit 1\n",
+        ),
+        ("shim-objcopy", '#!/bin/sh\ncp "$3" "$4"\n'),
+    ):
+        (tmp_path / name).write_text(script)
+        (tmp_path / name).chmod(0o755)
+
+    if app == "linux_boot":
+        app_dir = _linux_boot_tree(tmp_path)
+        stamp_path = app_dir / ".pack-config.stamp"
+
+        def run_linux_boot(**extra: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["make", "-C", str(app_dir)],
+                env=_linux_boot_env(
+                    app_dir, RISCV_PREFIX=str(tmp_path / "shim-"), **extra
+                ),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+
+        return app_dir, stamp_path, shim_log, run_linux_boot
+
+    assert app == "opensbi_smoke"
+    app_dir = tmp_path / "opensbi_smoke"
+    app_dir.mkdir()
+    shutil.copy2(APPS / "opensbi_smoke" / "Makefile", app_dir / "Makefile")
+    (app_dir / "payload.bin").write_bytes(b"data")
+    (app_dir / "firmware.bin").write_bytes(b"firm")
+    stamp_path = app_dir / ".config.stamp"
+    base_env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("FROST_", "MAKE", "MFLAGS"))
+        and key not in {"FPGA_CPU_CLK_FREQ", "RISCV_PREFIX"}
+    }
+    command = [
+        "make",
+        "--no-print-directory",
+        "-o",
+        "payload.bin",
+        "-o",
+        str(app_dir / "firmware.bin"),
+        f"FROST_ROOT={REPO_ROOT}",
+        "FROST_LINUX_VECTOR=1",
+        f"FW_BIN={app_dir / 'firmware.bin'}",
+        f"RISCV_PREFIX={tmp_path / 'shim-'}",
+        "sw_ddr.mem",
+    ]
+
+    def run_opensbi_smoke(**extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            command,
+            cwd=app_dir,
+            env={**base_env, **extra},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    return app_dir, stamp_path, shim_log, run_opensbi_smoke
+
+
+@pytest.mark.parametrize("app", ["linux_boot", "opensbi_smoke"])
+@pytest.mark.parametrize(
+    ("switch", "stamp_key", "transitions"),
+    [
+        pytest.param(
+            "FROST_ZFBFMIN",
+            "zfbfmin",
+            (
+                (
+                    {"FROST_ZFBFMIN": "0", "FROST_VECTOR_ZVFBFWMA": "0"},
+                    {"zvfbfmin"},
+                    True,
+                ),
+                (
+                    {"FROST_ZFBFMIN": "1", "FROST_VECTOR_ZVFBFWMA": "0"},
+                    {"zfbfmin", "zvfbfmin"},
+                    True,
+                ),
+            ),
+            id="zfbfmin",
+        ),
+        pytest.param(
+            "FROST_VECTOR_ZVFBFMIN",
+            "zvfbfmin",
+            (
+                (
+                    {"FROST_VECTOR_ZVFBFMIN": "0", "FROST_VECTOR_ZVFBFWMA": "0"},
+                    {"zfbfmin"},
+                    True,
+                ),
+                (
+                    {"FROST_VECTOR_ZVFBFMIN": "1", "FROST_VECTOR_ZVFBFWMA": "0"},
+                    {"zfbfmin", "zvfbfmin"},
+                    True,
+                ),
+            ),
+            id="zvfbfmin",
+        ),
+        pytest.param(
+            "FROST_VECTOR_ZVFBFWMA",
+            "zvfbfwma",
+            (
+                ({"FROST_VECTOR_ZVFBFWMA": "0"}, {"zfbfmin", "zvfbfmin"}, True),
+                (
+                    {"FROST_VECTOR_ZVFBFWMA": "1"},
+                    {"zfbfmin", "zvfbfmin", "zvfbfwma"},
+                    True,
+                ),
+            ),
+            id="zvfbfwma",
+        ),
+        pytest.param(
+            "FROST_VECTOR_BF16_ROLLING",
+            "bf16_rolling",
+            (
+                ({"FROST_VECTOR_BF16_ROLLING": "1"}, set(), True),
+                (
+                    {"FROST_VECTOR_BF16_ROLLING": "0"},
+                    {"zfbfmin", "zvfbfmin", "zvfbfwma"},
+                    True,
+                ),
+            ),
+            id="bf16_rolling",
+        ),
+        pytest.param(
+            "FROST_VECTOR_ZVFH",
+            "zvfh",
+            (
+                (
+                    {"FROST_VECTOR_ZVFH": "0"},
+                    {"zfbfmin", "zvfbfmin", "zvfbfwma"},
+                    False,
+                ),
+                ({"FROST_VECTOR_ZVFH": "1"}, {"zfbfmin", "zvfbfmin", "zvfbfwma"}, True),
+            ),
+            id="zvfh",
+        ),
+    ],
+)
+def test_make_bf16_stamp_incremental_round_trips(
+    tmp_path: Path,
+    app: str,
+    switch: str,
+    stamp_key: str,
+    transitions: tuple[tuple[dict[str, str], set[str], bool], ...],
+) -> None:
+    """BF16/Zvfh stamps distinguish unset vs empty and track legal 0/1 transitions."""
+    packer = _load_module(SBI_PACKER)
+    bf16_all = {"zfbfmin", "zvfbfmin", "zvfbfwma"}
+    app_dir, stamp_path, shim_log, run_make = _setup_incremental_pack_app(tmp_path, app)
+
+    def assert_dtb(expected_bf16: set[str], expect_zvfh: bool) -> None:
+        props = packer.fdt_cpu_isa_info((app_dir / "frost.dtb").read_bytes())[
+            "properties"
+        ]
+        assert set(props) == {"riscv,isa", "riscv,isa-extensions"}
+        for prop_name, tokens in props.items():
+            token_set = set(tokens)
+            assert token_set & bf16_all == expected_bf16, prop_name
+            assert ("zvfh" in token_set) is expect_zvfh, prop_name
+            assert "zvfhmin" in token_set, prop_name
+
+    # 1. Unset twice: builds once, second run reuses with unchanged mtime.
+    res = run_make()
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert len(shim_log.read_text().splitlines()) == 1
+    assert f"{stamp_key}=unset" in stamp_path.read_text()
+    assert_dtb(bf16_all, True)
+    mtime = (app_dir / "sw_ddr.mem").stat().st_mtime_ns
+
+    res_repeat = run_make()
+    assert res_repeat.returncode == 0, res_repeat.stdout + res_repeat.stderr
+    assert len(shim_log.read_text().splitlines()) == 1
+    assert (app_dir / "sw_ddr.mem").stat().st_mtime_ns == mtime
+
+    # 2. Empty twice: stamp does not alias unset; both invocations fail validation.
+    _wait_fs_tick(tmp_path, mtime)
+    for _ in range(2):
+        bad = run_make(**{switch: ""})
+        assert bad.returncode != 0
+        assert "BF16 and Zvfh switches must be 0 or 1" in bad.stderr
+        assert f"{stamp_key}=set:" in stamp_path.read_text()
+        assert f"{stamp_key}=unset" not in stamp_path.read_text()
+    assert len(shim_log.read_text().splitlines()) == 1
+
+    # 3. Restored unset: rebuilds cleanly, then reuses on an identical repeat.
+    res_restored = run_make()
+    assert res_restored.returncode == 0, res_restored.stdout + res_restored.stderr
+    assert len(shim_log.read_text().splitlines()) == 2
+    assert f"{stamp_key}=unset" in stamp_path.read_text()
+    assert_dtb(bf16_all, True)
+    mtime = (app_dir / "sw_ddr.mem").stat().st_mtime_ns
+
+    res_restored_repeat = run_make()
+    assert res_restored_repeat.returncode == 0, (
+        res_restored_repeat.stdout + res_restored_repeat.stderr
+    )
+    assert len(shim_log.read_text().splitlines()) == 2
+    assert (app_dir / "sw_ddr.mem").stat().st_mtime_ns == mtime
+
+    # 4. Legal 0/1 transitions with valid dependencies rebuild once and reuse on repeat.
+    expected_calls = 2
+    for env_vars, expected_bf16, expect_zvfh in transitions:
+        _wait_fs_tick(tmp_path, mtime)
+        res_step = run_make(**env_vars)
+        assert res_step.returncode == 0, res_step.stdout + res_step.stderr
+        expected_calls += 1
+        assert len(shim_log.read_text().splitlines()) == expected_calls
+        assert f"{stamp_key}=set:{env_vars[switch]}" in stamp_path.read_text()
+        assert_dtb(expected_bf16, expect_zvfh)
+        new_mtime = (app_dir / "sw_ddr.mem").stat().st_mtime_ns
+        assert new_mtime != mtime
+        mtime = new_mtime
+
+        res_step_repeat = run_make(**env_vars)
+        assert res_step_repeat.returncode == 0, (
+            res_step_repeat.stdout + res_step_repeat.stderr
+        )
+        assert len(shim_log.read_text().splitlines()) == expected_calls
+        assert (app_dir / "sw_ddr.mem").stat().st_mtime_ns == mtime
+
+
+@pytest.mark.parametrize("app", ["linux_boot", "opensbi_smoke"])
+def test_make_bf16_stamp_rejects_mac_without_minima(tmp_path: Path, app: str) -> None:
+    """Invalid MAC-without-minima combinations never reuse a cached build."""
+    packer = _load_module(SBI_PACKER)
+    bf16_all = {"zfbfmin", "zvfbfmin", "zvfbfwma"}
+    app_dir, _, shim_log, run_make = _setup_incremental_pack_app(tmp_path, app)
+
+    res = run_make()
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert len(shim_log.read_text().splitlines()) == 1
+    mtime = (app_dir / "sw_ddr.mem").stat().st_mtime_ns
+
+    res_repeat = run_make()
+    assert res_repeat.returncode == 0, res_repeat.stdout + res_repeat.stderr
+    assert len(shim_log.read_text().splitlines()) == 1
+    assert (app_dir / "sw_ddr.mem").stat().st_mtime_ns == mtime
+
+    _wait_fs_tick(tmp_path, mtime)
+    for bad_env in (
+        {"FROST_ZFBFMIN": "0"},
+        {"FROST_VECTOR_ZVFBFMIN": "0"},
+        {
+            "FROST_ZFBFMIN": "0",
+            "FROST_VECTOR_ZVFBFMIN": "0",
+            "FROST_VECTOR_ZVFBFWMA": "1",
+        },
+    ):
+        for _ in range(2):
+            bad = run_make(**bad_env)
+            assert bad.returncode != 0
+            assert "Zvfbfwma needs both BF16 minimum extensions" in bad.stderr
+    assert len(shim_log.read_text().splitlines()) == 1
+
+    res_restored = run_make()
+    assert res_restored.returncode == 0, res_restored.stdout + res_restored.stderr
+    assert len(shim_log.read_text().splitlines()) == 2
+    props = packer.fdt_cpu_isa_info((app_dir / "frost.dtb").read_bytes())["properties"]
+    for tokens in props.values():
+        assert set(tokens) & bf16_all == bf16_all
 
 
 def test_validate_platform_dtb_rejects_nul_separated_riscv_isa(

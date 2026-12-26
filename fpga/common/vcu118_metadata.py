@@ -38,7 +38,8 @@ VCU118_NETLIST_CONFIG_NAME = "vcu118_netlist_config.json"
 VCU118_PROGRAMMED_METADATA_NAME = "programmed_bitstream.json"
 VCU118_BITSTREAM_SCHEMA = "vcu118_bitstream_v1"
 VCU118_BITSTREAM_UNKNOWN_SCHEMA = "vcu118_bitstream_unknown_v1"
-VCU118_NETLIST_SCHEMA = "vcu118_netlist_config_v1"
+VCU118_NETLIST_SCHEMA = "vcu118_netlist_config_v2"
+VCU118_GTY_RX_EQ_MODES = ("LPM", "DFE")
 
 _ZVL_EXT_RE = re.compile(r"^zvl(\d+)b$")
 # One name of a riscv,isa string, with the version a single letter may carry.
@@ -146,6 +147,18 @@ def validate_vcu118_metadata(
             "VCU118 split_cluster_slr1 needs memory_link_stages of "
             f"{VCU118_SPLIT_MIN_LINK_STAGES} or more"
         )
+    if schema == VCU118_NETLIST_SCHEMA:
+        gty_rx_eq = data.get("gty_rx_eq")
+        if gty_rx_eq is None:
+            raise ValueError(
+                "VCU118 netlist metadata does not record its GTY RX equalization mode"
+            )
+        if not isinstance(gty_rx_eq, str) or gty_rx_eq not in VCU118_GTY_RX_EQ_MODES:
+            raise ValueError(f"VCU118 gty_rx_eq must be LPM or DFE, not {gty_rx_eq!r}")
+    elif "gty_rx_eq" in data:
+        gty_rx_eq = data["gty_rx_eq"]
+        if not isinstance(gty_rx_eq, str) or gty_rx_eq not in VCU118_GTY_RX_EQ_MODES:
+            raise ValueError(f"VCU118 gty_rx_eq must be LPM or DFE, not {gty_rx_eq!r}")
     return dict(data)
 
 
@@ -173,6 +186,7 @@ def write_vcu118_netlist_config(
     memory_link_stages: int = 0,
     split_cluster_slr1: bool = False,
     fp_switches: Mapping[str, int] | None = None,
+    gty_rx_eq: str = "LPM",
 ) -> Path:
     """Persist the VCU118 synthesis settings used to qualify later stages."""
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -184,6 +198,7 @@ def write_vcu118_netlist_config(
         "cpu_clock_hz": cpu_clock_hz,
         "misaligned_hw": misaligned_hw,
         "perf_counters": perf_counters,
+        "gty_rx_eq": gty_rx_eq,
     }
     if ddr_capacity_log2_bytes is not None:
         payload["ddr_capacity_log2_bytes"] = ddr_capacity_log2_bytes
@@ -207,6 +222,7 @@ def write_vcu118_bitstream_metadata(
     vector: bool,
     vlen: int,
     cpu_clock_hz: int,
+    gty_rx_eq: str | None = None,
 ) -> Path:
     """Write ``<bitstream>.json`` beside a generated VCU118 bitstream."""
     digest = file_sha256(bitstream)
@@ -219,6 +235,7 @@ def write_vcu118_bitstream_metadata(
             "vector": vector,
             "vlen": vlen if vector else 0,
             "cpu_clock_hz": cpu_clock_hz,
+            **({"gty_rx_eq": gty_rx_eq} if gty_rx_eq is not None else {}),
         },
         expected_schemas=(VCU118_BITSTREAM_SCHEMA,),
     )
@@ -582,10 +599,19 @@ def fdt_cpu_isa_info(blob: bytes) -> dict[str, Any]:
         if extensions is not None
         else None
     )
+    properties = {
+        label: tokens
+        for label, tokens in (
+            ("riscv,isa", isa_tokens),
+            ("riscv,isa-extensions", ext_tokens),
+        )
+        if tokens is not None
+    }
     return {
         "has_cpu_isa": bool(isa_tokens or ext_tokens),
         "isa_tokens": isa_tokens,
         "ext_tokens": ext_tokens,
+        "properties": properties,
     }
 
 
@@ -600,14 +626,14 @@ def _summarize_zvl_and_v(tokens: list[str]) -> tuple[bool, int | None]:
     return has_v, (max(zvl_bits) if zvl_bits else None)
 
 
-def verify_dtb_vector_config(
+def verify_dtb_vector_properties(
     blob: bytes,
     *,
     expected_vector: bool | None,
     expected_vlen: int,
     source: str,
-) -> set[str]:
-    """Validate hart 0's vector configuration and return its advertised extensions."""
+) -> dict[str, set[str]]:
+    """Validate hart 0's vector configuration and return per-property ISA tokens."""
     try:
         info = fdt_cpu_isa_info(blob)
     except ValueError as error:
@@ -617,17 +643,10 @@ def verify_dtb_vector_config(
             f"{source}: DTB hart 0 lacks riscv,isa and riscv,isa-extensions"
         )
 
-    token_sets = [
-        (label, tokens)
-        for label, tokens in (
-            ("riscv,isa", info["isa_tokens"]),
-            ("riscv,isa-extensions", info["ext_tokens"]),
-        )
-        if tokens is not None
-    ]
+    properties: dict[str, list[str]] = info["properties"]
     if expected_vector is None:
-        expected_vector = any("v" in tokens for _, tokens in token_sets)
-    for label, tokens in token_sets:
+        expected_vector = any("v" in tokens for tokens in properties.values())
+    for label, tokens in properties.items():
         has_v, max_zvl = _summarize_zvl_and_v(tokens)
         if not expected_vector:
             if has_v or any(token.startswith("zv") for token in tokens):
@@ -645,7 +664,24 @@ def verify_dtb_vector_config(
                     f"{source}: DTB {label} advertises VLEN {max_zvl}, "
                     f"expected VLEN {expected_vlen}"
                 )
-    return {token for _, tokens in token_sets for token in tokens}
+    return {label: set(tokens) for label, tokens in properties.items()}
+
+
+def verify_dtb_vector_config(
+    blob: bytes,
+    *,
+    expected_vector: bool | None,
+    expected_vlen: int,
+    source: str,
+) -> set[str]:
+    """Validate hart 0's vector configuration and return its advertised extensions."""
+    properties = verify_dtb_vector_properties(
+        blob,
+        expected_vector=expected_vector,
+        expected_vlen=expected_vlen,
+        source=source,
+    )
+    return {token for tokens in properties.values() for token in tokens}
 
 
 def extract_dtb_from_flash_image(flash_image: Path) -> bytes:

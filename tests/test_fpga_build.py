@@ -53,9 +53,10 @@ fpga_build: Any = _load_fpga_build()
 
 @pytest.fixture(autouse=True)
 def default_fp_switches(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start each test without the caller's floating-point build switches."""
+    """Start each test without the caller's floating-point or GTY build switches."""
     for name in fpga_build.FP_SWITCHES:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv(fpga_build.GTY_RX_EQ_ENV, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -205,11 +206,12 @@ def _record_stage(work: Path, stage: str) -> None:
     (work / fpga_build.X3_NETLIST_CONFIG_NAME).write_text(
         json.dumps(
             {
-                "schema": "x3_netlist_config_v5",
+                "schema": fpga_build.X3_NETLIST_SCHEMA,
                 "cpu_base_clock_hz": 322265625,
                 "cpu_clock_div": 1,
                 "ddr_capacity_log2_bytes": 30,
                 "fp_switches": fpga_build.FP_SWITCHES,
+                "gty_rx_eq": fpga_build.GTY_RX_EQ_DEFAULT,
             }
         )
     )
@@ -5401,11 +5403,12 @@ def _sweep_input(script_dir: Path, step: str) -> Path:
     (work_dir / fpga_build.X3_NETLIST_CONFIG_NAME).write_text(
         json.dumps(
             {
-                "schema": "x3_netlist_config_v5",
+                "schema": fpga_build.X3_NETLIST_SCHEMA,
                 "cpu_base_clock_hz": 322265625,
                 "cpu_clock_div": 1,
                 "ddr_capacity_log2_bytes": 30,
                 "fp_switches": fpga_build.FP_SWITCHES,
+                "gty_rx_eq": fpga_build.GTY_RX_EQ_DEFAULT,
             }
         )
     )
@@ -6503,6 +6506,18 @@ def test_new_placement_gate_cannot_requalify_the_previous_physopt(
     """A new placement's gate cannot requalify a phys-opt checkpoint of the old one."""
     work = tmp_path / "x3/work"
     work.mkdir(parents=True)
+    (work / fpga_build.X3_NETLIST_CONFIG_NAME).write_text(
+        json.dumps(
+            {
+                "schema": fpga_build.X3_NETLIST_SCHEMA,
+                "cpu_base_clock_hz": 322265625,
+                "cpu_clock_div": 1,
+                "ddr_capacity_log2_bytes": 30,
+                "fp_switches": fpga_build.FP_SWITCHES,
+                "gty_rx_eq": fpga_build.GTY_RX_EQ_DEFAULT,
+            }
+        )
+    )
     monkeypatch.setenv("FROST_CPU_CLK_DIV", "2")
     (work / "post_place.dcp").write_bytes(b"161 MHz placement")
     _write_place_gate(work)
@@ -6689,22 +6704,78 @@ def test_final_promotion_clears_routing_checkpoints_and_reports(
     assert not [path for path in stale_outputs if path.exists()]
 
 
+@pytest.mark.parametrize("quick_route_count", (0, 3))
 @pytest.mark.parametrize("failing", (0, 1))
 def test_route_sweep_does_not_promote_rounded_setup_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: int
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failing: int,
+    quick_route_count: int,
 ) -> None:
     """The directive sweep uses the same closure rule as a single run."""
+    monkeypatch.setenv("FROST_CPU_CLK_DIV", "1")
+    monkeypatch.setenv("FROST_PLACE_QUICK_ROUTE_COUNT", str(quick_route_count))
     _VivadoFleet(monkeypatch, 1)
     work = _sweep_input(tmp_path, "route")
-    monkeypatch.setattr(
-        fpga_build,
-        "extract_timing_from_report",
-        lambda _path: fpga_build.parse_timing(_timing_text(f"-0.000 -0.000 {failing}")),
+    real_extract = fpga_build.extract_timing_from_report
+    route_report = f"{fpga_build.STEP_REPORT_PREFIX['route']}_timing.rpt"
+    delegated_paths: list[Path] = []
+    faked_paths: list[Path] = []
+
+    def timing(path: Path) -> Any:
+        if path.name != route_report or not path.parent.name.startswith("work_route_"):
+            delegated_paths.append(path)
+            return real_extract(path)
+        faked_paths.append(path)
+        return fpga_build.parse_timing(_timing_text(f"-0.000 -0.000 {failing}"))
+
+    monkeypatch.setattr(fpga_build, "extract_timing_from_report", timing)
+    expected_prefix = (
+        "final" if failing == 0 else fpga_build.STEP_REPORT_PREFIX["route"]
     )
     assert fpga_build.run_x3_step_directive_sweep(
         tmp_path, "route", ["Explore"], "router", "unused", max_jobs=1
-    ) == (True, 0.0, "final" if failing == 0 else "post_route")
+    ) == (True, 0.0, expected_prefix)
     assert (work / "final.dcp").exists() == (failing == 0)
+    assert len(faked_paths) == 1
+    if quick_route_count:
+        assert work / "post_place_quick_route_timing.rpt" in delegated_paths
+    else:
+        assert delegated_paths == []
+
+
+@pytest.mark.parametrize("configured_probes", (None, "3"))
+def test_route_sweep_rejects_mismatched_route_probe(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    configured_probes: str | None,
+) -> None:
+    """Delegating probe parsing keeps mismatched route-probe evidence rejected."""
+    monkeypatch.setenv("FROST_CPU_CLK_DIV", "1")
+    if configured_probes is None:
+        monkeypatch.delenv("FROST_PLACE_QUICK_ROUTE_COUNT", raising=False)
+    else:
+        monkeypatch.setenv("FROST_PLACE_QUICK_ROUTE_COUNT", configured_probes)
+    fleet = _VivadoFleet(monkeypatch, 1)
+    work = _sweep_input(tmp_path, "route")
+    probe_timing = work / "post_place_quick_route_timing.rpt"
+    probe_timing.write_text(probe_timing.read_text().replace("-0.100", "-0.250"))
+    real_extract = fpga_build.extract_timing_from_report
+    route_report = f"{fpga_build.STEP_REPORT_PREFIX['route']}_timing.rpt"
+
+    def timing(path: Path) -> Any:
+        if path.name != route_report or not path.parent.name.startswith("work_route_"):
+            return real_extract(path)
+        return fpga_build.parse_timing(_timing_text("-0.000 -0.000 0"))
+
+    monkeypatch.setattr(fpga_build, "extract_timing_from_report", timing)
+    assert fpga_build.run_x3_step_directive_sweep(
+        tmp_path, "route", ["Explore"], "router", "unused", max_jobs=1
+    ) == (False, None, "")
+    assert fleet.attempts == []
+    assert not (work / "final.dcp").exists()
+    assert "selected route probe does not match its evidence" in capsys.readouterr().out
 
 
 def test_cli_keeps_routing_after_zero_wns_without_closure(
@@ -7534,10 +7605,11 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     fpga_build.copy_results_to_main_work(source, dest, "post_synth.dcp", "post_synth")
     stamp = dest / fpga_build.X3_NETLIST_CONFIG_NAME
     assert json.loads(stamp.read_text()) == {
-        "schema": "x3_netlist_config_v5",
+        "schema": fpga_build.X3_NETLIST_SCHEMA,
         "perf_counters": int(perf_counters),
         "vector": True,
         "fp_switches": fpga_build.FP_SWITCHES,
+        "gty_rx_eq": fpga_build.GTY_RX_EQ_DEFAULT,
         "debug_ila": False,
         "normal_fetch_lines": normal_fetch_lines,
         "cpu_base_clock_hz": 322265625,
@@ -8039,9 +8111,7 @@ def test_snapshot_rejects_incompatible_settings(
         fpga_build.main()
     captured = capsys.readouterr()
     assert diagnostic in captured.out + captured.err
-    assert (fork / "work" / fpga_build.X3_NETLIST_CONFIG_NAME).read_bytes() == (
-        source / fpga_build.X3_NETLIST_CONFIG_NAME
-    ).read_bytes()
+    assert not fork.exists()
 
 
 def test_snapshot_reports_malformed_saved_config(
@@ -8141,6 +8211,7 @@ def test_single_core_performance_flag_is_not_an_option(
     "overrides, publish",
     [
         ({}, True),
+        ({"schema": "x3_netlist_config_v5"}, False),
         ({"schema": "x3_netlist_config_v4"}, False),
         ({"schema": "x3_netlist_config_v2", "single_core_performance": 0}, False),
         ({"schema": "x3_netlist_config_v2", "single_core_performance": 1}, False),
@@ -8152,6 +8223,8 @@ def test_single_core_performance_flag_is_not_an_option(
         ({"vector": False}, False),
         ({"fp_switches": {**fpga_build.FP_SWITCHES, "FROST_ZFBFMIN": 0}}, False),
         ({"fp_switches": None}, False),
+        ({"gty_rx_eq": "DFE"}, False),
+        ({"gty_rx_eq": None}, False),
         ({"schema": "x3_netlist_config_v1"}, False),
         (None, False),
     ],
@@ -8170,11 +8243,12 @@ def test_resumed_build_uses_recorded_configuration_for_readme(
     work = _sweep_input(tmp_path, "place")
     if overrides is not None:
         config = {
-            "schema": "x3_netlist_config_v5",
+            "schema": fpga_build.X3_NETLIST_SCHEMA,
             "cpu_base_clock_hz": 322265625,
             "cpu_clock_div": 1,
             "ddr_capacity_log2_bytes": 30,
             "fp_switches": fpga_build.FP_SWITCHES,
+            "gty_rx_eq": fpga_build.GTY_RX_EQ_DEFAULT,
             **overrides,
         }
         (work / fpga_build.X3_NETLIST_CONFIG_NAME).write_text(json.dumps(config))
@@ -8219,6 +8293,7 @@ def test_resumed_build_uses_recorded_configuration_for_readme(
             "ddr_capacity_log2_bytes",
             "vector",
             "fp_switches",
+            "gty_rx_eq",
         )
     )
     if not incompatible_configuration:
@@ -9183,20 +9258,70 @@ def test_crashed_parent_session_under_stuck_launcher_terminates_and_fails(
     """When the parent session exits without an exit marker, a stuck wrapper is ended."""
     if not Path("/proc").is_dir():
         pytest.skip("requires /proc process inspection")
+    ready = tmp_path / "ready"
+    release = tmp_path / "release"
     child = tmp_path / "session.py"
     child.write_text(
-        "import time\n"
+        "import signal, time\n"
+        "from pathlib import Path\n"
+        "signal.alarm(30)\n"
         "with open('vivado.log', 'w') as log:\n"
         "    log.write('Running synth\\n')\n"
         "    log.flush()\n"
-        "    time.sleep(0.08)\n"
+        f"    Path({ready.name!r}).touch()\n"
+        f"    while not Path({release.name!r}).exists():\n"
+        "        time.sleep(0.01)\n"
     )
     wrapper = tmp_path / "wrapper.sh"
-    wrapper.write_text(f"#!/bin/bash\n{sys.executable} {child}\nsleep 300 &\nwait\n")
+    wrapper.write_text('#!/bin/bash\n"$1" "$2"\nsleep 30 &\nwait\n')
     wrapper.chmod(0o755)
+
+    session_is_alive = fpga_build._vivado_session_is_alive
+    saw_ready_alive = False
+
+    def observe_session(
+        process: subprocess.Popen[bytes], log_path: Path
+    ) -> bool | None:
+        nonlocal saw_ready_alive
+        alive: bool | None = session_is_alive(process, log_path)
+        if alive is True and ready.exists() and not saw_ready_alive:
+            saw_ready_alive = True
+            release.touch()
+        return alive
+
+    real_popen = fpga_build.subprocess.Popen
+    launched: list[subprocess.Popen[bytes]] = []
+
+    def record_popen(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        proc: subprocess.Popen[bytes] = real_popen(*args, **kwargs)
+        launched.append(proc)
+        return proc
+
+    monkeypatch.setattr(fpga_build, "_vivado_session_is_alive", observe_session)
+    monkeypatch.setattr(fpga_build.subprocess, "Popen", record_popen)
     monkeypatch.setattr(fpga_build, "VIVADO_EXIT_GRACE_S", 0.05)
     monkeypatch.setattr(fpga_build, "VIVADO_POLL_S", 0.02)
-    assert fpga_build.run_vivado_step([str(wrapper)], tmp_path) == 1
+    try:
+        assert (
+            fpga_build.run_vivado_step(
+                [str(wrapper), sys.executable, str(child)], tmp_path
+            )
+            == 1
+        )
+    finally:
+        release.touch()
+        for proc in launched:
+            if proc.poll() is None:
+                fpga_build._signal_launcher(proc, kill=True)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+    assert saw_ready_alive
+    assert release.exists()
+    assert len(launched) == 1
+    assert launched[0].poll() is not None
+    assert launched[0].returncode != 0
 
 
 @pytest.mark.parametrize("exit_code", (1, 2))
@@ -9662,15 +9787,29 @@ def test_standalone_utilization_uses_completed_stage(
     assert not collect(tmp_path)
 
 
+@pytest.mark.parametrize("quick_route_count", (0, 3))
 @pytest.mark.parametrize("problem", ["setup", "hold", "pulse"])
 def test_route_tie_prefers_clean_candidate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    problem: str,
+    quick_route_count: int,
 ) -> None:
     """Rounded equal values cannot hide a failing endpoint in any group."""
+    monkeypatch.setenv("FROST_CPU_CLK_DIV", "1")
+    monkeypatch.setenv("FROST_PLACE_QUICK_ROUTE_COUNT", str(quick_route_count))
     _VivadoFleet(monkeypatch, 2)
     work = _sweep_input(tmp_path, "route")
+    real_extract = fpga_build.extract_timing_from_report
+    route_report = f"{fpga_build.STEP_REPORT_PREFIX['route']}_timing.rpt"
+    delegated_paths: list[Path] = []
+    faked_paths: list[Path] = []
 
     def timing(path: Path) -> Any:
+        if path.name != route_report or not path.parent.name.startswith("work_route_"):
+            delegated_paths.append(path)
+            return real_extract(path)
+        faked_paths.append(path)
         first = "Aggressive" not in str(path)
         return fpga_build.parse_timing(
             _timing_text(
@@ -9690,6 +9829,11 @@ def test_route_tie_prefers_clean_candidate(
         max_jobs=2,
     ) == (True, 0.0, "final")
     assert "AggressiveExplore" in (work / "final.dcp").read_text()
+    assert len(faked_paths) == 2
+    if quick_route_count:
+        assert work / "post_place_quick_route_timing.rpt" in delegated_paths
+    else:
+        assert delegated_paths == []
 
 
 def test_router_reaps_launcher_after_session_exits(

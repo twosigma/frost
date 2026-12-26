@@ -23,7 +23,11 @@ import re
 from typing import Any, TypedDict
 
 X3_NETLIST_CONFIG_NAME = "netlist_config.json"
+X3_NETLIST_SCHEMA = "x3_netlist_config_v6"
 X3_BASE_CLOCK = 322265625
+GTY_RX_EQ_ENV = "FROST_GTY_RX_EQ"
+GTY_RX_EQ_DEFAULT = "LPM"
+GTY_RX_EQ_MODES = ("LPM", "DFE")
 
 # Numeric vector and floating-point switches, with the values the RTL uses when
 # they are unset. build.py records each from the environment, or that default,
@@ -190,12 +194,54 @@ def require_fp_switches(config: Mapping[str, Any], selected: Mapping[str, int]) 
         raise ValueError("the checkpoint was built with " + ", ".join(conflicts))
 
 
+def selected_gty_rx_eq(env: Mapping[str, str], *, cli_value: str | None = None) -> str:
+    """Resolve FROST_GTY_RX_EQ with build_step.tcl's unset/empty and case rules.
+
+    Unset or empty environment values select ``LPM`` (matching Tcl's
+    ``getenv_default FROST_GTY_RX_EQ LPM``). Any non-empty value must match
+    ``LPM`` or ``DFE`` case-sensitively. When ``cli_value`` is also provided,
+    an explicit conflicting environment value is rejected.
+    """
+    raw_env = env.get(GTY_RX_EQ_ENV)
+    env_explicit = raw_env is not None and raw_env != ""
+    if env_explicit and raw_env not in GTY_RX_EQ_MODES:
+        raise ValueError(f"{GTY_RX_EQ_ENV} must be LPM or DFE, not {raw_env!r}")
+    if cli_value is not None and cli_value not in GTY_RX_EQ_MODES:
+        raise ValueError(f"--gty-rx-eq must be LPM or DFE, not {cli_value!r}")
+    if cli_value is not None and env_explicit and cli_value != raw_env:
+        raise ValueError(
+            f"--gty-rx-eq {cli_value} conflicts with {GTY_RX_EQ_ENV}={raw_env}"
+        )
+    if cli_value is not None:
+        return cli_value
+    return raw_env if env_explicit else GTY_RX_EQ_DEFAULT
+
+
+def require_gty_rx_eq(config: Mapping[str, Any], selected: str) -> str:
+    """Reject a checkpoint whose GTY RX equalization mode is missing or differs."""
+    if selected not in GTY_RX_EQ_MODES:
+        raise ValueError(f"{GTY_RX_EQ_ENV} must be LPM or DFE, not {selected!r}")
+    recorded = config.get("gty_rx_eq")
+    if recorded is None:
+        raise ValueError("the checkpoint does not record its GTY RX equalization mode")
+    if not isinstance(recorded, str) or recorded not in GTY_RX_EQ_MODES:
+        raise ValueError(
+            f"the checkpoint's gty_rx_eq record must be LPM or DFE, not {recorded!r}"
+        )
+    if recorded != selected:
+        raise ValueError(
+            f"the checkpoint was built with {GTY_RX_EQ_ENV}={recorded} "
+            f"(this run selects {selected})"
+        )
+    return recorded
+
+
 def read_x3_netlist_config(main_work: Path) -> dict[str, Any]:
     """Validate synthesis settings and fill optional defaults in memory only."""
     config = json.loads((main_work / X3_NETLIST_CONFIG_NAME).read_text())
     if not isinstance(config, dict):
         raise ValueError(f"{X3_NETLIST_CONFIG_NAME} must be a JSON object")
-    if config.get("schema") != "x3_netlist_config_v5":
+    if config.get("schema") != X3_NETLIST_SCHEMA:
         raise ValueError("unsupported X3 netlist configuration schema")
     config.setdefault("normal_fetch_lines", 256)
     config.setdefault("perf_counters", 0)
@@ -216,17 +262,26 @@ def read_x3_netlist_config(main_work: Path) -> dict[str, Any]:
         raise ValueError("X3 debug_ila must be a boolean")
     if not isinstance(config["vector"], bool):
         raise ValueError("X3 vector must be a boolean")
+    gty_rx_eq = config.get("gty_rx_eq")
+    if gty_rx_eq is None:
+        raise ValueError("the checkpoint does not record its GTY RX equalization mode")
+    if not isinstance(gty_rx_eq, str) or gty_rx_eq not in GTY_RX_EQ_MODES:
+        raise ValueError(
+            f"the checkpoint's gty_rx_eq record must be LPM or DFE, not {gty_rx_eq!r}"
+        )
     return config
 
 
 def is_reference_x3_netlist(main_work: Path) -> bool:
     """Only a default X3 build, with the vector unit and no probes or counters.
 
-    Its vector and floating-point switches must be recorded and have their defaults.
+    Its vector, floating-point, and GTY RX equalization settings must be
+    recorded and have their defaults.
     """
     try:
         config = read_x3_netlist_config(main_work)
         require_fp_switches(config, FP_SWITCHES)
+        require_gty_rx_eq(config, GTY_RX_EQ_DEFAULT)
     except (OSError, ValueError):
         return False
     return (
@@ -245,6 +300,9 @@ def report_identity(work: Path, board: str, stage: str) -> dict[str, str]:
     if stage not in STEP_REPORT_PREFIX.values():
         raise ValueError("Unknown report stage")
     record = {"board": board, "stage": stage}
+    if board == "x3":
+        config = read_x3_netlist_config(work)
+        record["gty_rx_eq"] = config["gty_rx_eq"]
     for name in (
         X3_NETLIST_CONFIG_NAME,
         f"{stage}.dcp",
