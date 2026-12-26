@@ -16,12 +16,20 @@
 # GCC can return success after refusing a .gcda file. Version diagnostics
 # in particular carry no warning option and survive -Wno-missing-profile.
 set -eu
+# The POSIX signature changes the location of main. Its timed callees
+# must still match, and an unreadable profile is fatal on either port.
+allowed='^$'
+if [ "$1" = --posix ]; then
+    allowed="coremark/core_main.c:.*source locations for function 'main' have changed"
+    shift
+fi
 log=$(mktemp)
-trap 'rm -f -- "$log"' 0 1 2 15
+trap 'rm -f -- "$log"' 0
+trap 'exit 1' 1 2 15
 status=0
 LC_ALL=C "$@" 2>"$log" || status=$?
 cat "$log" >&2
-if grep -Eq '\.gcda|coverage-mismatch' "$log"; then
+if grep -E '\.gcda|coverage-mismatch' "$log" | grep -Evq "$allowed"; then
     echo "CoreMark profile rejected" >&2
     exit 1
 fi
