@@ -8781,18 +8781,26 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
     ),
     **{
-        f"dma_test_engine_wide_{1 << (bits - 30)}g": CocotbRunConfig(
+        f"dma_test_engine_wide_{prefix}{1 << (bits - 30)}g": CocotbRunConfig(
             python_test_module="cocotb_tests.cache.test_dma_test_engine_wide",
             required_cases=("test_wide_copy_status_and_range",),
             hdl_toplevel_module="dma_test_engine",
-            description=f"Wide DMA last-line and range checks at {1 << (bits - 30)} GiB",
+            description=(
+                f"Wide DMA last-line and range checks at {1 << (bits - 30)} GiB "
+                f"with a {width}-bit port"
+            ),
             include_in_pytest=False,
+            extra_env=(("FROST_DMA_MIN_WIDTH", "1"),) if prefix else (),
             verilator_extra_args=(
-                f"-GADDR_WIDTH={(0x80000000 + (1 << bits) - 1).bit_length()}",
+                f"-GADDR_WIDTH={width}",
                 f'"-GAPERTURE_BYTES=64\'h{1 << bits:x}"',
             ),
         )
         for bits in range(30, 38)
+        # Only at 2 GiB does the Svpbmt alias require a wider physical port.
+        for prefix, width in (
+            (("", 33), ("min_", 32)) if bits == 31 else (("", max(32, bits + 1)),)
+        )
     },
     "nic_top_unrelated_clocks": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_top",

@@ -676,16 +676,21 @@ async def test_axi_reset_withdraws_held_beats(dut: Any) -> None:
 
 @cocotb.test()
 async def test_wide_axi_addresses_do_not_alias(dut: Any) -> None:
-    """The first, last, and (where present) +4 GiB lines retain their offsets."""
+    """Low, highest reachable and optional +4 GiB lines retain their offsets."""
     slave, log = await _start(dut)
     low = BASE_ADDR + 0x100
     capacity_bits = len(dut.o_axi_awaddr)
     lines = [(low, _pattern(11))]
     if capacity_bits > 32:
         lines.append((low + (1 << 32), _pattern(12)))
-    top = BASE_ADDR + (1 << capacity_bits) - LINE_BYTES
-    if top < (1 << len(dut.i_req_addr)):
-        lines.append((top, _pattern(13)))
+    # With equal port widths the nonzero base limits the reachable offsets.
+    limit = min(BASE_ADDR + (1 << capacity_bits), 1 << len(dut.i_req_addr))
+    lines.append((limit - LINE_BYTES, _pattern(13)))
+    cocotb.log.info(
+        "Highest reachable input line %#x, offset %#x",
+        limit - LINE_BYTES,
+        limit - LINE_BYTES - BASE_ADDR,
+    )
 
     for req_id, (addr, data) in enumerate(lines):
         after = log.cycle

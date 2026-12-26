@@ -7473,7 +7473,13 @@ running at a time. Each of 2, 4, 8, 16 and 32 GiB gets four serial shards.
 The three program shards use one shared sparse DDR model per capacity.
 Firmware and the model use the same aperture exponent. Each BRAM program
 requires a fresh `test_real_program` pass. The engine builds locally for
-its address width. Each job uploads a `pa-results-<capacity>-<index>`
+its address width. The unit bench rejects a DDR alias on each of the source,
+destination and status registers before any line request. At 2 GiB,
+`dma_test_engine_wide_2g` uses the SoC's 33-bit port so the alias fits.
+The same shard runs `dma_test_engine_wide_min_2g` with the minimum 32-bit
+port, where the alias is above the port width. Both check the end of DDR,
+crossing transfers, overflow and addresses above the port width.
+Each job uploads a `pa-results-<capacity>-<index>`
 report with the outcome and wall time of each exact name.
 
 The bare program checks data and atomics in the final cache line, a distinct
@@ -7528,6 +7534,8 @@ native runner also [reuse](#reusing-simulation-results) earlier passes.
 The software aperture tests also have registry entries for 2, 4, 8, 16,
 and 32 GiB, available through `./scripts/frost.py cocotb <test_name>`.
 The AXI bridge unit tests cover all eight power-of-two capacities in CI.
+They check the last line reachable through both ports. In the default
+equal-width build the nonzero base makes the input address the limit.
 The standalone `test_ddr_width_config.sv` and `test_ptw_high_addr.sv`
 harnesses are not registered with the test runners or invoked by CI.
 

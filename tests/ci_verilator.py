@@ -196,7 +196,12 @@ def aperture_matrix(*, sweep: bool = False) -> dict[str, list[dict[str, Any]]]:
                     "timeout_minutes": minutes,
                     "workers": 1,
                 },
-                "tests": [f"{key}_{capacity}g" for key in keys],
+                "tests": [f"{key}_{capacity}g" for key in keys]
+                + (
+                    ["dma_test_engine_wide_min_2g"]
+                    if capacity == 2 and name == "Unit boundaries"
+                    else []
+                ),
             }
             for group in PA_SWEEP_GROUPS
             for capacity in (2, 4, 8, 16, 32)

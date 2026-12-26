@@ -242,18 +242,28 @@ def test_aperture_sweep_shards_share_one_model_per_capacity() -> None:
         selection = consumers["test-pa-width"][f"{capacity}/{row['shard']['name']}"]
         if row["shard"]["name"] == "Unit boundaries":
             engines[capacity] += 1
-            (name,) = row["tests"]
-            cfg = TEST_REGISTRY[name]
             size = capacity << 30
-            assert cfg.hdl_toplevel_module == "dma_test_engine"
-            assert cfg.verilator_extra_args == (
-                f"-GADDR_WIDTH={(0x80000000 + size - 1).bit_length()}",
-                f'"-GAPERTURE_BYTES=64\'h{size:x}"',
-            )
-            assert selection == {
-                "local": [models.group(config_for(cfg, {}))],
-                "shared": [],
-            }
+            minimum = (0x80000000 + size - 1).bit_length()
+            widths = {f"dma_test_engine_wide_{capacity}g": minimum}
+            if capacity == 2:
+                widths = {
+                    "dma_test_engine_wide_2g": 33,
+                    "dma_test_engine_wide_min_2g": 32,
+                }
+            assert row["tests"] == list(widths)
+            local = []
+            for name, width in widths.items():
+                cfg = TEST_REGISTRY[name]
+                assert cfg.hdl_toplevel_module == "dma_test_engine"
+                assert cfg.verilator_extra_args == (
+                    f"-GADDR_WIDTH={width}",
+                    f'"-GAPERTURE_BYTES=64\'h{size:x}"',
+                )
+                assert (dict(cfg.extra_env).get("FROST_DMA_MIN_WIDTH") == "1") == (
+                    name == "dma_test_engine_wide_min_2g"
+                )
+                local.append(models.group(config_for(cfg, {})))
+            assert selection == {"local": sorted(local), "shared": []}
             continue
         programs[capacity] += 1
         assert not selection["local"]
