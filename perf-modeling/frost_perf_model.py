@@ -53,10 +53,12 @@ import hashlib
 import heapq
 import importlib.util
 import json
+import math
 import random
 import statistics
 import sys
 import time
+import zlib
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,17 +75,26 @@ MODEL_VERSION = "1.0"
 
 
 def configuration_record(
-    value: Any, *, include_null_write_latency: bool = False
+    value: Any,
+    *,
+    include_null_write_latency: bool = False,
+    include_defaults: bool = False,
 ) -> dict[str, Any]:
     """Keep default result records stable when optional extensions are absent.
 
     Suppress newly added disabled opt-in fields. By default also omit a null
     ``write_latency_cycles`` to match core pipeline/controller summaries; pass
     ``include_null_write_latency=True`` from tools whose existing schema
-    retains ``"write_latency_cycles": null``.
+    retains ``"write_latency_cycles": null``. The look-ahead comparison uses
+    ``include_defaults`` for its full configuration record.
     """
     record = dataclasses.asdict(value)
     ddr = record.get("ddr", record)
+    for option in ("read_credits", "row_hit_rate", "row_miss_cycles"):
+        if ddr.get(option) is None:
+            ddr.pop(option, None)
+    if include_defaults:
+        return record
     if not include_null_write_latency and ddr.get("write_latency_cycles") is None:
         ddr.pop("write_latency_cycles", None)
     if ddr.get("service") is None:
@@ -160,7 +171,7 @@ class DdrConfig:
     """
 
     line_bytes: int = 64
-    id_bits: int = 5  # riscv_pkg::DdrAxiIdBits (o_ddr_axi_arid / o_ddr_axi_awid)
+    id_bits: int = 5  # SoC DDR AXI ID width (o_ddr_axi_arid / o_ddr_axi_awid)
     num_slots: int = 8  # queue slots per direction; behavioral DDR applies a floor
     latency_cycles: int = 80  # DDR_MODEL_LATENCY default in soc_top.sv / frost.sv
     write_latency_cycles: int | None = None
@@ -172,6 +183,10 @@ class DdrConfig:
     channels: int = 1
     interleave_bytes: int = 64
     cycles_per_line: int = 1
+    # Interleaved endpoint hypotheses. The read window spans all channels.
+    read_credits: int | None = None
+    row_hit_rate: float | None = None
+    row_miss_cycles: int | None = None
 
     def validate(self) -> None:
         """Check the endpoint geometry, service rate, and queue limits."""
@@ -197,6 +212,25 @@ class DdrConfig:
             raise ValueError(
                 "channel and bandwidth sweeps require the interleaved controller"
             )
+        if self.read_credits is not None and (
+            type(self.read_credits) is not int
+            or not 1 <= self.read_credits <= 1 << self.id_bits
+        ):
+            raise ValueError("read credits must be an integer fitting the DDR ID width")
+        if (self.row_hit_rate is None) != (self.row_miss_cycles is None):
+            raise ValueError("row sensitivity requires a hit rate and a miss penalty")
+        if self.row_hit_rate is not None and (
+            not math.isfinite(self.row_hit_rate) or not 0 <= self.row_hit_rate <= 1
+        ):
+            raise ValueError("row hit rate must be in [0, 1]")
+        if self.row_miss_cycles is not None and (
+            type(self.row_miss_cycles) is not int or self.row_miss_cycles <= 0
+        ):
+            raise ValueError("row miss penalty must be a positive integer")
+        if self.controller != "interleaved" and (
+            self.read_credits is not None or self.row_hit_rate is not None
+        ):
+            raise ValueError("read credits and row sensitivity require interleaving")
 
 
 @dataclass(frozen=True)
@@ -1854,6 +1888,10 @@ class InterleavedDdrController:
     every cycles_per_line cycles after its latency has elapsed. The AXI
     return port carries at most one read response and one write response
     per cycle across all channels.
+
+    An optional read window counts accepted reads until their response. The
+    row sensitivity input classifies each read by its address and adds a
+    penalty on a miss. It estimates latency sensitivity without bank state.
     """
 
     def __init__(self, loop: EventLoop, config: DdrConfig) -> None:
@@ -1879,6 +1917,24 @@ class InterleavedDdrController:
         ) * len(self.inflight)
         self._accounted_cycle = self.loop.cycle
 
+    def _ready_cycle(self, transaction: AxiTransaction) -> int:
+        latency = (
+            self._latency._sample_latency(is_write=True)
+            if transaction.is_write and self.config.write_latency_cycles is not None
+            else self._latency._sample_latency()
+        )
+        hit_rate = self.config.row_hit_rate
+        if hit_rate is not None and not transaction.is_write:
+            line = transaction.address // self.config.line_bytes
+            sample = zlib.crc32(line.to_bytes(8, "little")) / (1 << 32)
+            if sample < hit_rate:
+                self.stats["assumed_row_hits"] += 1
+            else:
+                self.stats["assumed_row_misses"] += 1
+                assert self.config.row_miss_cycles is not None
+                latency += self.config.row_miss_cycles
+        return self.loop.cycle + latency
+
     def submit(self, transaction: AxiTransaction) -> bool:
         """Accept a line when its channel has a free slot and its ID is idle."""
         if transaction.bytes_size != self.config.line_bytes:
@@ -1897,21 +1953,18 @@ class InterleavedDdrController:
             self.stats["queue_backpressure"] += 1
             self.channel_stats[channel]["queue_backpressure"] += 1
             return False
+        credits = self.config.read_credits
+        if credits is not None and not transaction.is_write:
+            pending_reads = sum(len(read_queue) for read_queue in self.queues[::2])
+            if pending_reads >= credits:
+                self.stats["read_credit_backpressure"] += 1
+                return False
+            self.stats["max_pending_reads"] = max(
+                self.stats["max_pending_reads"], pending_reads + 1
+            )
         self._account()
         self.sequence += 1
-        queue.append(
-            (
-                self.loop.cycle
-                + (
-                    self._latency._sample_latency()
-                    if not transaction.is_write
-                    or self.config.write_latency_cycles is None
-                    else self._latency._sample_latency(is_write=True)
-                ),
-                self.sequence,
-                transaction,
-            )
-        )
+        queue.append((self._ready_cycle(transaction), self.sequence, transaction))
         self.inflight.add(key)
         self.stats["accepted"] += 1
         self.stats["writes" if transaction.is_write else "reads"] += 1
