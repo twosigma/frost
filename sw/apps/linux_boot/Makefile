@@ -108,9 +108,10 @@ $(error FROST_LINUX_VLEN must be 128, 256 or 512 (got '$(FROST_LINUX_VLEN)'))
 endif
 PACK_ARGS += --vlen $(FROST_LINUX_VLEN)
 endif
-# FROST_LINUX_RVY_HYBRID=1 names the extensions of the VCU118 RVY hybrid
-# bitstream (build.py --rvy --rvy-hybrid). FROST_LINUX_MEM_SIZE must then end
-# below the capability tag table: at most 2130706432.
+# FROST_LINUX_RVY_HYBRID=1 names the extensions of the RVY hybrid bitstream
+# (build.py --rvy --rvy-hybrid). FROST_LINUX_MEM_SIZE must then end below the
+# capability tag table, the top 1/128 of DDR: at most 2130706432 on the VCU118
+# and 1065353216 on the X3. load_software.py sets both.
 PACK_ARGS += $(if $(filter 1,$(FROST_LINUX_RVY_HYBRID)),--rvy-hybrid)
 PACK_ARGS += $(if $(FROST_LINUX_MAC),--mac "$(FROST_LINUX_MAC)")
 # The packer takes FROST_INITRD from the environment as its --initrd default,

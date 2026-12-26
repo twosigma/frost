@@ -415,8 +415,16 @@ def board_ddr_bytes(board: str) -> int:
     return int(match.group(1), 16)
 
 
-def linux_ddr_limit(ddr_bytes: int, override: str | None) -> int:
-    """Apply the optional smaller Linux DDR aperture."""
+def linux_ddr_limit(
+    ddr_bytes: int, override: str | None, rvy_hybrid: bool = False
+) -> int:
+    """Apply the optional smaller Linux DDR aperture.
+
+    An RVY design keeps its capability tag table in the top 1/128 of DDR,
+    where every access faults, so Linux's memory ends below it.
+    """
+    if rvy_hybrid:
+        ddr_bytes -= ddr_bytes // 128
     if override is None:
         return ddr_bytes
     try:
@@ -427,7 +435,12 @@ def linux_ddr_limit(ddr_bytes: int, override: str | None) -> int:
         ) from error
     if not 0 < size <= ddr_bytes or size % (2 << 20):
         raise ValueError(
-            "FROST_LINUX_MEM_SIZE must be a positive multiple of 2 MiB within the board DDR map"
+            "FROST_LINUX_MEM_SIZE must be a positive multiple of 2 MiB within the board "
+            + (
+                "DDR map below the RVY design's capability tag table"
+                if rvy_hybrid
+                else "DDR map"
+            )
         )
     return size
 
@@ -868,6 +881,7 @@ def compile_app_for_board(
     board: str = "x3",
     vector: bool = False,
     vlen: int | None = None,
+    rvy_hybrid: bool = False,
 ) -> bool:
     """Compile an app with board settings and optional Make overrides.
 
@@ -878,8 +892,12 @@ def compile_app_for_board(
     explicitly overridden by L1I_TEST_BYTES or FROST_L2_CACHE_BYTES for a
     custom cache configuration. For linux_boot and opensbi_smoke on a VCU118
     vector build, vlen selects the Zvl*b names in the generated device tree.
+    rvy_hybrid builds for the RVY hybrid design, which runs integer programs:
+    the program and Linux's memory end below the capability tag table.
     """
     env = os.environ.copy()
+    if rvy_hybrid:
+        env |= {"FROST_RVY": "1", "FROST_RVY_HYBRID": "1", "FROST_PURECAP": "0"}
     if "RISCV_PREFIX" not in env:
         env["RISCV_PREFIX"] = default_riscv_prefix(PROJECT_ROOT)
 
@@ -888,6 +906,7 @@ def compile_app_for_board(
     env.setdefault("FROST_L2_CACHE_BYTES", str(BOARD_CONFIG[board]["l2_cache_bytes"]))
     if app_name in {"linux_boot", "opensbi_smoke"}:
         env["FROST_LINUX_BOARD"] = board
+        env["FROST_LINUX_RVY_HYBRID"] = "1" if rvy_hybrid else "0"
         if board == "vcu118":
             env["FROST_LINUX_VECTOR"] = "1" if vector else "0"
         else:
@@ -922,7 +941,7 @@ def compile_app_for_board(
                 "FROST_LINUX_MEM_SIZE", env.get("FROST_LINUX_MEM_SIZE")
             )
             try:
-                memory_bytes = linux_ddr_limit(ddr_bytes, memory_text)
+                memory_bytes = linux_ddr_limit(ddr_bytes, memory_text, rvy_hybrid)
             except ValueError as error:
                 print(f"Error: {error}")
                 return False
@@ -1477,9 +1496,27 @@ def main() -> None:
             "default: on for x3, off for vcu118)"
         ),
     )
+    parser.add_argument(
+        "--rvy-hybrid",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "The programmed image has the RVY hybrid design (build.py --rvy "
+            "--rvy-hybrid): programs and Linux keep off its capability tag table, "
+            "and Linux's device tree names its extensions (default: the recorded "
+            "VCU118 image's setting, else FROST_LINUX_RVY_HYBRID, else off)"
+        ),
+    )
     add_target_args(parser, managed=True)
     args = parser.parse_args()
     validate_target_args(parser, args)
+    env_rvy_hybrid = os.environ.get("FROST_LINUX_RVY_HYBRID", "").strip()
+    if env_rvy_hybrid not in ("", "0", "1"):
+        parser.error("FROST_LINUX_RVY_HYBRID must be 0 or 1")
+    if args.rvy_hybrid is None and env_rvy_hybrid:
+        args.rvy_hybrid = env_rvy_hybrid == "1"
+    elif env_rvy_hybrid and args.rvy_hybrid != (env_rvy_hybrid == "1"):
+        parser.error("FROST_LINUX_RVY_HYBRID conflicts with --rvy-hybrid")
     if args.board == "x3" and args.vector is False:
         parser.error("--no-vector is only supported for vcu118")
     vcu118_vector = args.board == "vcu118" and bool(args.vector)
@@ -1634,6 +1671,16 @@ def main() -> None:
             parser.error(str(error))
         if vcu118_meta is not None:
             recorded_clock = int(vcu118_meta["cpu_clock_hz"])
+            recorded_hybrid = bool(vcu118_meta.get("rvy_hybrid", False))
+            if args.rvy_hybrid is None:
+                args.rvy_hybrid = recorded_hybrid
+            elif args.rvy_hybrid != recorded_hybrid:
+                parser.error(
+                    "recorded VCU118 bitstream is an RVY hybrid build; pass --rvy-hybrid"
+                    if recorded_hybrid
+                    else "recorded VCU118 bitstream is not an RVY hybrid build; pass "
+                    "--no-rvy-hybrid"
+                )
             if vcu118_meta["vector"]:
                 if args.vector is False:
                     parser.error(
@@ -1663,6 +1710,9 @@ def main() -> None:
     elif vcu118_vector:
         selected_target = choose_target()
         meta_vlen = check_vcu118_image(selected_target)
+
+    # Settled here: a record read later only checks it.
+    rvy_hybrid = args.rvy_hybrid = bool(args.rvy_hybrid)
 
     # The firmware payloads use the recorded vector length in their device tree.
     linux_vlen: int | None = None
@@ -1792,7 +1842,9 @@ def main() -> None:
     if args.software_app == "linux_boot":
         try:
             mem_limit = linux_ddr_limit(
-                board_memory["ddr_bytes"], os.environ.get("FROST_LINUX_MEM_SIZE")
+                board_memory["ddr_bytes"],
+                os.environ.get("FROST_LINUX_MEM_SIZE"),
+                rvy_hybrid,
             )
             dtb_options = {
                 "board": args.board,
@@ -1903,6 +1955,7 @@ def main() -> None:
             print(f"  Vector advertisement (VEC_ADVERTISE): {int(vector_config[1])}")
     compile_vector: dict[str, bool] = {"vector": True} if vcu118_vector else {}
     compile_vlen: dict[str, int] = {} if linux_vlen is None else {"vlen": linux_vlen}
+    compile_rvy: dict[str, bool] = {"rvy_hybrid": True} if rvy_hybrid else {}
     if not args.skip_build and not compile_app_for_board(
         args.software_app,
         app_dir,
@@ -1915,6 +1968,7 @@ def main() -> None:
         board=args.board,
         **compile_vector,
         **compile_vlen,
+        **compile_rvy,
     ):
         print(f"Error: Failed to compile {args.software_app}", file=sys.stderr)
         sys.exit(1)

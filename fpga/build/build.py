@@ -3476,6 +3476,8 @@ def run_step(
                 )
             ),
             misaligned_hw=os.environ["FROST_MISALIGNED_HW"] == "1",
+            rvy=os.environ.get("FROST_RVY") == "1",
+            rvy_hybrid=os.environ.get("FROST_RVY_HYBRID") == "1",
             perf_counters=int(os.environ.get("FROST_PERF_COUNTERS", "0")),
             ddr_capacity_log2_bytes=int(os.environ["FROST_DDR_CAPACITY_LOG2_BYTES"]),
             memory_link_stages=int(os.environ.get("FROST_MEMORY_LINK_STAGES", "0")),
@@ -3874,6 +3876,8 @@ def generate_bitstream(
                     vlen=config["vlen"],
                     cpu_clock_hz=config["cpu_clock_hz"],
                     gty_rx_eq=gty_mode,
+                    rvy=config.get("rvy", False),
+                    rvy_hybrid=config.get("rvy_hybrid", False),
                 )
             )
         elif board_name == "x3" and board_has_gty(board_name):
@@ -4229,14 +4233,16 @@ Examples:
     )
     parser.add_argument(
         "--rvy",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help="Build the RVY (CHERI capability) design: synthesis defines "
         "FROST_RVY=1, and the BRAM program is its purecap build, which needs the "
         "RVY LLVM (FROST_RVY_LLVM) (default: off)",
     )
     parser.add_argument(
         "--rvy-hybrid",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help="With --rvy, build the Zyhybrid design: synthesis also defines "
         "FROST_RVY_HYBRID=1, and the BRAM program is the integer build with RV64Y "
         "predecode images (the design leaves reset in Integer Pointer Mode) "
@@ -4343,6 +4349,14 @@ Examples:
             vector=netlist_cfg["vector"],
             vlen=netlist_cfg["vlen"] or VCU118_VECTOR_VLEN,
         )
+        rvy = netlist_cfg.get("rvy", False)
+        rvy_hybrid = netlist_cfg.get("rvy_hybrid", False)
+        if args.rvy not in (None, rvy) or args.rvy_hybrid not in (None, rvy_hybrid):
+            parser.error(
+                "--rvy or --rvy-hybrid setting conflicts with the synthesized VCU118 "
+                "checkpoint"
+            )
+        args.rvy, args.rvy_hybrid = rvy, rvy_hybrid
         try:
             require_fp_switches(netlist_cfg, resumed_fp_switches)
             if gty_rx_eq is not None:
@@ -4497,8 +4511,8 @@ Examples:
             vector=args.vector is not False,
             fp_switches=fp_switches,
             gty_rx_eq=gty_rx_eq,
-            rvy=args.rvy,
-            rvy_hybrid=args.rvy_hybrid,
+            rvy=bool(args.rvy),
+            rvy_hybrid=bool(args.rvy_hybrid),
         )
         if config is None:
             sys.exit(1)
@@ -4602,13 +4616,14 @@ Examples:
             for name in ("FROST_PLACE_CELL_BLOAT", "FROST_PLACE_CELL_BLOAT_CELLS")
         )
     )
-    # The CLI is authoritative for RVY and for the BRAM program built for it:
+    # The CLI, or the VCU118 netlist record a build starts from, is
+    # authoritative for RVY and for the BRAM program built for it:
     # synthesis reads FROST_RVY and the software build reads FROST_PURECAP, and
     # an inherited value that disagrees is refused, not overridden, because it
     # names a different design.
     try:
         bram_program = resolve_bram_program_build(
-            args.rvy, args.bram_program, os.environ, args.rvy_hybrid
+            bool(args.rvy), args.bram_program, os.environ, bool(args.rvy_hybrid)
         )
     except ValueError as error:
         parser.error(str(error))

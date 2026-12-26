@@ -338,7 +338,9 @@ clock is 162.5 MHz; an RVY build with the vector unit can also take 100, 125 or
 MMCM. Without `--rvy` the option is refused with `--vector`.
 The loader and `hw_regression.py` use the recorded clock of the image whose
 metadata they read, as they do its vector length, and refuse a different
-`FROST_CPU_CLK_HZ`.
+`FROST_CPU_CLK_HZ`. The metadata also records RVY: `load_software.py` builds
+programs and Linux's device tree for the recorded design, and `--rvy-hybrid`
+selects the hybrid design for an image without metadata, as on the X3.
 An RVY build, or one at a clock other than the rated one, does not update the
 utilization table in the root README.
 

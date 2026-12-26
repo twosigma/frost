@@ -146,6 +146,12 @@ def validate_vcu118_metadata(
             raise ValueError(
                 "VCU118 ddr_capacity_log2_bytes must be an integer in 30..37"
             )
+    # Records without these fields are of designs without RVY.
+    for name in ("rvy", "rvy_hybrid"):
+        if not isinstance(data.get(name, False), bool):
+            raise ValueError(f"VCU118 {name} must be a boolean")
+    if data.get("rvy_hybrid", False) and not data.get("rvy", False):
+        raise ValueError("VCU118 rvy_hybrid needs rvy")
     # Records without these fields have direct links and the SLR2 floorplan.
     stages = data.get("memory_link_stages", 0)
     if type(stages) is not int or stages not in VCU118_MEMORY_LINK_STAGES:
@@ -200,6 +206,8 @@ def write_vcu118_netlist_config(
     split_cluster_slr1: bool = False,
     fp_switches: Mapping[str, int] | None = None,
     gty_rx_eq: str = "LPM",
+    rvy: bool = False,
+    rvy_hybrid: bool = False,
 ) -> Path:
     """Persist the VCU118 synthesis settings used to qualify later stages."""
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -221,12 +229,18 @@ def write_vcu118_netlist_config(
         payload["split_cluster_slr1"] = True
     if fp_switches is not None:
         payload["fp_switches"] = dict(fp_switches)
+    payload |= _rvy_fields(rvy, rvy_hybrid)
     record = validate_vcu118_metadata(
         payload, expected_schemas=(VCU118_NETLIST_SCHEMA,)
     )
     path = work_dir / VCU118_NETLIST_CONFIG_NAME
     path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return path
+
+
+def _rvy_fields(rvy: bool, rvy_hybrid: bool) -> dict[str, bool]:
+    """Return a record's RVY fields; a design without RVY has none."""
+    return {"rvy": True, "rvy_hybrid": rvy_hybrid} if rvy or rvy_hybrid else {}
 
 
 def write_vcu118_bitstream_metadata(
@@ -236,6 +250,8 @@ def write_vcu118_bitstream_metadata(
     vlen: int,
     cpu_clock_hz: int,
     gty_rx_eq: str | None = None,
+    rvy: bool = False,
+    rvy_hybrid: bool = False,
 ) -> Path:
     """Write ``<bitstream>.json`` beside a generated VCU118 bitstream."""
     digest = file_sha256(bitstream)
@@ -249,6 +265,7 @@ def write_vcu118_bitstream_metadata(
             "vlen": vlen if vector else 0,
             "cpu_clock_hz": cpu_clock_hz,
             **({"gty_rx_eq": gty_rx_eq} if gty_rx_eq is not None else {}),
+            **_rvy_fields(rvy, rvy_hybrid),
         },
         expected_schemas=(VCU118_BITSTREAM_SCHEMA,),
     )
@@ -372,6 +389,9 @@ def _record_board_bitstream_state(state_path: Path, bitstream: Path) -> Path:
                 "vector": metadata["vector"],
                 "vlen": metadata["vlen"],
                 "cpu_clock_hz": metadata.get("cpu_clock_hz"),
+                **_rvy_fields(
+                    metadata.get("rvy", False), metadata.get("rvy_hybrid", False)
+                ),
             },
             expected_schemas=(VCU118_BITSTREAM_SCHEMA,),
         )

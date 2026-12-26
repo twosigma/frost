@@ -3362,6 +3362,8 @@ def test_vcu118_records_the_clock_it_built(
     work = tmp_path / "work"
     record = json.loads((work / fpga_build.VCU118_NETLIST_CONFIG_NAME).read_text())
     assert record["cpu_clock_hz"] == clock
+    rvy, hybrid = "--rvy" in options, "--rvy-hybrid" in options
+    assert (record.get("rvy", False), record.get("rvy_hybrid", False)) == (rvy, hybrid)
 
     # A later start names no clock: it follows the netlist's.
     for name in ("FROST_RVY", "FROST_RVY_HYBRID", "FROST_PURECAP"):
@@ -3373,6 +3375,17 @@ def test_vcu118_records_the_clock_it_built(
     assert steps == ["synth", "bitstream"]
     metadata = json.loads((work / "vcu118_frost.bit.json").read_text())
     assert metadata["cpu_clock_hz"] == clock
+    assert (metadata.get("rvy", False), metadata.get("rvy_hybrid", False)) == (
+        rvy,
+        hybrid,
+    )
+
+    # The design is the netlist's as well.
+    design = "--no-rvy" if rvy else "--rvy"
+    monkeypatch.setattr(sys, "argv", [*base, "--start-at", "opt", design])
+    with pytest.raises(SystemExit):
+        fpga_build.main()
+    assert "--rvy or --rvy-hybrid setting conflicts" in capsys.readouterr().err
 
     other = 200_000_000 if clock == 100_000_000 else 100_000_000
     monkeypatch.setattr(
@@ -3420,6 +3433,10 @@ def test_vcu118_records_the_clock_it_built(
             "split_cluster_slr1 must be a boolean",
         ),
         ({"split_cluster_slr1": True}, [], "needs memory_link_stages of 2 or more"),
+        ({"rvy": 1}, [], "rvy must be a boolean"),
+        ({"rvy_hybrid": True}, [], "rvy_hybrid needs rvy"),
+        ({"rvy": True}, ["--no-rvy"], "setting conflicts"),
+        ({}, ["--rvy"], "setting conflicts"),
         (
             {},
             [],

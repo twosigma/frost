@@ -3701,7 +3701,9 @@ def vcu118_project(tmp_path: Path) -> Path:
     return fake_root
 
 
-def _write_vcu118_image(work: Path, width: int, clock: int | None = None) -> Path:
+def _write_vcu118_image(
+    work: Path, width: int, clock: int | None = None, *, hybrid: bool = False
+) -> Path:
     """Publish an image and the same metadata the build generates."""
     vcu118_meta = load_module("vcu118_metadata_test", "fpga/common/vcu118_metadata.py")
     work.mkdir(parents=True, exist_ok=True)
@@ -3713,6 +3715,8 @@ def _write_vcu118_image(work: Path, width: int, clock: int | None = None) -> Pat
         vlen=width,
         cpu_clock_hz=clock
         or (loader.VCU118_VECTOR_CLOCK_FREQ if width else loader.VCU118_CLK_HZ),
+        rvy=hybrid,
+        rvy_hybrid=hybrid,
     )
     return image
 
@@ -3759,6 +3763,78 @@ def test_vcu118_software_takes_the_recorded_clock(
     assert rejected.value.code == 2
     assert f"recorded bitstream's CPU clock of {clock} Hz" in capsys.readouterr().err
     assert clocks == [clock, clock]
+
+
+@pytest.mark.parametrize("app", ("hello_world", "linux_boot"))
+@pytest.mark.parametrize("option", (None, "--rvy-hybrid", "--no-rvy-hybrid"))
+@pytest.mark.parametrize("hybrid", (False, True))
+def test_vcu118_software_takes_the_recorded_rvy_design(
+    vcu118_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    app: str,
+    option: str | None,
+    hybrid: bool,
+) -> None:
+    """Programs are built for the image's RVY design, and no other is accepted."""
+    work = vcu118_project / "fpga/build/vcu118/work"
+    _write_vcu118_image(work, 256, 125_000_000, hybrid=hybrid)
+    (vcu118_project / "sw/apps/hello_world").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(loader, "PROJECT_ROOT", vcu118_project)
+    monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
+    monkeypatch.setattr(loader, "_linux_boot_preflight", lambda: None)
+    for name in ("EXTRA_CFLAGS", "FROST_CPU_CLK_HZ", "FROST_LINUX_RVY_HYBRID"):
+        monkeypatch.delenv(name, raising=False)
+    builds: list[bool] = []
+
+    def compile_app(*_: Any, **build: Any) -> bool:
+        builds.append(build.get("rvy_hybrid", False))
+        return True
+
+    monkeypatch.setattr(loader, "compile_app_for_board", compile_app)
+    options = ["--vector", "--build-only", *([option] if option else [])]
+    monkeypatch.setattr(sys, "argv", ["load", "vcu118", app, *options])
+    if option is None or (option == "--rvy-hybrid") is hybrid:
+        loader.main()
+        assert builds == [hybrid]
+        return
+    with pytest.raises(SystemExit) as rejected:
+        loader.main()
+    assert rejected.value.code == 2
+    expected = "is an RVY hybrid build" if hybrid else "is not an RVY hybrid build"
+    assert expected in capsys.readouterr().err
+    assert not builds
+
+
+@pytest.mark.parametrize("board, capacity", (("vcu118", 1 << 31), ("x3", 1 << 30)))
+def test_hybrid_programs_end_below_the_tag_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, board: str, capacity: int
+) -> None:
+    """A hybrid build gives Linux and the programs the DDR below the tag table."""
+    for name in ("FROST_DDR_CAPACITY_LOG2_BYTES", "FROST_LINUX_MEM_SIZE"):
+        monkeypatch.delenv(name, raising=False)
+    environments = []
+
+    def run(command: list[str], **kwargs: Any) -> Any:
+        environments.append(kwargs["env"])
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(loader.subprocess, "run", run)
+    for name in ("sw.mem", "sw.txt"):
+        (tmp_path / name).write_text("00000013\n")
+    options = {"ddr_bytes": capacity, "board": board, "rvy_hybrid": True}
+    assert loader.compile_app_for_board("linux_boot", tmp_path, 1, 1, **options)
+    limit = capacity - capacity // 128
+    for environment in environments:
+        assert environment["FROST_LINUX_RVY_HYBRID"] == "1"
+        assert int(environment["FROST_LINUX_MEM_SIZE"]) == limit
+        design = ("FROST_RVY", "FROST_RVY_HYBRID", "FROST_PURECAP")
+        assert [environment[name] for name in design] == ["1", "1", "0"]
+    # The whole of DDR would include the tag table.
+    environments.clear()
+    monkeypatch.setenv("FROST_LINUX_MEM_SIZE", str(capacity))
+    assert not loader.compile_app_for_board("linux_boot", tmp_path, 1, 1, **options)
+    assert not environments
 
 
 @pytest.mark.parametrize("change", ["replace", "remove"])

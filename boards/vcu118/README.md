@@ -361,14 +361,15 @@ python3 fpga/load_software/load_software.py vcu118 opensbi_smoke
 python3 fpga/load_software/load_software.py vcu118 linux_boot
 ```
 
-For the RVY hybrid bitstream (`build.py vcu118 --rvy --rvy-hybrid`), which runs
-the same kernel and firmware, `FROST_LINUX_RVY_HYBRID=1` names that build's
-extensions in the device tree, and `FROST_LINUX_MEM_SIZE=2130706432` ends Linux's
-memory below the capability tag table:
+The RVY hybrid bitstream (`build.py vcu118 --rvy --rvy-hybrid`) runs the same
+kernel and firmware. With `--rvy-hybrid` the loader names that build's extensions
+in the device tree and ends Linux's memory, and that of the test programs, below
+the capability tag table. The image's metadata records the design, so the option
+is needed only for an image without it:
 
 ```bash
-FROST_CPU_CLK_HZ=100000000 FROST_LINUX_RVY_HYBRID=1 FROST_LINUX_MEM_SIZE=2130706432 \
-  python3 fpga/load_software/load_software.py vcu118 linux_boot
+FROST_CPU_CLK_HZ=100000000 \
+  python3 fpga/load_software/load_software.py vcu118 linux_boot --rvy-hybrid
 ```
 
 The purecap OpenSBI and U-Boot run on that bitstream as well when they are built

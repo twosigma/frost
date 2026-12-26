@@ -98,9 +98,9 @@ FW_MAX_BYTES = 0x10_0000
 # slot roomy beyond that.
 DTB_GROWTH_BYTES = 0x2000
 
-# The VCU118's 2 GiB of DDR less the capability tag table of an RVY build, its
-# top 1/128, where every access faults.
-VCU118_RVY_MEM_LIMIT = 0x7F00_0000
+# Each board's DDR (2 GiB, 1 GiB) less the capability tag table of an RVY
+# build, its top 1/128, where every access faults.
+RVY_MEM_LIMITS = {"vcu118": 0x7F00_0000, "x3": 0x3F80_0000}
 
 LINUX_IMAGE_MAGIC = b"RISCV\x00\x00\x00"  # header offset 0x30
 LINUX_IMAGE_SIZE_OFFSET = 0x10  # u64 image_size (text + bss)
@@ -378,7 +378,7 @@ def dtb_address(text: str) -> int:
 def rvy_hybrid_extensions(
     extensions: Sequence[str] = ISA_EXTENSIONS,
 ) -> tuple[str, ...]:
-    """Return the extensions of the VCU118 hybrid build, base extensions first.
+    """Return the extensions of a board's hybrid build, base extensions first.
 
     ``extensions`` are those of the integer build with the same vector unit or
     without one. boards/vcu118/dts/gen_device_tree.py describes how the hybrid
@@ -450,8 +450,8 @@ def gen_dts(
     whether the CPU node advertises V (default: True for x3, False for vcu118);
     vlen is the vector register length, which bounds the Zvl*b names.
     zvqdotq selects the DOT4_EXTENSIONS names; None lists them with V unless
-    FROST_VECTOR_DOT4=0. rvy_hybrid names the extensions of the VCU118
-    RVY hybrid build.
+    FROST_VECTOR_DOT4=0. rvy_hybrid names the extensions of the RVY
+    hybrid build.
     """
     has_vector = (board == "x3") if vector is None else vector
     if vlen not in (128, 256, 512):
@@ -1344,7 +1344,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--rvy-hybrid",
         action="store_true",
-        help="advertise the extensions of the VCU118 RVY hybrid build "
+        help="advertise the extensions of the RVY hybrid build "
         "(build.py --rvy --rvy-hybrid) in the generated device tree",
     )
     parser.add_argument(
@@ -1391,14 +1391,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             parser.error("x3 vector length is fixed at 256 bits")
     args.vlen = 256 if args.vlen is None else args.vlen
     if args.rvy_hybrid:
-        if args.board != "vcu118":
-            parser.error("--rvy-hybrid is a VCU118 build")
         if args.dtb:
             parser.error("--rvy-hybrid generates the device tree; drop --dtb")
-        if args.mem_size > VCU118_RVY_MEM_LIMIT:
+        if args.mem_size > RVY_MEM_LIMITS[args.board]:
             parser.error(
                 f"--rvy-hybrid: memory must end below the capability tag table: "
-                f"--mem-size at most 0x{VCU118_RVY_MEM_LIMIT:x}"
+                f"--mem-size at most 0x{RVY_MEM_LIMITS[args.board]:x}"
             )
     if args.board == "vcu118":
         clocks = VCU118_CPU_CLOCK_HZ_CHOICES

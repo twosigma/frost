@@ -1608,7 +1608,10 @@ def test_packer_rejects_invalid_vlen_combinations(
 @pytest.mark.parametrize(
     "argv, expected",
     [
-        (["--board", "x3", "--rvy-hybrid"], "is a VCU118 build"),
+        (
+            ["--board", "x3", "--rvy-hybrid", "--mem-size", "0x40000000"],
+            "below the capability tag table: --mem-size at most 0x3f800000",
+        ),
         (
             ["--board", "vcu118", "--vector", "--clk", "125000000"],
             "requires a CPU clock of 162500000 Hz",
@@ -1624,7 +1627,7 @@ def test_packer_rejects_invalid_vlen_combinations(
 def test_packer_rejects_invalid_hybrid_and_extra_options(
     capsys: pytest.CaptureFixture[str], argv: list[str], expected: str
 ) -> None:
-    """--rvy-hybrid needs its board and memory size, and --extra a DDR address."""
+    """--rvy-hybrid bounds the memory size, and --extra needs a DDR address."""
     packer = _load_module(SBI_PACKER)
     command = ["--firmware", "fw", "--payload", "img", *argv]
     with pytest.raises(SystemExit):
@@ -1658,7 +1661,7 @@ def test_packer_hybrid_vector_tree_has_both_extension_sets() -> None:
     trees = _load_module(REPO_ROOT / "boards/vcu118/dts/gen_device_tree.py")
     scalar = set(packer.ISA_EXTENSIONS)
     vector = set(packer.X3_ISA_EXTENSIONS)
-    memory = ["--mem-size", str(packer.VCU118_RVY_MEM_LIMIT)]
+    memory = ["--mem-size", str(packer.RVY_MEM_LIMITS["vcu118"])]
     command = ["--firmware", "fw", "--payload", "img", "--board", "vcu118"]
     command += ["--vector", "--rvy-hybrid", *memory]
     assert packer.parse_args(command).clk == 162_500_000
@@ -1687,6 +1690,41 @@ def test_packer_hybrid_vector_tree_has_both_extension_sets() -> None:
         masking = {"smmpm", "smnpm", "ssnpm", "sspm", "supm"}
         assert set(names) & masking == hybrid & masking == {"ssnpm"}
         assert f"timebase-frequency = <{clock}>;" in dts
+
+
+def test_packer_x3_hybrid_tree_adds_the_hybrid_names() -> None:
+    """The X3 hybrid tree has the X3 vector build's names and the hybrid's."""
+    packer = _load_module(SBI_PACKER)
+    limit = packer.RVY_MEM_LIMITS["x3"]
+    command = ["--firmware", "fw", "--payload", "img", "--board", "x3"]
+    command += ["--rvy-hybrid", "--mem-size", str(limit), "--clk", "161132812"]
+    args = packer.parse_args(command)
+    dts = packer.gen_dts(
+        clk_hz=args.clk,
+        initrd_range=None,
+        bootargs="",
+        model="hybrid",
+        mem_size=args.mem_size,
+        board="x3",
+        vector=args.vector,
+        rvy_hybrid=args.rvy_hybrid,
+    )
+    listed = re.search(r"riscv,isa-extensions = ([^;]+);", dts)
+    assert listed is not None
+    names = re.findall(r'"([^"]+)"', listed[1])
+    assert len(names) == len(set(names))
+    added = {"y", "zca", "zcd", "zylg", "zyhybrid", "svyrg"}
+    assert set(names) == set(packer.X3_ISA_EXTENSIONS) | added
+    assert f"0x{limit:08x}>;" in dts
+
+
+@pytest.mark.parametrize("board, ddr_bytes", (("vcu118", 2 << 30), ("x3", 1 << 30)))
+def test_packer_memory_limits_end_below_the_tag_table(
+    board: str, ddr_bytes: int
+) -> None:
+    """The tag table holds one bit for each 16 bytes of the board's DDR."""
+    packer = _load_module(SBI_PACKER)
+    assert packer.RVY_MEM_LIMITS[board] == ddr_bytes - ddr_bytes // 128
 
 
 def test_packer_places_extra_images(tmp_path: Path) -> None:
