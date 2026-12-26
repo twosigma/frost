@@ -2414,7 +2414,7 @@ def test_vector_crypto_firmware_seeding(vector_oracle: Any) -> None:
         rf"uint64_tseed={hex_literal}[uU][lL]{{2}};"
         r"for\(unsignedw=0;w<3\*16;w\+\+\)"
         r"IMG\(IMAGES_BASE\)\[w\]=vt_rand\(&seed\);"
-        r"#ifdefARCH_VLENarch_cases\(\);#endif",
+        r"#ifdefARCH_VLENif\(g_words!=ARCH_VLEN/32\)\{[^{}]*\}arch_cases\(\);#endif",
         main,
     )
     assert seed_loop is not None, (
@@ -2486,7 +2486,7 @@ def test_vector_crypto_firmware_answers(vector_oracle: Any) -> None:
         ], name
 
 
-@pytest.mark.parametrize("bits", (32, 64, 128, 256))
+@pytest.mark.parametrize("bits", (32, 64, 128, 256, 512))
 def test_vector_minimum(vector_oracle: Any, bits: int) -> None:
     """Boundary fixtures include widths below the minimum RTL configuration."""
     exact = [bits // sew for sew in (8, 16, 32, 64)]
@@ -2570,23 +2570,37 @@ def test_vector_profile_signature(vector_oracle: Any, profile: str, width: int) 
     }
     assert {"restart-CH", "restart-CL", "restart-MS"} <= expected.keys()
     assert len(set(expected.values())) == len(expected) == case["results"] == 16
+    assert case["vlenb"] == width // 8
+    assert case["vlmax_m1"] == [width // sew for sew in vector_oracle.SEWS]
+    assert case["illegal_groups"] == (15 if width == 128 else 12)
+
+
+@pytest.mark.parametrize("width", (128, 256, 512))
+def test_vector_profile_result_images(vector_oracle: Any, width: int) -> None:
+    """The signature reader rejects any corrupt or omitted result word."""
+    expected = vector_oracle.expected_results(width)
     fields = [
         1 << 21,
-        case["vlenb"],
-        *case["vlmax_m1"],
-        case["illegal_groups"],
-        case["results"],
+        width // 8,
+        *(width // sew for sew in vector_oracle.SEWS),
+        15 if width == 128 else 12,
+        16,
     ]
+    record_words = 16 if width == 512 else 8
     words = [word for value in fields for word in (value, 0)]
     for result in expected.values():
-        words.extend((result >> shift) & 0xFFFFFFFF for shift in range(0, 256, 32))
+        words.extend(
+            (result >> shift) & 0xFFFFFFFF for shift in range(0, 32 * record_words, 32)
+        )
     assert "checked 16 results" in vector_oracle.verify(words, width)
     for index, name in enumerate(expected):
-        for word in range(8):
+        for word in range(record_words):
             broken = words.copy()
-            broken[16 + 8 * index + word] ^= 1
+            broken[16 + record_words * index + word] ^= 1
             with pytest.raises(AssertionError, match=f"{name}: got"):
                 vector_oracle.verify(broken, width)
+    with pytest.raises(AssertionError, match="signature size"):
+        vector_oracle.verify(words[:-1], width)
     for offset in (0, 2, 4, 6, 8, 10, 12, 14):
         broken = words.copy()
         broken[offset] = 0

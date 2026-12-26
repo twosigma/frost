@@ -16,28 +16,32 @@
 
 #include "../vec_common/vec_test.h"
 
-/* Use the scalar application ABI on both paths. Only the explicit assembly
- * below touches vector registers. VL=9 reaches the first lane of word two. */
+/* Only the explicit assembly touches vector registers. VL=9 keeps the same
+ * masked operations at each width. */
 #define VECTOR(code) ".option push\n.option arch, +v\n" code "\n.option pop\n"
 #define ADD "vfadd.vv v16, v8, v12, v0.t\n"
 #define MUL "vfmul.vv v20, v12, v12, v0.t\n"
 #define MAC "vfmacc.vv v16, v20, v12, v0.t\n"
 
-static uint32_t a[16], b[16], old[16], result[16];
+static uint32_t a[32], b[32], old[32], result[32];
 static const uint32_t mask = 0x1a5;
+static unsigned elements, lmul;
 
 static void initialize(void)
 {
-    __asm__ volatile(VECTOR("vsetivli zero, 16, e32, m2, tu, mu\n"
-                            "vle32.v v8, (%0)\n"
-                            "vle32.v v12, (%1)\n"
-                            "vle32.v v16, (%2)\n"
-                            "vle32.v v20, (%2)\n"
-                            "vsetivli zero, 9, e32, m2, tu, mu\n"
-                            "vlm.v v0, (%3)")
-                     :
-                     : "r"(a), "r"(b), "r"(old), "r"(&mask)
-                     : "memory");
+    unsigned long vtype = VT_VTYPE(VT_E32, lmul, 0);
+    __asm__ volatile(
+        VECTOR("vsetvl zero, %4, %5\n"
+               "vle32.v v8, (%0)\n"
+               "vle32.v v12, (%1)\n"
+               "vle32.v v16, (%2)\n"
+               "vle32.v v20, (%2)\n"
+               "li t0, 9\n"
+               "vsetvl zero, t0, %5\n"
+               "vlm.v v0, (%3)")
+        :
+        : "r"(a), "r"(b), "r"(old), "r"(&mask), "r"((unsigned long) elements), "r"(vtype)
+        : "t0", "memory");
 }
 
 static void record(unsigned ordinal, unsigned dest, unsigned status)
@@ -47,7 +51,13 @@ static void record(unsigned ordinal, unsigned dest, unsigned status)
     VT_EQ(fcsr, status, "accrued flags and rounding mode");
     VT_EQ(start, 0, "restart index");
     VT_EQ(VT_CSR_READ(vl), 9, "active length");
-    if (dest == 16) {
+    if (lmul == VT_M4) {
+        if (dest == 16) {
+            __asm__ volatile(VECTOR("vs4r.v v16, (%0)") : : "r"(result) : "memory");
+        } else {
+            __asm__ volatile(VECTOR("vs4r.v v20, (%0)") : : "r"(result) : "memory");
+        }
+    } else if (dest == 16) {
         __asm__ volatile(VECTOR("vs2r.v v16, (%0)") : : "r"(result) : "memory");
     } else {
         __asm__ volatile(VECTOR("vs2r.v v20, (%0)") : : "r"(result) : "memory");
@@ -58,7 +68,7 @@ static void record(unsigned ordinal, unsigned dest, unsigned status)
     vt_hex(fcsr);
     vt_putc(' ');
     vt_hex(start);
-    for (unsigned i = 0; i < 16; ++i) {
+    for (unsigned i = 0; i < elements; ++i) {
         unsigned expected = old[i];
         if (i < 9 && ((mask >> i) & 1)) {
             expected = dest == 20     ? 0x40800000
@@ -79,8 +89,14 @@ int main(void)
 {
     vt_enable_vector();
     vt_trap_install();
-    VT_EQ(vt_vlenb(), 32, "vlenb");
-    for (unsigned i = 0; i < 16; ++i) {
+    unsigned long vlenb = vt_vlenb();
+    int supported = vlenb == 16 || vlenb == 32 || vlenb == 64;
+    VT_TRUE(supported, "supported vlenb");
+    if (!supported)
+        return vt_finish("vec_fp_transcript");
+    lmul = vlenb == 16 ? VT_M4 : VT_M2;
+    elements = (vlenb << lmul) / sizeof(*a);
+    for (unsigned i = 0; i < elements; ++i) {
         a[i] = i == 1 || i == 8 ? 0x7f800001 : i == 3 ? 0x30800000 : 0x3f800000;
         b[i] = 0x40000000;
         old[i] = 0xa5000000 | i;

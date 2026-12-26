@@ -88,8 +88,10 @@ wider FROST units. The other two programs use the runtime `vlenb` in direct
 builds without the macro.
 
 The [vector profile checks](../tests/README.md#vector-profile-checks) build
-`vec_crypto_irq_test` with `ARCH_VLEN` set to 256 or 128. The cocotb bench
-checks the BRAM length and crypto signature in addition to the UART result.
+`vec_crypto_irq_test` with `ARCH_VLEN` set to 128 or 256. The firmware also
+accepts `ARCH_VLEN=512` and records all 64 bytes of each result register.
+The cocotb bench checks the BRAM length and crypto signature as well as the
+UART result.
 
 ### Packed 4-bit kernels
 

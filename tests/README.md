@@ -5000,10 +5000,11 @@ auto-gating by default and one error for each explicit override.
   results, flags, byte writes, pending status and queue drain.
 
 For a CPU and Spike comparison, `vec_fp_transcript_v256` runs
-`sw/apps/vec_fp_transcript` at VLEN 256. It records complete destination
+`sw/apps/vec_fp_transcript` at VLEN 256. The program records complete destination
 groups, `fcsr` and `vstart` after each masked operation. The second pass
 seeds DZ and runs the same three instructions without barriers. The
-Spike test in `test_vector_reference.py` checks both passes.
+Spike test in `test_vector_reference.py` checks both passes at VLEN 128, 256
+and 512.
 
 Four more selectors run `test_vec_dot_fp_pair` on `vec_unit` at VLEN 256.
 `vec_dot_fp_pair` lets packed dots, FP and group forms share the register file

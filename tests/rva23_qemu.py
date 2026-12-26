@@ -310,11 +310,12 @@ def extract(stdout: bytes) -> bytes:
     return raw
 
 
-def frame(record: list[str]) -> None:
+def frame(record: list[str], vlenb: int) -> None:
     """Validate the native siginfo prefix, descriptor and bounded V data span."""
     n, sender, sp, ra, pc, lo, hi, orig = map(int, record[1:9])
     buf, trash, got = map(bytes.fromhex, record[9:])
-    assert len(buf) == 2176 and sp % 16 == 0 and ra and lo <= pc < hi
+    vector_bytes = 32 * vlenb
+    assert len(buf) == 1152 + vector_bytes and sp % 16 == 0 and ra and lo <= pc < hi
     assert struct.unpack_from("<iii", buf) == (10, 0, 0) and struct.unpack_from(
         "<i", buf, 16
     ) == (sender,)
@@ -322,25 +323,25 @@ def frame(record: list[str]) -> None:
     assert struct.unpack_from("<Q", buf, mc) == (pc,)
     assert struct.unpack_from("<Q", buf, mc + 16) == (orig - 112,)
     h = mc + 776
-    assert struct.unpack_from("<3I", buf, h - 4) == (0, 0x53465457, 1080)
+    end = h + 56 + vector_bytes
+    assert struct.unpack_from("<3I", buf, h - 4) == (0, 0x53465457, end - h)
     assert (
         struct.unpack_from("<Q", buf, h + 48) == (sp + h + 56,)
         and (sp + h + 56) % 16 == 0
     )
-    assert buf[h + 1080 : h + 1088] == bytes(8)
-    expected = owner_bytes(n // 2)
+    assert buf[end : end + 8] == bytes(8)
+    expected = owner_bytes(n // 2, vlenb)
     assert (
         got == expected
-        and buf[h + 56 : h + 1080] == expected[304:]
+        and buf[h + 56 : end] == expected[304:]
         and buf[h + 8 : h + 48] == expected[8:48]
     )
     assert (
         buf[mc + 256 : mc + 512] == expected[48:304]
         and buf[mc + 512 : mc + 516] == expected[:4]
     )
-    assert trash[304:] == b"\xff" * 1024 and trash[48 + 17 * 8 : 48 + 18 * 8] == bytes(
-        8
-    )
+    assert trash[304:] == b"\xff" * vector_bytes
+    assert trash[48 + 17 * 8 : 48 + 18 * 8] == bytes(8)
 
 
 def cell(
@@ -348,10 +349,12 @@ def cell(
     entry: dict[str, Any],
     libraries: set[str],
     timebase: int = 10000000,
+    vlenb: int = 32,
 ) -> None:
     """Require a live mapping and exact PC, result, process and trace evidence.
 
     ``timebase`` is the rate of the guest's time CSR, 10 MHz on ``virt``.
+    ``vlenb`` is the expected number of bytes in a vector register.
     """
     pid = row["pid"]
     assert row["status"] == row["signal"] == row["errno"] == row["timeout"] == 0
@@ -380,14 +383,14 @@ def cell(
     )
     first, *fields = lines[1].split()
     assert first == "first" and int(fields[-2]) == 0x00807557
-    vl, vlenb, second, sig, code, pc, addr = map(int, fields[:7])
+    vl, observed_vlenb, second, sig, code, pc, addr = map(int, fields[:7])
     positive = row["stage"] not in ("off", "policy")
     assert bool(int(hwcap) & (1 << 21)) == positive
     ticks = row["ticks"]
     assert len(ticks) == 8 and ticks[0] > 0 and ticks[4] > ticks[0]
     if not positive:
         assert ticks[1:4] == ticks[5:] == [0, 0, 0]
-        assert (vl, vlenb, second, sig, code, pc, addr) == (
+        assert (vl, observed_vlenb, second, sig, code, pc, addr) == (
             0,
             0,
             0,
@@ -400,8 +403,14 @@ def cell(
         if row["stage"] == "policy":
             assert int(control) & 3 == 1
         return
-    assert int(control) & 3 == 2 and (vl, vlenb, second, sig, code) == (16, 32, 7, 0, 0)
-    assert fields[-1] == "00" * 1024
+    assert int(control) & 3 == 2 and (vl, observed_vlenb, second, sig, code) == (
+        vlenb // 2,
+        vlenb,
+        min(7, vlenb // 4),
+        0,
+        0,
+    )
+    assert fields[-1] == "00" * (32 * vlenb)
     assert ticks[4] < ticks[5] and all(a <= b for a, b in zip(ticks, ticks[1:])), (
         "first-use order"
     )
@@ -459,7 +468,7 @@ def cell(
         owner = (i // 2 + i % 2) % 3
         assert int(j) == owner and int(private) == 0x1122334400000050 + owner
         assert owners.setdefault(owner, who) == who and int(start) < int(end)
-        expected = bytearray(owner_bytes(owner))
+        expected = bytearray(owner_bytes(owner, vlenb))
         for k in range(32):
             expected[48 + 8 * k + 3] |= int(n)
         expected[304:] = bytes((v + int(n)) & 255 for v in expected[304:])
@@ -506,7 +515,7 @@ def cell(
                 r"(?m)^([a-f0-9]+)-([a-f0-9]+) r-x.*\[vdso\]$", maps
             )
         ), "trampoline"
-        frame(tokens)
+        frame(tokens, vlenb)
 
 
 def _is_int(value: Any) -> bool:
@@ -850,7 +859,17 @@ def transcript(raw: bytes, manifest: Path, lock: dict[str, Any]) -> None:
     )
     if on:
         assert bytes.fromhex(d["vector_policy"]).strip() == b"1"
-    assert ("v" in bytes.fromhex(d["extensions"]).decode().split("\0")) == on
+    extensions = bytes.fromhex(d["extensions"]).decode().split("\0")
+    assert ("v" in extensions) == on
+    vlenb = 32
+    if deployed:
+        # The deployed trees list all minima through the hardware length.
+        lengths = [
+            int(ext[3:-1]) for ext in extensions if re.fullmatch(r"zvl[0-9]+b", ext)
+        ]
+        vlen = max(lengths, default=256)
+        assert vlen in (128, 256, 512), f"state profile VLEN {vlen}"
+        vlenb = vlen // 8
     assert {"CONFIG_RISCV_ISA_V=y", "CONFIG_RISCV_ISA_SUPM=y"} <= set(d["config"])
     if on:
         assert bytes.fromhex(d["tag_policy"]).strip() == b"0"
@@ -880,6 +899,7 @@ def transcript(raw: bytes, manifest: Path, lock: dict[str, Any]) -> None:
             audit["artifacts"][r["cell"]],
             set(audit["libraries"].values()) | {data["fixture"]},
             timebase,
+            vlenb,
         )
 
 

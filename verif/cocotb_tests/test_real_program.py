@@ -7061,17 +7061,14 @@ async def test_real_program(dut: Any) -> None:
 
             vector_address = _load_symbol_address("vec_arch_signature", app_name)
             assert vector_address is not None, "missing vector profile signature"
+            vlen = int(os.environ["FROST_ARCH_VECTOR_VLEN"])
             words = read_low_bram_words(
-                dut, vector_address, vector_signature.SIGNATURE_WORDS
+                dut, vector_address, vector_signature.signature_words(vlen)
             )
             cocotb.log.info(
                 "Vector signature: %s", " ".join(f"{word:08x}" for word in words)
             )
-            cocotb.log.info(
-                vector_signature.verify(
-                    words, int(os.environ["FROST_ARCH_VECTOR_VLEN"])
-                )
-            )
+            cocotb.log.info(vector_signature.verify(words, vlen))
         if app_name == "mmu_reach":
             from cocotb_tests.mmu.reach import check_reach
 

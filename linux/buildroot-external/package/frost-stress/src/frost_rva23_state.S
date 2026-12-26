@@ -49,9 +49,12 @@ site_first_v:
     sd t3,8(a1)
     csrr t0,vlenb
     sd t0,0(t2)
+    bgtu t0,a2,1f
+    slli t1,t0,3
+    addi t0,t2,16
     .irp n,0,8,16,24
-    addi t0,t2,16+32*\n
     vs8r.v v\n,(t0)
+    add t0,t0,t1
     .endr
     rdtime t3
     sd t3,16(a1)
@@ -75,9 +78,11 @@ site_second_v:
     .irp i,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
     fsd f\i,8*\i(a1)
     .endr
+    slli t1,t0,3
+    addi t0,a1,256
     .irp i,0,8,16,24
-    addi t0,a1,256+32*\i
     vs8r.v v\i,(t0)
+    add t0,t0,t1
     .endr
     .endm
 
@@ -103,9 +108,12 @@ state_live:
     frcsr t0
     sd t0,96(sp)
     csrwi vstart,0
+    csrr t1,vlenb
+    slli t1,t1,3
+    addi t0,a0,304
     .irp i,0,8,16,24
-    addi t0,a0,304+32*\i
     vl8re8.v v\i,(t0)
+    add t0,t0,t1
     .endr
     .irp i,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
     fld f\i,48+8*\i(a0)

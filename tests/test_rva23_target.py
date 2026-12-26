@@ -1164,7 +1164,7 @@ def test_bound_companions() -> None:
         "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
         "-DFROST_WIDE_DDR_TEST",
     } <= set(profile.verilator_extra_args)
-    assert arch.MINIMA == (32, 64, 128, 256)
+    assert arch.MINIMA == (32, 64, 128, 256, 512)
     results = arch.expected_results()
     assert (
         list(results)
