@@ -117,8 +117,9 @@ def _assert_plan_consistent(
     return built
 
 
-def test_shared_models_match_the_consumers() -> None:
+def test_shared_models_match_the_consumers(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each requested artifact has one producer across all workflow event scopes."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
     producers, consumers = plan(True, matrix("rotation", 1, "", 20), event="push")
     _assert_plan_consistent(producers, consumers)
     assert set(consumers) == set(CONSUMER_JOBS)
