@@ -20,26 +20,21 @@
 // (KIND == 4, SPLIT_ISSUE == 0, FP_PREDECODED_OVERLAP == 1,
 // FP_REGISTERED_HAZARD == 1). All vec_engine control, mutual exclusion, VRF
 // read/write/address routing, fabric read register (rf_rdata_q), and group-ALU
-// pipeline state machines remain concrete. Unmodified identical storage (u_vrf)
-// and every independently proved child executor/lane boundary are shared only
-// after asserting exact input-port equality and launch preconditions:
+// pipeline state machines remain concrete. Check address, input and
+// launch conditions around the shared executor outputs. This is a
+// routing proof conditional on the common completion and write stream.
 // - u_vrf: identical unmodified vec_vrf on both sides (checked concretely in
 //   engine{128,256,512}_cover and vec_vrf_read_arbiter); write enable/addr/be/
 //   data and port-4 external read addr are asserted equal every cycle, and
 //   ports 0..3 share symbolic read data only when prior-cycle i_raddr matched.
-// - u_fp_exec: discharged at its 11-output executor boundary for all
-//   unchanged-schedule FP operations (!fp_sched_changed, which excludes
-//   streamed vmfeq..vmfge compares, pipelined two-lane vfredmin/vfredmax, and
-//   FP16 vfredosum/vfredusum routed through the 3-stage FP16 adder in
-//   vec_ordered_sum whose schedules intentionally outpace frozen
-//   gold_vec_fp_exec) by caller{128,256,512}_r1_prove and
-//   caller128_fp16sum_r{0,1}_prove (exact matching VRF_REG_DATA=1,
-//   PREDECODED_OVERLAP=1, REGISTERED_HAZARD=1 configuration; SPLIT_ISSUE=0
-//   drives i_prepare=0, constant all-ones masks, predecoded i_overlap, and
-//   idle-gated single-context issue; caller*_r1_prove asserts o_raddr equality
-//   whenever !o_idle and drives independent i_rdata during PRE/PRE2/non-prepared
-//   IDLE, and separately verifies the full caller, ordered-sum, and REG_DATA=1
-//   VRF-timing contracts on fp_sched_changed).
+// - u_fp_exec: share completion, status and enabled writes for the
+//   admitted operations. Exclude compares, min/max reductions, FP16
+//   sums, earlier FP returns, estimates, divide and square root. The
+//   engine reference contains gold_vec_fp_exec with the masked-beat
+//   scan. The caller tests use two current copies of the executor.
+//   This comparison cannot establish equivalence
+//   to older control. At VLEN 256 and 512 the engine assumes equal
+//   executor timing. The caller checks use two lanes at every width.
 // - u_int_exec: discharged at its 10-output executor boundary (STREAM_ISSUE=0)
 //   for non-multiply operations by int_exec{128,256,512}_prove (which keeps
 //   dut.u_mask and all slide/gather/compress datapaths concrete and uncut,
@@ -297,6 +292,8 @@ always_comb begin
   if (seen) begin
     // Harness init/observe/loading invariants and top-level mutual exclusion.
     assert (init <= 6'd32);
+    // Only the concrete engine cover can enter the mask exception.
+    assert (!eng_mask_txn_q);
     if (loading) begin
       assert (!observe && !issued && !wrote);
       assert (gold.o_idle && dut.o_idle);

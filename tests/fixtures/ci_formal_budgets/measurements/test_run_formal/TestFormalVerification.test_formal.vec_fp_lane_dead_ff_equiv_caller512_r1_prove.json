@@ -1,9 +1,17 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_caller512_r1_prove]": {
-    "seconds": 567.667,
-    "source": "local-fp-area-fp-chain",
-    "memory_peak_bytes": 1982518068,
-    "memory_source": "ci-51040281951",
-    "parallel_workers": 2
+    "seconds": 1512.213,
+    "source": "local-vec-fp-caller-engine",
+    "memory_peak_bytes": 865550336,
+    "memory_source": "local-vec-fp-caller-engine",
+    "observations": [
+      {
+        "seconds": 567.667,
+        "source": "local-fp-area-fp-chain",
+        "memory_peak_bytes": 1982518068,
+        "memory_source": "ci-51040281951",
+        "parallel_workers": 2
+      }
+    ]
   }
 }

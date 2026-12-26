@@ -95,6 +95,10 @@ general: timeout 2400
 general_cover: timeout 2580
 specialized: timeout 2400
 caller_prove: timeout 2400
+# The 512-bit caller proofs need 2.2 times the recorded wall time
+# with a 1.10 factor for two workers, rounded up to a minute.
+caller512_r0_prove: timeout 3000
+caller512_r1_prove: timeout 3660
 caller_example: timeout 2400
 engine_prove: timeout 2400
 engine128_cover: timeout 2400
@@ -437,6 +441,7 @@ directed: opt_clean
 # cover model. Preserve all undefined bits and sequential state.
 engine512_cover: opt -fast -noff -keepdc -purge
 select -assert-min 1 t:$check r:FLAVOR=assert %i
+caller_example: select -assert-count 24 t:$check r:FLAVOR=cover %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i
 
 [files]

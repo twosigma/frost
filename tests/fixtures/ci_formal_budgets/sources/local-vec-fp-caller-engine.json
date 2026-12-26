@@ -1,0 +1,5 @@
+{
+  "local-vec-fp-caller-engine": {
+    "description": "Passing test_run_formal.py calls in separate frost containers on a shared host. Each container runs one task with eight build jobs. Up to two containers overlap. Wall seconds include the runner. Memory is cgroup v2 memory.peak in bytes. The scheduler uses the largest peak across the record and its observations."
+  }
+}
