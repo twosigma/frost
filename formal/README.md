@@ -1964,11 +1964,9 @@ that lengthen the boundary tasks. The `test-formal` matrix in
 to exactly one job. Keep a job's name when its tasks change, because the name
 selects its reuse cache.
 
-In the `test-formal` matrix, 71 of the 78 jobs run with `workers: 2` and 7 stay
-at `workers: 1`. Each job's `workers` field controls concurrency; shard names
-stay stable so reuse caches remain attached to their shards, so 36 shards with
-`serial` in their names now run with `workers: 2` alongside `Payload twin and
-retire` and the area-named jobs. `Core and vector serial 8` holds all ten
+The `test-formal` matrix has 72 jobs. Of these, 65 use two workers and 7 use
+one. The `workers` field controls concurrency. Among the two-worker jobs,
+30 have `serial` in their names. `Core and vector serial 8` holds all ten
 `vec_sector` tasks and their mutation check at `workers: 2` (`cover_ff` allows
 780 seconds against its 307-second serial measurement, covering the 742.94-second
 two-worker margin). A case shares a two-worker job when its limits are at least
@@ -1985,8 +1983,8 @@ A filter names a family when its job holds every case with that prefix, and
 single cases otherwise. `Other tasks` selects every case that no listed prefix
 covers, so the cases of a new target usually run there. A new case of a split
 family can match no filter. The fast shard check then fails until a job of its
-area lists the case. When no job has room, add one with the next
-`memory_index` instead of reducing a margin.
+area lists the case. When no job has room, add one with a `memory_index`
+above the highest assigned index. Retired indices stay reserved.
 
 Size a job with the slowest completed run of each case. That includes a run
 that its record keeps only in `observations` because it took longer than the
@@ -1995,9 +1993,9 @@ case's limit divided by 2.2.
 Each entry declares its filter, job limit, `workers` (`1..4`) and
 `budget_convention` (`allowances` or `measured`). The matrix lists jobs by
 decreasing estimated duration from `tests/fixtures/ci_hosted_job_seconds.json`.
-Each estimate is the job's task plan including setup, rounded up to whole
-seconds. Ties follow `memory_index`. Task limits come from `formal/*.sby` and
-`tests/test_run_formal.py`.
+Each estimate adds 600 seconds of setup to the memory-aware task plan and
+rounds the sum up to whole seconds. Ties follow increasing `memory_index`.
+Task limits come from `formal/*.sby` and `tests/test_run_formal.py`.
 
 `tests/ci_parallel.py formal` keeps pytest collection order with one worker.
 With several workers it picks the longest waiting task that fits the 12.0 GB

@@ -187,6 +187,22 @@ def test_formal_shards_reject_bad_multiplicity(fault: str) -> None:
         shard_rosters(rows, nodes)
 
 
+def test_split_prefix_binds_each_roster_to_its_selected_case() -> None:
+    """Swapping cases between equal-sized jobs must invalidate both rosters."""
+    prefix = "tests/test_run_formal.py::TestFormalVerification::"
+    bmc = "test_formal[coherent_local_atomic_sc_bmc]"
+    cover = "test_formal[coherent_local_atomic_sc_cover]"
+    nodes = [prefix + bmc, prefix + cover]
+    rows: list[dict[str, Any]] = [
+        {"shard": "A", "pytest_filter": bmc},
+        {"shard": "B", "pytest_filter": cover},
+    ]
+    before = shard_rosters(rows, nodes)
+    assert before["A"] != before["B"]
+    rows[0]["pytest_filter"], rows[1]["pytest_filter"] = cover, bmc
+    assert shard_rosters(rows, nodes) == {"A": before["B"], "B": before["A"]}
+
+
 def test_formal_budget_checks_recorded_margin_for_allowance_jobs() -> None:
     """Apply recorded task margins even when the job sums allowances."""
     shards, selected, limits, fixture = plan("allowances")

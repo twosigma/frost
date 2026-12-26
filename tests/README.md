@@ -6482,9 +6482,9 @@ a recorded peak or with a peak above the budget run alone.
 Parallel shards require a recorded peak for every task and enough time
 for both task and job margins after adjusting for contention. Each job
 allows at least 2.2 times its planned wall time within the 360-minute cap.
-A job with a Coherence L1D task among several has a 330-minute cap. Cases
-whose own limits leave no room for a second worker run in the one-worker jobs
-named `serial`. The [formal guide](../formal/README.md#ci-task-budgets)
+A job with a Coherence L1D task among several has a 330-minute cap.
+The `workers` field controls concurrency even when the job name includes
+`serial`. The [formal guide](../formal/README.md#ci-task-budgets)
 describes how the cases are assigned and where a new case goes.
 `test_parallel_formal_jobs_follow_their_memory_plan` replays every parallel
 job through the workers' queue and compares it with the budget plan.
@@ -7369,7 +7369,7 @@ initramfs validation logic with fixtures.
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards (up to 256 when many variants are unmeasured) with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 78 jobs use 71 two-worker and 7 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 72 jobs use 65 two-worker and 7 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 44 jobs into a report |
@@ -8686,15 +8686,16 @@ first by measured or estimated hosted duration.
 durations, using the rounded-up median when several runs are sampled.
 The three BRAM fetch jobs, BRAM Vector programs, Vector strings and Unit
 Tests F, G, H, I and J use projected durations until measured separately.
-Formal jobs use the task plan including setup, rounded up to whole seconds,
-until hosted runs measure them. The `estimated` entries record each plan.
-Equal estimates follow `memory_index`.
+Formal jobs use the memory-aware task plan plus 600 seconds of setup,
+rounded up to whole seconds. The `estimated` entries record each plan.
+Equal estimates follow increasing `memory_index`.
 These estimates determine job order and do not set deadlines.
 Refresh both the file and the formal matrix order when durations change.
-The formal shard's `memory_index` stays with it. The ordinary Cocotb
-indices in `fixtures/ci_cocotb_artifacts.json` determine coverage upload
-names and the order in which the simulator planner groups builds. Keep retired
-slots as reservations and append shards to reserve their indices. Jobs without
+A formal shard keeps its `memory_index` for uploads. Retired indices stay
+reserved. The ordinary Cocotb indices in `fixtures/ci_cocotb_artifacts.json`
+determine coverage upload names and the order in which the simulator
+planner groups builds. Keep retired slots as reservations and append shards
+to reserve their indices. Jobs without
 a reservation receive slots after the list in declaration order. Toggle jobs
 keep their separately planned order.
 
