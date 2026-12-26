@@ -413,7 +413,7 @@ module vec_crypto_exec #(
   end else begin : g_byp_wide
     always_comb begin
       for (int p = 0; p < 3; p++) begin
-        logic [3:0][2:0] sel_w;
+        logic [2:0] sel_w[4];
         logic [255:0] vrf_word;
         vrf_word = i_rdata[p][256*(int'(extract.dest.lane)>>2)+:256];
         sel_w[0] = VRF_REG_DATA ? byp_enc5(bypass_q[ReadStages-1][p]) : 3'd0;

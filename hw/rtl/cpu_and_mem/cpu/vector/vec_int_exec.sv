@@ -1127,8 +1127,8 @@ module vec_int_exec #(
   // directly from VRF port 2 on every multiply beat (raddr_q[2] holds the
   // active destination register across low and upper VLEN=512 halves, so
   // distances >= 11 read committed VRF while distances 1..10 hit the ring).
+  logic [Lanes-1:0][63:0] op0_lanes, op1_lanes, op2_lanes;
   always_comb begin
-    logic [Lanes-1:0][63:0] op0_lanes, op1_lanes, op2_lanes;
     operands[0] = (ex_q.lane == '0) ? i_rdata[0] : regs_q[0];
     operands[1] = (ex_q.lane == '0) ? i_rdata[1] : regs_q[1];
     operands[2] = i_rdata[2];
