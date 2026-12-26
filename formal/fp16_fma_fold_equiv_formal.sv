@@ -199,9 +199,10 @@
 //
 // FP32, FP64 and the scalar configuration keep the pipeline's arithmetic. They
 // are compared one stage at a time: from equal registers of stage s, one edge
-// gives equal registers of stage s + 1. Each stage has its own copy of the
-// pipeline, whose other stages hold unrelated operations, FP16 included. By
-// induction over the seven stages equal inputs give equal results.
+// gives equal registers of stage s + 1. Each step has a separate pair of
+// pipelines. Only step zero constrains the incoming format. In later steps
+// both pipelines see a free opcode and half selector beside the older
+// operation. By induction over the seven stages equal inputs give equal results.
 //
 // FP16 is compared with the separate unit over a whole operation. The two
 // products are free there and assumed equal once their operands are shown to
@@ -229,6 +230,8 @@ module fp16_fma_fold_equiv_formal #(
     input logic [1:0] i_op,
     input logic [2:0] i_rm,
     input riscv_pkg::instr_op_e i_scalar_op,
+    input riscv_pkg::instr_op_e i_later_op,
+    input logic i_later_half,
     input logic [63:0] i_a,
     i_b,
     i_c
@@ -445,78 +448,83 @@ module fp16_fma_fold_equiv_formal #(
     // whole run the first input.
     localparam bit Half   = KIND == 4;
     localparam int Copies = WHOLE ? 1 : Depth;
-    logic gold_valid, gold_double;
-    logic [63:0] gold_result;
-    logic [ 4:0] gold_flags;
-    if (KIND == 1) begin : g_vector_ref
-      gold_vec_fd_fma gold (
-          .i_clk,
-          .i_rst,
-          .i_valid,
-          .i_double,
-          .i_op,
-          .i_neg_prod,
-          .i_neg_add,
-          .i_rm,
-          .i_a,
-          .i_b,
-          .i_c,
-          .o_valid (gold_valid),
-          .o_double(gold_double),
-          .o_result(gold_result),
-          .o_flags (gold_flags)
-      );
-    end else if (Half) begin : g_lane_ref
-      function automatic logic [63:0] lane(input logic [63:0] v);
-        lane = {32'hFFFF_FFFF, vec_fp_format_pkg::half_fields((&v[63:16]) ? v[15:0] : 16'h7E00)};
-      endfunction
-      fp_fma_pipe #(
-          .BOXED_SOURCES(1'b1),
-          .ENABLE_FP16  (1'b1)
-      ) gold (
-          .i_clk,
-          .i_rst_n (!i_rst),
-          .i_valid,
-          .i_op    (i_scalar_op),
-          .i_rm,
-          .i_src1  (lane(i_a)),
-          .i_src2  (lane(i_b)),
-          .i_src3  (lane(i_c)),
-          .i_half,
-          .o_valid (gold_valid),
-          .o_result(gold_result),
-          .o_flags (gold_flags)
-      );
-      assign gold_double = 1'b0;
-    end else begin : g_scalar_ref
-      // Narrower than its box or not, a single-precision source reads as before.
-      gold_fp_fma_pipe gold (
-          .i_clk,
-          .i_rst_n (!i_rst),
-          .i_valid,
-          .i_op    (i_scalar_op),
-          .i_rm,
-          .i_src1  (i_a),
-          .i_src2  (i_b),
-          .i_src3  (i_c),
-          .o_valid (gold_valid),
-          .o_result(gold_result),
-          .o_flags (gold_flags)
-      );
-      assign gold_double = 1'b0;
-    end
     for (genvar s = 0; s < Copies; s++) begin : g_step
       localparam int Before = s > 0 ? s - 1 : 0;
       logic dut_valid, dut_double, half_now, half_next;
       logic [63:0] dut_result;
-      logic [ 4:0] dut_flags;
+      logic [4:0] dut_flags;
+      // The assumption on half_now refers to X0 only in the first copy.
+      // Keep its format constraints off the input of every later copy.
+      wire launch_half = s == 0 ? i_half : i_later_half;
+      riscv_pkg::instr_op_e launch_op;
+      assign launch_op = s == 0 ? i_scalar_op : i_later_op;
+      logic gold_valid, gold_double;
+      logic [63:0] gold_result;
+      logic [ 4:0] gold_flags;
+      if (KIND == 1) begin : g_vector_ref
+        gold_vec_fd_fma gold (
+            .i_clk,
+            .i_rst,
+            .i_valid,
+            .i_double,
+            .i_op,
+            .i_neg_prod,
+            .i_neg_add,
+            .i_rm,
+            .i_a,
+            .i_b,
+            .i_c,
+            .o_valid (gold_valid),
+            .o_double(gold_double),
+            .o_result(gold_result),
+            .o_flags (gold_flags)
+        );
+      end else if (Half) begin : g_lane_ref
+        function automatic logic [63:0] lane(input logic [63:0] v);
+          lane = {32'hFFFF_FFFF, vec_fp_format_pkg::half_fields((&v[63:16]) ? v[15:0] : 16'h7E00)};
+        endfunction
+        fp_fma_pipe #(
+            .BOXED_SOURCES(1'b1),
+            .ENABLE_FP16  (1'b1)
+        ) gold (
+            .i_clk,
+            .i_rst_n (!i_rst),
+            .i_valid,
+            .i_op    (launch_op),
+            .i_rm,
+            .i_src1  (lane(i_a)),
+            .i_src2  (lane(i_b)),
+            .i_src3  (lane(i_c)),
+            .i_half  (launch_half),
+            .o_valid (gold_valid),
+            .o_result(gold_result),
+            .o_flags (gold_flags)
+        );
+        assign gold_double = 1'b0;
+      end else begin : g_scalar_ref
+        // Narrower than its box or not, a single-precision source reads as before.
+        gold_fp_fma_pipe gold (
+            .i_clk,
+            .i_rst_n (!i_rst),
+            .i_valid,
+            .i_op    (launch_op),
+            .i_rm,
+            .i_src1  (i_a),
+            .i_src2  (i_b),
+            .i_src3  (i_c),
+            .o_valid (gold_valid),
+            .o_result(gold_result),
+            .o_flags (gold_flags)
+        );
+        assign gold_double = 1'b0;
+      end
       if (KIND == 1) begin : g_vector
         vec_fd_fma dut (
             .i_clk,
             .i_rst,
             .i_valid,
             .i_double,
-            .i_half,
+            .i_half  (launch_half),
             .i_op,
             .i_neg_prod,
             .i_neg_add,
@@ -531,7 +539,7 @@ module fp16_fma_fold_equiv_formal #(
         );
         // Either copy of the operation's FP16 tag, before and after the edge.
         assign half_next = dut.half_q[s] || dut.u_pipe.g_half.half_q[s];
-        if (s == 0) assign half_now = i_half;
+        if (s == 0) assign half_now = launch_half;
         else assign half_now = dut.half_q[Before] || dut.u_pipe.g_half.half_q[Before];
         `FMA_STEP(g_vector_ref.gold.u_pipe, dut.u_pipe)
         if (!WHOLE) begin : g_tag
@@ -548,12 +556,12 @@ module fp16_fma_fold_equiv_formal #(
             .i_clk,
             .i_rst_n (!i_rst),
             .i_valid,
-            .i_op    (i_scalar_op),
+            .i_op    (launch_op),
             .i_rm,
             .i_src1  (i_a),
             .i_src2  (i_b),
             .i_src3  (i_c),
-            .i_half  (i_half),
+            .i_half  (launch_half),
             .o_valid (dut_valid),
             .o_result(dut_result),
             .o_flags (dut_flags)

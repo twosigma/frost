@@ -5547,6 +5547,13 @@ before FP16. `scalar_fp16` shows in the same way that each stage of the scalar
 pipeline treats an FP16 operation on register values, boxed or not, as the
 vector configuration treats it on the lane's elements.
 
+Each stage check has its own reference and implementation registers. The
+first check constrains the launch format. The other six check the format
+of the operation in the selected register, with a free half selector and
+scalar opcode at the input. The `half-tail-format` and `wide-tail-format`
+negative controls flip a result bit when the incoming format differs from
+the one in the last arithmetic stage. Both must fail the result comparison.
+
 The FP engine, widener and KIND 3 and 4 comparisons pin the four BF16
 switches to zero. The standalone lanes and `vec_fp_lane_caller` enable
 scalar and vector BF16 conversion and BF16 MAC, with rolling disabled.

@@ -1,8 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp16_fma_fold_equiv_scalar_bmc]": {
-    "seconds": 97,
-    "source": "local-fp16-shared-fma",
-    "memory_peak_bytes": 624667853,
-    "memory_source": "local-fp16-shared-fma-peaks"
+    "seconds": 203.832,
+    "source": "local-fma-mixed-formats",
+    "memory_peak_bytes": 798420992,
+    "memory_source": "local-fma-mixed-formats",
+    "observations": [
+      {
+        "seconds": 97,
+        "source": "local-fp16-shared-fma"
+      },
+      {
+        "seconds": 203.832,
+        "source": "local-fma-mixed-formats",
+        "memory_peak_bytes": 798420992,
+        "memory_source": "local-fma-mixed-formats"
+      }
+    ]
   }
 }
