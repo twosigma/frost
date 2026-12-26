@@ -79,6 +79,20 @@ COREMARK_LTO_TUNE := -flto --param max-completely-peeled-insns=0 \
 COREMARK_PGO_TUNE := -fbranch-probabilities -fprofile-correction \
                      -Wno-missing-profile
 COREMARK_PGO_CPU_TUNE := -mtune=generic-ooo
+# GCC enables strict aliasing at -O3. Restore it after the common flags.
+COREMARK_PLAIN ?= 0
+ifeq ($(COREMARK_PLAIN),1)
+COREMARK_PGO ?= 0
+ifneq ($(COREMARK_PGO),0)
+$(error COREMARK_PLAIN=1 requires COREMARK_PGO=0)
+endif
+override OPT_LEVEL := -O3
+override UNROLL_LOOPS :=
+override APP_TUNE_FLAGS := -fstrict-aliasing
+else ifneq ($(COREMARK_PLAIN),0)
+$(error COREMARK_PLAIN must be 0 or 1)
+endif
+
 COREMARK_PGO ?= 1
 COREMARK_PGO_PROFILES :=
 ifeq ($(COREMARK_PGO),1)
@@ -101,7 +115,7 @@ ITERATIONS ?= 20000
 # CoreMark allocates its workspace on the stack. Both settings stay
 # overridable so a targeted reproducer run can place it elsewhere.
 COREMARK_MEM_METHOD ?= MEM_STACK
-COREMARK_MEM_LOCATION ?= "STACK"
+COREMARK_MEM_LOCATION ?= "$(if $(filter 1,$(COREMARK_DDR_STACK)),DDR (stack),STACK)"
 
 COREMARK_EXTRA_CFLAGS ?=
 COREMARK_EXTRA_LDFLAGS ?=
@@ -114,8 +128,28 @@ EXTRA_CFLAGS = '-DITERATIONS=$(ITERATIONS)' -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMAS
                $(COREMARK_SEED_FLAGS) $(COREMARK_EXTRA_CFLAGS)
 EXTRA_LDFLAGS = -lgcc $(COREMARK_EXTRA_LDFLAGS)
 
+# In the DDR tier the default scalar stack is in low BRAM. For a fully
+# cached workload, reserve the stack between the program and the DDR heap.
+COREMARK_DDR_STACK ?= 0
+ifeq ($(COREMARK_DDR_STACK),1)
+ifneq ($(MEM_CONFIG),ddr)
+$(error COREMARK_DDR_STACK=1 requires MEM_CONFIG=ddr)
+endif
+EXTRA_LDFLAGS += -Wl,--defsym=__frost_ddr_stack_bytes=$(FROST_DDR_STACK_BYTES)
+else ifneq ($(COREMARK_DDR_STACK),0)
+$(error COREMARK_DDR_STACK must be 0 or 1)
+endif
+
 include ../../common/common.mk
 
 # A regenerated profile must relink: common.mk's build-config stamp records the
 # flags, not the profile bytes.
 $(EXECUTABLE_ELF_FILE): $(COREMARK_PGO_PROFILES)
+
+# GCC can refuse a profile with only a warning. Check diagnostics without
+# changing the program's command line or the common build configuration.
+ifneq ($(COREMARK_PGO_PROFILES),)
+.DELETE_ON_ERROR:
+$(EXECUTABLE_ELF_FILE): check_profile.sh
+$(EXECUTABLE_ELF_FILE): private override CC := sh check_profile.sh $(CC)
+endif

@@ -20,11 +20,15 @@ CoreMark's UART report lists the common RISC-V flags, including the
 architecture and ABI, along with the tuning and debug flags. The build
 command also includes `EXTRA_CFLAGS`. Retain the compiler and linker
 command lines for the run defines, any extra C flags and the linker options.
-See the [Spike guide](iss/README.md) for profile training.
+The build fails if GCC refuses a branch profile, including one from an
+incompatible compiler version. See the [Spike guide](iss/README.md) for profile training.
 
 | Build variable | Purpose |
 | --- | --- |
 | `COREMARK_PGO=0` | Build without the branch profiles, with `-mtune=sifive-7-series` and static-layout and LTO flags instead (default `1`) |
+| `COREMARK_PLAIN=1` | Use GCC's `-O3` without tuning, profiles or explicit loop unrolling. The final `-fstrict-aliasing` cancels the common flags' `-fno-strict-aliasing` |
+| `MEM_CONFIG=ddr` | Place code and static data in cached DDR. The default scalar stack stays in BRAM |
+| `COREMARK_DDR_STACK=1` | Place the stack and workspace in cached DDR too. Requires `MEM_CONFIG=ddr`. The program reports `DDR (stack)`. The reservation is `FROST_DDR_STACK_BYTES` (default 1 MiB) |
 | `APP_TUNE_FLAGS` | Replace the tuning flags |
 | `COREMARK_SEED_SET` | `performance` (default) or `validation`, the two official seed sets |
 | `COREMARK_COMPRESSED=1` | Build with compressed instructions |
