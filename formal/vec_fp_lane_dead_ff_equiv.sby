@@ -246,8 +246,8 @@ lane: connect -nomap -set \g_lane.gold.g_widen_b[2].u_convert.o_result g_lane.g_
 lane: connect -nomap -set \g_lane.gold.g_widen_b[2].u_convert.o_flags g_lane.g_contracts.ref_widen_b[68:64]
 lane: connect -nomap -set \g_lane.gold.g_widen_b[3].u_convert.o_result g_lane.g_contracts.ref_widen_b[63:0]
 lane: connect -nomap -set \g_lane.gold.g_widen_b[3].u_convert.o_flags g_lane.g_contracts.ref_widen_b[68:64]
-# For caller_prove, specialized_prove discharges lane payloads under the
-# checked launch domain, and vec_ordered_sum_equiv the ordered sums.
+# Caller checks substitute common return payloads. The standalone
+# lane and ordered-sum tasks use their own admission conditions.
 # Retain all lane and ordered-sum valid/ready/latency state machines.
 caller_prove: connect -nomap -set g_integration.g_caller.gold.u_lane.o_result g_integration.g_caller.g_contracts.lane0_gold[63:0]
 caller_prove: connect -nomap -set g_integration.g_caller.gold.u_lane.o_flags g_integration.g_caller.g_contracts.lane0_gold[68:64]

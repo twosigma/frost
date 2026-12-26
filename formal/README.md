@@ -5373,8 +5373,10 @@ with the separate sum unit, read-ahead, dot pairing and BF16 disabled.
 A reset-latched bit selects the comparison. In ordinary mode both copies
 run the same schedule. They see independent data in early registered
 read phases. The proof checks control and launch pins and shares
-completed payloads on matching returns. Errors shared by both copies
-can escape.
+completed payloads on matching returns. At a masked SNAP the proof
+independently computes the active pairs and checks for any live element
+from the input mask and saved range. Errors shared by both copies
+outside these checks can escape.
 
 In streamed compare and min/max mode the instance named `gold` stays
 in reset. The assertions check DUT state, readiness, occupancy and
@@ -5383,8 +5385,10 @@ returns. The proof matches this history to the entry, both miscellaneous
 stages and output, then to the comparison tags or min/max count in
 flight. For min/max it checks the launch bit of each lane against
 the active reduction's lane selection. Swapping lanes would preserve
-the count but fail this check. The initial operands and mask still
-need separate checks.
+the count but fail this check. The proof also checks the initial
+source rows, the seed, the mask and the first two active bits. If one
+element launches immediately, it checks that the lane takes the seed
+as its other operand.
 Later reads, collapse operands, launch completeness, enabled data and
 accrued flags still need an independent transaction reference. Separate
 local VLEN 128 tasks select the FP16 sum control path.
@@ -5766,8 +5770,10 @@ nonzero `vstart` can skip the initial accumulator load and expose independent
 uninitialized values at the serial lane comparison. Consider the dispatch
 contract when interpreting failures of this standalone check.
 
-`vec_fp_cmp_stream` checks streamed two-lane FP compares (`vmfeq`..`vmfge`,
-`.vv` and `.vf`, `SEW=16/32/64`) against an architectural reference using an
-exact 4-cycle misc-lane model for quiet/signaling NaN flags, `vmfne` active-bit
-inversion, `vmfgt.vf`/`vmfge.vf` operand swap, undisturbed prestart/masked/tail
-bits, and single final mask write.
+`vec_fp_cmp_stream` is a local 26-frame bounded check with 28-frame
+covers at VLEN 128. It tests one compare with a four-clock lane model.
+Each element carries a NaN bit, a signaling bit and two magnitude bits.
+The bound is six elements at SEW 16 and 32 and four at SEW 64, with
+`vstart` at most six. It checks operand swap, active-bit inversion,
+mask preservation, NV flags and writeback. It excludes min/max
+reductions and does not model full floating-point operands.

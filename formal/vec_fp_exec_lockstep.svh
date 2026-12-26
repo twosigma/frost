@@ -16,11 +16,17 @@
 
 // verilog_syntax: parse-as-module-body
 
-// In ordinary mode two copies of the current executor see independent
-// early reads and share completed payloads on matching returns. In
-// compare/min-max and FP16 sum modes only the DUT runs. Check the
-// control protocol against observed launches. This does not establish
-// that every required element launches or that operands are correct.
+// Caller induction for two instances of vec_fp_exec with estimates,
+// divide and square root excluded. In the ordinary mode both run
+// current control, including the same masked-beat scan. The launch
+// checks compare pins and both copies see a common payload on matching
+// lane and ordered-sum returns. This tests independence from early
+// read data and uninitialized state under the selected configuration.
+// In the compare/min/max and FP16 sum modes only dut runs. Return tags
+// require tracking the observed launches. Check the control protocol and
+// the initial min/max snapshot separately. This does not establish that
+// every required element launches or that all operands and writes are
+// correct. The standalone lane and sum checks have their own domains.
 wire lane0_ret_eq = gold.lane_returns[0] && dut.lane_returns[0];
 wire lane1_ret_eq = gold.lane_returns[1] && dut.lane_returns[1];
 wire ord_ret_eq = gold.ordered_valid && dut.ordered_valid;
@@ -253,6 +259,58 @@ wire [5:0] d_f6 = dut.insn_q[31:26];
 wire d_fp_ok = dut.insn_q[6:0] == 7'h57 && riscv_pkg::vector_fp_ok(dut.insn_q);
 wire d_is_cmp = d_fp_ok && d_f6 >= 6'h18 && d_f6 <= 6'h1f;
 wire d_is_mm = d_fp_ok && dut.insn_q[14:12] == 3'd1 && (d_f6 == 6'h05 || d_f6 == 6'h07);
+// Both copies use the same masked-beat scan. Compute each pair
+// directly from the mask at SNAP and the saved element range.
+logic [4*Bytes-1:0] snap_live;
+logic [2*Bytes-1:0] snap_pairs;
+always_comb begin
+  for (int unsigned e = 0; e < 4 * Bytes; e++)
+  snap_live[e] = data[3][e] && e >= dut.idx_q && e < dut.limit_q;
+  for (int j = 0; j < 2 * Bytes; j++) snap_pairs[j] = snap_live[2*j] || snap_live[2*j+1];
+end
+always_comb begin
+  // PRE captures the larger of the two element widths. It bounds
+  // the number of pairs included in the group scan during SNAP.
+  if (seen && !changed_mode && dst inside {5'd2, 5'd3} && dut.mask_skip_q)
+    p_snap_width : assert (dut.group_width == dut.widest_d);
+  if (seen && !changed_mode && dst == 5'd3 && dut.mask_skip_q) begin
+    p_snap_pairs : assert (dut.snap_beats == snap_pairs);
+    p_snap_any : assert (dut.snap_any_active == (|snap_live));
+  end
+end
+
+// Check the first capture directly against the valid port data. The
+// other executor is held in reset in this mode. Min/max starts at zero.
+wire mm_sample = seen && changed_cmp_mm && dst == 5'd3 && d_is_mm && dut.vl_q != 0;
+wire [63:0] seed = dut.sew_q == 1 ? 64'(data[1][15:0]) :
+    dut.sew_q == 2 ? 64'(data[1][31:0]) : data[1][63:0];
+wire [1:0] first_active = {dut.vl_q > 1, 1'b1} & ({2{dut.insn_q[25]}} | data[3][1:0]);
+// Record the values on the valid read edge and compare the resulting
+// state directly, including at the first frame of an induction step.
+logic sample_q;
+logic [63:0] seed_q;
+logic [VLEN-1:0] v0_q;
+logic [1:0] first_q;
+always @(posedge i_clk) begin
+  if (i_rst) sample_q <= 0;
+  else sample_q <= mm_sample;
+  seed_q <= seed;
+  v0_q <= data[3];
+  first_q <= first_active;
+end
+always_comb begin
+  if (seen && changed_cmp_mm && d_is_mm && dst inside {5'd1, 5'd2, 5'd3}) begin
+    p_mm_rows :
+    assert (dut.o_raddr[0] == dut.insn_q[24:20] &&
+        dut.o_raddr[1] == dut.insn_q[19:15] && dut.o_raddr[3] == 5'd0);
+  end
+  if (seen && sample_q) begin
+    p_mm_seed : assert (dut.mm_active_q && dut.mm_cnt_q == 1 && dut.mm_acc_q[0] == seed_q);
+    p_mm_mask : assert (dut.mask_q == v0_q);
+    p_mm_first : assert (dut.stream_active_q == first_q);
+    if (dut.u_lane.i_valid && $onehot(first_q)) p_mm_operand : assert (dut.u_lane.i_b == seed_q);
+  end
+end
 wire [3:0] mm_due_pop = 4'(due[0][0]) + 4'(due[0][1]) + 4'(due[0][2]) + 4'(due[0][3]) +
     4'(due[1][0]) + 4'(due[1][1]) + 4'(due[1][2]) + 4'(due[1][3]);
 wire [65:0] beat_union = due[0] | due[1];
@@ -1026,7 +1084,7 @@ always_comb begin
       end
     end
   end else if (seen && changed_fp16sum) begin
-    // Full caller, ordered-sum, and REG_DATA=1 invariants for FP16 sum
+    // Caller state, ordered-sum and address invariants for FP16 sum
     // reductions (vfredosum.vs, vfredusum.vs) executing in vec_ordered_sum.
     assert (dut.state <= 5'd13);
     if (!REG_DATA) assert (dut.state != 5'd2 && dut.state != 5'd6);
