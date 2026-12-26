@@ -35,18 +35,19 @@
  *
  * A mispredicted JAL (riscv_pkg::EarlyJalRecovery) is known at allocation:
  * no BTB prediction, or a BTB target other than its decoded one. Dispatch
- * loads it into a staging register (cycle D) with the set of older
- * checkpointed branches and JALRs still unresolved. From D + 1 it launches
- * through the same pending/active/backend phases as a branch, once that set
- * has resolved (an older branch can still mispredict and recover early,
- * which flushes the JAL) and in a cycle when no checkpointed branch or JALR
- * issues (that one owns the payload registers). It waits while only these
- * block it, and is dropped to commit-time recovery when another recovery, a
- * flush or the JAL's own commit-time recovery starts. A JAL at the ROB head
- * never launches: it is done at allocation, so it can retire and recover at
- * commit in the same cycle, and the early launch would only race that. Its
- * redirect is its target, and the payload carries its call bit for the RAS
- * replay.
+ * loads it into a staging register (cycle D). From D + 1 it launches
+ * through the same pending/active/backend phases as a branch in any cycle
+ * when no checkpointed branch or JALR issues (that one owns the payload
+ * registers), without waiting for older unresolved checkpoints to resolve.
+ * Its checkpoint sits after all older branches, partial flush reclaims only
+ * younger checkpoints, and an older branch that mispredicts during the
+ * two-cycle recovery window falls back to commit-time recovery. It waits
+ * while only payload ownership blocks it, and is dropped to commit-time
+ * recovery when another recovery, a flush or the JAL's own commit-time
+ * recovery starts. A JAL at the ROB head never launches: it is done at
+ * allocation, so it can retire and recover at commit in the same cycle, and
+ * the early launch would only race that. Its redirect is its target, and the
+ * payload carries its call bit for the RAS replay.
  */
 
 module early_misprediction_recovery #(
@@ -77,8 +78,8 @@ module early_misprediction_recovery #(
     // payload. i_jal_capture is a superset of i_jal_launch that does not
     // depend on the dispatch fire; it loads the staging payload.
     input logic                                        i_jal_launch,
-    // Live checkpoints whose conditional branch or JALR is unresolved
-    // (registered). Sampled when a JAL stages, they are all older than it.
+    // Retained compatibility port for live unresolved branch/JALR checkpoints
+    // (sunk unused; staged JAL recovery does not wait on older checkpoints).
     input logic [       riscv_pkg::NumCheckpoints-1:0] i_checkpoint_unresolved,
     // The ROB head tag (registered).
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_head_tag,
@@ -119,7 +120,9 @@ module early_misprediction_recovery #(
     output logic                                        o_backend_recovery_hold,
     // Per-station register copies of o_backend_recovery_hold for the dispatch
     // router (INT_RS, MUL_RS, MEM_RS, FP_RS): same D, same cycle.
+    // verilog_format: off
     output logic [3:0]                                  o_station_backend_recovery_hold
+    // verilog_format: on
 );
 
   // Port aliases.
@@ -218,10 +221,15 @@ module early_misprediction_recovery #(
   logic [XLEN-1:0] jal_q_target;
   logic jal_q_is_compressed;
   logic jal_q_is_call;
-  // Older unresolved branches the staged JAL waits for: sampled at staging,
-  // then each bit clears for good when its branch resolves or is freed.
-  logic [riscv_pkg::NumCheckpoints-1:0] jal_q_wait;
-  logic jal_older_unresolved;
+  // Older unresolved checkpoints do not block staged JAL recovery: the JAL's
+  // checkpoint sits after all older branches, partial flush reclaims only
+  // younger checkpoints, and an older branch that mispredicts during the
+  // two-cycle recovery window falls back to commit-time recovery. Retain
+  // i_checkpoint_unresolved on the module boundary without gating jal_fire.
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic unused_checkpoint_unresolved;
+  /* verilator lint_on UNUSEDSIGNAL */
+  assign unused_checkpoint_unresolved = &{1'b0, i_checkpoint_unresolved};
   logic jal_stage_kill;
   logic jal_stage_load_block;
   logic jal_fire;
@@ -231,20 +239,14 @@ module early_misprediction_recovery #(
                           trap_taken_reg || mret_taken_reg;
   assign jal_stage_load_block = early_mispredict_pending || early_backend_recovery_pending ||
                                 mispredict_recovery_pending || flush_all;
-  assign jal_older_unresolved = |(jal_q_wait & i_checkpoint_unresolved);
   assign jal_fire = riscv_pkg::EarlyJalRecovery && jal_q_valid && !jal_stage_kill &&
-                    !branch_issue_owns_payload && !jal_older_unresolved &&
-                    (jal_q_tag != i_head_tag);
+                    !branch_issue_owns_payload && (jal_q_tag != i_head_tag);
   assign early_launch = early_mispredict_fire || jal_fire;
 
   always_ff @(posedge i_clk) begin
     if (i_rst || flush_all || !riscv_pkg::EarlyJalRecovery) jal_q_valid <= 1'b0;
     else if (jal_q_valid) jal_q_valid <= !(jal_fire || jal_stage_kill);
     else jal_q_valid <= i_jal_launch && !jal_stage_load_block;
-  end
-  always_ff @(posedge i_clk) begin
-    if (!jal_q_valid) jal_q_wait <= i_checkpoint_unresolved;
-    else jal_q_wait <= jal_q_wait & i_checkpoint_unresolved;
   end
   always_ff @(posedge i_clk) begin
     if (i_jal_capture && !jal_q_valid) begin
@@ -474,18 +476,18 @@ module early_misprediction_recovery #(
                                             (riscv_pkg::EarlyJalrRecovery || !is_jalr_issue) &&
                                             !fence_i_flush && !mispredict_recovery_pending;
 
-  always_ff @(posedge i_clk) begin
-    if (check_reset_seen_q && !i_rst
-`ifndef FORMAL
-        && !$isunknown(
-            {branch_update.mispredicted, is_jalr_issue,
-                              rs_issue_int.is_jalr, early_mispredict_fire,
-                              early_mispredict_fire_reference,
-                              branch_mispredicted_direct,
-                              early_mispredict_payload_capture}
-        )
+  logic check_fire_inputs;
+`ifdef FORMAL
+  assign check_fire_inputs = check_reset_seen_q;
+`else
+  assign check_fire_inputs = check_reset_seen_q && !$isunknown(
+      {branch_update.mispredicted, is_jalr_issue, rs_issue_int.is_jalr, early_mispredict_fire,
+       early_mispredict_fire_reference, branch_mispredicted_direct,
+       early_mispredict_payload_capture}
+  );
 `endif
-        ) begin
+  always_ff @(posedge i_clk) begin
+    if (check_fire_inputs && !i_rst) begin
       p_qualified_jalr_matches_raw_on_mispredict :
       assert (!branch_update.mispredicted || is_jalr_issue == rs_issue_int.is_jalr);
       p_raw_jalr_fire_substitution_exact :

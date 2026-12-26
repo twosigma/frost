@@ -360,9 +360,9 @@ none of the strings.
   path-history indirect target predictor, and a 16-entry return stack. A
   mispredicted conditional branch or JALR redirects fetch and
   restores the rename tables the cycle after it resolves. A mispredicted JAL
-  can recover early once older branches and JALRs resolve and the recovery
-  path is free. If it reaches the ROB head before early recovery launches,
-  it recovers at commit.
+  can recover early once the recovery path is free, without waiting for older
+  unresolved branches or JALRs. If it reaches the ROB head before early
+  recovery launches, it recovers at commit.
 - Sv39 virtual memory with hardware page-table walks, separate 16-entry
   instruction and data TLBs, a 256-entry S1 4 KiB translation cache in the data
   MMU, a shared 2,048-entry second-level TLB with a 32-entry superpage array,

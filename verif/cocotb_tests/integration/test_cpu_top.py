@@ -1706,10 +1706,10 @@ _PD_DELAYS = {
     "early_next": 11,
     "early_stall": 32,
     "early_target": 32,
-    "commit_edge": 28,
-    "commit_next": 29,
+    "commit_edge": 49,
+    "commit_next": 50,
     "commit_stall": 55,
-    "commit_target": 55,
+    "commit_target": 65,
     "control": 10,
 }
 
@@ -1759,22 +1759,39 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
     )
     s.program([enc_b(0, 0, 0, entry - evict)], evict)
     s.read_latency[0x80000040] = _PD_DELAYS[case]
-    # BEQ redirects early. For commit recovery BNE falls through and the
-    # staged JAL waits for it. Two younger BNEs issue on consecutive cycles,
-    # keeping the recovery payload busy until the JAL reaches the ROB head.
-    body = [0x13, load(5, 4, 64, 3), enc_b(0, 5, int(commit or control), good - branch)]
+    # BEQ redirects early. For commit recovery, a slow load holds the ROB head
+    # while a younger cold JAL redirects to site during the older BEQ's
+    # resolution window, suppressing early recovery for the BEQ so it recovers
+    # at commit once the load retires.
     if commit:
-        body += [enc_j(0, good - (branch + 4)), enc_b(0, 5, 1, 16), enc_b(0, 5, 1, 16)]
+        # mul s0, x0, x0 (3-cycle latency) schedules BEQ resolution against a
+        # younger cold JAL (fetched in the same 8-byte word) that activates
+        # early recovery to site - 8 on D+2 (blocking issue) and flushes the
+        # backend on D+3 (where the surviving BEQ updates the ROB while early
+        # relaunch is blocked), so BEQ recovers at commit once the slow load
+        # into x5 retires. Two BNEs at site - 8 and site - 4 run sequentially
+        # into site (and keep the stall-case JALR behind them once x5 completes).
+        body = [
+            load(5, 4, 64, 3),
+            0x02000433,
+            enc_b(0, 8, 0, good - branch),
+            enc_j(0, (site - 8) - (branch + 4)),
+            enc_b(0, 5, 1, 16),
+            enc_b(0, 5, 1, 16),
+        ]
     else:
-        body.append(0x13)
+        body = [
+            0x13,
+            load(5, 4, 64, 3),
+            enc_b(0, 5, int(control), good - branch),
+            0x13,
+        ]
     s.program(body, entry)
     s.program([addi(11, 11, 1)] * 10, good)
     expected = [entry, entry + 4, branch]
     if control:
         expected += [branch + 4, site, call, target, target + 4]
     else:
-        if commit:
-            expected.append(branch + 4)
         expected += list(range(good, good + 24, 4))
 
     await s.reset()
@@ -1782,14 +1799,13 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
     front = cpu.if_stage_inst
     pc = front.pc_controller_inst
     pd = cpu.pd_stage_inst
-    early = cpu.early_misprediction_recovery_inst
     dut.i_disable_branch_prediction.value = 1
     # In a close collision only the sequential fetch has left IF. Also
     # exercise a later recovery after an actual call-target read has issued.
     delayed = target if case.endswith("target") else site + 8
     delayed_id = None
     request = reply = release = recovery = held = marker = 0
-    waited = jal_waited = False
+    waited = jal_early_to_site = False
     retired: list[int] = []
     next_pc = None
     try:
@@ -1831,8 +1847,13 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
                 retired.extend(pcs)
             if not waited:
                 continue
-            if early.jal_q_valid.value and int(early.jal_q_pc.value) == branch + 4:
-                jal_waited |= bool(early.jal_older_unresolved.value)
+            if (
+                commit
+                and cpu.early_mispredict_active.value
+                and int(cpu.early_mispredict_pc.value) == branch + 4
+                and cpu.early_mispredict_is_jal.value
+            ):
+                jal_early_to_site = True
             if next_pc is not None:
                 assert int(pc.pc_q.value) == next_pc
                 next_pc = None
@@ -1857,12 +1878,16 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
             elif held and not release:
                 raise AssertionError("PD lost the held call")
             if pc.i_branch_taken.value:
+                if commit and int(pc.i_branch_target.value) == site - 8:
+                    assert jal_early_to_site and not release and not recovery
+                    next_pc = site - 8
+                    continue
                 assert not control and not recovery
                 assert int(pc.i_branch_target.value) == good
                 assert bool(cpu.mispredict_recovery_pending.value) == commit
                 assert bool(cpu.early_mispredict_active.value) != commit
                 if commit:
-                    assert jal_waited and branch + 4 in pcs
+                    assert jal_early_to_site and branch in pcs
                 else:
                     assert int(cpu.early_mispredict_pc.value) == branch
                 assert int(pc.npc_sel.value) == 1 << 3
