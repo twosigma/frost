@@ -293,23 +293,68 @@ def test_execute_recovery_waits_for_branch_operands() -> None:
     assert fe.decoded[0][0].index == 2
 
 
+@pytest.mark.parametrize("widths", [[2, 2], [2, 4], [4, 2], [4, 4]])
+def test_conditional_pairs_only_with_sequential_noncontrol(widths: list[int]) -> None:
+    """A conditional may lead a pair, but a second control needs its own bundle."""
+    ops = program(widths)
+    prediction = stream.Prediction(False, 0, "none", False, 0, False)
+    ops[0] = dataclasses.replace(
+        ops[0], kind="branch", instruction=0x63, prediction=prediction
+    )
+    fe = front.FetchFrontend(ops)
+    assert run_frontend(fe) == ([0, 1], [3, 3])
+    assert fe.stats["branch_fallthrough_pairs"] == 1
+    for follower in (
+        dataclasses.replace(
+            ops[1], kind="branch", instruction=0x63, prediction=prediction
+        ),
+        dataclasses.replace(ops[1], instruction=0x0F),
+    ):
+        fe = front.FetchFrontend([ops[0], follower])
+        assert run_frontend(fe) == ([0, 1], [3, 4])
+    # A taken PD override squashes the candidate even when execution
+    # eventually resolves to the fall-through.
+    ops[0] = dataclasses.replace(
+        ops[0], prediction=stream.Prediction(False, 0, "pd_direction", True, 64, True)
+    )
+    fe = front.FetchFrontend(ops)
+    fe.step(0)
+    fe.step(1)
+    assert fe.pd == (ops[0],)
+
+
 def test_native_execution_stages_and_l0_dependency_span() -> None:
     """Replay's scalar stage counts and three-cycle resident chase are explicit."""
     assert model.instruction_execution_cycles(0x00108093) == 2  # ADDI
-    assert model.instruction_execution_cycles(0x021080B3) == 8  # MUL
-    assert model.instruction_execution_cycles(0x021080BB) == 5  # MULW
+    assert model.instruction_execution_cycles(0x021080B3) == 7  # MUL
+    assert model.instruction_execution_cycles(0x021090B3) == 8  # MULH
+    assert model.instruction_execution_cycles(0x021080BB) == 4  # MULW
     assert model.instruction_execution_cycles(0x0A1090B3) == 4  # CLMUL
     with pytest.raises(ValueError, match="division"):
         model.instruction_execution_cycles(0x0210C0B3)
     ops = [
         model.MicroOp(i, "load", i * 4, 64, (i - 1,) if i else ()) for i in range(100)
     ]
-    pipe = model.FrostPipeline(model.ModelConfig(), ops, l0_hit_cycles=3)
+    pipe = model.FrostPipeline(
+        model.ModelConfig(), ops, l0_hit_cycles=model.L0_HIT_CYCLES
+    )
     pipe.l0_cache[8] = 8
     pipe.fetch_state = {pipe._fetch_line(op.fetch_address): "ready" for op in ops}
     result = pipe.run()
     assert result["cycles"] == 302
     assert result["pipeline"]["stats"]["l0_hits"] == 100
+    # Scalar replay adds a registered final broadcast. Each subsequent
+    # selection takes three cycles on the early path, four without it.
+    for early, expected in ((True, 303), (False, 402)):
+        scalar = model.FrostPipeline(
+            model.ModelConfig(early_load_wakeup=early),
+            ops,
+            l0_hit_cycles=model.L0_HIT_CYCLES,
+            scalar_replay=True,
+        )
+        scalar.l0_cache[8] = 8
+        scalar.fetch_state = pipe.fetch_state.copy()
+        assert scalar.run()["cycles"] == expected
 
 
 @pytest.mark.parametrize(
@@ -326,20 +371,19 @@ def test_registered_dispatch_done_repair(state: str) -> None:
     entry = model.RobEntry(producer, dispatched_cycle=0, issued=True)
     pipe.entries[0] = entry
     pipe.next_dispatch = 1
-    pipe.loop.cycle = 10
-    pipe.int_rs_in_use = int(state in {"dispatch_broadcast", "resident_broadcast"})
-    if state == "dispatch_broadcast":
-        pipe.completions.append(entry)
+    if state in {"dispatch_broadcast", "resident_broadcast"}:
+        pipe.loop.cycle = 9 if state == "dispatch_broadcast" else 10
+        pipe.alu_stage[0] = entry
         pipe._drain_cdb()
-    elif state != "resident_broadcast":
+    else:
         entry.done = True
         entry.retired = state == "retired"
         pipe.completed_ids.add(0)
+    pipe.loop.cycle = 10
+    pipe.loop.run_ready()
     pipe._dispatch()
     pipe.loop.cycle = 11
-    if state == "resident_broadcast":
-        pipe.completions.append(entry)
-        pipe._drain_cdb()
+    pipe.loop.run_ready()
     pipe._issue()
     delayed = state in {"done", "dispatch_broadcast"}
     assert pipe.entries[1].issued == (not delayed)
@@ -350,24 +394,33 @@ def test_registered_dispatch_done_repair(state: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "kinds,issued",
+    "age,kinds,issued",
     [
-        (("alu", "branch"), (True, False)),
-        (("branch", "alu"), (True, True)),
-        (("branch", "branch"), (True, False)),
+        (False, ("alu", "branch"), (True, False)),
+        (False, ("branch", "alu"), (True, True)),
+        (False, ("branch", "branch"), (True, False)),
+        (True, ("alu", "branch"), (True, True)),
+        (True, ("branch", "alu"), (True, True)),
+        (True, ("branch", "branch"), (True, False)),
     ],
 )
 def test_only_integer_issue_port_zero_accepts_branches(
-    kinds: tuple[str, str], issued: tuple[bool, bool]
+    age: bool, kinds: tuple[str, str], issued: tuple[bool, bool]
 ) -> None:
     """A ready branch cannot occupy the second integer issue port."""
     ops = [model.MicroOp(i, kind, i * 4) for i, kind in enumerate(kinds)]
-    pipe = model.FrostPipeline(model.ModelConfig(), ops, scalar_replay=True)
+    config = model.ModelConfig(
+        int_rs_issue2_window=16 if age else 8, int_rs_age_branch_sched=age
+    )
+    pipe = model.FrostPipeline(config, ops, scalar_replay=True)
     pipe.fetch_state[0] = "ready"
     pipe._dispatch()
     pipe.loop.cycle = 1
     pipe._issue()
+    assert pipe.alu_stage[0].op.kind == ("branch" if age else kinds[0])
+    assert pipe.alu_stage[1] is None or pipe.alu_stage[1].op.kind == "alu"
     assert tuple(pipe.entries[i].issued for i in range(2)) == issued
     pipe.loop.cycle = 2
+    pipe._drain_cdb()
     pipe._issue()
     assert all(entry.issued for entry in pipe.entries.values())

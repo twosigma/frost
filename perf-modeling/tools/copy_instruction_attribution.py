@@ -91,6 +91,7 @@ def trace_program(stream: Any, execution: bool) -> list[Any]:
             else None,
             memory_bytes=insn.memory_bytes or 8,
             instruction=insn.instruction,
+            store_base=insn.store_base,
         )
         for insn in stream.instructions
     ]
@@ -116,7 +117,7 @@ def run_case(config: Any, stream: Any, case: str) -> dict[str, Any]:
         program,
         frontend=frontend,
         scalar_replay=execution,
-        l0_hit_cycles=3 if execution else 1,
+        l0_hit_cycles=model.L0_HIT_CYCLES if execution else 1,
     )
     pipeline.loop, pipeline.memory, pipeline.soc = memory.loop, memory, memory.soc
     pipeline.dma = None

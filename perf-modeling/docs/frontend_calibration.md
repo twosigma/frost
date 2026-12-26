@@ -1,136 +1,180 @@
 # CoreMark front-end calibration
 
-BRAM CoreMark replays a binary-bound instruction stream captured alongside
-aggregate RTL events. The revised comparison passes the unchanged **10% IPC
-tolerance** at **+5.37% IPC**. Constants come from RTL structure or the existing
-directed RTL load-chase measurements; no scale factor or fitted penalty is used.
+CI replays the retired BRAM instruction stream with the addresses,
+dependencies and predictions captured from that binary. The signed check
+is `model IPC / RTL IPC - 1` with a **10%** limit. With identical retirement
+counts this is `RTL cycles / model cycles - 1`. The
+[baseline](../calibration/ci_baseline.json) records the binary, stream,
+model sources and measured event totals. Its figures are evidence for a
+particular capture. Each CI run compares against its own RTL window.
 
-| Comparison | RTL cycles | Replay cycles | Retired instructions | Replay / RTL IPC minus 1 |
-|---|---:|---:|---:|---:|
-| Reviewed implementation, previous capture | 201,392 | 183,450 | 226,801 | +9.78% |
-| Reviewed implementation, fresh capture | 200,797 | 182,373 | 226,801 | +10.10% |
-| Revised implementation, fresh capture | 200,797 | 190,556 | 226,801 | +5.37% |
+## Interpreting a capture
 
-The fresh capture uses RTL commit
-`200f339eaf5996a5510cf4e0d96adbd4c22e576c`. It has 1,354 execute corrections,
-3,526 PD direction annotations and 581 PD backing annotations. The earlier
-capture had 1,485 execute corrections, so the two rows also include predictor
-variation. The two captures record the same `sw.bin` hash. Replaying the
-fresh stream with the reviewed sources gives
-182,373 cycles (+10.10%); all fixes together add 8,183 cycles on that same
-input and reduce the gap to +5.37%. This also confirms that the previous
-0.22-point margin was insufficient for ordinary predictor variation.
-The [same-capture comparison](../results/coremark_bram_calibration/same_capture_comparison.json)
-records both source identities. The binary hashes and recorded predictions are retained with the
-[comparison](../results/coremark_bram_calibration/calibration.json),
-[manifest](../results/coremark_bram_calibration/manifest.json), and
-[counters](../results/coremark_bram_calibration/counters.json).
+Compare retirement counts and the binary identity before comparing IPC.
+The timer printed on the UART spans a slightly different interval. To
+account for cycles by function, align the instruction stream with both
+slots of each retirement event in order. Assign the interval since the
+last retirement to the first PC retiring on that edge. A second PC on
+the same edge contributes zero cycles. Group PCs using the corresponding
+ELF symbols. This accounts for the complete window and assigns work to
+the callee.
 
-## Review findings and RTL sources
+The time an instruction waits at the head of the ROB includes producer
+latency, issue contention and delays at the result bus. Varying one
+mechanism on a fixed stream shows how sensitive that replay is to the
+change. For example, forwarding benefits a dependent operation only if
+it can issue on that edge. Compare cycles with an unready load at the head
+to the separate CoreMark profile's
+`Head wait MEM load` counter. The profile has its own counter window.
+Phase and wait comparisons are diagnostics. CI gates total IPC.
 
-All primary review findings were confirmed. The changes below remove both
-optimistic omissions and artificial stalls; they were applied together before
-checking the tolerance.
+## Scalar timing and RTL sources
 
-| Finding | Correction and source |
-|---|---|
-| Multiply omitted the registered CDB edge | `instruction_execution_cycles` returns 8 for full-width multiply, 5 for word multiply and 4 for carry-less multiply. `riscv_pkg.sv` defines `MulPipeDepth=6` and `ClMulTwoStage=1`; `int_muldiv_shim.sv` defines `WordMulDepth=3` and, from `ClMulTwoStage`, `ClMulDepth=2`. Add one RS stage-2 edge and one `tomasulo_wrapper.sv` `cdb_bus_q` edge. `DIRECT_MUL=1` and `REGISTER_OUTPUT=0` avoid an additional adapter edge, not the CDB edge. |
-| BRAM fetch misses were absent | `BramFetchProvider` models the 256-line direct cache with 32-byte lines (`frost_hart.sv` `uncached_fetch`, `NormalFetchBytes`, `NORMAL_FETCH_LINES`; `fetch_provider.sv` `DIRECT_LOOKUP`). Both words of an eight-byte window are checked, including line crossings. Two parity fill slots use IDs 34/35 and share `SocTopModel` with data traffic. Returning fills survive redirects; epochs reject stale publication. |
-| Conditional branches used CDB lanes | Conditional branch completion and recovery now bypass CDB arbitration, following `int_alu_shim.sv` `i_issue_writes_cdb_hint`. JALR still writes its link through CDB. All 52,067 conditional branches take the separate path. |
-| Partial dispatch and same-cycle free-to-allocate | Dispatch preflights the whole decoded bundle against registered ROB/station/LQ/SQ/checkpoint occupancy. A blocked second slot stalls both. `dispatch.sv` `slot2_can_fire`, `i_rob_full_for_2`, and station `full_for_2` implement this rule. Slot allocation uses the pre-issue valid vector. |
-| Wrong INT_RS selection and lifetime | Lowest-index allocation/selection; port 0 scans all 16 slots, port 1 scans only the first 8 and excludes branches. Entries leave at issue. See `riscv_pkg.sv` `IntRsIssue2Window` and `reservation_station.sv` `alloc_idx`, `rs_valid`, `issue_fire`. |
-| Shared multiply resources | Four-entry, single-port MUL_RS (`riscv_pkg.sv` `MulRsDepth`), plus `int_muldiv_shim.sv` four live credits and short/full multiply tracker collision exclusion. |
-| JAL consumed INT_RS and CDB | JAL uses `RS_NONE`, completes its link at allocation, and launches recovery separately (`dispatch.sv`, `reorder_buffer.sv`, `early_misprediction_recovery.sv` `jal_q_valid`). |
-| Checkpoint capacity and execution recovery | Twelve checkpoints, retained until retirement (`riscv_pkg.sv` `NumCheckpoints`, RAT checkpoint-free ports). Selection at T reaches stage 2 at T+1; registered `early_mispredict_active` redirects at T+2, independently of CDB. The following backend partial flush blocks another cycle. |
-| Post-window VPI work | `CalibrationTrace.sample` returns immediately in `DONE`, before any commit or instruction reads. Warm-up shadow-register tracking still runs before the window. |
-| Capture destination consistency and x0 noise | Capture compares decoded and committed nonzero integer destinations in both directions. It omits x0 sources and represents x0 destinations as null. Legacy streams with x0 remain readable. |
-| Missing integration coverage | Fast tests exercise `run_instruction_stream`, `run_workload(..., instruction_trace=...)`, the real calibration CLI with `--instructions`, actual ELF64 program headers, compressed parcels, signed S immediates, branch/JAL/JALR retirement, and aggregate/instruction window alignment. |
-| Stale baseline could pass tests | Tests now verify every recorded replay-source SHA-256 against the checked-out source, in addition to binary identity and the 10% gate. |
-| Workstation path and artifact collision | Manifest stores the instruction basename. CLI evidence stores repository-relative paths or basenames, including for absolute arguments. Uploads name only the five evidence files and set `overwrite: true`. Documentation uses repository commands, without private harness or transcript references. |
+Line numbers refer to RTL revision `9787f7463`. CPU sources live under
+[`hw/rtl/cpu_and_mem/cpu`](../../hw/rtl/cpu_and_mem/cpu/).
+`test_scalar_replay_matches_elaborated_cpu` in
+[`test_perf_model.py`](../../tests/test_perf_model.py) elaborates
+`frost_hart` in Verilator. The test harness sets `CACHE_NORMAL_MEMORY=1`
+explicitly at the hart boundary. The test follows the hart's CPU to the
+fetch, decoded queue, dispatch, scheduler, retirement,
+multiply and memory instances. It compares resolved depths, port counts
+and selected parameters with the CI configuration and the rules below.
+It also checks the package switches for pairing, early recovery, load
+wakeup and preparation, carryless multiplication and local store handling.
+The integer station must track writeback hints, and the multiply and
+memory result adapters must have direct grants.
+The hart overrides the decoded queue depth, so the test checks the bare
+CPU default separately. It does not inspect the enclosing SoC, prove
+arbitration logic or measure pipeline delays. Directed replay tests
+exercise those timing assumptions against the model.
 
-The parcel queue uses post-drain parcel occupancy and pre-drain metadata
-occupancy including the arrival. See `stop_meta`,
-`prepared_value.stop_fetch`, and `stop_fetch_q` in
-`fetch_parcel_queue.sv`. Queued PD/F1 redirects advance surviving PD/ID
-work. A producer retiring on the dispatch edge still requires registered
-done-operand repair.
-
-Two source details refine the review's suggested approximation:
-
-- `early_backend_recovery_hold` itself equals `early_mispredict_pending` and
-  lasts one cycle. The following `early_backend_recovery_pending` partial
-  flush separately prevents dispatch/issue. Replay represents the two blocked
-  phases, without describing the named hold signal as two cycles long.
-- Five cycles is not the current complete BRAM wide-read service. In
-  `soc_top.sv`, acceptance enters state 4; state 4 launches the synchronous
-  instruction read; four state-1 cycles collect dwords; state 2 raises the
-  response, giving seven acceptance-to-response cycles. Narrow fast reads
-  and writes take two. State 3 returns to state 0 after the response handshake,
-  adding one cycle before another local request is accepted. Provider miss
-  selection and registered window publication add an edge on each side.
-  Arbitration can extend these durations; no observed mean is substituted
-  for the state machine.
-
-## Data-path corrections and remaining approximations
-
-The old ten-cycle dependent BRAM chase was incorrectly charged entirely as
-local-port occupancy. CI now uses two cycles of local service plus eight
-cycles for the remainder of that already measured ten-cycle chase
-(8,026 cycles for 800 aliasing loads). The remainder is modeled outside the
-port; this split preserves the directed measurement without turning an
-end-to-end latency into bus occupancy. Its placement as return delay remains
-an approximation of the intermediate LQ/router/result stages.
-
-Local stores use the SoC handshake rather than the cached L1D launch interval.
-Full aligned dword stores allocate L0, and partial stores update a resident
-dword (`lq_l0_cache.sv` `store_update`). INT load wakeup requires room in its
-early-token lane merge. MEM has a separate third pre-issue token, gated by
-completion ownership; MUL receives registered CDB only
-(`tomasulo_wrapper.sv` `int_issue_wakeup`, `mem_rs_pre_issue_raw_valid`,
-`mem_rs_early_wakeup_enable`, `u_mul_rs`). The prior unconditional early ALU
-wakeup was incorrect. A resident L0 dependent memory chain still takes the
-measured three cycles. Trapping, floating-point, atomic and operand-dependent
-divider instructions remain unsupported and fail explicitly.
-
-Replay still describes only the architectural path. RTL dispatched 239,424
-operations versus 226,801 retired: 12,623 extra operations (5.57% of useful
-work) consume resources in RTL but are absent from replay. Wrong-path cache
-pollution, speculative fetch requests, predictor validation traffic, exact
-CDB arbitration, JAL recovery admission against older unresolved branches,
-and memory-station slot selection are not reconstructed. The
-pipeline and data caches start empty at the window boundary. These differences
-can have opposing effects; the residual cannot be assigned entirely to
-wrong-path instructions from instruction counts alone.
-
-| Diagnostic | Fresh RTL | Revised replay |
+| Operation | Execution depth | Selection to registered broadcast without contention |
 |---|---:|---:|
-| Dispatch 0 / 1 / 2 cycles | 61,375 / 39,420 / 100,002 | 58,590 / 37,131 / 94,835 |
-| Backend dispatch stall cycles | 48,067 | 39,173 |
-| Mean ROB occupancy | 20.259 | 19.515 |
-| BRAM fetch line requests | 555 | 471 |
+| Integer ALU | 0 | 2 |
+| MUL | 5 | 7 |
+| MULH, MULHSU, MULHU | 6 | 8 |
+| MULW | 2 | 4 |
+| CLMUL, CLMULH, CLMULR | 2 | 4 |
 
-The dispatch mix and occupancy are substantially closer than the reviewed
-37,589 / 64,921 / 80,940 mix and 17.58 mean ROB occupancy. The residual is
-**10,241 cycles**, with 4.63 percentage points of margin inside the gate.
-The measured comparison is scoped to scalar BRAM CoreMark, not DDR fetch
-accuracy or exact cycle equivalence. No constant was selected to reproduce
-the review's estimated +6.72%.
+Selection precedes stage-2 launch by one edge and the product traverses
+one registered common data bus (CDB) edge. See `riscv_pkg.sv` lines
+3081–3109, `int_muldiv_shim.sv` lines 72–78 and 238–245,
+`fu_cdb_adapter.sv` lines 21–23 and 41, and `tomasulo_wrapper.sv`
+lines 1166–1174, 4789–4792 and 4900–4905. The multiply station issues
+one operation per cycle subject to four live credits and collisions
+at the result slot (`int_muldiv_shim.sv` lines 397 and 552–564).
+A granted product can wake an integer consumer one edge before broadcast.
+
+| Mechanism | Replay rule | RTL source |
+|---|---|---|
+| Parcel drain | One control per pair. A conditional can keep a sequential partner if F0 and PD predict fall-through and it survives execution. | `if_stage.sv` 2546–2571, `pd_stage.sv` 715–720 |
+| Allocation | Admit one whole decoded bundle against registered resource availability. A paired LD can read the source of ADDI rd,rs,0 even when rd equals rs. ADD rd,x0,rs requires distinct rd and rs. | `dispatch.sv` 893–958 and 1488–1490, `cpu_ooo.sv` 1571–1626 and 3655–3697 |
+| Resources | Four decoded bundles, 32 ROB entries, 12 checkpoints, 16 INT, 4 MUL and 8 MEM station entries, 8 loads and 16 stores in CI. | `riscv_pkg.sv` 3150–3190 |
+| Integer issue | Port 0 prefers the oldest ready branch, then the oldest ready instruction. Port 1 takes the oldest other ready nonbranch across all 16 slots. Restricted windows use index order. | `tomasulo_wrapper.sv` 3352–3369, `reservation_station.sv` 25–31, 107–114, 3397–3400 and 5694–5695 |
+| ALU forwarding | Both stage-2 ALUs can feed INT, MUL and MEM on the current issue edge. A missed issue does not retain a bypassed operand. A done but live rename at dispatch needs registered repair. | `reservation_station.sv` 155–168 and 1931–1943, `tomasulo_wrapper.sv` 3337–3340, 3546–3557, 4096–4106 and 4696–4720 |
+| CDB pressure | Grant up to two in MUL, MEM, ALU, ALU2 order. An occupied adapter blocks input. Port 0 can borrow an idle second adapter if port 1 has no packet and the writer is not JALR. | `cdb_arbiter.sv` 20–23, `tomasulo_wrapper.sv` 1656–1674, 4559–4576 and 4608–4616 |
+| Early results | An idle registered lane admits a staged load to INT and MUL. MEM has a third pre-issue token. INT can use an idle lane 1 for a product when no load occupied the tag path. Buffered BRAM stores do not generate precise completions. | `cpu_ooo.sv` 3096, `tomasulo_wrapper.sv` 3119, 3661–3668, 3733–3748 and 3774–3804, `store_queue.sv` 1229–1234, 1260 and 1319–1325 |
+| Branches | JAL completes at allocation. Conditional branches resolve without a CDB grant. Selection at T reaches execution at T+1 and redirection at T+2. The redirect and following partial flush block new issue and dispatch. Only the redirect holds stage 2. Surviving ALU results can drain during the partial flush. | `dispatch.sv` 31–33, `reservation_station.sv` 1940–1943, `early_misprediction_recovery.sv` 21–27, 241–286 and 303–304 |
+| Retirement | Up to two ready entries can retire, including correctly predicted branches. Serial instructions and mispredictions prevent a pair. | `reorder_buffer.sv` 385, 962–975, 1015–1043 and 1235–1239 |
+
+### Local memory timing
+
+The normal BRAM instruction provider has 256 direct lines of 32 bytes
+(`cpu_top/frost_hart.sv` 27, 71 and 739–746 under `hw/rtl`). The two
+parity slots use AXI IDs 34 and 35. The registered lookup checks both
+words. Fills survive redirects, and epochs discard stale publication.
+The narrow local port takes two cycles, a wide read takes seven and the
+response handshake adds a turnaround cycle (`soc_top/soc_top.sv`
+1627–1628 and 1732–1787). The dependent BRAM alias chase takes ten cycles
+per load including eight outside the port. A resident dependent chase
+takes three cycles. The L0 has 512 doublewords (`riscv_pkg.sv` 1797).
+
+**Store drain.** Data uses AXI ID 32. On an uncontended write at T,
+BRAM responds at T+2. The master registers the response and the adapter
+signals write completion, freeing the SQ entry at T+4. From the response
+to the next request, allow one edge for the reply and one each for the
+fabric's pending register and the AXI address register. The next data
+request can issue at T+5. Fetches share the physical port and use
+separate IDs. See `cpu_uncached_adapter.sv` 115–137 and 191,
+`cpu_memory_fabric.sv` 211–267 and `cpu_axi_master.sv` 170–178,
+212–227 and 267–308 under `hw/rtl/cpu_top`.
+
+**Addresses and data.** The memory station selects the lowest ready
+slot. Store selection requires both operands, but the address path
+tracks the base register independently in each dispatch slot. A ready
+base sent at dispatch reaches the SQ on the next edge. A live, completed
+producer needs an extra edge for indexed repair. A waiting base can
+use the registered CDB and a holding slot. Store issue supplies the
+address again if an early update is lost. See
+`tomasulo_wrapper.sv` 4091, 5035 and 5342–5418 and
+`sq_early_addr_pipeline.sv` 18–44 and 238–330.
+
+**Load probes.** Selection at T prepares the exclusions for address
+delivery at T+1 and lookup at T+2. The two groups compare bits [6:3]
+and {8:7,5:4} independently. If either group has no possible match,
+the load can skip the SQ scan. Unknown addresses match both groups.
+Different stores can supply the two matches. A possible match costs
+one extra edge for a registered check, even on a false positive.
+Committed stores participate until completion. The check waits for
+all older addresses. Only the youngest overlapping store needs valid
+data and must cover every requested byte to forward. A partial match
+waits. See `lq_sq_exclusion`, `load_queue.sv` 3131–3179 and 4650–4739,
+and `sq_forwarding_unit.sv` 245–281 and 373–383.
+
+**L0 updates.** The low three tag bits are XORed into the doubleword
+index. A full aligned store can allocate on a miss. A partial store
+updates a hit. The deferred update takes the next edge and inhibits
+same-beat hits on both edges (`lq_l0_cache.sv` 45–68, 260–305 and
+562–597). The `l0_misses` counter counts load requests accepted below L0.
+Backpressure retries have their own counters.
+
+### Replay limits
+
+Use RTL simulation to size, rank or approve hardware changes. A difference
+between two replays cannot establish the gain of a hardware change. In one
+test of this approach, the predicted gain was about three times the gain
+measured in RTL. The 10% aggregate IPC check can miss regressions of a few
+percent. For this capture, a 5% increase in RTL cycles would move the IPC
+error from +0.69% to +5.72%. A 5% decrease would move it to −4.35%. Both
+would pass. Calibration covers CoreMark in block RAM only.
+
+Loop and unit results are diagnostics. Replay counts 3,040 cycles of integer
+ROB-head wait against 4,580 in RTL (33.6% low), 16,860 of load wait against
+17,219 (2.08% low) and 200 of store wait against 812 (75.4% low). The
+second list search loop,
+`list_find_inf` (`0x1a58`–`0x1a68`), takes 11,682 replay cycles against
+12,097 in RTL (415 cycles, or 3.43%, low).
+
+Replay starts cold and follows the architectural path. It waits for
+recorded F0, PD and execute decisions and omits wrong-path dispatches
+and their cache effects. Count execute redirects from the instruction
+stream. The aggregate branch-miss counter samples commit recovery
+(`verif/cocotb_tests/calibration_trace.py` 61 and 478–479). A predictor
+change requires a fresh capture.
+
+Replay uses eight-byte windows without line-end protection. It scans
+loads in program order for service and simplifies LQ arbitration,
+adapter buffering and contention for the first request after retirement.
+The intermediate placement of the eight cycles outside the BRAM port
+is approximate. The trace lacks operand values for divide service.
 
 ## Capture and reproduction
 
 The instruction recorder binds original bytes to executable ELF `PT_LOAD`
 segments, decodes operands from expanded instructions, tracks both commit
 slots from warm-up, and aligns prediction annotations through accepted decoded
-bundles to ROB allocations. A stop-PC commit is included; later cycles perform
-no instruction sampling. The fast window test verifies this even for calls
+bundles to ROB allocations. The recorder includes the stop-PC commit and
+stops sampling on later cycles. The fast window test verifies this even for calls
 hundreds of thousands of cycles after `DONE`.
 
 The real-program CI shard captures events, counters, manifest and compressed
-instructions in its existing simulation. The standalone equivalent uses the
-repository's pinned Docker image and cleans the simulation build first:
+instructions in one simulation. For a standalone capture, the
+repository wrapper cleans the simulation build inside the pinned image.
+Use the same startup seed as the job when reproducing a particular run.
 
 ```bash
-FROST_COCOTB_MEM_CONFIG=bram \
+commit=$(git rev-parse HEAD)
+FROST_GIT_COMMIT="$commit" FROST_COCOTB_MEM_CONFIG=bram \
 FROST_CALIBRATION_TEST=coremark \
 FROST_CALIBRATION_TRACE_PATH=tests/calibration/coremark.jsonl \
 FROST_CALIBRATION_COUNTERS_PATH=tests/calibration/coremark_counters.json \
@@ -146,31 +190,12 @@ FROST_INSTRUCTION_TRACE_PATH=tests/calibration/coremark_instructions.jsonl.gz \
   --counters tests/calibration/coremark_counters.json \
   --manifest tests/calibration/coremark_manifest.json \
   --baseline perf-modeling/calibration/ci_baseline.json \
-  --rtl-commit <capture-commit> --out tests/calibration/coremark_calibration.json
+  --rtl-commit "$commit" --out tests/calibration/coremark_calibration.json
 ```
 
 Add `--refresh` only after a passing comparison to update the stored figures
 and source hashes. The baseline never substitutes for replaying the stream.
-The [old synthetic failure](../results/coremark_bram_calibration/before_synthetic.json)
-and [reviewed comparison](../results/coremark_bram_calibration/with_scalar_rules.json)
-remain historical evidence. The synthetic DDR pressure workload and its
-regenerated deterministic fixtures remain separate from instruction replay.
-
-Verification in the pinned image passed:
-
-- The CI CoreMark shard selection: **2 passed** (`coremark`, `coremark_profile`),
-  after cleaning the simulation build.
-- The CI calibration command with `--instructions`: **+5.37%, PASS** at 10%.
-  A subsequent passing `--refresh` updated the baseline and replay-source hashes.
-- All performance, memory, workload, sweep, frontend, capture and replay tests:
-  **211 passed**, including the new end-to-end cases.
-- The complete fast selection: **4,497 passed, 3 skipped, 1,947 deselected**.
-- Full `pre-commit run --all-files`, public-text validation, and the committed
-  `perf-modeling`, `tests`, and `verif` workstation-path scan: clean.
-  All five CI evidence files were also scanned, including the compressed stream.
-
-The complete fast selection is
-`pytest tests -m 'not cocotb and not synthesis and not formal and not slow'`.
-Upstream's temporary tolerance increase was merged and resolved to retain
-0.10 and remove its temporary README explanation. That merge changed no
-verified implementation or evidence files.
+The [archived comparison](../results/coremark_bram_calibration/same_capture_comparison.json)
+and its [manifest](../results/coremark_bram_calibration/manifest.json)
+describe their recorded RTL and source revisions. Synthetic DDR pressure
+workloads use separate configuration defaults.
