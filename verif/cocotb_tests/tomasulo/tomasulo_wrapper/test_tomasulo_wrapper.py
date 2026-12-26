@@ -3721,14 +3721,17 @@ async def test_div_shim_end_to_end(dut: Any) -> None:
 
 @cocotb.test()
 async def test_integrated_fu_back_to_back(dut: Any) -> None:
-    """An ADD dispatched after a 6-cycle MUL broadcasts first; both commit in ROB order."""
+    """An ADD dispatched after a MUL (5-cycle default, 6 if MUL_LOW_EARLY=0) broadcasts first.
+
+    Both instructions still commit in ROB order.
+    """
     cocotb.log.info("=== Test: Integrated FU Back-to-Back ===")
     dut_if, model = await setup_test(dut)
 
     dut_if.set_fu_ready(RS_INT, True)
     dut_if.set_fu_ready(RS_MUL, True)
 
-    # Dispatch instruction A: MUL (6-cycle latency, issues first)
+    # Dispatch instruction A: MUL (5-cycle default, 6 when MUL_LOW_EARLY=0; issues first)
     req_a = make_int_req(pc=0x4000, rd=1)
     tag_a = await dut_if.dispatch(req_a)
     model.dispatch(req_a)
@@ -3795,8 +3798,8 @@ async def test_integrated_fu_back_to_back(dut: Any) -> None:
     )
     model.fu_complete(FU_ALU, tag=tag_b, value=expected_add)
 
-    # Wait for MUL result on CDB (6-cycle multiplier). The ADD was dispatched
-    # once, so the next broadcast is the MUL, not a second copy of the ADD.
+    # Wait for MUL result on CDB (5-cycle default, 6 when MUL_LOW_EARLY=0). The ADD was
+    # dispatched once, so the next broadcast is the MUL, not a second copy of the ADD.
     cdb = await wait_for_cdb(dut_if, max_cycles=10)
     assert cdb.tag == tag_a, f"Expected MUL tag={tag_a}, got {cdb.tag}"
     assert cdb.value == expected_mul, (
@@ -3824,7 +3827,7 @@ async def test_integrated_fu_flush_inflight(dut: Any) -> None:
 
     dut_if.set_fu_ready(RS_MUL, True)
 
-    # Dispatch a MUL operation (6-cycle latency)
+    # Dispatch a MUL operation (5-cycle default, 6 when MUL_LOW_EARLY=0)
     req = make_int_req(pc=0x5000, rd=3)
     tag = await dut_if.dispatch(req)
     model.dispatch(req)

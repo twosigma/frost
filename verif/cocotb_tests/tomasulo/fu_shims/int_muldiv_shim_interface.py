@@ -55,6 +55,23 @@ def word_multiply_latency() -> int:
     return 2 if match[1] == "1" else 3
 
 
+def mul_low_latency() -> int:
+    """Return the cycles from a 64-bit MUL's issue to its product.
+
+    They follow the shim's default MUL_LOW_EARLY.
+    """
+    root = Path(__file__).resolve().parents[4]
+    shim = root / "hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv"
+    match = re.search(
+        r"^\s*parameter bit MUL_LOW_EARLY = 1'b([01]),?$",
+        shim.read_text(),
+        re.MULTILINE,
+    )
+    if match is None:
+        raise RuntimeError("Could not find MUL_LOW_EARLY in int_muldiv_shim.sv")
+    return 5 if match[1] == "1" else 6
+
+
 class IntMulDivShimInterface:
     """Interface to the int_muldiv_shim DUT."""
 

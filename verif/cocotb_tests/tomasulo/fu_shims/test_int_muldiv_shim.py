@@ -14,15 +14,18 @@
 
 """Integer multiply/divide shim tests.
 
-Full-width MUL takes 6 cycles. The word multiplier takes 3, or 2 when the
-shim's MULW_TWO_STAGE defaults to 1, and the carry-less multiplier 3, or 2 when
-riscv_pkg::ClMulTwoStage is set. The radix-4 divider has three setup cycles,
-sizes its recurrence to the quotient bit length, short-circuits trivial
-operands, power-of-two divisors and single-entry memo hits, and holds its result
-until accepted. Issue a divide only while o_div_busy is low, as MUL_RS does.
+Full-width MULH/MULHSU/MULHU take 6 cycles. 64-bit MUL takes 5 cycles when the
+shim's MUL_LOW_EARLY defaults to 1 (6 when 0), the word multiplier takes 2 when
+MULW_TWO_STAGE defaults to 1 (3 when 0), and the carry-less multiplier takes 2
+when riscv_pkg::ClMulTwoStage is set (3 when 0). The radix-4 divider has three
+setup cycles, sizes its recurrence to the quotient bit length, short-circuits
+trivial operands, power-of-two divisors and single-entry memo hits, and holds
+its result until accepted. Issue a divide only while o_div_busy is low, as
+MUL_RS does.
 
 Set FROST_TEST_SHORT_WORD_OPS=0 for a DUT built with SHORT_WORD_OPS=0, which
-runs MULW through the full-width multiplier.
+runs MULW through the full-width multiplier, and FROST_TEST_MUL_LOW_EARLY=0 for
+a DUT built with MUL_LOW_EARLY=0.
 """
 
 import os
@@ -48,6 +51,7 @@ from .fp_shim_interface import _parse_instr_op_enum
 from .int_muldiv_shim_interface import (
     IntMulDivShimInterface,
     carryless_latency,
+    mul_low_latency,
     word_multiply_latency,
 )
 from models import alu_model
@@ -62,8 +66,15 @@ MAX_LATENCY = 80
 DIV_LATENCY = XLEN // 2 + 2
 WORD_DIV_LATENCY = XLEN // 4 + 2
 SHORT_WORD_OPS = os.environ.get("FROST_TEST_SHORT_WORD_OPS", "1") == "1"
+_MUL_LOW_EARLY_ENV = os.environ.get("FROST_TEST_MUL_LOW_EARLY")
+MUL_LOW_LATENCY = (
+    (5 if _MUL_LOW_EARLY_ENV == "1" else 6)
+    if _MUL_LOW_EARLY_ENV is not None
+    else mul_low_latency()
+)
 MUL_LATENCIES = {
-    **dict.fromkeys(("MUL", "MULH", "MULHSU", "MULHU"), 6),
+    "MUL": MUL_LOW_LATENCY,
+    **dict.fromkeys(("MULH", "MULHSU", "MULHU"), 6),
     "MULW": word_multiply_latency() if SHORT_WORD_OPS else 6,
     **dict.fromkeys(("CLMUL", "CLMULH", "CLMULR"), carryless_latency()),
 }
@@ -1444,6 +1455,11 @@ async def test_word_completion_slot_collision(dut: Any) -> None:
     stalls = 0
     for (first, second, gaps), squash in product(
         (
+            ("MULH", "MUL", (1, 2)),
+            ("MULHU", "MUL", (1, 2)),
+            ("MULW", "MUL", (1, 2)),
+            ("MUL", "MULW", (2, 3, 4)),
+            ("MUL", "CLMUL", (2, 3, 4)),
             ("MULH", "MULW", (3, 4, 5)),
             ("MULHU", "CLMUL", (3, 4, 5)),
             ("MULW", "CLMULH", (1, 2)),
@@ -1487,6 +1503,60 @@ async def test_word_completion_slot_collision(dut: Any) -> None:
                 for cycle, tag, name in sorted(expected)
             ], (first, second, gap, squash)
     assert stalls
+
+
+@cocotb.test()
+async def test_mul_low_latency_and_back_to_back(dut: Any) -> None:
+    """Verify exact 64-bit MUL latency, corner products, and back-to-back throughput."""
+    iface = await setup(dut)
+    corners = (
+        (0x8000_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF),
+        (0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF_FFFF_FFFF),
+        (0x7FFF_FFFF_FFFF_FFFF, 0x8000_0000_0000_0001),
+        (0xFEDC_BA98_7654_3210, 0x8123_4567_89AB_CDEF),
+    )
+    mul_latency = MUL_LATENCIES["MUL"]
+    # Single MUL arrives at mul_latency + 1 (buffered FIFO adds one cycle).
+    for idx, (a, b) in enumerate(corners):
+        await iface.reset()
+        iface.drive_issue(True, idx + 1, _op("MUL"), a, b)
+        await iface.step()
+        iface.clear_issue()
+        for elapsed in range(1, mul_latency + 2):
+            result = iface.read_mul_fu_complete()
+            assert result["valid"] == (elapsed == mul_latency + 1), (
+                idx,
+                elapsed,
+                result,
+            )
+            if result["valid"]:
+                assert (result["tag"], result["value"]) == (
+                    idx + 1,
+                    alu_model.mul(a, b),
+                )
+            await iface.step()
+
+    # Four back-to-back MULs stream with zero stalls and complete consecutively.
+    await iface.reset()
+    iface.drive_mul_accepted()
+    received = []
+    for cycle in range(mul_latency + 7):
+        result = iface.read_mul_fu_complete()
+        if result["valid"]:
+            received.append((cycle, result["tag"], result["value"]))
+        if cycle < len(corners):
+            a, b = corners[cycle]
+            iface.drive_issue(False, 10 + cycle, _op("MUL"), a, b)
+            await Timer(1, unit="ns")
+            assert not iface.read_busy(), (cycle, "unexpected busy on back-to-back MUL")
+            iface.drive_issue(True, 10 + cycle, _op("MUL"), a, b)
+        else:
+            iface.clear_issue()
+        await iface.step()
+    assert received == [
+        (mul_latency + 1 + i, 10 + i, alu_model.mul(a, b))
+        for i, (a, b) in enumerate(corners)
+    ], received
 
 
 @cocotb.test()
