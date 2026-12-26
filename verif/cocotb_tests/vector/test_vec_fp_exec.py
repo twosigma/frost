@@ -628,7 +628,7 @@ async def floating_point_families(dut: Any) -> None:
             f"overlap={overlap}"
         )
         assert activity["inflight"] == 0, f"{context}: idle before lane drained"
-        if red:
+        if name in {"redosum", "redusum", "wredosum", "wredusum"}:
             assert activity["peak"] <= 1, f"{context}: overlapping ordered additions"
         if name in {"redosum", "redusum", "wredosum", "wredusum"}:
             key = (name, sew, vm)
@@ -684,6 +684,31 @@ async def floating_point_families(dut: Any) -> None:
                 f"{context}: did not launch a complete parallel beat"
             )
             throughput_checks += 1
+        if name in {"eq", "ne", "lt", "le", "gt", "ge"}:
+            active = [i for i in added if i >= start]
+            assert activity["launches"] == len(active), (
+                f"{context}: inactive compare lane launch"
+            )
+            assert activity["writes"] == (1 if active else 0), (
+                f"{context}: streamed compare must emit a single mask write"
+            )
+            if vm and start == 0 and vl >= group and lanes == 2:
+                assert activity["parallel"] == 2, (
+                    f"{context}: compare did not launch both lanes"
+                )
+        if name in {"redmin", "redmax"}:
+            active = [i for i in added if i >= start]
+            assert activity["writes"] == (1 if start < vl else 0), (
+                f"{context}: redmin/redmax write count mismatch"
+            )
+            if lanes == 2:
+                assert activity["launches"] == len(active), (
+                    f"{context}: redmin/redmax launch count != active elements"
+                )
+                if vm and start == 0 and vl >= 8:
+                    assert activity["peak"] >= 2, (
+                        f"{context}: redmin/redmax did not overlap in pipeline"
+                    )
         if not red and name not in {
             "eq",
             "ne",
@@ -853,3 +878,428 @@ async def floating_point_families(dut: Any) -> None:
                 reset_checks += 1
     assert reset_checks == 16
     dut._log.info("%d ordered/unordered mid-reduction reset checks", reset_checks)
+
+
+def _special_fp_values(sew: int) -> tuple[int, ...]:
+    """IEEE-754 corner values: ±0, ±subnormal, ±1, ±max, ±Inf, qNaN, sNaN."""
+    if sew == 16:
+        return (
+            0x0000,  # +0.0
+            0x8000,  # -0.0
+            0x0001,  # +min subnormal
+            0x8001,  # -min subnormal
+            0x03FF,  # +max subnormal
+            0x0400,  # +min normal
+            0x3C00,  # +1.0
+            0xBC00,  # -1.0
+            0x7BFF,  # +max finite
+            0xFBFF,  # -max finite
+            0x7C00,  # +Inf
+            0xFC00,  # -Inf
+            0x7E00,  # canonical qNaN
+            0x7E55,  # payload qNaN
+            0xFEAA,  # negative payload qNaN
+            0x7C01,  # sNaN
+            0xFC02,  # negative sNaN
+        )
+    if sew == 32:
+        return (
+            0x0000_0000,
+            0x8000_0000,
+            0x0000_0001,
+            0x8000_0001,
+            0x007F_FFFF,
+            0x0080_0000,
+            0x3F80_0000,
+            0xBF80_0000,
+            0x7F7F_FFFF,
+            0xFF7F_FFFF,
+            0x7F80_0000,
+            0xFF80_0000,
+            0x7FC0_0000,
+            0x7FC1_2345,
+            0xFFC5_4321,
+            0x7F80_0001,
+            0xFF80_0002,
+        )
+    return (
+        0x0000_0000_0000_0000,
+        0x8000_0000_0000_0000,
+        0x0000_0000_0000_0001,
+        0x8000_0000_0000_0001,
+        0x000F_FFFF_FFFF_FFFF,
+        0x0010_0000_0000_0000,
+        0x3FF0_0000_0000_0000,
+        0xBFF0_0000_0000_0000,
+        0x7FEF_FFFF_FFFF_FFFF,
+        0xFFEF_FFFF_FFFF_FFFF,
+        0x7FF0_0000_0000_0000,
+        0xFFF0_0000_0000_0000,
+        0x7FF8_0000_0000_0000,
+        0x7FF8_1234_5678_9ABC,
+        0xFFF8_CBA9_8765_4321,
+        0x7FF0_0000_0000_0001,
+        0xFFF0_0000_0000_0002,
+    )
+
+
+@cocotb.test()
+async def cmp_and_redminmax_corners(dut: Any) -> None:
+    """Directed and randomized RVV/IEEE-754 checks for streamed vmfeq..vmfge and vfredmin/max."""
+    vlen = len(dut.o_wdata)
+    reg_data = int(dut.VRF_REG_DATA.value) == 1
+    lanes = int(dut.LANES.value)
+    model = Model(vlen)
+    memory = [0] * 32
+    stats = dict(writes=0, launches=0, inflight=0, peak=0, parallel=0, pmu_fp=0)
+
+    async def memory_port() -> None:
+        stage1 = 0
+        while True:
+            await FallingEdge(dut.i_clk)
+            addresses = int(dut.o_raddr.value)
+            reads = sum(
+                memory[(addresses >> (5 * k)) & 31] << (vlen * k) for k in range(4)
+            )
+            we = int(dut.o_we.value)
+            addr = int(dut.o_waddr.value)
+            data = int(dut.o_wdata.value)
+            enable = int(dut.o_wbe.value)
+            launch = int(dut.lane_launch.value).bit_count()
+            ret = int(dut.lane_returns.value).bit_count()
+            if int(dut.i_rst.value):
+                stats.update({k: 0 for k in stats})
+            else:
+                stats["inflight"] += launch - ret
+                assert stats["inflight"] >= 0
+                stats["peak"] = max(stats["peak"], stats["inflight"])
+                stats["parallel"] = max(stats["parallel"], launch)
+                stats["writes"] += we
+                stats["launches"] += launch
+                stats["pmu_fp"] += int(dut.o_pmu_fp.value)
+            await RisingEdge(dut.i_clk)
+            await Timer(1, unit="ns")
+            if we:
+                for byte in range(vlen // 8):
+                    if enable >> byte & 1:
+                        mask = 255 << (8 * byte)
+                        memory[addr] = (memory[addr] & ~mask) | (data & mask)
+            if reg_data:
+                dut.i_rdata.value = stage1
+                stage1 = reads
+            else:
+                dut.i_rdata.value = reads
+
+    start_clock_in_reset(dut, 10)
+    for pin in (
+        "i_valid",
+        "i_prepare",
+        "i_insn",
+        "i_vl",
+        "i_vstart",
+        "i_scalar",
+        "i_frm",
+        "i_rdata",
+    ):
+        getattr(dut, pin).value = 0
+    dut.i_sew.value = 2
+    dut.i_rw_mask.value = 0xFFFFFFFF
+    dut.i_wr_mask.value = 0xFFFFFFFF
+    cocotb.start_soon(memory_port())
+    for _ in range(3):
+        await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+
+    async def run_one(
+        name: str,
+        f6: int,
+        f3: int,
+        sew: int,
+        vl: int,
+        vm: int,
+        vd: int,
+        vs2: int,
+        vs1: int,
+        scalar: int,
+        start: int,
+        label: str,
+        prepare_hazard: bool = False,
+    ) -> None:
+        memory[:] = model.regs
+        active = [i for i in range(start, vl) if vm or ((model.regs[0] >> i) & 1)]
+        expected_flags = execute(
+            model, name, sew, vl, vm, vd, vs2, vs1, scalar, f3 == 5, 0, start
+        )
+        stats.update({k: 0 for k in stats})
+        dut.i_prepare.value = 0
+        dut.i_rw_mask.value = 0xFFFFFFFF
+        dut.i_wr_mask.value = 0xFFFFFFFF
+        dut.i_insn.value = (
+            f6 << 26 | vm << 25 | vs2 << 20 | vs1 << 15 | f3 << 12 | vd << 7 | 0x57
+        )
+        dut.i_sew.value = sew.bit_length() - 4
+        dut.i_vl.value = vl
+        dut.i_vstart.value = start
+        dut.i_scalar.value = scalar
+        dut.i_frm.value = 0
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+        if prepare_hazard:
+            # Present a prepared forwardable vfadd.vv at a different SEW while
+            # the reduction/compare drains in IDLE to verify prepare_forward_q
+            # never clobbers live lane_kind_q/lane_op_q/dw.
+            prep_sew = 3 if sew != 64 else 2
+            dut.i_insn.value = (
+                (0x00 << 26)
+                | (1 << 25)
+                | (12 << 20)
+                | (14 << 15)
+                | (1 << 12)
+                | (10 << 7)
+                | 0x57
+            )
+            dut.i_sew.value = prep_sew
+            dut.i_vl.value = vlen // (8 << prep_sew)
+            dut.i_vstart.value = 0
+            dut.i_wr_mask.value = 1 << 10
+            dut.i_rw_mask.value = (1 << 10) | (1 << 12) | (1 << 14)
+            dut.i_prepare.value = 1
+        got_flags = 0
+        pulses = 0
+        for _ in range(20000):
+            if int(dut.o_flags_valid.value):
+                got_flags |= int(dut.o_flags.value)
+                pulses += 1
+            if int(dut.o_idle.value):
+                break
+            await FallingEdge(dut.i_clk)
+        else:
+            raise AssertionError(f"timeout {label}")
+        dut.i_prepare.value = 0
+        dut.i_rw_mask.value = 0xFFFFFFFF
+        dut.i_wr_mask.value = 0xFFFFFFFF
+        ctx = f"{label} ({name} f3={f3} sew={sew} vl={vl} vstart={start} vm={vm} vd={vd} vs2={vs2} vs1={vs1})"
+        assert stats["inflight"] == 0, f"{ctx}: non-zero inflight at idle"
+        assert got_flags == expected_flags, (
+            f"{ctx}: flags {got_flags:#x} != {expected_flags:#x}"
+        )
+        assert pulses == (1 if expected_flags else 0), f"{ctx}: flag pulses={pulses}"
+        if name in {"redmin", "redmax"}:
+            assert stats["writes"] == (1 if start < vl else 0), f"{ctx}: writes"
+            if lanes == 2:
+                assert stats["launches"] == len(active), f"{ctx}: launches"
+                expected_beats = len({i // 2 for i in active})
+                assert stats["pmu_fp"] == expected_beats, (
+                    f"{ctx}: pmu_fp {stats['pmu_fp']} != {expected_beats}"
+                )
+        else:
+            assert stats["writes"] == (1 if active else 0), f"{ctx}: writes"
+            assert stats["launches"] == len(active), f"{ctx}: launches"
+            expected_beats = len({i // lanes for i in active})
+            assert stats["pmu_fp"] == expected_beats, (
+                f"{ctx}: pmu_fp {stats['pmu_fp']} != {expected_beats}"
+            )
+        for r in range(32):
+            assert memory[r] == model.regs[r], (
+                f"{ctx}: v{r} {memory[r]:#x} != {model.regs[r]:#x}"
+            )
+
+    rng = random.Random(20261225 + vlen)
+    cmp_ops = [
+        ("eq", 0x18, 1),
+        ("eq", 0x18, 5),
+        ("le", 0x19, 1),
+        ("le", 0x19, 5),
+        ("lt", 0x1B, 1),
+        ("lt", 0x1B, 5),
+        ("ne", 0x1C, 1),
+        ("ne", 0x1C, 5),
+        ("gt", 0x1D, 5),
+        ("ge", 0x1F, 5),
+    ]
+    checked = 0
+
+    # 1. Directed FP compare corners across SEW=16/32/64:
+    #    quiet vs signaling NaN, -0.0 vs +0.0, aliasing (vd==vs2, vd==vs1, vd==v0,
+    #    vd inside multi-reg vs2), odd vstart, partial/all-masked, trailing masked beats,
+    #    vl==0, vstart>=vl, fractional and multi-reg LMUL.
+    for sew in (16, 32, 64):
+        specials = _special_fp_values(sew)
+        per_reg = vlen // sew
+        nan_box = ((1 << (64 - sew)) - 1) << sew if sew < 64 else 0
+        for name, f6, f3 in cmp_ops:
+            for tag, vl, start, vm, mask_pat, vd, vs2, vs1, s_idx in (
+                ("full_specials", 2 * per_reg, 0, 1, -1, 4, 8, 16, 0),
+                ("qnan_vs_snan", per_reg + 3, 0, 1, -1, 5, 8, 16, 12),
+                ("snan_scalar", per_reg + 1, 0, 1, -1, 6, 8, 16, 15),
+                ("neg_zero", per_reg, 0, 1, -1, 7, 8, 16, 1),
+                ("odd_vstart", 2 * per_reg - 1, 3, 0, 0xA5A5_5A5A, 4, 8, 16, 6),
+                ("trailing_masked", 2 * per_reg, 0, 0, 0x3, 4, 8, 16, 15),
+                ("all_masked", 2 * per_reg, 0, 0, 0x0, 4, 8, 16, 15),
+                ("vl_zero", 0, 0, 1, -1, 4, 8, 16, 15),
+                ("vstart_ge_vl", 4, 5, 1, -1, 4, 8, 16, 15),
+                ("alias_vd_vs2", 2 * per_reg, 0, 1, -1, 8, 8, 16, 6),
+                ("alias_vd_vs2_hi", 2 * per_reg, 0, 1, -1, 9, 8, 16, 6),
+                ("alias_vd_vs1", 2 * per_reg, 0, 1, -1, 16, 8, 16, 6),
+                ("alias_vd_v0", per_reg + 2, 1, 0, 0x5555_AAAA, 0, 8, 16, 12),
+            ):
+                for r in range(32):
+                    model.regs[r] = rng.getrandbits(vlen)
+                model.regs[0] = (
+                    ((1 << vlen) - 1)
+                    if mask_pat == -1
+                    else (mask_pat & ((1 << vlen) - 1))
+                )
+                for i in range(max(vl, 1)):
+                    a_v = specials[i % len(specials)]
+                    b_v = specials[(i * 3 + 1) % len(specials)]
+                    # Put sNaN in masked-off/prestart/tail slots for all_masked/trailing_masked
+                    if tag in {"all_masked", "trailing_masked"} and i >= 2:
+                        a_v = specials[15]
+                        b_v = specials[16]
+                    model.set_elem(vs2, i, sew, a_v)
+                    if f3 == 1:
+                        model.set_elem(vs1, i, sew, b_v)
+                scalar = nan_box | specials[s_idx]
+                await run_one(
+                    name, f6, f3, sew, vl, vm, vd, vs2, vs1, scalar, start, f"cmp_{tag}"
+                )
+                checked += 1
+
+    # 2. Directed vfredmin.vs / vfredmax.vs corners across SEW=16/32/64:
+    #    vl==0, all-masked with sNaN seed (must preserve raw sNaN & fflags==0),
+    #    single active, odd/even active counts, all-NaN -> canonical qNaN,
+    #    -0.0 vs +0.0 only, single sNaN at last element, LMUL=8 full,
+    #    vd==vs1, vd==vs2, vd==v0, vd overlapping interior of vs2.
+    for sew in (16, 32, 64):
+        specials = _special_fp_values(sew)
+        per_reg = vlen // sew
+        for name, f6 in (("redmin", 0x05), ("redmax", 0x07)):
+            for tag, vl, vm, mask_pat, vd, vs2, vs1, mode in (
+                ("vl_zero", 0, 1, -1, 4, 8, 3, "mix"),
+                ("all_masked_snan_seed", 2 * per_reg, 0, 0, 4, 8, 3, "snan_seed"),
+                ("single_elem", 1, 1, -1, 4, 8, 3, "signed_zero"),
+                ("two_elems_zero", 2, 1, -1, 4, 8, 3, "signed_zero"),
+                ("odd_3", 3, 1, -1, 4, 8, 3, "mix"),
+                ("odd_7", 7, 1, -1, 4, 8, 3, "mix"),
+                ("all_qnan", per_reg + 3, 1, -1, 4, 8, 3, "all_qnan"),
+                ("all_nan_one_snan", per_reg + 5, 1, -1, 4, 8, 3, "one_snan_last"),
+                ("sparse_mask", 3 * per_reg, 0, 0x0010_0401_0002, 4, 8, 3, "mix"),
+                ("full_m8", 8 * per_reg, 1, -1, 4, 8, 3, "mix"),
+                ("alias_vd_vs1", 2 * per_reg, 1, -1, 3, 8, 3, "mix"),
+                ("alias_vd_vs2", 2 * per_reg, 1, -1, 8, 8, 3, "mix"),
+                ("alias_vd_vs2_mid", 4 * per_reg, 1, -1, 10, 8, 3, "mix"),
+                ("alias_vd_v0", 2 * per_reg, 0, 0xA55A_33CC, 0, 8, 3, "mix"),
+            ):
+                for r in range(32):
+                    model.regs[r] = rng.getrandbits(vlen)
+                model.regs[0] = (
+                    ((1 << vlen) - 1)
+                    if mask_pat == -1
+                    else (mask_pat & ((1 << vlen) - 1))
+                )
+                if mode == "snan_seed":
+                    model.set_elem(vs1, 0, sew, specials[15])
+                    for i in range(vl):
+                        model.set_elem(vs2, i, sew, specials[16])
+                elif mode == "signed_zero":
+                    model.set_elem(vs1, 0, sew, specials[0])  # +0.0
+                    for i in range(vl):
+                        model.set_elem(vs2, i, sew, specials[1 if i % 2 == 0 else 0])
+                elif mode == "all_qnan":
+                    model.set_elem(vs1, 0, sew, specials[13])  # non-canonical qNaN
+                    for i in range(vl):
+                        model.set_elem(vs2, i, sew, specials[14 if i % 2 else 13])
+                elif mode == "one_snan_last":
+                    model.set_elem(vs1, 0, sew, specials[13])
+                    for i in range(vl):
+                        model.set_elem(
+                            vs2, i, sew, specials[15] if i == vl - 1 else specials[14]
+                        )
+                else:
+                    model.set_elem(vs1, 0, sew, specials[6])
+                    for i in range(vl):
+                        model.set_elem(vs2, i, sew, specials[i % len(specials)])
+                await run_one(
+                    name, f6, 1, sew, vl, vm, vd, vs2, vs1, 0, 0, f"red_{tag}"
+                )
+                checked += 1
+
+    # 3. Randomized differential stress across SEW=16/32/64, LMUL=1/8..8,
+    #    arbitrary masks, vstart (for compares), and special+random FP values.
+    for trial in range(120):
+        sew = rng.choice((16, 32, 64))
+        lm = rng.choice((0.125, 0.25, 0.5, 1, 2, 4, 8))
+        if sew > 64 * lm:
+            lm = 1
+        vlmax = int(vlen // sew * lm)
+        vl = rng.choice((0, 1, 2, 3, vlmax, rng.randrange(vlmax + 1)))
+        vm = rng.randrange(2)
+        specials = _special_fp_values(sew)
+        for r in range(32):
+            val = 0
+            for k in range(vlen // sew):
+                elem = (
+                    rng.choice(specials)
+                    if rng.randrange(3) == 0
+                    else fp_value(rng, sew)
+                )
+                val |= elem << (k * sew)
+            model.regs[r] = val
+        model.regs[0] = rng.getrandbits(vlen)
+        if trial % 2 == 0:
+            name, f6, f3 = rng.choice(cmp_ops)
+            start = rng.choice((0, 0, 1, 2, 3, vl, vl + 1))
+            vd = rng.choice((0, 4, 8, 16))
+            vs2, vs1 = 8, 16
+            scalar = rng.choice(specials) if rng.randrange(2) else fp_value(rng, sew)
+            if sew < 64 and rng.randrange(4):
+                scalar |= ((1 << (64 - sew)) - 1) << sew
+            await run_one(
+                name, f6, f3, sew, vl, vm, vd, vs2, vs1, scalar, start, f"rand_{trial}"
+            )
+        else:
+            name, f6 = rng.choice((("redmin", 0x05), ("redmax", 0x07)))
+            vd = rng.choice((0, 3, 4, 8))
+            vs2, vs1 = 8, 3
+            await run_one(name, f6, 1, sew, vl, vm, vd, vs2, vs1, 0, 0, f"rand_{trial}")
+        checked += 1
+
+    # 4. Split-issue i_prepare hazard during IDLE collapse/drain: a prepared
+    #    forwardable vfadd.vv at a different SEW sits behind vfredmin/max or
+    #    vmfeq while the active reduction/compare finishes in IDLE.
+    for sew in (16, 32, 64):
+        specials = _special_fp_values(sew)
+        per_reg = vlen // sew
+        for name, f6 in (("redmin", 0x05), ("redmax", 0x07), ("eq", 0x18)):
+            for r in range(32):
+                model.regs[r] = rng.getrandbits(vlen)
+            model.regs[0] = (1 << vlen) - 1
+            vl = 2 * per_reg
+            model.set_elem(3, 0, sew, specials[6])
+            for i in range(vl):
+                model.set_elem(8, i, sew, specials[i % len(specials)])
+                model.set_elem(16, i, sew, specials[(i * 3 + 1) % len(specials)])
+            await run_one(
+                name,
+                f6,
+                1,
+                sew,
+                vl,
+                1,
+                4,
+                8,
+                3 if name in {"redmin", "redmax"} else 16,
+                0,
+                0,
+                f"prep_hazard_{name}_e{sew}",
+                prepare_hazard=True,
+            )
+            checked += 1
+
+    dut._log.info(
+        "%d directed + randomized FP compare & vfredmin/max corner cases checked (VLEN=%d)",
+        checked,
+        vlen,
+    )

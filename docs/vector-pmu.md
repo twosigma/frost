@@ -16,7 +16,7 @@ uses the same numbers.
 | 021 | VEC_USEFUL_GRP_BEAT | Valid group E2 with a nonempty active mask. Also covers the disjoint non-product integer paths, one active 64-bit reduction input, 64-bit mask logic write or enabled serial element launch |
 | 022 | VEC_USEFUL_MUL_BEAT | First product stage with any active element, including packed dots and widening products |
 | 023 | VEC_USEFUL_DOT4_BEAT | Subset of 022 with a packed dot tag and an active e32 accumulator |
-| 024 | VEC_USEFUL_FP_BEAT | Active stream return, active serial launch, active ordered feedback launch, addition in the sum unit, or granted register broadcast. Simultaneous ones count once |
+| 024 | VEC_USEFUL_FP_BEAT | Active stream return, active serial launch, active ordered feedback launch, addition in the sum unit, active min/max reduction stream beat, or granted register broadcast. Simultaneous ones count once |
 | 025 | VEC_USEFUL_CRYPTO_BEAT | Active first-stage element group (one carry-less multiply, AES, GHASH or SHA-2 input) |
 | 026 | VEC_USEFUL_VMU_LD_BEAT | Enabled VMU write to the VRF with at least one byte enabled |
 | 027 | VEC_USEFUL_VMU_ST_BEAT | Accepted coherent store sector at the line client, regardless of response time |
@@ -61,9 +61,10 @@ different questions.
 For a full homogeneous train, each useful beat occupies K slots. At VLEN 256
 the group rate is 32/16/8/4 elements per cycle for e8/16/32/64, using the
 wider width for mixed-width groups. Multiply and reduction process 8/4/2/1
-input elements, dot processes eight byte products, FP streams process two
-elements, serial and ordered operations one, crypto one group, and aligned
-full memory sectors 32 bytes. Mask logic processes 64 bits per cycle.
+input elements, dot processes eight byte products, FP streams (including FP
+compares and two-lane min/max reductions) process two elements, serial and
+ordered operations one, crypto one group, and aligned full memory sectors 32
+bytes. Mask logic processes 64 bits per cycle.
 
 Report 100 × useful slots / (K × elapsed cycles). Test 80% with integer
 cross multiplication. For a known mask or tail, weight beats by the actual

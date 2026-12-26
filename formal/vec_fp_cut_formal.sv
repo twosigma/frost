@@ -79,7 +79,7 @@ module vec_fp_cut_formal #(
   wire enqueue = dut.state == 17 && dut.broadcast_live_q && (!dut.broadcast_pending_q || grant);
   wire available = dut.state == 0 || (enqueue && dut.broadcast_last_q);
   wire serial = dut.state == 13 && dut.write_q;
-  wire launch = dut.state == 15 && (|dut.stream_active_q) &&
+  wire launch = dut.state == 15 && !dut.redminmax_q && (|dut.stream_active_q) &&
       (&(dut.lane_ready_q | ~dut.stream_active_q)) && dut.tag_count_q < 32 && dut.order_ok_q;
   wire capture = (dut.state == 3 && dut.first_snapshot_q) ||
       dut.state == 7 || (dut.state == 0 && dut.prepare_forward_q);
@@ -87,8 +87,7 @@ module vec_fp_cut_formal #(
   // disabled configuration no new predicate can move its boundary date.
   if (!vec_pkg::FpRolling) begin : g_original
     logic [4:0] reference_state;
-    wire increment = dut.aw == dut.dw && dut.bw == dut.dw && !dut.mask_dest &&
-        !dut.forwardable_q[dut.context_q];
+    wire increment = dut.aw == dut.dw && dut.bw == dut.dw && !dut.forwardable_q[dut.context_q];
     always @(posedge clk) begin
       if (past) begin
         p_schedule : assert (reference_state == dut.state);
@@ -114,7 +113,8 @@ module vec_fp_cut_formal #(
           13: reference_state <= dut.reduce_op ? 0 : 14;
           14: reference_state <= 4;
           15:
-          if (!(|dut.stream_active_q) || launch) begin
+          if (dut.redminmax_q ? (!(|dut.stream_active_q) || dut.mm_can_launch) :
+              (!(|dut.stream_active_q) || launch)) begin
             if (dut.following_idx >= dut.limit_q) reference_state <= 0;
             else if (dut.group_end) reference_state <= increment ? 5 : 4;
             else if (!dut.operands_ready) reference_state <= 8;
@@ -142,9 +142,13 @@ module vec_fp_cut_formal #(
       p_idle : assert (idle == (dut.state == 0 && !dut.context_busy && !dut.o_flags_valid));
       p_write : assert (we == (dut.stream_we_q || grant || serial));
       p_reserve :
-      assert (dut.reserve_write == (launch || enqueue || (dut.state == 12 && dut.write_q)));
+      assert (dut.reserve_write == ((launch && (!dut.cmp_q || !dut.cmp_reserved_q)) || enqueue ||
+          (dut.state == 12 && dut.write_q) || dut.mm_open));
       p_launch : assert (dut.stream_launch == launch);
-      p_step : assert (dut.stream_step == (dut.state == 15 && (!(|dut.stream_active_q) || launch)));
+      p_step :
+      assert (dut.stream_step == (dut.state == 15 &&
+          (dut.redminmax_q ? (!(|dut.stream_active_q) || dut.mm_can_launch) :
+           (!(|dut.stream_active_q) || launch))));
       p_beat :
       assert (!we || {waddr,wbe,wdata} == (dut.stream_we_q ?
           {dut.stream_waddr_q,dut.stream_wbe_q,dut.stream_wdata_q} :

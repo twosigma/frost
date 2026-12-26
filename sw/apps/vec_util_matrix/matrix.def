@@ -93,7 +93,7 @@ CASE(vfcvt_xf_e16,    C,  FP,16,8,4,64,1, F, SPLAT(16,1),        vfcvt.x.f.v v24
 CASE(vfwcvt_e16,      C,  FP,16,4,4,32,1, F, WIDE(32,fp(32,1)), vfwcvt.f.f.v v24,v8)
 CASE(vfncvt_e32,      C,  FP,32,4,4,16,1, WF,SPLAT(32,fp(32,1)),vfncvt.f.f.w v24,v8)
 CASE(vfmin_e32,       C,  FP,32,8,4,32,1, F, SPLAT(32,fp(32,1)),vfmin.vv v24,v8,v16)
-CASE(vmfeq_e32,       C,  FP,32,8,1,64,1, F, FIRST(~0UL),       vmfeq.vv v24,v8,v16)
+CASE(vmfeq_e32,       C,  FP,32,8,1,32,1, F, FIRST(~0UL),       vmfeq.vv v24,v8,v16)
 CASE(vfmv_e64,        C,  FP,64,8,4, 8,1, F, SPLAT(64,fp(64,1)),vfmv.v.f v24,ft0)
 CASE(vfdiv_e16,       C,  FP,16,4,1,32,1, F, SPLAT(16,fp(16,1)),vfdiv.vv v24,v8,v16)
 CASE(vfdiv_e32,       C,  FP,32,4,1,16,1, F, SPLAT(32,fp(32,1)),vfdiv.vv v24,v8,v16)
@@ -106,7 +106,7 @@ CASE(rsqrt7_e32,      C,  FP,32,8,1,32,1, F, SPLAT(32,0x3f7f0000),vfrsqrt7.v v24
 CASE(fp16_red,        C,  FP,16,4,1,64,1, F, FIRST(fp(16,65)),  vfredosum.vs v24,v8,v16)
 CASE(fp32_red,        C,  FP,32,8,1,64,1, F, FIRST(fp(32,65)),  vfredusum.vs v24,v8,v16)
 CASE(fp64_red,        C,  FP,64,8,1,32,1, F, FIRST(fp(64,33)),  vfredosum.vs v24,v8,v16)
-CASE(fp32_redmax,     C,  FP,32,8,1,64,1, F, FIRST(fp(32,1)),   vfredmax.vs v24,v8,v16)
+CASE(fp32_redmax,     C,  FP,32,8,1,32,1, F, FIRST(fp(32,1)),   vfredmax.vs v24,v8,v16)
 
 // One beat per core input (256-bit dual groups for AES, SHA-256 and GHASH; 4-lane Zvbc). Crypto references use eight operations per trip.
 CASE(aes_e32_m2,      A2, CRYPTO,32,2,8,2,1, I, FIRST(aes[ref]),   vaesem.vv v24,v8)

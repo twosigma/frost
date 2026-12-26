@@ -27,13 +27,17 @@
 //   engine{128,256,512}_cover and vec_vrf_read_arbiter); write enable/addr/be/
 //   data and port-4 external read addr are asserted equal every cycle, and
 //   ports 0..3 share symbolic read data only when prior-cycle i_raddr matched.
-// - u_fp_exec: discharged at its 11-output executor boundary by
+// - u_fp_exec: discharged at its 11-output executor boundary for all
+//   unchanged-schedule FP operations (!fp_sched_changed, which excludes
+//   streamed vmfeq..vmfge compares and pipelined two-lane vfredmin/vfredmax
+//   whose schedules intentionally outpace frozen gold_vec_fp_exec) by
 //   caller{128,256,512}_r1_prove (exact matching VRF_REG_DATA=1,
 //   PREDECODED_OVERLAP=1, REGISTERED_HAZARD=1 configuration; SPLIT_ISSUE=0
 //   drives i_prepare=0, constant all-ones masks, predecoded i_overlap, and
 //   idle-gated single-context issue; caller*_r1_prove asserts o_raddr equality
 //   whenever !o_idle and drives independent i_rdata during PRE/PRE2/non-prepared
-//   IDLE).
+//   IDLE, and separately verifies the full caller and REG_DATA=1 VRF-timing
+//   contract on fp_sched_changed).
 // - u_int_exec: discharged at its 10-output executor boundary (STREAM_ISSUE=0)
 //   by int_exec{128,256,512}_prove (which discharges u_mask via
 //   vec_mask_bit_equiv_v{128,256,512}_prove and proves i_rdata is never
