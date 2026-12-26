@@ -1875,6 +1875,67 @@ def _stub_board(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return seen
 
 
+build_linux_firmware = hw.build_linux_firmware
+
+
+@pytest.fixture(autouse=True)
+def firmware(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace the Buildroot step, which has its own test."""
+    monkeypatch.setattr(hw, "build_linux_firmware", lambda _repo: None)
+
+
+@pytest.mark.parametrize(
+    "problem,message",
+    [
+        ("submodule", "submodule not initialized"),
+        ("other checkout", "was configured for"),
+        ("dtc", "dtc is not on PATH"),
+    ],
+)
+def test_linux_image_problems_stop_the_run_before_the_first_stage(
+    problem: str,
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The image's build rules run before any stage uses the board."""
+    seen = _stub_board(monkeypatch)
+    for name in ("sw/apps/linux_boot/Makefile", "linux/debian_kernel.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO_ROOT / name, tmp_path / name)
+    if problem == "other checkout":
+        for name, text in (
+            ("linux/buildroot/Makefile", ""),
+            ("linux/build-mmu/.config", 'BR2_EXTERNAL_FROST_PATH="/elsewhere"\n'),
+        ):
+            (tmp_path / name).parent.mkdir(parents=True)
+            (tmp_path / name).write_text(text)
+    monkeypatch.setattr(
+        shutil, "which", lambda tool: "dtc" if tool != problem else None
+    )
+    monkeypatch.delenv("FROST_LINUX_PREBUILT", raising=False)
+    monkeypatch.setattr(hw, "build_linux_firmware", build_linux_firmware)
+    monkeypatch.setattr(hw, "linux_root_from_env", lambda: ROOT)
+    monkeypatch.setattr(
+        hw, "linux_root_preflight", lambda *args: pytest.fail("installed programs")
+    )
+    argv = ["runner", "--board", "x3", "--repo", str(tmp_path)]
+    monkeypatch.setattr(hw.sys, "argv", [*argv, "hello_world", hw.LINUX_STAGE])
+    assert hw.main() == 1
+    assert not seen
+    error = capsys.readouterr().err
+    assert "ERROR: linux_boot: environment not ready" in error and message in error
+
+
+def test_prebuilt_skips_the_firmware_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A staged image needs no local firmware sources."""
+    monkeypatch.setenv("FROST_LINUX_PREBUILT", "1")
+    monkeypatch.setattr(shutil, "which", lambda tool: "dtc")
+    monkeypatch.setattr(hw.subprocess, "run", lambda *a, **kw: pytest.fail("make"))
+    build_linux_firmware(REPO_ROOT)
+
+
 @pytest.mark.parametrize("sweep", [False, True])
 @pytest.mark.parametrize(
     "on_time,exit_code,loader_line,status",
@@ -2274,7 +2335,7 @@ def test_flash_boot_requires_the_complete_prompt(
     newline: str, ansi_prompt: bool
 ) -> None:
     """Verified ROM/FSBL progress and the U-Boot prompt prove the boot chain."""
-    bootrom = hw.build_stage("bootrom", "vcu118", 1.0)
+    bootrom = hw.build_stage("bootrom", "vcu118")
     transcript = FLASH_BOOT_TRANSCRIPT.replace("\n", newline)
     if ansi_prompt:
         transcript = transcript.replace(UBOOT_PROMPT, "\x1b[0m" + UBOOT_PROMPT)
@@ -2294,7 +2355,7 @@ def test_flash_boot_requires_the_complete_prompt(
 )
 def test_flash_boot_needs_every_handoff(missing: str) -> None:
     """Neither an early handoff nor a prompt alone proves the complete chain."""
-    bootrom = hw.build_stage("bootrom", "vcu118", 1.0)
+    bootrom = hw.build_stage("bootrom", "vcu118")
     transcript = FLASH_BOOT_TRANSCRIPT.replace(missing, "")
     assert not bootrom.success_done(transcript)
     assert not bootrom.failure_done(transcript)
@@ -2321,14 +2382,14 @@ def test_flash_boot_needs_every_handoff(missing: str) -> None:
 )
 def test_flash_boot_rejects_unrelated_or_unordered_success(transcript: str) -> None:
     """Generic pass tokens and prompts outside the verified sequence cannot pass."""
-    bootrom = hw.build_stage("bootrom", "vcu118", 1.0)
+    bootrom = hw.build_stage("bootrom", "vcu118")
     assert not bootrom.success_done(transcript)
     assert not bootrom.judge(transcript)[0]
 
 
 def test_flash_boot_uses_the_latest_rom_attempt() -> None:
     """A restart must supply its own verified handoffs and prompt."""
-    bootrom = hw.build_stage("bootrom", "vcu118", 1.0)
+    bootrom = hw.build_stage("bootrom", "vcu118")
     restarted = (
         FLASH_BOOT_TRANSCRIPT + "\n" + FLASH_BOOT_TRANSCRIPT.splitlines()[0] + "\n"
     )
@@ -2383,7 +2444,7 @@ def test_flash_boot_uses_the_latest_rom_attempt() -> None:
 )
 def test_flash_boot_failure_overrides_progress_and_prompt(failure: str) -> None:
     """Firmware failures terminate capture and override any successful progress."""
-    bootrom = hw.build_stage("bootrom", "vcu118", 1.0)
+    bootrom = hw.build_stage("bootrom", "vcu118")
     for transcript in (
         failure,
         ROM_VERIFIED + failure,
@@ -2505,9 +2566,7 @@ def test_flash_boot_capture_reports_pass_failure_and_timeout(
             tmp_path,
             serial_fd,
             board,
-            hw.build_stage(
-                "bootrom" if board == "vcu118" else "memory_test", board, 1.0
-            ),
+            hw.build_stage("bootrom" if board == "vcu118" else "memory_test", board),
             7.0,
             [],
             "fixture-target",
@@ -2566,7 +2625,7 @@ def test_x3_app_verdicts_use_their_application_markers() -> None:
     for app in hw.regression_stages("x3"):
         if app in special:
             continue
-        stage = hw.build_stage(app, "x3", 1.0)
+        stage = hw.build_stage(app, "x3")
         assert stage.success_quiet_s == 0.0
         assert stage.judge("<<PASS>>\n") == (True, "")
         assert not stage.judge(FLASH_BOOT_TRANSCRIPT)[0]
@@ -2743,10 +2802,10 @@ def test_ecc_stage_requires_a_design_window(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 @pytest.mark.parametrize("board", ["x3", "vcu118"])
-def test_default_stage_dispatch_uses_selected_board(
+def test_stage_dispatch_without_coremark_uses_selected_board(
     monkeypatch: pytest.MonkeyPatch, board: str
 ) -> None:
-    """The CLI dispatches exactly the selected board's default stage list."""
+    """Opting out of CoreMark leaves every other default stage intact."""
     seen = _stub_board(monkeypatch)
     monkeypatch.setattr(hw, "linux_root_from_env", lambda: ROOT)
     monkeypatch.setattr(hw, "linux_root_preflight", lambda *args: [])
@@ -2760,9 +2819,11 @@ def test_default_stage_dispatch_uses_selected_board(
         hw, "run_ecc_stage", lambda *args, **kwargs: finish(hw.ECC_STAGE)
     )
     monkeypatch.setattr(hw, "run_debug_stage", lambda *args: finish(hw.DEBUG_STAGE))
-    monkeypatch.setattr(hw.sys, "argv", ["runner", "--board", board])
+    monkeypatch.setattr(hw.sys, "argv", ["runner", "--board", board, "--skip-coremark"])
     assert hw.main() == 0
-    assert list(seen) == hw.regression_stages(board)
+    assert list(seen) == [
+        name for name in hw.regression_stages(board) if name != "coremark"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -2789,6 +2850,8 @@ def test_selected_stage_helper_accepts_the_board(
         raise TargetDiscoveryReachedError
 
     def invoke_helper(command: list[str], **_kwargs: Any) -> Any:
+        if command[:2] == ["git", "rev-parse"]:
+            return SimpleNamespace(stdout="a" * 40)
         script = Path(command[0]).name
         with monkeypatch.context() as invocation:
             invocation.setattr(sys, "argv", command)
@@ -2846,7 +2909,11 @@ def test_selected_stage_helper_accepts_the_board(
             "test",
             "--target",
             target_pattern,
-            stage_name,
+            *(
+                ["--coremark-variant", "bram-pgo"]
+                if stage_name == "coremark"
+                else [stage_name]
+            ),
         ],
     )
     # The outer CLI exception reporter handles errors that escape dispatch.
@@ -3163,7 +3230,7 @@ def test_ecc_stage_verdict_follows_the_script_exit(monkeypatch: Any) -> None:
 
 def test_uart_echo_stage_keeps_its_single_probe() -> None:
     """uart_echo types its one probe at the prompt."""
-    echo = hw.build_stage("uart_echo", "x3", 1.0)
+    echo = hw.build_stage("uart_echo", "x3")
     assert echo.stimuli == ((hw.ECHO_PROMPT, hw.ECHO_PROBE + "\r"),)
     assert hw.next_stimulus(echo, "boot\r\nfrost> ", 0, 0) == (
         hw.ECHO_PROBE + "\r",
@@ -3171,13 +3238,13 @@ def test_uart_echo_stage_keeps_its_single_probe() -> None:
     )
 
 
-@pytest.mark.parametrize("benchmark", ["coremark", "coremark_pro"])
 def test_score_threshold_applies_at_the_explicit_rated_frequency(
-    monkeypatch: pytest.MonkeyPatch, benchmark: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Both benchmarks keep their thresholds when the rated clock is explicit."""
+    """CoreMark-PRO keeps its threshold when the rated clock is explicit."""
     monkeypatch.delenv(hw.CPU_CLK_ENV, raising=False)
     rated, _ = hw.board_clock_freq("x3")
+    benchmark = "coremark_pro"
     baseline = hw.BASELINE_SCORES["x3"][benchmark]
     measured = baseline / 2
     default = hw.check_score("x3", benchmark, measured, 1.0)
@@ -3189,10 +3256,10 @@ def test_score_threshold_applies_at_the_explicit_rated_frequency(
     assert hw.check_score("x3", benchmark, measured, 1.0)[0]
 
 
-def test_divided_clock_reaches_the_loader_and_skips_score_checks() -> None:
+def test_divided_clock_reaches_the_loader_and_skips_pro_score_checks() -> None:
     """FROST_CPU_CLK_HZ names a functional-validation bitstream's clock.
 
-    The loader builds apps for it and the regression skips the CoreMark
+    The loader builds apps for it and the regression skips the CoreMark-PRO
     full-rate baseline check.
     """
     local = _load_hw_regression()
@@ -3207,15 +3274,15 @@ def test_divided_clock_reaches_the_loader_and_skips_score_checks() -> None:
     with pytest.raises(ValueError):
         local.board_clock_freq("x3", {"FROST_CPU_CLK_HZ": "0"})
 
-    baseline = local.BASELINE_SCORES.get("x3", {}).get("coremark")
+    baseline = local.BASELINE_SCORES.get("x3", {}).get("coremark_pro")
     if baseline is None:
-        pytest.skip("no x3 CoreMark baseline recorded")
-    ok, note = local.check_score("x3", "coremark", baseline * 0.4, 5.0)
+        pytest.skip("no x3 CoreMark-PRO baseline recorded")
+    ok, note = local.check_score("x3", "coremark_pro", baseline * 0.4, 5.0)
     assert not ok
     old = dict(local.os.environ)
     try:
         local.os.environ["FROST_CPU_CLK_HZ"] = "161132812"
-        ok, note = local.check_score("x3", "coremark", baseline * 0.4, 5.0)
+        ok, note = local.check_score("x3", "coremark_pro", baseline * 0.4, 5.0)
         assert ok
         assert "clock override" in note
     finally:
@@ -6691,14 +6758,14 @@ def test_vcu118_vector_regression_options(
 
     # CoreMark score calculation uses 162.5 MHz on VCU118 --vector.
     monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
-    stage_vec = hw.build_stage("coremark", "vcu118", 1.0, vector=True)
+    stage_vec = hw.build_stage("coremark", "vcu118", vector=True)
     ok, note = stage_vec.judge(
         coremark_report(
             ticks=1625000000, clock_hz=162500000, iterations=12500, auto_iterations=True
         )
     )
     assert ok and "1250.00" in note
-    stage_scalar = hw.build_stage("coremark", "vcu118", 1.0, vector=False)
+    stage_scalar = hw.build_stage("coremark", "vcu118", vector=False)
     ok_s, note_s = stage_scalar.judge(
         coremark_report(ticks=2000000000, clock_hz=200000000, iterations=10800)
     )
@@ -6791,7 +6858,7 @@ def test_coremark_board_judge_requires_validation_and_full_duration(
     """Require the selected reference CRCs and exactly ten elapsed seconds or more."""
     monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
     monkeypatch.setenv("COREMARK_SEED_SET", "performance")
-    judge = hw.build_stage("coremark", "vcu118", 1.0, vector=False).judge
+    judge = hw.build_stage("coremark", "vcu118", vector=False).judge
     valid = coremark_report(ticks=2000000000, clock_hz=200000000, iterations=12300)
     assert judge(valid)[0]
     bad = [
@@ -6808,7 +6875,7 @@ def test_coremark_board_judge_requires_validation_and_full_duration(
         assert not ok and error in note and "score" not in note
 
     monkeypatch.setenv("COREMARK_SEED_SET", "validation")
-    judge = hw.build_stage("coremark", "vcu118", 1.0, vector=False).judge
+    judge = hw.build_stage("coremark", "vcu118", vector=False).judge
     assert not judge(valid)[0]
     assert judge(
         coremark_report(
@@ -6970,7 +7037,7 @@ def test_vcu118_vector_vlen_forwards_to_linux_stage_and_probe(
 )
 def test_coremark_rejects_corrupt_tick_lines(value: str) -> None:
     """A malformed or ambiguous UART measurement fails inside the stage."""
-    judge = hw.build_stage("coremark", "x3", 1).judge
+    judge = hw.build_stage("coremark", "x3").judge
     valid = coremark_report(
         ticks=3500000000, clock_hz=hw.board_clock_freq("x3")[0], iterations=20000
     )
