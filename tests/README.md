@@ -2145,6 +2145,8 @@ adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXE
 selects another path, relative to `tests/` or absolute. ROB allocation maps issue
 tags to program addresses, since arithmetic issue packets omit their PCs. The
 bench checks the program's completion PC and fails on its failure PC or timeout.
+It derives the number of results and issue intervals from each instruction
+range in the linked program and records every multiplier tracker stage.
 The integer chains check dependent issue two cycles after each multiply's
 latency: seven cycles for 64-bit `MUL` (eight with `MUL_LOW_EARLY=0`) and four
 cycles for `MULW` (five with `MULW_TWO_STAGE=0`).
@@ -2669,22 +2671,37 @@ It traces the L2 set walk after each external reset and each SYSRESET write.
 In the BRAM tier a SYSRESET can interrupt the preceding walk. The bench
 waits for the final walk after each reload.
 
-Run `./scripts/frost.py cocotb vcu118_boot_chain` separately from regular
-CI. Allow over an hour of simulation time on a shared host for the six
-cases, most of it for the two boots and the two rejected images.
+Run `./scripts/frost.py cocotb vcu118_boot_chain` for the OpenSBI and
+SYSRESET case and `./scripts/frost.py cocotb vcu118_boot_checks` for
+the other five cases. In CI the two jobs run only when someone starts
+the workflow manually with `extended_cocotb` enabled. Pushes to `main`
+and pull requests skip both jobs.
 
 The test starts `frost` in the BRAM boot ROM. A mode-0 SPI NOR
 serves an image packed by `fpga/flash/make_flash_image.py` with the FSBL,
 the compiled VCU118 device tree and small OpenSBI and U-Boot stand-ins.
 At each board clock period the test checks the SPI startup sequence and
-compares SCK with the limit in the matching scalar or vector device tree.
-It checks the bytes received by the ROM and the first firmware retirement
-in either slot. The stand-ins check the images with CPU loads, write
+compares SCK with both the firmware divider and the limit in the matching
+scalar or vector device tree. The divider uses each stage's recorded build
+clock and must allow the MISO round trip in the board constraints.
+The test checks the bytes received by the ROM and the first firmware
+retirement in either slot. It checks the address, data and byte enables of
+each FSBL probe and restore before checking the three clear ranges.
+The marker occupies the last DDR block, outside both probe passes and
+the cleared regions. The stand-ins check the images with CPU loads, write
 back a marker and a changed entry word, request SYSRESET, and check
 the reload. If the core retries a U-Boot load after a cache flush, the
 monitor checks that it retires at the same PC without a machine trap
 save. Bad OpenSBI bounds must halt before copying. A bad CRC must halt
 after the copy, fence and readback, before the DTB or U-Boot copy.
+
+The fast test in [test_vcu118_flash.py](test_vcu118_flash.py) compares
+the bench's expectations with SPI control writes from both boot stages,
+the FSBL stores through the start of the first clear and the marker
+written by the U-Boot stand-in. It runs the compiled code in Spike.
+It also checks the build clocks against the RTL and device trees, pins
+the original probe pattern and checks clear ranges against the linker
+layout and flash capacities.
 
 The ROM writes each word to `BOOT_SRAM_DATA_REG`, waits for SRAM busy to
 clear, then stores the same word through the CPU. It also polls SRAM busy
@@ -7911,10 +7928,10 @@ other markers with `./scripts/frost.py run pytest tests -m <marker>`.
 ### Extended Cocotb cache checks
 
 Enable `extended_cocotb` on a regular manual dispatch to run the cache
-checks below and additional CPU, SoC, vector and VM checks. The
-[selector](ci_verilator.py) assigns 14 shards with up to eight jobs at
+checks below and additional boot, CPU, SoC, vector and VM checks. The
+[selector](ci_verilator.py) assigns 16 shards with up to eight jobs at
 once. The original eight retain their 60-minute limits. The added shards
-allow 45 to 165 minutes each. Each runs its keys serially with a clean
+allow 45 to 360 minutes each. Each runs its keys serially with a clean
 build per key, coverage off and no random startup sweep.
 
 The [named job budgets](fixtures/ci_named_cocotb_budgets.json) list the
@@ -7927,6 +7944,11 @@ tasks can reuse a matching model within the job. The
 setup and upload, and 300 seconds for startup on each added aperture
 program shard. Each plan must use less than 80% of its job timeout.
 
+For the two VCU118 boot jobs, `local_seconds` measures container CPU
+time (user plus system), including the four-job build and single-thread
+simulation. Each job reserves five times that cost, rounded up to a
+whole second, plus setup and upload.
+
 | Registry keys | Checks |
 | --- | --- |
 | `coherence_stale_line_misses8`, `coherence_stale_line_stages`, `coherence_stale_line_prefetch` | Replay all three node reuse, copy and zero-twin programs with the selected endpoint, link or prefetch setting. |
@@ -7934,6 +7956,8 @@ program shard. Each plan must use less than 80% of its job timeout.
 | `fence_speed_slow`, `fence_speed_fast` | At full cache sizes, check writeback and invalidation intervals, tagged instruction refetches and idle state after maintenance. |
 | `l2_slots_8x2`, `l2_slots_16x4` | Hold the downstream port while cold misses accumulate, then check data, IDs, the 1,000-cycle wait bound and quiescence. |
 | `memory_late_alias_core_reset` | Check stale-response drain and reload with a CPU-only reset on a common clock. |
+| `vcu118_boot_chain` | Boot through OpenSBI and check the complete reload across SYSRESET. |
+| `vcu118_boot_checks` | Check both SPI startup profiles, SRAM programming and FSBL rejection of bad CRCs and lengths. |
 | `compressed`, `directed_atomics`, `tomasulo_wrapper_sc_checker` | Check compressed retirement, LR/SC and the filtered SC success flow. |
 | `coherence_cluster_vector_retry`, `coherence_cluster_vector_retry_link1` | Exercise line-client retries with zero and one link stage. |
 | `cpu_top_pmap_32`, `cpu_top_pmap_55`, `cpu_top_pmap_56` | Check generic address maps with 18, 4 and 3 executed tests, respectively. |

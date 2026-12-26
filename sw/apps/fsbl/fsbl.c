@@ -32,6 +32,7 @@
  *      S-mode and enters U-Boot Proper at 0x8020_0000.
  */
 
+#include "dram.h"
 #include "flash_boot.h"
 #include "uart.h"
 #include <stdint.h>
@@ -58,15 +59,6 @@
 #define FLASH_OPENSBI_OFFSET (FLASH_BOOT_BASE + 0x100000u)
 #define FLASH_DTB_OFFSET (FLASH_BOOT_BASE + 0x200000u)
 #define FLASH_UBOOT_OFFSET (FLASH_BOOT_BASE + 0x300000u)
-
-/* DRAM layout */
-#define DRAM_BASE_ADDR 0x80000000UL
-#define DRAM_SIZE_BYTES 0x80000000UL /* 2 GiB on VCU118 */
-#define DRAM_BLOCK_BYTES 64UL
-#define DRAM_OPENSBI_ADDR 0x80000000UL
-#define DRAM_UBOOT_ADDR 0x80200000UL
-#define DRAM_DTB_ADDR 0x82200000UL
-
 
 static inline void spi_cs_select(void)
 {
@@ -187,14 +179,14 @@ static void dram_init_and_verify(void)
     for (uintptr_t offset = 0; offset < DRAM_SIZE_BYTES;
          offset = offset ? offset << 1 : DRAM_BLOCK_BYTES) {
         uintptr_t addr = DRAM_BASE_ADDR + offset;
-        *(volatile uint64_t *) addr = 0xA5A55A5AF00DCAFEULL ^ addr;
+        *(volatile uint64_t *) addr = DRAM_PROBE_XOR ^ addr;
     }
     dram_flush_probes();
 
     for (uintptr_t offset = 0; offset < DRAM_SIZE_BYTES;
          offset = offset ? offset << 1 : DRAM_BLOCK_BYTES) {
         uintptr_t addr = DRAM_BASE_ADDR + offset;
-        uint64_t expected = 0xA5A55A5AF00DCAFEULL ^ addr;
+        uint64_t expected = DRAM_PROBE_XOR ^ addr;
         uint64_t actual = *(volatile uint64_t *) addr;
         if (actual != expected) {
             uart_printf("[FSBL] DRAM verify failed @ 0x%08x: exp=0x%016llx got=0x%016llx\n",
@@ -211,9 +203,9 @@ static void dram_init_and_verify(void)
     dram_flush_probes();
 
     /* Zero-initialize OpenSBI, U-Boot, and DTB DRAM regions */
-    dram_zero_region(DRAM_OPENSBI_ADDR, 0x00040000u); /* 256 KiB */
-    dram_zero_region(DRAM_UBOOT_ADDR, 0x00200000u);   /* 2 MiB */
-    dram_zero_region(DRAM_DTB_ADDR, 0x00020000u);     /* 128 KiB */
+    dram_zero_region(DRAM_OPENSBI_ADDR, DRAM_OPENSBI_CLEAR_BYTES);
+    dram_zero_region(DRAM_UBOOT_ADDR, DRAM_UBOOT_CLEAR_BYTES);
+    dram_zero_region(DRAM_DTB_ADDR, DRAM_DTB_CLEAR_BYTES);
     __asm__ volatile("fence rw, rw" ::: "memory");
 
     uart_puts("[FSBL] DDR4 address probes passed; boot regions scrubbed.\n");

@@ -196,6 +196,26 @@
         "memory_late_alias_core_reset": 1200
       }
     },
+    "vcu118-boot/bram": {
+      "setup_seconds": 600,
+      "startup_seconds": 0,
+      "case_seconds": {
+        "vcu118_boot_chain": 13964
+      },
+      "local_seconds": {
+        "vcu118_boot_chain": 2792.653
+      }
+    },
+    "vcu118-boot-checks/bram": {
+      "setup_seconds": 600,
+      "startup_seconds": 0,
+      "case_seconds": {
+        "vcu118_boot_checks": 10749
+      },
+      "local_seconds": {
+        "vcu118_boot_checks": 2149.767
+      }
+    },
     "vec-bringup-short-v128/bram": {
       "setup_seconds": 600,
       "startup_seconds": 0,
