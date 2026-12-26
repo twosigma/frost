@@ -4101,7 +4101,9 @@ jobs:
     timeout-minutes: ${{ matrix.job_minutes || 152 }}
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'push' && 7 || 256 }}
+      max-parallel: >-
+        ${{ github.event_name == 'push' && 7 ||
+        inputs.campaign == 'complete' && 9 || 256 }}
       matrix: ${{ fromJSON(needs.build-docker.outputs.rvv_matrix) }}
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
