@@ -15,7 +15,7 @@
  */
 
 
-/* Zvqdotq packed byte dot products (current draft name Zvdot4a8i). Use the base
+/* Zvdot4a8i packed byte dot products (formerly `Zvqdotq`). Use the base
  * assembler and fixed register numbers so this test also builds with a
  * toolchain unaware of the proposal. */
 #include "../vec_common/vec_test.h"
