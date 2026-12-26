@@ -1,6 +1,6 @@
 # Vector useful-work matrix
 
-This benchmark runs at VLEN 256. It requires the vector [HPM events](../../../docs/vector-pmu.md)
+This benchmark runs at VLEN 256 and 512. It requires the vector [HPM events](../../../docs/vector-pmu.md)
 and packed dot instructions. Each line in `matrix.def` selects a kernel, a
 counter, a reference result and the number of occupied slots in its beats.
 The bare-metal and Linux builds assemble the same `kernels.S` with scalar
@@ -15,7 +15,9 @@ From the repository root run these commands in the FROST image.
 ./scripts/frost.py cocotb vec_util_matrix
 ```
 
-The default DDR image runs the B0 M-mode matrix. For B1, set
+The DDR image runs the B0 M-mode matrix at VLEN 256 or 512. It reads
+`vlenb` to select the full group size, expected HPM beats and memory
+strides. The registered simulation uses VLEN 256. For B1, set
 `FROST_VEC_UTIL_PAGE=bare`, `4k` or `2m` before either command. The measured
 leaf runs in S-mode and returns through ECALL. MINH excludes the M-mode
 entry and handler. The Sv39 variants identity-map the first 4 MiB of DDR.
@@ -25,9 +27,10 @@ counts page-walker busy cycles, which can be zero after warmup.
 The default simulation uses a fixed cached DDR profile and checks 106
 cases in one boot. A1 gets 33 trips and the other rows get nine. The
 optional B1 simulation runs only `vle32_m8_warm` for a quick comparison.
-Full builds run 257 trips and include a separate 2 MiB streaming load
-with 256 trips. The short control warms its first 8 KiB. The stream
-provides a larger working set without assuming an empty cache.
+Full builds run 257 trips and include a separate 2 MiB streaming load.
+The stream runs 256 trips at VLEN 256 or 128 trips at VLEN 512. Its short
+control warms the first 32 groups. The stream provides a larger working
+set without assuming an empty cache.
 
 ## Linux
 
@@ -97,7 +100,8 @@ load beats. Store rows substitute stores for dots. The load/dot pair
 substitutes concurrent writes for crypto and grades dot throughput.
 The dot pulse must also appear in the product count. Both windows must
 match the instruction geometry, including 32 group beats from seeding
-and eight store beats from saving results when those counters are used.
+and one store beat per 32 bytes of saved results when those counters
+are used.
 
 **Utilization is 100 × payload beats / (elapsed cycles × divisor).**
 The numerator removes the seed or result traffic measured by the control.
@@ -106,9 +110,10 @@ result store and drain. Subtracting short-window cycles can yield more than
 100% when the control incurs an extra miss. The paired differences remain
 available separately for studying overhead. Active cycles are a diagnostic.
 
-The divisor is one for full beats, two for alternating e8 lanes, 32 useful
-prefix bits in a 64-bit mask-unit beat, or 16 useful bytes of a 32-byte memory
-beat, and eight for an e32 element per memory beat. Serial
+The divisor is one for full beats. It is two for alternating e8 lanes,
+32 useful prefix bits in a 64-bit mask beat at VLEN 256, or 16 useful bytes
+of a 32-byte memory beat. One e32 element per memory beat uses a divisor
+of eight. Serial
 integer and FP operations count an enabled element launch. Their low
 percentages reflect the interval between launches. These ratios do not
 measure the fraction of cycles spent inside an iterative unit. Masks,

@@ -22,8 +22,8 @@
 #endif
 
 static const struct test tests[] = {
-#define CASE(name, tier, event, sew, m, repeat, beats, divisor, inputs, ...)                       \
-    {#name, #tier, name, event, sew, m, repeat, beats, divisor, inputs},
+#define CASE(name, tier, event, sew, m, repeat, b256, b512, d256, d512, inputs, ...)               \
+    {#name, #tier, name, event, sew, m, repeat, {b256, b512}, {d256, d512}, inputs},
 #include "matrix.def"
 #undef CASE
 };
@@ -32,7 +32,7 @@ static void poison(const struct test *t)
 {
     uint64_t *out = t->event == ST ? data : result;
     unsigned stride = t->run == vsse32_s64 ? 8 : 1;
-    for (unsigned j = 0; j < 32; ++j)
+    for (unsigned j = 0; j < RESULT_REGS * register_words; ++j)
         out[j * stride] = 0xdeadbeefdeadbeefUL;
 }
 
@@ -45,9 +45,19 @@ static uint64_t fp(unsigned width, unsigned value)
     return ((uint64_t) (bias + e - 1) << frac) + ((uint64_t) value << (frac - e));
 }
 
+static unsigned vlmax(const struct test *t)
+{
+    return t->groups * register_words * 64 / t->width;
+}
+
+static uint64_t element_mask(unsigned width)
+{
+    return UINT64_MAX >> (64 - width);
+}
+
 static uint64_t repeat_word(unsigned width, uint64_t x)
 {
-    uint64_t mask = UINT64_MAX >> (64 - width);
+    uint64_t mask = element_mask(width);
     return (x & mask) * (UINT64_MAX / mask);
 }
 
@@ -62,8 +72,10 @@ static struct job prepare(const struct test *t)
         width /= 2;
     uint64_t elem = t->input == F || t->input == WF ? fp(width, 1) : 1;
     uint64_t x = repeat_word(width, elem);
+    // Each byte contributes to the e8 sum, including the last element.
+    uint64_t source = t->input == RED_E8 ? 0x0201010101010101UL : x;
     struct job job = {
-        t, x, t->input == IX ? 0 : x, t->input == ALT ? 0x5555555555555555UL : UINT64_MAX};
+        t, source, t->input == IX ? 0 : x, t->input == ALT ? 0x5555555555555555UL : UINT64_MAX};
     return job;
 }
 
@@ -90,30 +102,31 @@ static int check_result(const struct test *t, unsigned trips)
         words = (len);                                                                             \
         expected = repeat_word(w, x);                                                              \
     } while (0)
-#define SPLAT(w, x) EXPECT(t->groups * 4, w, x)
-#define WIDE(w, x) EXPECT(t->groups * 8, w, x)
-#define ALL(w, x) EXPECT(32, w, x)
+#define SPLAT(w, x) EXPECT(t->groups *register_words, w, x)
+#define WIDE(w, x) EXPECT(t->groups * 2 * register_words, w, x)
+#define ALL(w, x) EXPECT(RESULT_REGS *register_words, w, x)
 #define FIRST(x) EXPECT(1, 64, x)
 #define PAIR(x)                                                                                    \
     do {                                                                                           \
         pair = 1;                                                                                  \
         SPLAT(32, x);                                                                              \
     } while (0)
-#define CASE(name, tier, event, sew, m, r, b, d, i, answer, ...)                                   \
+#define CASE(name, tier, event, sew, m, r, b256, b512, d256, d512, i, answer, ...)                 \
     if (t->run == name) {                                                                          \
         answer;                                                                                    \
     }
 #include "matrix.def"
 #undef CASE
     uint64_t *out = t->event == ST ? data : result;
-    if (t->run == aes_gcm_m4 && out[16] != ghash[ref]) {
+    unsigned second_bank = 4 * register_words; /* v28 after v24 */
+    if (t->run == aes_gcm_m4 && out[second_bank] != ghash[ref]) {
         PRINT("BAD_RESULT %s GHASH\n", t->name);
         return 0;
     }
     if (t->run == vsse32_s64 || t->run == vsuxei32) {
         // Indexed stores all target offset zero. Sparse stores preserve
         // the neighboring half of each poisoned word.
-        words = t->run == vsse32_s64 ? 32 : 1;
+        words = t->run == vsse32_s64 ? vlmax(t) : 1;
         for (unsigned j = 0; j < words; ++j) {
             if (out[j * 8] != (0xdeadbeef00000000UL | expected)) {
                 PRINT("BAD_RESULT %s element=%u\n", t->name, j);
@@ -123,7 +136,7 @@ static int check_result(const struct test *t, unsigned trips)
         return 1;
     }
     for (unsigned j = 0; j < words; ++j) {
-        if (out[j] != expected || (pair && out[16 + j] != expected)) {
+        if (out[j] != expected || (pair && out[second_bank + j] != expected)) {
             PRINT("BAD_RESULT %s word=%u got=%lx expected=%lx\n", t->name, j, out[j], expected);
             return 0;
         }
@@ -162,6 +175,7 @@ static int run(const struct test *t)
     struct job job = prepare(t);
     unsigned events[NCOUNTERS];
     unsigned trips = iterations + 1;
+    unsigned wide = register_words == MAX_REGISTER_WORDS;
     int gate = t->tier[0] == 'A' && t->tier[1] == '1' && (ENV[1] == '0' || ENV[1] == '2');
 #ifdef MATRIX_SIM
     // A1 trains need to amortize the seed, checksum and drain even in CI.
@@ -176,8 +190,8 @@ static int run(const struct test *t)
         unsigned words = 512;
 #ifndef MATRIX_SIM
         if (t->run == vle32_m8_stream_2m) {
-            trips = 256;
             words = (2U << 20) / sizeof(uint64_t);
+            trips = words / (t->unroll * t->groups * register_words);
         }
 #endif
         for (unsigned j = 0; j < words; ++j)
@@ -228,8 +242,8 @@ static int run(const struct test *t)
             // Subtract the measured seed or result-store beats. Check both
             // windows against the known train length. Always charge the full
             // elapsed time, since short-run cache and branch costs can vary.
-            unsigned long setup = t->event == GRP ? 32 : t->event == ST ? 8 : 0;
-            unsigned long per_trip = t->unroll * t->beats;
+            unsigned long setup = t->event == GRP ? 32 : t->event == ST ? 2 * register_words : 0;
+            unsigned long per_trip = t->unroll * t->beats[wide];
             unsigned long control = 0;
             for (int j = 3; j <= 10; ++j)
                 if (events[j] == t->event)
@@ -283,7 +297,7 @@ static int run(const struct test *t)
     if (!(passes & 1))
         return 1;
     unsigned long beats = counts[t->event];
-    unsigned long capacity = cycles * t->divisor;
+    unsigned long capacity = cycles * t->divisor[wide];
     unsigned long bp = (10000 * beats + capacity / 2) / capacity;
     int ok = active <= cycles && beats <= active && beats <= capacity &&
              (!gate || 5 * beats >= 4 * capacity);
@@ -314,7 +328,7 @@ int main(int argc, char **argv)
 int main(void)
 {
     if (!init()) {
-        PRINT("Requires VLEN 256\n<<FAIL>>\n");
+        PRINT("Requires VLEN 256 or 512\n<<FAIL>>\n");
         return 1;
     }
 #endif

@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check the complete VLEN 256 DDR UART matrix independently of its C driver."""
+"""Check the DDR utilization matrix independently of its C driver."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,24 +34,34 @@ class Case:
     divisor: int
 
 
-def cases() -> dict[str, Case]:
+def cases(vlen: int = 256) -> dict[str, Case]:
     """Read only constant fields, leaving assembly and reference expressions alone."""
+    assert vlen in (256, 512), f"unsupported matrix VLEN {vlen}"
+    wide = int(vlen == 512)
     result = {}
     for line in (APP / "matrix.def").read_text().splitlines():
         if line.startswith("CASE("):
-            name, tier, event, *shape, _ = (
-                field.strip() for field in line[5:].split(",", 8)
+            name, tier, event, sew, groups, unroll, b256, b512, d256, d512, _ = (
+                field.strip() for field in line[5:].split(",", 10)
             )
             if name == "vle32_m8_stream_2m":
                 continue  # full-size bare-metal and Linux builds only
             assert name not in result, name
-            result[name] = Case(tier, event, *map(int, shape))
+            result[name] = Case(
+                tier,
+                event,
+                int(sew),
+                int(groups),
+                int(unroll),
+                int((b256, b512)[wide]),
+                int((d256, d512)[wide]),
+            )
     return result
 
 
-def check_output(output: str, page: str = "") -> int:
+def check_output(output: str, page: str = "", *, vlen: int = 256) -> int:
     """Require exact integer grades, full coverage and representative stall pulses."""
-    expected = cases()
+    expected = cases(vlen)
     if page:
         assert page in {"bare", "4k", "2m"}
         expected = {"vle32_m8_warm": expected["vle32_m8_warm"]}

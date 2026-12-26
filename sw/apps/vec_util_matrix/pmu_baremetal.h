@@ -151,8 +151,10 @@ static int init(void)
 {
     vt_enable_vector();
     vt_trap_install();
-    if (vt_vlenb() != 32)
+    unsigned long bytes = vt_vlenb();
+    if (bytes != 32 && bytes != 64)
         return 0;
+    register_words = bytes / sizeof(uint64_t);
     check_selectors();
 #ifdef MATRIX_SMODE
     map_supervisor();

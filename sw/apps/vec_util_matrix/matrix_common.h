@@ -39,12 +39,13 @@ enum event {
 };
 enum { CYCLES = 9, INSTRET = 10, NCOUNTERS = 11 };
 enum { A, B, C };
-enum pattern { I, D, ALT, WI, HI, F, WF, IX };
+enum pattern { I, D, ALT, WI, HI, F, WF, IX, RED_E8 };
 typedef void (*kernel)(unsigned, void *, void *, uint64_t, uint64_t, uint64_t);
 struct test {
     const char *name, *tier;
     kernel run;
-    unsigned event, width, groups, unroll, beats, divisor;
+    unsigned event, width, groups, unroll;
+    unsigned beats[2], divisor[2];
     enum pattern input;
 };
 struct job {
@@ -64,7 +65,9 @@ enum { iterations = 256 };
 #include "matrix.def"
 #undef CASE
 
-static _Alignas(64) uint64_t result[32];
+enum { RESULT_REGS = 8, MAX_REGISTER_WORDS = 8 };
+static _Alignas(64) uint64_t result[RESULT_REGS * MAX_REGISTER_WORDS];
+static unsigned register_words;
 #ifndef MATRIX_LINUX
 // Keep identical data addresses across the three supervisor builds even
 // when their page tables occupy different amounts of BSS.

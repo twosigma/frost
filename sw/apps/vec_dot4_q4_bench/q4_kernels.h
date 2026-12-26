@@ -15,7 +15,7 @@
  */
 
 /**
- * Matrix-vector product with a packed 4-bit matrix, at VLEN 256.
+ * Matrix-vector product with a packed 4-bit matrix at VLEN 256 and 512.
  *
  * The n columns are cut into blocks of 32 and the nc rows into tiles of 32.
  * Both counts are positive multiples of 32. Each output word is
@@ -27,8 +27,9 @@
  * one FP32 fused multiply-add per block, in the rounding mode of frm. The FP
  * flags accumulate in fflags.
  *
- * vy holds the activations in ggml's Q8_0 layout, 34 bytes per block: an FP16
- * scale, then 32 signed bytes.
+ * At VLEN 256, vy holds ggml Q8_0 activation blocks: an FP16 scale, then
+ * 32 signed bytes. At VLEN 512, vy holds the signed bytes for all blocks,
+ * then their FP16 scales.
  *
  * vx holds the weights, one tile after the other. A tile stores 512 bytes of
  * weights per block, then 32 FP16 row scales per block. The 512 bytes are four
@@ -67,5 +68,8 @@ q4_gemv_fn dot4_32;
  * is faster than dot4_32 on a core built with FROST_DOT_FP_PAIR=1 and slower on
  * one built without it. */
 q4_gemv_fn dot4_split;
+
+/* Process one 32-row tile at VLEN 512. */
+q4_gemv_fn mv4_512;
 
 #endif /* Q4_KERNELS_H */

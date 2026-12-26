@@ -802,7 +802,11 @@ def _validate_native_uart(
     elif app_name == "vec_util_matrix":
         from vector_pmu import check_output as check_utilization
 
-        check_utilization(uart_text, env.get("FROST_VEC_UTIL_PAGE", ""))
+        check_utilization(
+            uart_text,
+            env.get("FROST_VEC_UTIL_PAGE", ""),
+            vlen=int(env.get("VLEN", "256")),
+        )
     elif app_name == "vec_perf_bench":
         vlen_raw = env.get("VLEN", "").strip()
         if not vlen_raw.isdigit() or int(vlen_raw) <= 0:
