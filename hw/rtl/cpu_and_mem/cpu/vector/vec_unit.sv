@@ -1097,7 +1097,9 @@ module vec_unit #(
   assign join_hit = (e_rw_mask & int_wr) | (e_wr_mask & int_rw);
   assign peer_hit = (e_rw_mask & pair_wr_q) | (e_wr_mask & pair_rw_q);
   if (Pair) begin : gen_pair
-    pair_class_t viq_pair_q[Depth];
+    // Store packed words. Some readers collapse an array of structs here
+    // to a single entry. The head assignment restores the packed fields.
+    logic [$bits(push_pair)-1:0] viq_pair_q[Depth];
     logic stable_head, late_join, next_is_fp;
     assign head_pair = viq_pair_q[head_q];
     assign stable_head = count_q != '0 && !pop;

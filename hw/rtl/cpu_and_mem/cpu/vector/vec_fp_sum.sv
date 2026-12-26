@@ -114,24 +114,31 @@ module vec_fp_sum #(
     logic add;
     logic [63:0] data;
   } partial_t;
-  partial_t pipe_q[4], returning_q;
+  partial_t returning_q;
+  // Use plain words for indexed storage. Some readers turn an array of
+  // packed structs into a single word and the field accesses into one bit.
+  // The bits follow partial_t so the selected word loads returning_q directly.
+  localparam int unsigned ValidBit = 66;
+  localparam int unsigned LiveBit  = 65;
+  localparam int unsigned AddBit   = 64;
+  logic [ValidBit:0] pipe_q[4];
   always_ff @(posedge i_clk) begin
-    pipe_q[0].add  <= left_live && b_live_q;
-    pipe_q[0].live <= left_live || b_live_q;
-    pipe_q[0].data <= left_live ? o_add_a : b_q;
+    pipe_q[0][AddBit] <= left_live && b_live_q;
+    pipe_q[0][LiveBit] <= left_live || b_live_q;
+    pipe_q[0][63:0] <= left_live ? o_add_a : b_q;
     for (int k = 1; k < 4; k++) begin
-      pipe_q[k].add  <= pipe_q[k-1].add;
-      pipe_q[k].live <= pipe_q[k-1].live;
-      pipe_q[k].data <= pipe_q[k-1].data;
+      pipe_q[k][AddBit] <= pipe_q[k-1][AddBit];
+      pipe_q[k][LiveBit] <= pipe_q[k-1][LiveBit];
+      pipe_q[k][63:0] <= pipe_q[k-1][63:0];
     end
     if (i_rst) begin
-      for (int k = 0; k < 4; k++) pipe_q[k].valid <= 1'b0;
+      for (int k = 0; k < 4; k++) pipe_q[k][ValidBit] <= 1'b0;
       returning_q.valid <= 1'b0;
     end else begin
-      pipe_q[0].valid <= unordered_q && u_add;
-      pipe_q[1].valid <= pipe_q[0].valid;
-      pipe_q[2].valid <= pipe_q[1].valid && o_add_dw >= 2;
-      pipe_q[3].valid <= pipe_q[2].valid && o_add_dw == 3;
+      pipe_q[0][ValidBit] <= unordered_q && u_add;
+      pipe_q[1][ValidBit] <= pipe_q[0][ValidBit];
+      pipe_q[2][ValidBit] <= pipe_q[1][ValidBit] && o_add_dw >= 2;
+      pipe_q[3][ValidBit] <= pipe_q[2][ValidBit] && o_add_dw == 3;
       case (o_add_dw)
         3: returning_q <= pipe_q[3];
         2: returning_q <= pipe_q[2];

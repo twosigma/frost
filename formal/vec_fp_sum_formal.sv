@@ -632,11 +632,21 @@ module vec_fp_sum_formal #(
     assign expected_inv = live2_q && snan(raw2_q, dw_q == 3);
     assign expected_flags = flags_q | (add_valid ? i_add_flags : 5'd0) | {input_nv_q, 4'b0};
 
+    // Decode the packed pipeline words independently of the RTL bit indices.
+    typedef struct packed {
+      logic valid;
+      logic live;
+      logic add;
+      logic [63:0] data;
+    } partial_t;
+    partial_t dut_pipe[4], peer_pipe[4];
     for (genvar k = 0; k < 4; k++) begin : g_flight
-      assign pending[k] = dut.pipe_q[k].valid;
-      assign pending_live[k] = pending[k] && dut.pipe_q[k].live;
-      assign pending_add[k] = pending[k] && dut.pipe_q[k].add;
-      assign pending_bit[k] = dut.pipe_q[k].data[bit_pos_q];
+      assign dut_pipe[k] = dut.pipe_q[k];
+      assign peer_pipe[k] = peer.pipe_q[k];
+      assign pending[k] = dut_pipe[k].valid;
+      assign pending_live[k] = pending[k] && dut_pipe[k].live;
+      assign pending_add[k] = pending[k] && dut_pipe[k].add;
+      assign pending_bit[k] = dut_pipe[k].data[bit_pos_q];
     end
     assign pending[4] = dut.returning_q.valid;
     assign pending_live[4] = pending[4] && dut.returning_q.live;
@@ -806,10 +816,10 @@ module vec_fp_sum_formal #(
             (pending_add & ~pending_live) == 0);
         n_peer_calendar :
         assert ((ret[1] && peer.returning_q.add) == other_valid &&
-            {peer.pipe_q[3].valid && peer.pipe_q[3].add,
-             peer.pipe_q[2].valid && peer.pipe_q[2].add,
-             peer.pipe_q[1].valid && peer.pipe_q[1].add,
-             peer.pipe_q[0].valid && peer.pipe_q[0].add} ==
+            {peer_pipe[3].valid && peer_pipe[3].add,
+             peer_pipe[2].valid && peer_pipe[2].add,
+             peer_pipe[1].valid && peer_pipe[1].add,
+             peer_pipe[0].valid && peer_pipe[0].add} ==
             (other_flight_q[3:0] & 4'((1 << (latency_q-1))-1)));
         n_peer_occupancy :
         assert ((!peer.b_live_q || used[1] != 0) && (!peer.acc1_live_q || used[1] == 2));
@@ -880,9 +890,8 @@ module vec_fp_sum_formal #(
       end
       if (k < 4) begin : g_stage
         always_ff @(posedge i_clk) begin
-          if (past_valid && !i_rst) n_age : assert (dut.pipe_q[k].valid == peer.pipe_q[k].valid);
-          if (check)
-            d_seed_age : assert (any_q || !pending_live[k] || dut.pipe_q[k].data == seed_q);
+          if (past_valid && !i_rst) n_age : assert (dut_pipe[k].valid == peer_pipe[k].valid);
+          if (check) d_seed_age : assert (any_q || !pending_live[k] || dut_pipe[k].data == seed_q);
         end
         if (k > 0) begin : g_delay
           always_ff @(posedge i_clk) begin
@@ -893,8 +902,7 @@ module vec_fp_sum_formal #(
               ) && pending_bit[k] == $past(
                   pending_bit[k-1]
               )));
-              p_peer_age :
-              assert (!peer.pipe_q[k].valid || peer.pipe_q[k] == $past(peer.pipe_q[k-1]));
+              p_peer_age : assert (!peer_pipe[k].valid || peer_pipe[k] == $past(peer_pipe[k-1]));
             end
           end
         end
@@ -929,15 +937,15 @@ module vec_fp_sum_formal #(
               copy_bit
           )))));
           p_other_copy :
-          assert (!peer.pipe_q[0].valid || (peer.pipe_q[0].live == $past(
+          assert (!peer_pipe[0].valid || (peer_pipe[0].live == $past(
               peer.left_live || peer.b_live_q
-          ) && peer.pipe_q[0].add == $past(
+          ) && peer_pipe[0].add == $past(
               other_add
-          ) && peer.pipe_q[0].data == $past(
+          ) && peer_pipe[0].data == $past(
               peer.left_live ? other_a : other_b
           )));
-          p_return : assert (!ret[0] || dut.returning_q == $past(dut.pipe_q[latency_q-2]));
-          p_other_return : assert (!ret[1] || peer.returning_q == $past(peer.pipe_q[latency_q-2]));
+          p_return : assert (!ret[0] || dut.returning_q == $past(dut_pipe[latency_q-2]));
+          p_other_return : assert (!ret[1] || peer.returning_q == $past(peer_pipe[latency_q-2]));
         end
       end
     end
