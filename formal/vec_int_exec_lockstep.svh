@@ -463,9 +463,15 @@ always_comb begin
       assert (g_fix_v == d_fix_v);
       assert (g_msk_v == d_msk_v);
       assert ({gold.u_div.busy_q, gold.u_div.o_valid} == {dut.u_div.busy_q, dut.u_div.o_valid});
-      if (gold.u_div.busy_q) begin
-        assert (gold.u_div.count_q <= 7'd63);
-        assert (gold.u_div.count_q == dut.u_div.count_q);
+      assert (gold.u_div.state_q <= 3'd4 && gold.u_div.state_q == dut.u_div.state_q);
+      if (gold.u_div.state_q == 3'd1) begin
+        assert ({gold.u_div.dividend_mag_q, gold.u_div.d1_q} ==
+                {dut.u_div.dividend_mag_q, dut.u_div.d1_q});
+      end else if (gold.u_div.state_q == 3'd2) begin
+        assert ({gold.u_div.pow2_q, gold.u_div.steps_left_q} ==
+                {dut.u_div.pow2_q, dut.u_div.steps_left_q});
+      end else if (gold.u_div.state_q == 3'd3) begin
+        assert (gold.u_div.steps_left_q == dut.u_div.steps_left_q);
       end
 
       // mul_rem_q inductive relation in STREAM_ISSUE=0 (always 0 by IDLE/PRE;

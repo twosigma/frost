@@ -706,3 +706,18 @@ addition levels form four 17-bit pairs and two 18-bit sums alongside
 the last multiplier stage and product assembly. The existing e32
 accumulators add the sign- or zero-extended sums to the old destination
 with the same six-cycle lane latency.
+
+## Integer division
+
+`vec_div_lane` implements radix-4 restoring division with leading-zero
+quotient-length skipping and early exits over the 64-bit extended operand
+interface driven by `vec_int_exec`:
+
+- Divide by zero, `|a| < |b|`, `|b| == 1` (including `INT_MIN / -1` at every
+  SEW), and `|a| == |b|` finish in two cycles (`ST_PREP`).
+- Power-of-two divisors (`|b| = 2^k`, `k >= 1`) reuse the 128-bit alignment
+  shifter and mask with `|b| - 1` to finish in three cycles (`ST_ALIGN`).
+- General divisions run `floor((clz(|b|) - clz(|a|)) / 2) + 1` radix-4 steps
+  (`1..32`, producing two quotient bits per cycle via three parallel 67-bit
+  trial subtractions) followed by a registered sign stage (`ST_SIGN`), giving
+  worst-case lane latencies of 8/12/20/36 cycles for SEW 8/16/32/64.
