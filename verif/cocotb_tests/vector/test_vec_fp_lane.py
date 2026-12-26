@@ -138,7 +138,7 @@ async def mixed_returns(dut: Any) -> None:
     rng.shuffle(directed)
     accepted: set[tuple[str, int, int]] = set()
     iterative_forms: set[tuple[str, int]] = set()
-    # A widening conversion occupies the arithmetic input nine cycles later.
+    # A widening conversion occupies the arithmetic input two cycles later.
     reserved: set[int] = set()
     cycle = 0
     for slot in range(mixed_end + iterative_spacing * len(iterative_cases)):
@@ -221,9 +221,13 @@ async def mixed_returns(dut: Any) -> None:
             # The lane registers the request and the return around the unit.
             return_delay = unit_latency + 2
         else:
-            latency = {1: 4, 3: 8, 4: 10, 5: 11, 6: 6}.get(
-                kind, 18 if wide else 17 if dw == 16 else 9
-            )
+            latency = {
+                1: 4,
+                3: 8,
+                4: 10,
+                5: 4 if aw < dw else 11,
+                6: 6,
+            }.get(kind, 11 if wide else 9)
             return_delay = latency - 1
         for _ in range(32):
             ready = not direct or cycle not in reserved
@@ -255,7 +259,7 @@ async def mixed_returns(dut: Any) -> None:
                 else:
                     accepted.add((name, sew, rm))
                 if wide:
-                    reserved.add(cycle + 9)
+                    reserved.add(cycle + 2)
                 latencies.add(latency)
                 kinds.add(kind)
                 formats.add(dw)
@@ -289,7 +293,7 @@ async def mixed_returns(dut: Any) -> None:
     assert accepted == required, required - accepted
     assert not pending
     assert checked > 6000
-    assert latencies == {0, 4, 6, 8, 9, 10, 11, 17, 18}
+    assert latencies == {0, 4, 6, 8, 9, 10, 11}
     assert kinds == set(range(7))
     assert formats == {8, 16, 32, 64}
     assert iterative_forms == set(iterative_cases)
@@ -359,7 +363,7 @@ async def test_mixed_formats(dut: Any) -> None:
             "i_neg_add": 0,
         }.items():
             getattr(dut, pin).value = value
-        delay = {3: 7, 4: 9, 6: 5}.get(kind, 16 if dw == 1 else 17)
+        delay = {3: 7, 4: 9, 6: 5}.get(kind, 8 if dw == 1 else 10)
         for _ in range(24):
             await Timer(1, unit="ns")
             due = cycle + delay
@@ -406,7 +410,7 @@ def lane_request(case: Case) -> tuple[dict[str, int], int, tuple[int, int]]:
         sub = {"f2i": 0, "i2f": 2, "f2f": 4}[name] + int(case.signed or case.rm == 5)
         name = f"cvt{base + sub}"
         assert allowed(name, sew) and geometry(name, sew)[:2] == (sw, dw)
-        delay = {3: 7, 4: 9, 5: 10}[kind]
+        delay = {3: 7, 4: 9, 5: 3 if sw < dw else 10}[kind]
     elif name in ("div", "sqrt"):
         kind, op = 2, int(name == "sqrt")
         delay = Format(sw).frac + 13
@@ -415,7 +419,7 @@ def lane_request(case: Case) -> tuple[dict[str, int], int, tuple[int, int]]:
         delay = 3
     else:
         kind, op = 0, 0 if name in FUSED_SIGNS else {"mul": 1, "add": 2}[name]
-        delay = 16 if dw == 16 else 8
+        delay = 8
         if name == "add":
             # The lane routes the second operand to C in the FMA unit.
             b, c = c, b

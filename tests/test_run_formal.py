@@ -5510,7 +5510,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_lane_dead_ff_equiv.sby",
-        "Widener invalid lemma, general and executor lanes (excluding pipelined estimates), both VRF latencies and complete vector engine writeback.",
+        "Widener invalid lemma, skew-matched general and executor lanes (excluding pipelined estimates), both VRF latencies and complete vector engine writeback.",
         tasks=(
             "widener_prove",
             "widener_cover",

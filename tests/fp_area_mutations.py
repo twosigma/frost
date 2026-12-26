@@ -435,7 +435,7 @@ MUTATIONS = (
         "vec_fp_lane_dead_ff_equiv",
         "general_prove",
         "vec_fp_lane",
-        "wide_b_narrow = narrow_q[7]",
+        "wide_b_narrow = narrow_q",
         "wide_b_narrow = 1'b1",
         "assert ({gold.fma_a",
     ),
@@ -779,7 +779,7 @@ MUTATIONS = (
         "vec_ordered_sum",
         ".i_double(i_dw == 2'd3)",
         ".i_double(i_dw != 2'd3)",
-        "u_add.i_a == dut.g_format",
+        "u_add.i_a == (wide ? dut_add_a_q",
     ),
 )
 

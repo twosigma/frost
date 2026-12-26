@@ -136,7 +136,7 @@ module vec_fp_roll_unit_formal #(
   if (!LOCAL_CHECK) begin : g_trace
     logic [1:0] pops, completions;
     logic [ 5:0] beats;
-    wire  [ 7:0] second = vec_pkg::FpRolling ? 34 : 59;
+    wire  [ 7:0] second = vec_pkg::FpRolling ? 34 : 52;
     wire  [31:0] destinations = pops == 0 ? 32'h00ff0000 : 32'hff000000;
     always @(posedge clk) begin
       if (rst) begin

@@ -30,7 +30,7 @@ module bf16_mac_equiv #(
   import bf16_spec::*;
   logic past_valid = 0;
   logic [8:0] direct;
-  logic [17:0] legacy;
+  logic [10:0] legacy;
   logic [15:0] rhs;
   logic valid, ready, predicted, done, ref_valid, ref_done;
   logic [4:0] latency, flags;
@@ -45,8 +45,8 @@ module bf16_mac_equiv #(
 
   assign rhs   = !vf || (&b[63:16]) ? b[15:0] : 16'h7fc0;
   // A direct result cannot precede an older wide result. At distance
-  // nine present a real request and check the lane blocks the collision.
-  assign valid = request && (wide || !(|legacy[7:0]));
+  // two present a real request and check the lane blocks the collision.
+  assign valid = request && (wide || !legacy[0]);
   vec_fp_lane #(
       .EXECUTOR_ONLY(1'b1)
   ) dut (
@@ -91,20 +91,20 @@ module bf16_mac_equiv #(
   // one. Assertions below check that every direct operation enters it with its
   // operands unchanged. bf16_mac_pipe proves that the answer depends on nothing
   // else, and bf16_mac_arith compares the answer with bf16_spec::mac.
-  assign ref_valid  = INDUCTION ? dut.u_fd_fma.u_pipe.o_valid && !legacy[16] : copy_valid;
+  assign ref_valid  = INDUCTION ? dut.u_fd_fma.u_pipe.o_valid && !legacy[9] : copy_valid;
   assign ref_result = INDUCTION ? dut.u_fd_fma.u_pipe.o_result : copy_result;
   assign ref_flags  = INDUCTION ? dut.u_fd_fma.u_pipe.o_flags : copy_flags;
 
   always_comb begin
     if (!past_valid) assume (rst);
     assume (rm <= 4);
-    assert (latency == (wide ? 18 : 9));
+    assert (latency == (wide ? 11 : 9));
     assert (exponent(a[14:7]) + exponent(rhs[14:7]) + 252 inside {[0 : 508]});
   end
   always_ff @(posedge clk) begin
     past_valid <= 1;
     direct <= rst ? 0 : {direct[7:0], valid && ready && !wide};
-    legacy <= rst ? 0 : {legacy[16:0], valid && ready && wide};
+    legacy <= rst ? 0 : {legacy[9:0], valid && ready && wide};
     x <= {a, 16'd0};
     y <= {rhs, 16'd0};
     z <= c;
@@ -114,21 +114,21 @@ module bf16_mac_equiv #(
     expected[0] <= mac(a, rhs, c, rm);
     for (int i = 1; i < 9; i++) expected[i] <= expected[i-1];
     if (past_valid) begin
-      assert (ready == (wide || !legacy[8]));
-      assert (predicted == (wide || !legacy[7]));
+      assert (ready == (wide || !legacy[1]));
+      assert (predicted == (wide || !legacy[0]));
       assert (ref_valid == direct[7] && ref_done == direct[8]);
-      assert (!(direct[8] && legacy[17]));
-      assert (done == (direct[8] || legacy[17]));
+      assert (!(direct[8] && legacy[10]));
+      assert (done == (direct[8] || legacy[10]));
       if (direct[8]) begin
         assert ({result, flags} == {32'b0, delayed});
         if (!INDUCTION) assert (delayed == expected[8]);
       end
-      if (legacy[17]) assert ({result, flags} == {64'h40400000, 5'd0});
+      if (legacy[10]) assert ({result, flags} == {64'h40400000, 5'd0});
       cover (valid && !wide && !ready && predicted);
-      cover (legacy[17] && direct[7]);
+      cover (legacy[10] && direct[7]);
       cover (direct[8] && legacy[7]);
       cover (&direct);
-      cover (rst && direct[5] && legacy[16]);
+      cover (rst && direct[5] && legacy[9]);
       cover (done && result == 64'h80000000 && flags == 0);
       cover (done && result == 64'h3f7fffff && flags == 1);
       cover (done && result == 64'h00800000 && flags == 3);
@@ -143,14 +143,14 @@ module bf16_mac_equiv #(
   // the lane's outstanding work to the scoreboard even before it returns.
   // Check these assertions in the base case as well as the induction step.
   if (INDUCTION) begin : g_induction
-    logic [15:0] booked, wide_slot;
+    logic [8:0] booked, wide_slot;
     logic selectors_match;
     always_comb begin
       // The selector counts down while transaction ages count up.
-      // Entry is age zero. A direct return is nine cycles earlier.
+      // Entry is age zero. A direct return is two cycles earlier.
       selectors_match = 1;
-      for (int k = 0; k < 16; k++) begin
-        wide_slot[k] = legacy[16-k];
+      for (int k = 0; k < 9; k++) begin
+        wide_slot[k] = legacy[9-k];
         booked[k] = wide_slot[k];
         if (k < 7) booked[k] |= direct[7-k];
         if (booked[k])
@@ -158,16 +158,15 @@ module bf16_mac_equiv #(
       end
       if (past_valid) begin
         assert (dut.entry_valid_q == (legacy[0] || direct[0]));
-        assert (!(legacy[0] && direct[0]) && !(|(direct & legacy[17:9])));
+        assert (!(legacy[0] && direct[0]) && !(|(direct & legacy[10:2])));
         if (dut.entry_valid_q)
           assert (dut.entry_kind_q == 0 && dut.entry_dw_q == 2 &&
               dut.entry_aw_q == (legacy[0] ? 1 : 2) && dut.entry_bw_q == dut.entry_aw_q);
-        // This interface offers no FP16 operation to share the pipeline.
-        assert (dut.wide_valid_q == legacy[9:1] && dut.half_valid_q == 0);
+        assert (dut.wide_valid_q == legacy[2:1]);
         assert (dut.select_valid_q == booked && selectors_match);
         // A widening conversion can already be in flight at the start
         // of induction. Check the exact operands where the paths join.
-        if (legacy[9])
+        if (legacy[2])
           assert (dut.fma_start && dut.fma_dw == 2 && dut.fma_op == 0 &&
               !dut.fma_neg_prod && !dut.fma_neg_add && !dut.wide_a_nv_q &&
               !dut.wide_b_nv_q && dut.wide_nv_q == 0 &&

@@ -32,9 +32,10 @@ accumulator width, rounding mode, source and accumulator enter; result valid,
 result bits and flags leave. Widths remain fixed from the cycle before a
 request until its completion. A widening request also holds its operands and
 rounding mode that long. One `vec_f2f_widen` serves both source formats: the
-exact conversion passes through three registers, the add starts nine cycles after
+exact conversion passes through two register stages (`u_widen` plus
+`converted_q`/`signaling_q`), the add starts two cycles after
 the request, and the conversion's NV flag follows the result. This gives
-thirteen/fourteen cycles through the widening unit before executor state overhead. Same-width operations bypass
+six/seven cycles through the widening unit before executor state overhead. Same-width operations bypass
 conversion. FP16 sums, the other reductions and all other arithmetic use
 `vec_fp_lane`.
 
@@ -47,7 +48,7 @@ the rounded result. At a register boundary it goes directly to the read
 sequence. Within a snapshot a serial reduction goes directly to operand
 extraction. The next source and continuation
 decision are registered while the current add is in flight, which needs at
-least two adder clocks; the adder has four or five (thirteen or fourteen
+least two adder clocks; the adder has four or five (six or seven
 when widening). Masked elements
 retain the previous accumulator and contribute no flags. Operand and result
 selection use the stable width and continuation state, and the adder's operand

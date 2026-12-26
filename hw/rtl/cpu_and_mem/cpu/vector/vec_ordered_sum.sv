@@ -19,9 +19,10 @@
 // from the cycle before a request until its result returns, so their
 // comparison is registered. A widening request also holds its operands and
 // rounding mode through the cycle that returns its result. Its addition starts
-// nine cycles after the request, once the element is exactly converted, and
-// the conversion's signaling-NaN flag joins the addition's flags. A same-width
-// request adds at once and needs its operands for that cycle only.
+// two cycles after the request, once the element passes through vec_f2f_widen
+// and the conversion output register, and the conversion's signaling-NaN flag
+// joins the addition's flags. A same-width request adds at once and needs its
+// operands for that cycle only.
 module vec_ordered_sum (
     input logic i_clk,
     i_rst,
@@ -38,23 +39,21 @@ module vec_ordered_sum (
   logic widening;
   always_ff @(posedge i_clk) widening <= i_aw != i_dw;
 
-  // Edges since a widening request. The held element passes through three
-  // free-running registers, the last of which feeds the addition.
-  logic [ 8:0] widen_valid_q;
-  logic [31:0] source_q;
+  // Edges since a widening request. The source passes through vec_f2f_widen
+  // and the registered conversion output before feeding the addition.
+  logic [1:0] widen_valid_q;
   logic [63:0] converted, converted_q;
   logic signaling, signaling_q;
   vec_f2f_widen u_widen (
       .i_clk(i_clk),
       .i_double(i_dw == 2'd3),
-      .i_a(source_q),
+      .i_a(i_a[31:0]),
       .o_result(converted),
       .o_invalid(signaling)
   );
   always_ff @(posedge i_clk) begin
     if (i_rst) widen_valid_q <= '0;
-    else widen_valid_q <= {widen_valid_q[7:0], i_valid && widening};
-    source_q <= i_a[31:0];
+    else widen_valid_q <= {widen_valid_q[0], i_valid && widening};
     converted_q <= converted;
     signaling_q <= signaling;
   end
@@ -63,7 +62,7 @@ module vec_ordered_sum (
   logic [1:0][63:0] result;
   logic [1:0][4:0] flags;
   logic add_valid;
-  assign add_valid = widening ? widen_valid_q[8] : i_valid;
+  assign add_valid = widening ? widen_valid_q[1] : i_valid;
   for (genvar d = 2; d <= 3; d++) begin : g_format
     localparam int DW = 8 << d;
     localparam int DE = d == 2 ? 8 : 11;
@@ -86,7 +85,7 @@ module vec_ordered_sum (
         .o_flags(add_flags)
     );
     always_ff @(posedge i_clk) begin
-      invalid_q <= {invalid_q[Stages-2:0], widen_valid_q[8] && signaling_q};
+      invalid_q <= {invalid_q[Stages-2:0], widen_valid_q[1] && signaling_q};
     end
     assign result[d-2] = 64'(add_result);
     assign flags[d-2]  = add_flags | {invalid_q[Stages-1], 4'b0};

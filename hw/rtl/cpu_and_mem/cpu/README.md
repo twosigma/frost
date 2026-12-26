@@ -2308,9 +2308,16 @@ Each `vec_fp_lane` shares one
 seven-stage scalar `fp_fma_pipe` among FP16, FP32 and FP64 through `vec_fd_fma`,
 which boxes raw FP32 inputs and strips result boxing. FP16 fields enter at the
 FP32 positions with their own bias, and `ENABLE_FP16` adds a rounder for them
-beside the last stage. The scalar pipeline leaves it out. The lane holds operands
-of FP16 and widening arithmetic in one line of nine registers. FP16 leaves the
-line after eight and widening after nine, so both keep their latencies.
+beside the last stage. The scalar pipeline leaves it out. Direct FP16, FP32 and
+FP64 multiply-add operations launch immediately on accept (unit depth 7, lane
+latency 9). Widening arithmetic uses a two-register line with two
+`vec_f2f_widen` units reading the entry register directly beside stage 0 before
+entering the shared multiply-add pipeline (unit depth 9, lane latency 11);
+widening FP-to-FP conversions (`vfwcvt.f.f`) return from stage 1 (unit depth 2,
+lane latency 4), while narrowing conversions (`vfncvt.f.f`) use `vec_f2f` (unit
+depth 9, lane latency 11). Widening ordered sums in `vec_ordered_sum` likewise
+use a two-cycle exact conversion (`vec_f2f_widen` plus registered output,
+six/seven clocks total).
 Each physical lane has one `vec_fp_misc_multi`, `vec_fdivsqrt_multi`,
 `vec_fp_estimate_multi`, `vec_f2i_multi` and `vec_i2f_multi`. Each fixed
 pipeline accepts a new format every cycle and returns its registered format.
@@ -2318,8 +2325,6 @@ pipeline accepts a new format every cycle and returns its registered format.
 4, lane latency 6) across FP16, FP32 and FP64 with `o_pmu_normalize` tied low.
 Divide runs exclusively for the original number of steps for that format, and
 probes for other formats retain their independent ready bits.
-Two `vec_f2f_widen` units near the end of the operand line do exact widening of
-either operand, and the `vec_f2f` pairs do rounded narrowing.
 A widening operation carries conversion invalid through the seven F/D stages.
 Only the executor specialization can omit the already-wide B bypass. Widening
 reductions use the ordered adder. The standalone lane keeps both bypasses.

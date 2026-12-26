@@ -90,7 +90,7 @@ async def ordered_reductions(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
             assert not int(dut.o_valid.value), key
             native = aw == dw
-            latency = (3 if dw == 32 else 4) + (0 if native else 9)
+            latency = (3 if dw == 32 else 4) + (0 if native else 2)
             actual_acc = expected_acc = seed
             actual_flags = expected_flags = 0
             for index, a in enumerate(values):
