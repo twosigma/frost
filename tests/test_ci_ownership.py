@@ -875,6 +875,7 @@ def test_required_jobs_and_slow_owners() -> None:
     assert fetches[0]["with"]["recursive"] == "sw/apps/riscv_tests/riscv-tests"
     assert fetches[1]["if"] == "matrix.group == 'dependencies'"
     assert set(fetches[1]["with"]["paths"].split()) == {
+        "sw/apps/coremark/coremark",
         "sw/apps/coremark_pro/coremark-pro",
         "sw/apps/arch_test/riscv-arch-test",
     }
