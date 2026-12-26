@@ -182,7 +182,7 @@ abstract: setundef -undriven -anyseq
 abstract: opt_clean
 # The assumption counts include valid and tag equality for each of three
 # station bypass copies, plus equality of the four recovery hold copies.
-concrete: select -assert-count 796 t:$check r:FLAVOR=assert %i
+concrete: select -assert-count 799 t:$check r:FLAVOR=assert %i
 concrete: select -assert-count 63 t:$check r:FLAVOR=assume %i
 concrete: select -assert-count 21 t:$check r:FLAVOR=cover %i
 # Keep the nine goals that need all four frames.

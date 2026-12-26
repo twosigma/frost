@@ -38,7 +38,7 @@ Glue that is large enough to stand alone lives in submodules:
 | `sq_early_addr_pipeline` | `store_addr/` | Early store addresses for both dispatch slots, with persistent repair |
 | `sc_pending_unit` | `atomics/` | Store-conditional table and fire decision |
 | `lq_coherence_port` | `coherence/` | The core's side of the DMA coherence handshake: holds atomics off an admitted line, invalidates the LQ's copies, and marks loads that observed the line for replay (see the [cache library](../../../../lib/cache/README.md)) |
-| `mem_wakeup_merge` | `wakeup/` | Early load wakeup for INT_RS, MEM_RS, and FP_RS |
+| `mem_wakeup_merge` | `wakeup/` | Early load wakeup for INT_RS, MUL_RS, MEM_RS, and FP_RS |
 | `tomasulo_perf_counters` | `perf/` | The back-end profiling counters |
 
 The rest stays in `tomasulo_wrapper.sv`: CDB registration, flush
@@ -59,7 +59,7 @@ adapter wiring.
 | `MUL_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MUL_RS wakes from INT_RS's stage-2 registers: a multiply can issue in the cycle after the ALU operations it reads |
 | `MEM_RS_FP_STORE_SCOPE` | 1 (`riscv_pkg::MemRsFpStoreScope`) | 1: FP work closes the admission guard only while MEM_RS holds at least two operations and one of them is an FP store. 0: any two operations close it |
 | `MEM_RS_FP_COOLDOWN_SHORT` | 0 (`riscv_pkg::MemRsFpCooldownShort`) | 1: the admission guard reopens after 4 consecutive cycles without the overlap that closes it. 0: after 16 |
-| `CL_PRODUCT_WAKEUP` | 0; 1 in `cpu_ooo` | With `EARLY_LOAD_WAKEUP`, INT_RS can wake a consumer of a carry-less product a cycle before the product's registered broadcast ([early carry-less products](#early-carry-less-products)) |
+| `CL_PRODUCT_WAKEUP` | 0; 1 in `cpu_ooo` | With `EARLY_LOAD_WAKEUP`, INT_RS can wake a consumer of any completing multiply a cycle before the product's registered broadcast whenever lane 1 is idle ([early multiply products](#early-carry-less-products)) |
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
 | `LQ_PROBE_LAUNCH` | 0; 1 in `cpu_ooo` when `CACHED_TIER_EN` is set | LQ `PROBE_LAUNCH`: an ordinary cached load reads memory during its store-queue probe ([load queue](../load_queue/README.md#launch-during-the-probe)) |
 | `CACHE_NORMAL_MEMORY` | 0 | FROST enables the optional Normal read-cache/write-through policy outside the pages occupied by the debug slice |
@@ -212,15 +212,15 @@ which the wrapper formal target checks. `o_tlb_invalidate` is the ROB's
 SFENCE.VMA window OR the CSR file's `i_csr_translation_flush_req`.
 
 Both CDB lanes are registered once after the arbiter. The ROB and stations
-receive the registered lanes; INT_RS, MEM_RS, and FP_RS also receive early load
-results as described below. The grants stay combinational, so an
+receive the registered lanes; INT_RS, MUL_RS, MEM_RS, and FP_RS also receive
+early load results as described below. The grants stay combinational, so an
 adapter can clear its holding register in the cycle it is granted. The
 wrapper also keeps copies of each lane's register for particular consumers
-(per-station tag copies, an INT_RS copy with its own issue-compare valid and
-tag, four further copies of that tag for INT_RS's entry compares (two in a
-two-entry INT_RS), the ROB's head-match tags, and a 64-bit copy for the store
-early-address path). Simulation assertions check that the station and SQ
-copies always match the main register.
+(per-station tag copies, INT_RS and MUL_RS copies with their own issue-compare
+tags, INT_RS's issue-compare valid, four further copies of that tag for
+INT_RS's entry compares (two in a two-entry INT_RS), the ROB's head-match tags,
+and a 64-bit copy for the store early-address path). Simulation assertions
+check that the station and SQ copies always match the main register.
 
 A registered ALU result does not store a second copy of the ALU output. For
 other sources the registered value comes from the arbiter's value tree. For a
@@ -518,9 +518,11 @@ path waits for either.
 ## Early load wakeup
 
 With `EARLY_LOAD_WAKEUP=1` (the default), a staged load result can wake its
-dependents in INT_RS and MEM_RS one cycle before the registered CDB
-broadcast, and FP_RS does the same through a third merge. MUL_RS, the ROB, and
-the SQ receive the registered result.
+dependents in INT_RS, MUL_RS, MEM_RS, and FP_RS one cycle before the registered
+CDB broadcast through per-station merges. Like INT_RS, MUL_RS registers its
+issue-compare lane tags one edge earlier via `issue_lane_tag_bit` (with
+`LANE1=1` on lane 1 since MUL_RS does not take early multiply wakeup) so its
+tag compares start at flops. The ROB and the SQ receive the registered result.
 
 `mem_wakeup_merge` places the LQ's staged, nonfaulting result into an idle
 registered CDB lane on each station's inputs. Valid registered broadcasts
@@ -554,8 +556,8 @@ This is safe because:
   the CDB is two lanes wide. The wrapper asserts that every injected packet is
   also broadcast in the same cycle.
 - The token is built from registered LQ state and ignores recovery. During
-  recovery INT_RS, MEM_RS, and FP_RS accept no dispatch and select no entry for
-  stage 2.
+  recovery INT_RS, MUL_RS, MEM_RS, and FP_RS accept no dispatch and select no
+  entry for stage 2.
   A packet in stage 2 captured its operands earlier, so a token in a
   recovery cycle can only mark sources ready in surviving resident entries. A
   surviving consumer is older than the recovery point, so its producer load is
@@ -570,19 +572,19 @@ This is safe because:
 
 ## Early carry-less products
 
-With `CL_PRODUCT_WAKEUP=1`, a CLMUL, CLMULH or CLMULR result wakes its INT_RS
-dependents in the cycle the CDB arbiter grants it, one cycle before the
-registered broadcast. A dependent ALU operation resident in INT_RS is then
-eligible to issue three cycles after the carry-less operation instead of four.
-With `riscv_pkg::ClMulTwoStage` at 0, the product and its grant come a cycle
-later and the distances are four and five.
-Whether it issues then depends on selection priority and port availability.
-Every other station, the ROB and the integer multiplies keep the registered
-broadcast.
+With `CL_PRODUCT_WAKEUP=1`, any completing multiply result (`MUL`, `MULH*`,
+`MULW`, `CLMUL`, `CLMULH`, or `CLMULR`) wakes its INT_RS dependents in the
+cycle the CDB arbiter grants it, one cycle before the registered broadcast. A
+dependent ALU operation resident in INT_RS is then eligible to issue one cycle
+sooner (three cycles after a two-stage carry-less multiply, four cycles after a
+three-stage `MULW`, seven cycles after a six-stage `MUL`). Whether it issues
+then depends on selection priority and port availability. Every other station
+and the ROB keep the registered broadcast.
 
-The product uses INT_RS's lane 1, and only when
+The product uses INT_RS's lane 1 whenever
 
-- neither registered lane is valid,
+- registered lane 1 is idle (registered lane 0 may carry a broadcast, including
+  a preceding multiply's registered broadcast),
 - a cycle earlier the LQ neither held nor took a load result, so none is
   staged, and
 - the registered FP admission guard of
@@ -590,8 +592,7 @@ The product uses INT_RS's lane 1, and only when
   activity overlaps at least two occupied MEM_RS rows, one of them holding an FP
   store, and reopens after 16 consecutive cycles without that overlap.
 
-Otherwise its dependents wait for the registered broadcast, as they do when a
-second product completes in the cycle after an early one. The lane's issue tag
+Otherwise its dependents wait for the registered broadcast. The lane's issue tag
 must already be in a register. In the cycle before, the shim's
 `o_mul_next_tag` takes the place of the LQ's staged tag when the LQ holds no
 result, and a registered flag records that the LQ neither held nor took one.
@@ -599,14 +600,15 @@ The CDB grant still passes through one gate per tag bit.
 
 This is safe because:
 
-- MUL has the highest CDB priority and `DIRECT_MUL` completions never wait in
-  the shim, so the arbiter grants a live product's request in its own cycle
-  unless a flush kills it. The early packet is that grant, with the same tag
-  and value.
+- MUL has the highest CDB priority (always lane 0) and `DIRECT_MUL` completions
+  never wait in the shim, so the arbiter grants a live product's request on
+  lane 0 in its own cycle unless a flush kills it. The early packet is that
+  grant, with the same tag and value.
 - The registered broadcast follows on lane 0. A source that took the early
-  packet is ready by then, and the duplicate has no effect. No early packet
-  comes right after a granted one, because that one's broadcast occupies
-  lane 0. One can come right after a product that a flush dropped.
+  packet is ready by then, and the duplicate has no effect. Consecutive
+  completing multiplies both wake early when lane 1 is idle and no load is
+  staged: the first broadcasts on lane 0 while the second wakes INT_RS on
+  lane 1. A busy lane 1 refuses the second early packet.
 - Dispatch does not see the early packet (`DISPATCH_CDB_2_VIEW`). A source
   dispatched in the grant cycle is written unready, so it can use the next
   registered broadcast without an extra deferred-capture cycle. Actual issue
@@ -664,7 +666,7 @@ consecutive dependent issue after admission reopens. INT_RS registers
 admitted-valid copies alongside raw producer validity using the next guard.
 The stations compare source tags against those copies, so the separate
 admission register does not feed their ready selection through the ALU lanes.
-It does gate the [early carry-less product](#early-carry-less-products) on
+It does gate the [early multiply product](#early-carry-less-products) on
 INT_RS's lane 1. Assertions compare the admitted exports with raw validity
 qualified by the reference guard.
 
@@ -733,12 +735,13 @@ top-level and cache counter blocks. See the
   `tomasulo_issue_default` checks FP buffer capture, refill and held FP
   packets. `tomasulo_issue_split` checks fault addresses across FENCE tag
   reuse and load selection on release from an SC hold.
-  `tomasulo_load_wakeup` covers integer and memory wakeup, both integer issue
-  ports, operand capture, lane contention, stalls, recovery, and tag reuse
-  through retirement wraparound. `tomasulo_cl_product_wakeup` covers early
-  carry-less products: each operation on both sources and both ports, a
-  dependent chain, integer multiplies and MUL_RS consumers on the registered
-  schedule, occupied lanes, consecutive products, a product right behind one that
+  `tomasulo_load_wakeup` covers integer, multiply, and memory wakeup, both
+  integer issue ports, operand capture, lane contention, stalls, recovery, and
+  tag reuse through retirement wraparound. `tomasulo_cl_product_wakeup` covers
+  early multiply products (`CLMUL`, `CLMULH`, `CLMULR`, `MUL`, and `MULW`) on
+  idle CDB lane 1: each operation on both sources and both ports, a dependent
+  chain, MUL_RS consumers on the registered schedule, lane 0 busy with lane 1
+  idle vs both lanes busy, consecutive products, a product right behind one that
   a flush drops, dispatch in and around the grant cycle, stalls and recovery
   holds, flushes in every cycle from issue past the broadcast, and random
   programs checked against a reference. `tomasulo_b2b_wakeup` covers back-to-back

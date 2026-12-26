@@ -51,8 +51,9 @@ module tomasulo_wrapper #(
     // so it updates a matching dword or allocates a full one; 0 clears it.
     parameter bit ENABLE_L0_CACHED_STORE_UPDATE = riscv_pkg::NormalL0CachedStoreUpdate,
     parameter bit EARLY_LOAD_WAKEUP = riscv_pkg::EarlyLoadWakeup,
-    // With EARLY_LOAD_WAKEUP, a carry-less product wakes INT_RS in the cycle
-    // the CDB arbiter grants it, one cycle before its registered broadcast.
+    // With EARLY_LOAD_WAKEUP, any multiply wakes INT_RS in the cycle the CDB
+    // arbiter grants it, one cycle before its registered broadcast, whenever
+    // CDB lane 1 is idle and no load is staged.
     parameter bit CL_PRODUCT_WAKEUP = 1'b0,
     // INT_RS issues a dependent operation in the cycle after its ALU producer
     // (reservation station B2B_WAKEUP).
@@ -3113,8 +3114,8 @@ module tomasulo_wrapper #(
   riscv_pkg::cdb_broadcast_t int_issue_wakeup_0, int_issue_wakeup_1;
   logic int_rs_early_load_injected;
   assign int_rs_cdb_0 = EARLY_LOAD_WAKEUP ? int_rs_wakeup_0 : cdb_bus_int_rs_qualified;
-  // Lane 1 after the early-load merge and, in a lane neither the CDB nor a
-  // load uses, a carry-less product (gen_cl_wakeup below).
+  // Lane 1 after the early-load merge and, when lane 1 is idle and no load is
+  // staged, any completing multiply (gen_cl_wakeup below).
   localparam bit ClWakeup = CL_PRODUCT_WAKEUP && EARLY_LOAD_WAKEUP;
   riscv_pkg::cdb_broadcast_t int_rs_lane_1;
   assign int_rs_cdb_1 = EARLY_LOAD_WAKEUP ? int_rs_lane_1 : cdb_bus_2_int_rs_qualified;
@@ -3477,6 +3478,54 @@ module tomasulo_wrapper #(
   // ---------------------------------------------------------------------------
   riscv_pkg::rs_dispatch_t mul_rs_dispatch;
   riscv_pkg::rs_dispatch_t mul_rs_dispatch_2;
+  riscv_pkg::cdb_broadcast_t mul_rs_wakeup_0, mul_rs_wakeup_1;
+  riscv_pkg::cdb_broadcast_t mul_rs_cdb_0, mul_rs_cdb_1;
+  logic mul_rs_early_load_injected;
+  assign mul_rs_cdb_0 = EARLY_LOAD_WAKEUP ? mul_rs_wakeup_0 : cdb_bus_mul_qualified;
+  assign mul_rs_cdb_1 = EARLY_LOAD_WAKEUP ? mul_rs_wakeup_1 : cdb_bus_2_mul_qualified;
+
+  // Per-station flopped issue tags for MUL_RS issue compares: lane 0 takes the
+  // staged load when lane 0 is idle, lane 1 when only lane 0 is busy (MUL_RS
+  // does not take early multiply wakeup, so lane 1 uses LANE1=1).
+  (* keep = "true", equivalent_register_removal = "no" *)
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] mul_rs_issue_cdb_tag;
+  (* keep = "true", equivalent_register_removal = "no" *)
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] mul_rs_issue_cdb_2_tag;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] mul_issue_cdb_tag_next, mul_issue_cdb_2_tag_next;
+  for (genvar b = 0; b < riscv_pkg::ReorderBufferTagWidth; b++) begin : gen_mul_issue_cdb_tag_bit
+    if (EARLY_LOAD_WAKEUP) begin : gen_load_merge
+      issue_lane_tag_bit #(
+          .LANE1(1'b0)
+      ) u_lane0 (
+          .i_take(lq_fu_complete_tag_fire),
+          .i_fired(lq_fu_complete_tag_fired[b]),
+          .i_held(lq_fu_complete.tag[b]),
+          .i_cdb_valid(cdb_bus_comb.valid),
+          .i_cdb_2_valid(1'b0),
+          .i_lane_tag(cdb_bus_comb.tag[b]),
+          .o_tag(mul_issue_cdb_tag_next[b])
+      );
+      issue_lane_tag_bit #(
+          .LANE1(1'b1)
+      ) u_lane1 (
+          .i_take(lq_fu_complete_tag_fire),
+          .i_fired(lq_fu_complete_tag_fired[b]),
+          .i_held(lq_fu_complete.tag[b]),
+          .i_cdb_valid(cdb_bus_comb.valid),
+          .i_cdb_2_valid(cdb_bus_2_comb.valid),
+          .i_lane_tag(cdb_bus_2_comb.tag[b]),
+          .o_tag(mul_issue_cdb_2_tag_next[b])
+      );
+    end else begin : gen_cdb_only
+      assign mul_issue_cdb_tag_next[b]   = cdb_bus_comb.tag[b];
+      assign mul_issue_cdb_2_tag_next[b] = cdb_bus_2_comb.tag[b];
+    end
+  end
+  always_ff @(posedge i_clk) begin
+    mul_rs_issue_cdb_tag   <= mul_issue_cdb_tag_next;
+    mul_rs_issue_cdb_2_tag <= mul_issue_cdb_2_tag_next;
+  end
+
   always_comb begin
     mul_rs_dispatch         = SPLIT_RS_DISPATCH ? i_mul_rs_dispatch : i_rs_dispatch;
     mul_rs_dispatch.valid   = mul_rs_dispatch_valid;
@@ -3488,6 +3537,7 @@ module tomasulo_wrapper #(
   reservation_station #(
       .DEPTH(riscv_pkg::MulRsDepth),
       .PREPARE_ISSUE_CONTROLS(1'b1),
+      .ISSUE_CDB_META_ANCHORS(1'b1),
       // Dispatch checks capacity for both slots before asserting valid.
       .TRUST_DISPATCH_VALID(1'b1),
       .HAS_SRC3(1'b0),
@@ -3516,12 +3566,12 @@ module tomasulo_wrapper #(
       .i_intent_1(mul_rs_intent_1),
       .o_full(mul_rs_full_w),
       .o_full_for_2(mul_rs_full_for_2_w),
-      .i_cdb(cdb_bus_mul_qualified),
-      .i_cdb_2(cdb_bus_2_mul_qualified),
-      .i_issue_cdb_valid(cdb_bus_mul_qualified.valid),
-      .i_issue_cdb_tag(cdb_bus_mul_qualified.tag),
-      .i_issue_cdb_2_valid(cdb_bus_2_mul_qualified.valid),
-      .i_issue_cdb_2_tag(cdb_bus_2_mul_qualified.tag),
+      .i_cdb(mul_rs_cdb_0),
+      .i_cdb_2(mul_rs_cdb_1),
+      .i_issue_cdb_valid(mul_rs_cdb_0.valid),
+      .i_issue_cdb_tag(mul_rs_issue_cdb_tag),
+      .i_issue_cdb_2_valid(mul_rs_cdb_1.valid),
+      .i_issue_cdb_2_tag(mul_rs_issue_cdb_2_tag),
       .i_repair_valid_1(mul_done_repair_valid[0]),
       .i_repair_tag_1(i_station_bypass_tag[riscv_pkg::RepairCopyMul][0]),
       .i_repair_value_1(bypass_value_1),
@@ -3676,17 +3726,65 @@ module tomasulo_wrapper #(
       .o_injected(int_rs_early_load_injected)
   );
 
-  // A carry-less product wakes INT_RS in the cycle the arbiter grants it. MUL
-  // always wins a CDB lane, so a product in the shim's last stage is a real
-  // completion unless a flush drops it. It uses lane 1 only while neither
-  // registered lane nor a staged load does. Its registered broadcast follows
-  // on lane 0 and then has no effect on a source that already captured the
-  // value.
+  // MUL_RS captures the staged load through an idle lane, as MEM_RS, INT_RS,
+  // and FP_RS do, while its issue compares read its flopped lane tags.
+  mem_wakeup_merge #(
+      .FORMAL_STANDALONE_ENV(1'b0)
+  ) u_mul_wakeup_merge (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
+`ifndef SYNTHESIS
+      .i_check_enable(sc_check_armed && i_rst_n),
+`endif
+      .i_enable(mem_rs_early_wakeup_enable),
+      .i_load(lq_early_wakeup_load),
+      .i_registered_0(cdb_bus_mul_qualified),
+      .i_registered_1(cdb_bus_2_mul_qualified),
+      .o_wakeup_0(mul_rs_wakeup_0),
+      .o_wakeup_1(mul_rs_wakeup_1),
+      .o_injected(mul_rs_early_load_injected)
+  );
+`ifndef SYNTHESIS
+`ifdef FORMAL
+  always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
+    if (sc_check_armed && i_rst_n
+`ifndef FORMAL
+        && !$isunknown(mul_rs_early_load_injected)
+`endif
+        ) begin
+      p_mul_early_load_matches_mem :
+      assert (mul_rs_early_load_injected == mem_rs_early_load_injected);
+      p_mul_early_issue_lane0_identity :
+      assert (!mul_rs_cdb_0.valid || mul_rs_issue_cdb_tag == mul_rs_cdb_0.tag);
+      p_mul_early_issue_lane1_identity :
+      assert (!mul_rs_cdb_1.valid || mul_rs_issue_cdb_2_tag == mul_rs_cdb_1.tag);
+    end
+  end
+`else
+  logic unused_mul_rs_early_load_injected;
+  assign unused_mul_rs_early_load_injected = mul_rs_early_load_injected;
+`endif
+
+  // Any completing multiply wakes INT_RS in the cycle the arbiter grants it.
+  // MUL has highest arbiter priority and always wins CDB lane 0, so a product
+  // in the shim's last stage is a real completion unless a flush drops it. It
+  // uses lane 1 whenever registered lane 1 is idle and no load is staged (even
+  // while registered lane 0 carries a broadcast). Its registered broadcast
+  // follows on lane 0 and then has no effect on a source that already captured
+  // the value.
   //
   // Like the early load, the offer is built from registers and ignores
   // recovery. Only a flush in this cycle can drop the product. INT_RS then
   // selects nothing and removes every row that reads the product, since those
   // rows are younger.
+  logic unused_mul_shim_is_cl;
+  assign unused_mul_shim_is_cl = mul_shim_is_cl;
   logic int_cl_offer, int_cl_injected;
   if (ClWakeup) begin : gen_cl_wakeup
     // The issue tags' lane-1 registers hold the product's tag when the LQ
@@ -3697,9 +3795,8 @@ module tomasulo_wrapper #(
     // The registered FP and memory overlap gate closes this wakeup together
     // with the ALU ones.
     wire int_cl_admit = int_b2b_allow_q;
-    assign int_cl_offer = mul_shim_out.valid && mul_shim_is_cl && int_cl_tag_prepared_q &&
-        int_cl_admit;
-    wire lanes_idle = !cdb_bus_int_rs_valid && !cdb_bus_2_int_rs_valid;
+    assign int_cl_offer = mul_shim_out.valid && int_cl_tag_prepared_q && int_cl_admit;
+    wire lanes_idle = !cdb_bus_2_int_rs_valid && int_cl_tag_prepared_q;
     assign int_cl_injected = int_cl_offer && lanes_idle;
     // Registered occupancy alone selects the payload; the offer reaches valid.
     always_comb begin
@@ -3724,7 +3821,7 @@ module tomasulo_wrapper #(
     riscv_pkg::fu_complete_t f_product_q;
     (* anyseq *) logic [riscv_pkg::ReorderBufferTagWidth-1:0] f_reader_tag;
     wire f_reader = is_younger(f_reader_tag, mul_shim_out.tag, head_tag);
-    wire f_product = mul_shim_out.valid && mul_shim_is_cl;
+    wire f_product = mul_shim_out.valid;
     wire f_product_flushed = is_younger(mul_shim_out.tag, i_flush_tag, head_tag);
     wire f_reader_flushed = is_younger(f_reader_tag, i_flush_tag, head_tag);
     wire f_dropped = speculative_flush_all || (speculative_flush_en && f_product_flushed);
@@ -3741,8 +3838,11 @@ module tomasulo_wrapper #(
     always_comb begin
       if (!f_past_valid) assume (!i_rst_n);
       if (f_past_valid && i_rst_n) begin
+        // Load-queue contract (load_queue.sv): cdb_stage_valid cannot be high
+        // unless a load was already staged or captured on the prior edge.
+        if (int_cl_tag_prepared_q) assume (!lq_fu_complete_staged);
         // The early packet is the completion the arbiter grants in this cycle
-        // unless a flush drops it.
+        // unless a flush drops it. FU_MUL is highest priority, always lane 0.
         if (int_cl_injected && !f_dropped) begin
           p_granted :
           assert (o_cdb_grant[riscv_pkg::FU_MUL] && !mul_adapter_result_pending &&
@@ -3763,16 +3863,28 @@ module tomasulo_wrapper #(
           p_issue_tag_banks :
           assert (int_rs_issue_cdb_2_tag_bank == {IntRsTagBanks{mul_shim_out.tag}});
         end
-        // The registered broadcast of a granted product follows on lane 0, so
-        // no early packet comes right after it.
+        // The registered broadcast of a granted product follows on lane 0.
+        // A consecutive multiply still wakes on lane 1 when lane 1 is idle,
+        // without disturbing lane 0's broadcast or issue tag; a busy lane 1
+        // refuses it.
         if (f_granted_q) begin
           p_broadcast_follows :
           assert (cdb_bus_int_rs_valid && cdb_bus_int_rs_tag == f_product_q.tag &&
                   cdb_bus_int_rs_restored_value == f_product_q.value[riscv_pkg::XLEN-1:0]);
-          p_not_consecutive : assert (!int_cl_injected);
+          if (cdb_bus_2_int_rs_valid) begin
+            p_not_consecutive : assert (!int_cl_injected);
+          end
+          if (int_cl_injected) begin
+            p_consecutive_preserves_lane0 :
+            assert (int_rs_cdb_0.valid && int_rs_cdb_0.tag == f_product_q.tag &&
+                    int_rs_cdb_0.value[riscv_pkg::XLEN-1:0] ==
+                    f_product_q.value[riscv_pkg::XLEN-1:0] &&
+                    int_rs_issue_cdb_tag == f_product_q.tag &&
+                    !cdb_bus_2_int_rs_valid);
+          end
         end
-        // A registered broadcast or a merged load keeps lane 1 unchanged.
-        if (cdb_bus_int_rs_valid || cdb_bus_2_int_rs_valid) begin
+        // A registered lane-1 broadcast or a staged load keeps lane 1 unchanged.
+        if (cdb_bus_2_int_rs_valid || !f_no_load_q) begin
           p_lane_kept : assert (int_rs_cdb_1 == int_rs_wakeup_1);
           p_lane_kept_valid : assert (!int_cl_injected);
         end
@@ -3784,15 +3896,16 @@ module tomasulo_wrapper #(
         p_issue_valids :
         assert (int_issue_wakeup_0.valid == int_rs_cdb_0.valid &&
                 int_issue_wakeup_1.valid == int_rs_cdb_1.valid);
-        // Every carry-less product with idle lanes takes the lane while the
-        // admission guard is open, in recovery too.
+        // Every completing multiply with lane 1 idle and no staged load takes
+        // lane 1 while the admission guard is open, in recovery too.
         p_taken_when_free :
-        assert (int_cl_injected == (f_product && f_no_load_q && !cdb_bus_int_rs_valid &&
+        assert (int_cl_injected == (f_product && f_no_load_q &&
                 !cdb_bus_2_int_rs_valid && int_b2b_allow_q));
 
         c_injected : cover (int_cl_injected);
         c_injected_wrapped_tag : cover (int_cl_injected && mul_shim_out.tag == '0);
-        c_second_product_refused : cover (f_granted_q && f_product);
+        c_second_product_refused : cover (f_granted_q && f_product && cdb_bus_2_int_rs_valid);
+        c_consecutive_products_injected : cover (f_granted_q && int_cl_injected);
         c_product_beside_broadcasts :
         cover (f_product && cdb_bus_int_rs_valid && cdb_bus_2_int_rs_valid && int_rs_cdb_1.valid);
         c_load_takes_lane_1 :
@@ -3802,8 +3915,8 @@ module tomasulo_wrapper #(
         c_dropped_with_a_reader :
         cover (int_cl_injected && f_dropped && f_reader && !speculative_flush_all);
         c_taken_behind_a_dropped_product : cover (f_dropped_q && int_cl_injected);
-        c_other_multiply_refused :
-        cover (mul_shim_out.valid && !mul_shim_is_cl && f_no_load_q && !cdb_bus_int_rs_valid);
+        c_other_multiply_injected_lane0_busy :
+        cover (mul_shim_out.valid && !mul_shim_is_cl && int_cl_injected && cdb_bus_int_rs_valid);
         c_idle_then_injected_again : cover (int_cl_injected && f_seen_q);
       end
     end
@@ -3860,10 +3973,10 @@ module tomasulo_wrapper #(
       .O (int_issue_valid_0)
   );
   if (ClWakeup) begin : gen_cl_issue_valid
-    // The product joins as its own pin. It applies only while the registered
-    // lane 0 is idle, when the load takes lane 0.
+    // The product joins as its own pin. Whenever int_cl_offer is high, lane 1
+    // is either already occupied (I0) or takes the early multiply (!I0).
     (* dont_touch = "true" *) LUT5 #(
-        .INIT(32'hbbfb_aaea)
+        .INIT(32'hffff_aaea)
     ) u_int_issue_valid_1 (
         .I0(int_rs_issue_registered_1.valid),
         .I1(int_rs_issue_registered_0.valid),
@@ -4619,8 +4732,7 @@ module tomasulo_wrapper #(
       if (i_rst_n && sc_check_armed) begin
         if (staged_tag(int_rs_cdb_0) || staged_tag(int_rs_cdb_1) ||
             (MemB2b && (staged_tag(mem_rs_cdb_0) || staged_tag(mem_rs_cdb_1))) ||
-            (MulB2b && (staged_tag(cdb_bus_mul_qualified) ||
-                        staged_tag(cdb_bus_2_mul_qualified))))
+            (MulB2b && (staged_tag(mul_rs_cdb_0) || staged_tag(mul_rs_cdb_1))))
           $error("%m: a CDB lane carries the tag of an INT_RS stage-2 packet");
         if (!speculative_flush_all && !speculative_flush_en && int_rs_issue_2_staged &&
             ((int_rs_dispatch_valid && int_rs_dispatch.rob_tag == int_rs_issue_2_raw.rob_tag) ||

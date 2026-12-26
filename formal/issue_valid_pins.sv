@@ -16,9 +16,17 @@
 
 // Compile both settings of the real wrapper on each side. The script cuts
 // the producers before eligibility, preserving the merge and both LUTs.
-module issue_valid_side;
-  tomasulo_wrapper #(.EARLY_LOAD_WAKEUP(1'b1)) early ();
-  tomasulo_wrapper #(.EARLY_LOAD_WAKEUP(1'b0)) late ();
+module issue_valid_side #(
+    parameter bit CL_PRODUCT_WAKEUP = 1'b0
+);
+  tomasulo_wrapper #(
+      .EARLY_LOAD_WAKEUP(1'b1),
+      .CL_PRODUCT_WAKEUP(CL_PRODUCT_WAKEUP)
+  ) early ();
+  tomasulo_wrapper #(
+      .EARLY_LOAD_WAKEUP(1'b0),
+      .CL_PRODUCT_WAKEUP(CL_PRODUCT_WAKEUP)
+  ) late ();
 endmodule
 
 // Replaced by the flattened portable wrappers in the proof.
@@ -26,7 +34,9 @@ endmodule
 module issue_valid_portable;
 endmodule
 
-module issue_valid_pins (
+module issue_valid_pins #(
+    parameter bit CL_PRODUCT_WAKEUP = 1'b0
+) (
     input logic [3:0] live,
     input logic [1:0] occupied,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] tag0,
@@ -36,10 +46,14 @@ module issue_valid_pins (
     input riscv_pkg::fu_complete_t store,
     input riscv_pkg::fu_complete_t misaligned,
     input logic sc_valid,
-    input logic adapter_pending
+    input logic adapter_pending,
+    input riscv_pkg::fu_complete_t mul_out,
+    input logic tag_prepared,
+    input logic admit
 );
   issue_valid_portable p ();
   issue_valid_side x ();
+  wire occupied1 = occupied[1];
   wire [1:0] p_live, x_live;
   wire riscv_pkg::cdb_broadcast_t p0, p1, x0, x1;
   wire riscv_pkg::cdb_broadcast_t p_late0, p_late1, x_late0, x_late1;
@@ -52,6 +66,7 @@ module issue_valid_pins (
   // the result even if all the other eligibility conditions hold.
   wire [4:0] blockers = {sc_valid, misaligned.valid, adapter_pending, !staged, load.exception};
   wire eligible = blockers == 0;
+  wire offer = CL_PRODUCT_WAKEUP && mul_out.valid && tag_prepared && admit;
   logic [1:0] expected;
   always_comb begin
     expected = occupied;
@@ -61,12 +76,19 @@ module issue_valid_pins (
         default: expected = 2'b11;
       endcase
     end
+    if (offer) expected[1] = 1'b1;
     assert (p_live == {2{live != 0}});
     assert (x_live == p_live);
     assert (p_valid == expected);
     assert (x_valid == p_valid);
     if (expected[0]) assert (x0 == p0 && x0.tag == (occupied[0] ? tag0 : load.tag));
-    if (expected[1]) assert (x1 == p1 && x1.tag == (occupied[1] ? tag1 : load.tag));
+    if (CL_PRODUCT_WAKEUP) begin
+      if (expected[1]) assert (x1 == p1);
+      if (occupied[1] || (occupied[0] && eligible && !store.valid))
+        assert (x1.tag == (occupied[1] ? tag1 : load.tag));
+    end else begin
+      if (expected[1]) assert (x1 == p1 && x1.tag == (occupied[1] ? tag1 : load.tag));
+    end
     assert (p_disabled == occupied);
     assert (x_disabled == p_disabled);
     if (occupied[0]) assert (x_late0 == p_late0 && x_late0.tag == tag0);
@@ -78,15 +100,27 @@ module issue_valid_pins (
   for (genvar row = 0; row < 16; row++) begin : gen_rows
     always_comb begin
       cover (live == 4'(row) && p_live == x_live);
-      cover ({store.valid, eligible, occupied} == 4'(row) && staged != load.valid &&
-             tag0 != tag1 && tag0 != load.tag && tag1 != load.tag &&
-             p_valid == expected && x_valid == expected &&
-             p_disabled == occupied && x_disabled == occupied);
+      if (!CL_PRODUCT_WAKEUP) begin
+        cover ({store.valid, eligible, occupied} == 4'(row) && staged != load.valid &&
+               tag0 != tag1 && tag0 != load.tag && tag1 != load.tag &&
+               p_valid == expected && x_valid == expected &&
+               p_disabled == occupied && x_disabled == occupied);
+      end
+    end
+  end
+  if (CL_PRODUCT_WAKEUP) begin : gen_product_rows
+    for (genvar row = 0; row < 32; row++) begin : gen_row
+      always_comb begin
+        cover ({offer, store.valid, eligible, occupied} == 5'(row) && staged != load.valid &&
+               tag0 != tag1 && tag0 != load.tag && tag1 != load.tag &&
+               p_valid == expected && x_valid == expected &&
+               p_disabled == occupied && x_disabled == occupied);
+      end
     end
   end
   for (genvar n = 0; n < 5; n++) begin : gen_blocker
     always_comb begin
-      cover (blockers == (5'b00001 << n) && !store.valid && occupied == 2'b01 &&
+      cover (blockers == (5'b00001 << n) && !store.valid && occupied == 2'b01 && !offer &&
              p_valid == occupied && x_valid == occupied);
     end
   end

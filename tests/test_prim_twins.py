@@ -565,8 +565,8 @@ PIN_FAULTS = {
     "u_int_issue_valid_1_product": (
         "cl_product_wakeup",
         "u_int_issue_valid_0",
-        "32'hbbfb_aaea",
-        "32'hbafb_aaea",
+        "32'hffff_aaea",
+        "32'hfffe_aaea",
     ),
     "u_tag_0": ("issue_lane_tag_bit", "u_tag", "32'hFFD800D8", "32'hFFD800D9"),
     "u_tag_1": (

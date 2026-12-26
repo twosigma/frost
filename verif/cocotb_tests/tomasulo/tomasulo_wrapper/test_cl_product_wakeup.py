@@ -162,15 +162,16 @@ async def test_consumer_issues_on_the_granted_product(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_other_multiplies_wait_for_the_broadcast(dut: Any) -> None:
-    """Integer multiplies wake INT_RS, and products other stations, as before."""
+async def test_integer_multiplies_wake_early_and_mul_rs_waits(dut: Any) -> None:
+    """Integer multiplies wake INT_RS early, while MUL_RS consumers wait."""
     iface = await split_setup(dut)
-    for name, latency in (("MULW", 5), ("MUL", 8)):
+    for name, early_latency in (("MULW", 4), ("MUL", 7)):
         await iface.reset_dut()
         program = {"p": Op(name, A, B), "x": Op("XOR", "p", 0x33)}
-        issues, _, _ = await run_program(iface, dut, program, {})
+        issues, results, _ = await run_program(iface, dut, program, {})
         at = single_issues(issues)
-        assert at["x"][0] == at["p"][0] + latency, (name, at)
+        assert at["x"][0] == at["p"][0] + early_latency, (name, at)
+        assert set(results) == set(program), (name, results)
     await iface.reset_dut()
     program = {"p": Op("CLMUL", 3, 5), "m": Op("MUL", "p", 7)}
     issues, _, _ = await run_program(iface, dut, program, {})
@@ -180,38 +181,76 @@ async def test_other_multiplies_wait_for_the_broadcast(dut: Any) -> None:
 
 @cocotb.test()
 async def test_occupied_lanes_refuse_the_product(dut: Any) -> None:
-    """A registered broadcast in the grant cycle leaves the ordinary wakeup."""
+    """An idle lane 1 accepts early wakeup while lane 0 is busy; two busy lanes refuse it."""
     iface = await split_setup(dut)
-    for when in range(-1, 6):
+    for name, grant_lat in (("CLMULR", GRANT), ("MULW", 3), ("MUL", 6)):
+        early_lat, reg_lat = grant_lat + 1, grant_lat + 2
+        for when in range(-1, grant_lat + 2):
+            await iface.reset_dut()
+            program = {"p": Op(name, A, B), "x": Op("XOR", "p", 0x33)}
+            probe, _, _ = await run_program(iface, dut, dict(program), {})
+            start = single_issues(probe)["p"][0]
+            # Single broadcast on lane 0 only: lane 1 remains idle, so early
+            # multiply wakeup still fires even when when + 1 == grant_lat.
+            await iface.reset_dut()
+            issues, results, _ = await run_program(
+                iface, dut, dict(program), {1: start + when}
+            )
+            at = single_issues(issues)
+            assert at["p"][0] == start, (name, when, at)
+            assert at["x"][0] == start + early_lat, (name, when, at)
+            assert set(results) == set(program), (name, when, results)
+        # Two simultaneous broadcasts at grant_lat - 1 occupy both registered
+        # lanes in the grant cycle, forcing fallback to registered broadcast.
         await iface.reset_dut()
-        program = {"p": Op("CLMULR", A, B), "x": Op("XOR", "p", 0x33)}
-        # The DIV slot's result is granted `when` cycles after the issue, so
-        # its registered broadcast is a cycle later.
+        program = {"p": Op(name, A, B), "x": Op("XOR", "p", 0x33)}
         probe, _, _ = await run_program(iface, dut, dict(program), {})
         start = single_issues(probe)["p"][0]
         await iface.reset_dut()
-        issues, _, _ = await run_program(iface, dut, program, {1: start + when})
+        issues, results, _ = await run_program(
+            iface, dut, dict(program), {}, contend=(start + grant_lat - 1,)
+        )
         at = single_issues(issues)
-        blocked = when + 1 == GRANT
-        assert at["p"][0] == start, (when, at)
-        assert at["x"][0] == start + (REGISTERED if blocked else EARLY), (when, at)
+        assert at["p"][0] == start, (name, at)
+        assert at["x"][0] == start + reg_lat, (name, at)
+        assert set(results) == set(program), (name, results)
 
 
 @cocotb.test()
-async def test_second_product_in_a_row_uses_its_broadcast(dut: Any) -> None:
-    """The first product's broadcast holds lane 0 when the second is granted."""
+async def test_second_product_in_a_row_wakes_on_idle_lane1(dut: Any) -> None:
+    """Consecutive multiplies both wake early while lane 1 is free, else lane 1 blocks."""
     iface = await split_setup(dut)
-    program = {
-        "p": Op("CLMUL", -1, B),
-        "q": Op("CLMULH", -1, A),
-        "x": Op("XOR", "p", 0x33),
-        "y": Op("XOR", "q", 0x55),
-    }
-    issues, _, _ = await run_program(iface, dut, program, {1: 1})
-    at = single_issues(issues)
-    assert at["q"][0] == at["p"][0] + 1, at
-    assert at["x"][0] == at["p"][0] + EARLY, at
-    assert at["y"][0] == at["q"][0] + REGISTERED, at
+    for op1, op2, grant_lat in (
+        ("CLMUL", "CLMULH", GRANT),
+        ("MULW", "MULW", 3),
+    ):
+        early_lat, reg_lat = grant_lat + 1, grant_lat + 2
+        await iface.reset_dut()
+        program = {
+            "p": Op(op1, -1, B),
+            "q": Op(op2, -1, A),
+            "x": Op("XOR", "p", 0x33),
+            "y": Op("XOR", "q", 0x55),
+        }
+        issues, results, _ = await run_program(iface, dut, dict(program), {1: 1})
+        at = single_issues(issues)
+        assert at["q"][0] == at["p"][0] + 1, (op1, op2, at)
+        assert at["x"][0] == at["p"][0] + early_lat, (op1, op2, at)
+        assert at["y"][0] == at["q"][0] + early_lat, (op1, op2, at)
+        assert set(results) == set(program), (op1, op2, results)
+
+        # With a competing broadcast granted alongside p (occupying lane 1 in
+        # q's grant cycle while p occupies lane 0), q falls back to REGISTERED.
+        await iface.reset_dut()
+        p_grant = at["p"][0] + grant_lat
+        issues2, results2, _ = await run_program(
+            iface, dut, dict(program), {1: 1, 2: p_grant}
+        )
+        at2 = single_issues(issues2)
+        assert at2["q"][0] == at2["p"][0] + 1, (op1, op2, at2)
+        assert at2["x"][0] == at2["p"][0] + early_lat, (op1, op2, at2)
+        assert at2["y"][0] == at2["q"][0] + reg_lat, (op1, op2, at2)
+        assert set(results2) == set(program), (op1, op2, results2)
 
 
 async def product_run(
@@ -550,7 +589,7 @@ async def test_loads_around_the_grant_keep_the_lane(dut: Any) -> None:
         grant = multiply + GRANT
         staged_before, fired_before, broadcast_before, _ = history[grant - 1]
         injected = history[grant][3]
-        busy = bool(staged_before or fired_before or broadcast_before)
+        busy = bool(staged_before or fired_before or broadcast_before >= 2)
         context = (offset, warm, multiply, issues, history[grant - 1 : grant + 1])
         assert injected == int(not busy), context
         assert sum(entry[3] for entry in history) == injected, context
@@ -643,7 +682,7 @@ async def test_unread_and_read_products_across_the_tag_wrap(dut: Any) -> None:
     """
     iface = await split_setup(dut)
     word = evaluate({"p": Op("CLMUL", C, D)}, "p")
-    for gap, latency in ((0, REGISTERED), (1, EARLY), (3, EARLY)):
+    for gap, latency in ((0, EARLY), (1, EARLY), (3, EARLY)):
         await iface.reset_dut()
         for station in (RS_INT, RS_MUL):
             iface.set_fu_ready(station, True)
@@ -733,7 +772,9 @@ async def test_random_programs_match_the_reference(dut: Any) -> None:
     """Random dependent programs with competing completions keep every value."""
     iface = await split_setup(dut)
     rng = random.Random(0xC1_0B5)
-    early = 0
+    early_cl = 0
+    early_int_mul = 0
+    mul_early_gap = {**dict.fromkeys(CARRYLESS, EARLY), "MULW": 4, "MUL": 7}
     names = ("ADD", "XOR", "SRL", "SLL", "MULW", "MUL", *CARRYLESS, *CARRYLESS)
     for _ in range(60):
         await iface.reset_dut()
@@ -760,8 +801,14 @@ async def test_random_programs_match_the_reference(dut: Any) -> None:
             if op.station != RS_INT:
                 continue
             for source in (op.src1, op.src2):
-                if isinstance(source, str) and program[source].name in CARRYLESS:
+                if isinstance(source, str) and program[source].name in mul_early_gap:
+                    src_name = program[source].name
+                    min_gap = mul_early_gap[src_name]
                     gap = at[label][0] - at[source][0]
-                    assert gap >= EARLY, (label, source, at)
-                    early += gap == EARLY
-    assert early >= 10, early
+                    assert gap >= min_gap, (label, source, src_name, at)
+                    if gap == min_gap:
+                        if src_name in CARRYLESS:
+                            early_cl += 1
+                        else:
+                            early_int_mul += 1
+    assert early_cl >= 10 and early_int_mul >= 5, (early_cl, early_int_mul)
