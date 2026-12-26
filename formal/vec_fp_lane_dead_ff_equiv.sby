@@ -353,8 +353,8 @@ int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.dbyte g_integra
 # Standalone u_crypto_exec equivalence obligations (see vec_crypto_exec_lockstep.svh).
 crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.gold.group_data g_integration.g_crypto_exec.g_contracts.cr_grp_gold
 crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.dut.group_data g_integration.g_crypto_exec.g_contracts.cr_grp_dut
-crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.gold.u_aes.o_result g_integration.g_crypto_exec.g_contracts.cr_aes_gold
-crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.dut.u_aes.o_result g_integration.g_crypto_exec.g_contracts.cr_aes_dut
+crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.gold.ar g_integration.g_crypto_exec.g_contracts.cr_aes_gold
+crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.dut.ar g_integration.g_crypto_exec.g_contracts.cr_aes_dut
 crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.gold.u_sha.o_result g_integration.g_crypto_exec.g_contracts.cr_sha_gold
 crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.dut.u_sha.o_result g_integration.g_crypto_exec.g_contracts.cr_sha_dut
 crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.gold.u_ghash.o_result g_integration.g_crypto_exec.g_contracts.cr_gh_gold

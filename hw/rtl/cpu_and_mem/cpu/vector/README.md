@@ -349,7 +349,7 @@ the converted operands through the seven F/D stages.
 `vec_ghash_shared` uses three 64-bit carry-less multipliers. It shares both
 the low (`u_ll`) and middle (`u_mid`) lanes with raw `vclmul` and `vclmulh`
 to retire two aligned 64-bit elements per cycle (`128` bits per beat, matching
-AES and GHASH). GHASH and GMUL reverse the bits
+GHASH). GHASH and GMUL reverse the bits
 of each byte before and after the field operation. The raw operations skip
 both reversals and the polynomial fold. Separate valid bits track the two
 uses through the three product registers and the output register; when
@@ -359,7 +359,11 @@ and launches it directly from extraction so GHASH, GMUL and carry-less results
 return at stage three alongside AES. `vec_aes_group` stores the selected
 substitution and transform, with the top four forward S-box inputs taken from
 the key for KF1 and KF2, so all four paths share a four-stage core pipeline
-without an AES alignment register. `vec_sha2_group` packs two independent
+without an AES alignment register; at VLEN 256 and 512, `vec_crypto_exec`
+instantiates a second `vec_aes_group` (`u_aes_hi`) driven by the upper 128-bit
+half (sharing the broadcast key on `.vs` forms) to retire 256 bits (two AES
+element groups) per beat while preserving single-group operation at VLEN 128.
+`vec_sha2_group` packs two independent
 128-bit SHA-256 element groups (`[127:0]` in `[31:0]` and `[255:128]` in
 `[63:32]` of each 64-bit word) inside the existing 256-bit SHA-512 datapath
 using carry-cut 32-bit/64-bit adders (`add_split` and `sum5_split`) and
@@ -370,33 +374,36 @@ keeping `REG_INPUT=0` behind `vec_crypto_exec`'s registered launch operands.
 The production VRF samples a group before that edge's writes. Two cycles
 later `vec_crypto_exec` selects the operand slices, then four arithmetic
 stages and a write register put the write eight cycles after the address.
-`vec_aes_group` (with its internal input register) and `vec_ghash_shared`
-(with `REG_INPUT=0`) launch directly from extraction, so their 128-bit results
-(`ar`, `gr`, `cr`) are ready one stage earlier at stage three and realigned
-through a single shared 128-bit register (`s4_align_q`) at stage four for the
-shared write port, while `vec_sha2_group` returns its 256-bit result (`sr`) at
-stage four. Consecutive addresses can name different slices of one physical
-register. The first response supplies the mask and, for AES `.vs`, the low key
-group. Masked carry-less multiplies keep their slots and suppress only the write.
-Dual-group SHA-256 aligns to eight-element (256-bit) boundaries at VLEN 256 and
-512 and gates the lower and upper 16-byte write-enable halves independently for
-odd four-element `vstart` or `vl`. SHA-512 at VLEN 128 reads the two halves two
-cycles apart and writes them in the same order and spacing.
+`vec_aes_group` (with its internal input register, paired with `u_aes_hi` at
+VLEN 256 and 512) and `vec_ghash_shared` (with `REG_INPUT=0`) launch directly
+from extraction, so their results (`ar` at 128/256 bits, `gr` and `cr` at 128
+bits) are ready one stage earlier at stage three and realigned through the
+shared stage-4 register (`s4_align_q`, 128 bits at VLEN 128 and 256 bits at
+VLEN 256 and 512) for the shared write port, while `vec_sha2_group` returns its
+256-bit result (`sr`) at stage four. Consecutive addresses can name different
+slices of one physical register. The first response supplies the mask and, for
+AES `.vs`, the low key group. Masked carry-less multiplies keep their slots and
+suppress only the write. Dual-group AES and SHA-256 align to eight-element
+(256-bit) boundaries at VLEN 256 and 512 and gate the lower and upper 16-byte
+write-enable halves independently for odd four-element `vstart` or `vl`. SHA-512
+at VLEN 128 reads the two halves two cycles apart and writes them in the same
+order and spacing.
 
 The issue queue can replace the instruction on its last address (for non-split
 streams) or as its writes drain (including split SHA-512 at VLEN 128 when the
 next instruction is also split SHA-512). Both streams must be unmasked,
 nonempty, start at zero and match in LMUL and transfer size (with cross-width
-streaming allowed between 128-bit AES/GHASH and 256-bit dual SHA-256 at
+streaming allowed between 128-bit GHASH and 256-bit dual AES/SHA-256 at
 VLEN 256 and 512). Aligned overlapping groups then visit the same slices at the
 same relative cycles, even if their lengths differ.
 The queue starts a dependency counter only for a streamable instruction.
 An empty body (`vstart >= vl`) leaves no pending write to delay a later stream.
 For dependent issues with a read-after-write or destructive write-after-write
 dependency, the queue requires at least four cycles after an AES, GHASH, or
-carry-less producer (or seven cycles when a 256-bit dual SHA-256 consumer
-follows a 128-bit producer so both 128-bit halves are written before the single
-256-bit read), five cycles after a non-split SHA-2 producer (SHA-256 or
+carry-less producer (including 256-bit dual AES feeding 256-bit AES/SHA-256 or
+128-bit GHASH, or seven cycles when a 256-bit dual AES or SHA-256 consumer
+follows a 128-bit GHASH producer so both 128-bit halves are written before the
+single 256-bit read), five cycles after a non-split SHA-2 producer (SHA-256 or
 256-bit SHA-512 at VLEN 256 and 512), and eight cycles for split SHA-512 at
 VLEN 128. Non-destructive forms (`vclmul`/`vclmulh` and `vaeskf1.vi`) do not
 consume their old destination, so only explicit sources conflict and pure WAW
@@ -408,7 +415,7 @@ registered writeback taps (`older_q`, `prev_q`, and `o_wdata`, covering
 distances six through eight for non-split streams and eight through ten for
 split SHA-512 low and high halves), with younger entries overriding older ones
 so chained crypto streams, WAW-exempted producers followed by a RAW consumer,
-and cross-op `256b` SHA-256 `<->` `128b` AES/GHASH chains always forward the
+and cross-op `256b` AES/SHA-256 `<->` `128b` GHASH chains always forward the
 youngest matching slice without cross-half aliasing. A scalar key can name an
 interior register, so it waits for all writes to that register to drain.
 
