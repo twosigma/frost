@@ -120,6 +120,80 @@ on a core that has the option:
 FROST_DOT_FP_PAIR=1 FROST_Q4_KERNEL=both ./scripts/frost.py cocotb vec_dot4_q4_bench_v256
 ```
 
+### Useful MACs per cycle
+
+`vec_dot_macs` multiplies 32 weight rows of 288 or 768 columns by one or
+four Q8_0 input rows. Each group of 32 samples has its own FP16 scale.
+The commands below run the same BRAM program through cocotb with
+Verilator. Run them from the repository root.
+
+```bash
+./scripts/frost.py cocotb vec_dot_macs_v256
+./scripts/frost.py cocotb vec_dot_macs_v512
+DDR_MODEL_LATENCY=160 ./scripts/frost.py cocotb vec_dot_macs_v512
+```
+
+One useful MAC is one required weight times one activation. Divide
+`32 × K × inputs` by all elapsed cycles around the call, including loads,
+Q4 unpacking, reductions, conversion, scaling and the final store drain.
+The numerator excludes all that extra work. Packing, warming, checks and
+UART output are outside the interval. The generator computes expected
+FP32 words from the signed samples before packing them. It uses scales in
+eighths so the sums are exact. The Q8_0 data include adjacent pairs of
+−128 × −128. Each call checks every result word, 16 guard words on each
+side and the product counts. A packed beat covers 32 products with four
+multiply lanes or 64 with eight lanes at VLEN 512.
+
+Simulated useful MACs per cycle for **768 columns, cold weights** with
+warm activations. These measurements use the native Verilator runner
+(`frost-native`), BRAM code, cached DDR data, the default 80-cycle DDR
+latency without jitter, reordering or stress, four integer multiply lanes
+and two FP lanes.
+
+| Kernel | Inputs | Q4_0 at 256 | Q4_0 at 512 | Q8_0 at 256 | Q8_0 at 512 |
+|---|---:|---:|---:|---:|---:|
+| ggml row dot | 1 | 0.231 | 0.231 | 0.275 | 0.275 |
+| ggml 16×1 | 1 | 1.051 | 1.052† | 0.550 | 0.568† |
+| Packed dot MV | 1 | 4.851 | 5.248 | 3.019 | 2.917 |
+| Packed dot MM | 4 | 7.316 | 8.354 | 7.877 | 8.564 |
+
+† The row dots and repacked 16×1 functions use the RVV paths from
+ggml in llama.cpp revision
+`08c00f2becc85024ef5cb4d705e402bf9a65b0a0`. Its dispatcher selects
+16×1 at VLEN 256 and falls back to row dots at 512. The marked calls
+force 16×1 at 512, using 16 of 32 available elements.
+
+The packed kernels use four-byte weight panels, `vdot4a` and 32-bit
+accumulators. Each loads weights for the next block before finishing
+the current one. The layouts and schedules differ.
+
+- Q4_0 MV at 256 uses the [split kernel](#packed-4-bit-kernels). It
+  alternates integer accumulators to overlap the previous block's FP
+  work. It and the extra serial control read raw Q8_0 blocks with two
+  halfword loads per input word. At 512 the kernel alternates two
+  512-byte weight banks and uses one 32-output accumulator. Both widths
+  correct the low nibble bias with a scalar sum inside the timed call.
+- The 512-bit Q4_0 MV and both Q8_0 MV kernels use aligned input words
+  followed by the FP16 scales. Q8_0 at 256 alternates two 256-byte
+  weight banks, refilling both before scaling. At 512 it rotates three
+  512-byte banks, refilling one while using the other two.
+- Both MM kernels interleave the aligned input words and scales across
+  four inputs. They load scales halfway through the dots and start
+  the next weight load before conversion. At 256, one eight-register
+  conversion and one fused multiply-add cover four sets of 16 outputs.
+  At 512, four two-register groups each cover 32 outputs. Both widths
+  clear all eight accumulator registers together.
+
+Each `MAC` row gives the kernel, format, column count, input count, weight
+placement, useful MACs, multiply and dot beats, DDR prefetch and demand
+reads, FP beats, port conflicts, elapsed cycles, VMU starvation cycles
+and **1,000 times** the useful MACs per cycle, rounded to the nearest
+integer. [Vector counter events](../docs/vector-pmu.md) can overlap.
+The first call reads untouched DDR weights. The second uses a separate
+copy warmed by vector reads into L2. The third also warms that copy by
+scalar reads into L1D. Vector loads use the coherent line client even
+when the scalar copy is in L1D.
+
 ### Memory configuration
 
 The cached-DDR atomic self-test checks sign-extended word load reservations
@@ -529,6 +603,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `vec_perf_bench_shapes/` | FP32 GEMM and softmax methods checked against scalar reference results and compared by cycle count at VLEN 128, 256 and 512. |
 | `vec_stream_bench/` | Streaming vector memory benchmark in cached DDR: 256- and 4096-byte copies at `m1` (one register, and two registers per iteration), `m4` and `m8`, and 64- and 1024-element i32 add strips (two loads, an add and a store per strip), each timed after a warming run against a scalar loop. The interval has no completion fence; every destination byte is checked after the final counter read |
 | `vec_dot4_q4_bench/` | Two matrix-vector kernels for a packed 4-bit matrix at VLEN 256, compared with a scalar reference (every FP32 word, the FP flags and the vector CSRs, for one to four blocks of 32 columns in all five rounding modes) and timed on two matrices. [`FROST_Q4_KERNEL`](#packed-4-bit-kernels) selects the kernel to time |
+| `vec_dot_macs/` | [Useful MACs per cycle](#useful-macs-per-cycle) for Q4_0 and Q8_0 matrix-vector and matrix-matrix products at VLEN 256 and 512 |
 | `fs_off_test/` | F, D, Zfh and Zfa instructions with `mstatus.FS` Off: illegal-instruction ahead of access and misaligned faults, no device read by a trapping FP load, and `mstatus.FS` writes, through `mstatus` or `sstatus`, that apply from the next instruction; FP dirty state for every half-precision instruction, halfword store forwarding, Zcd denials and, with FS enabled, FCLASS.H, reserved half-precision encodings and FCVTMOD rounding controls |
 | `full_line_test/` | Full-line cached-DDR stores without fill and overlapping store-queue writes: gapped, unaligned and partial memset and copy streams, stores squashed inside a gathered line by a mispredicted branch or a faulting load, ordering after overlapped stores (store-to-load forwarding, `fence`, `fence.i`, `cbo.clean`/`flush`/`inval`/`zero`, LR/SC), and DMA reads and writes racing the no-fill window |
 | `hello_world/` | Prints a numbered greeting and the cycle-count delta once a second by default. The opt-in periodic simulation uses a shorter period. This is the initial BRAM program (VCU118 boots `bootrom`) |

@@ -2287,6 +2287,26 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
     ),
     **{
+        f"vec_dot_macs_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_dot_macs",
+            nic_mac_clocks=False,
+            description=(
+                f"Q4_0 and Q8_0 useful MACs per cycle at VLEN {vlen}, "
+                "with scalar answers and cold and warm weights (CLI only)"
+            ),
+            include_in_pytest=False,
+            rerun_after_reset=False,
+            verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
+            extra_env=(
+                ("FROST_COCOTB_MEM_CONFIG", "bram"),
+                ("COCOTB_MAX_CYCLES", "5000000"),
+            ),
+        )
+        for vlen in (256, 512)
+    },
+    **{
         f"vec_integer_test_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",
             hdl_toplevel_module="frost",
