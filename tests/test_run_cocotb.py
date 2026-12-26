@@ -452,6 +452,17 @@ def _bf16_defines(suffix: str, profile: Bf16Profile) -> tuple[str, ...]:
     )
 
 
+def _dot_fp_isolated_args(pair: int) -> tuple[str, ...]:
+    """Select port sharing independently of FP read-ahead and BF16."""
+    return (
+        "--assert",
+        "-GVLEN=256",
+        f"-GDOT_FP_PAIR={pair}",
+        "-DFROST_VEC_FP_ROLLING=0",
+        *_bf16_defines("_off", _BF16_ROWS["_off"]),
+    )
+
+
 # Software tests whose C expectations adapt to FROST_VECTOR_ZVVM_STATE.
 ZVVM_STATE_APPS = frozenset({"vec_vsetvl_test", "vec_cfg_recovery_test"})
 
@@ -5332,11 +5343,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "Packed dots mixed with FP, group and memory operations against an "
                 f"in-order reference, {text}"
             ),
-            # CI runs the shared ports. The exclusive executors are a local control.
+            # CI tests sharing in isolation. The exclusive ports are a local control.
             include_in_pytest=pair == 1,
             unit_shard="j" if pair else None,
             required_cases=_DOT_FP_CASES,
-            verilator_extra_args=("--assert", "-GVLEN=256", f"-GDOT_FP_PAIR={pair}"),
+            verilator_extra_args=_dot_fp_isolated_args(pair),
         )
         for name, pair, text in (
             ("pair", 1, "sharing register file ports"),
@@ -5348,7 +5359,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_unit",
         description=(
             "Packed dots mixed with FP and BF16 operations against an in-order "
-            "reference, with port sharing, FP read-ahead and BF16 enabled together"
+            "reference, with port sharing, ordinary FP read-ahead and BF16 enabled together"
         ),
         unit_shard="j",
         required_cases=(*_DOT_FP_CASES, "three_options"),
@@ -5457,12 +5468,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_dot_fp_pair",
         hdl_toplevel_module="vec_unit",
         description="Packed dots sharing register file ports, with a sum unit",
-        verilator_extra_args=(
-            "--assert",
-            "-GVLEN=256",
-            "-GDOT_FP_PAIR=1",
-            "-DFROST_VEC_SUM_UNIT=1",
-        ),
+        verilator_extra_args=(*_dot_fp_isolated_args(1), "-DFROST_VEC_SUM_UNIT=1"),
         include_in_pytest=False,
     ),
     **{
@@ -6118,7 +6124,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.ex_stage.test_divider",
         hdl_toplevel_module="divider",
         description=(
-            "Radix-4 RV64 division results, latency, backpressure, and cancellation"
+            "Radix-8 RV64 division results, latency, backpressure, and cancellation"
         ),
         verilator_extra_args=("-GWIDTH=64",),
     ),

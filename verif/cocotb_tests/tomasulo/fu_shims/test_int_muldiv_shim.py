@@ -1913,19 +1913,18 @@ async def test_exceptional_completion_races(dut: Any) -> None:
                 mul_latency = MUL_LATENCIES[mul]
                 assert cold_latency != mul_latency  # one issue port
                 races = [("mul-first", 0), ("div-first", 0)]
-                # For a fast divide, due-1 is the issue itself. Only
-                # schedule flushes after both requests have been accepted.
-                delays = (-1, 0, 1) if cold_latency > 1 else (0, 1)
-                races.extend(product(("kill-mul", "kill-div", "full"), delays))
+                # A flush at due-1 coincides with the issue of a cold
+                # fast divide or a memo hit. Exercise both start paths.
+                races.extend(product(("kill-mul", "kill-div", "full"), (-1, 0, 1)))
                 for race, delay in races:
                     key = (div, shape, mul, invert, race, delay)
                     pairs.append((key, op, mx, my))
 
     bins = CheckedBins(
-        "mixed completion", ((p[0], port) for p in pairs for port in ("mul", "div"))
+        "mixed issue", ((p[0], port) for p in pairs for port in ("mul", "div"))
     )
     rng.shuffle(pairs)
-    killed = simultaneous = memo_hits = 0
+    in_flight_kills = suppressed = simultaneous = memo_hits = 0
     memo: tuple[int, int] | None = None
     for key, op, mx, my in pairs:
         div, _, mul, _, race, delay = key
@@ -1951,12 +1950,15 @@ async def test_exceptional_completion_races(dut: Any) -> None:
         if race == "div-first":
             take["mul"], take["div"] = take["div"], take["mul"]
         drop = {port for port in take if race in ("kill-" + port, "full")}
+        suppress_div = "div" in drop and div_issue == flush
         seen: dict[str, list[int]] = {"mul": [], "div": []}
         for cycle in range(due + 9):
             iface.clear_mul_accepted()
             iface.clear_div_accepted()
             iface.clear_issue()
             if cycle == flush:
+                if "div" in drop:
+                    assert iface.read_div_busy() == (not suppress_div), (key, cycle)
                 if race == "full":
                     iface.drive_flush()
                 else:
@@ -2011,13 +2013,19 @@ async def test_exceptional_completion_races(dut: Any) -> None:
             end = flush if port in drop else take[port]
             assert end is not None
             bins.check((key, port), seen[port], list(range(due, end)))
-            killed += int(port in drop)
-    assert simultaneous and killed
+            if port in drop:
+                if port == "div" and suppress_div:
+                    suppressed += 1
+                else:
+                    in_flight_kills += 1
+    assert simultaneous and in_flight_kills
+    assert suppressed > 0, "no divide start suppressed on a flush edge"
     cocotb.log.info(
-        "Simultaneous results=%d killed=%d taken=%d memo_hits=%d",
+        "Simultaneous results=%d in-flight kills=%d suppressed starts=%d taken=%d memo_hits=%d",
         simultaneous,
-        killed,
-        len(pairs) * 2 - killed,
+        in_flight_kills,
+        suppressed,
+        len(pairs) * 2 - in_flight_kills - suppressed,
         memo_hits,
     )
     bins.finish()

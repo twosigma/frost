@@ -748,11 +748,7 @@ def test_peripheral_unit_owners(toggle: bool) -> None:
 
 @pytest.mark.parametrize("toggle", [False, True])
 def test_dot_fp_owners(toggle: bool) -> None:
-    """Run port sharing alone, and with read-ahead and BF16, in one covered job.
-
-    vec_dot_fp_all adds ordinary FP read-ahead and BF16 arithmetic, with BF16
-    read-ahead set to 0.
-    """
+    """Cover port sharing alone and with ordinary FP read-ahead plus BF16."""
     cases = (
         "directed_conflicts",
         "dependency_event",
@@ -762,14 +758,7 @@ def test_dot_fp_owners(toggle: bool) -> None:
         "random_programs",
         "late_z_bypass_unit_chains",
     )
-    benches = {
-        "vec_dot_fp_pair": (cases, {"-GDOT_FP_PAIR=1"}),
-        "vec_dot_fp_all": (
-            (*cases, "three_options"),
-            {"-DFROST_DOT_FP_PAIR=1", "-DFROST_VEC_FP_ROLLING=1"},
-        ),
-    }
-    for name, (required, options) in benches.items():
+    for name, rolling_and_bf16 in (("vec_dot_fp_pair", 0), ("vec_dot_fp_all", 1)):
         owners = [
             (row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
             for row in job_matrix(coverage_only=toggle)["include"]
@@ -777,8 +766,25 @@ def test_dot_fp_owners(toggle: bool) -> None:
         ]
         assert owners == [("bram", "Unit Tests J", ["bram"])], name
         config = TEST_REGISTRY[name]
+        required = (*cases, "three_options") if rolling_and_bf16 else cases
         assert config.required_cases == required, name
-        assert options <= set(config.verilator_extra_args), name
+        sharing = "-DFROST_DOT_FP_PAIR" if rolling_and_bf16 else "-GDOT_FP_PAIR"
+        switches = {
+            sharing: 1,
+            "-DFROST_VEC_FP_ROLLING": rolling_and_bf16,
+            "-DFROST_ZFBFMIN": rolling_and_bf16,
+            "-DFROST_VECTOR_ZVFBFMIN": rolling_and_bf16,
+            "-DFROST_VECTOR_ZVFBFWMA": rolling_and_bf16,
+            "-DFROST_VECTOR_BF16_ROLLING": 0,
+        }
+        args = config.verilator_extra_args
+        for switch, value in switches.items():
+            assert [arg for arg in args if arg.startswith(f"{switch}=")] == [
+                f"{switch}={value}"
+            ], (name, switch)
+        assert not any(arg.startswith("-GFP_ROLLING=") for arg in args)
+        bf16_test = "1" if rolling_and_bf16 else None
+        assert dict(config.extra_env).get("FROST_TEST_BF16") == bf16_test, name
 
 
 def test_aperture_sweep_owners() -> None:

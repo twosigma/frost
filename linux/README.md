@@ -623,7 +623,8 @@ A supplied DTB must describe a single enabled memory bank starting at
 size bounds the packed images. The packer checks the board compatible
 (`frost,x3` or `frost,vcu118`), enabled hart 0's vector ISA, and the timer and
 peripheral clocks. A tree without a board compatible identifies VCU118 through
-its RJ45 or boot SPI node, and X3 through Svpbmt without those nodes. The
+its RJ45 or boot SPI node, and X3 through Svpbmt without those nodes. When
+Svpbmt identifies X3, both ISA properties must agree if both are present. The
 chosen initrd range must match the packed initrd exactly and be absent for a
 boot without one. The loader uses the DTB address passed by the staged BRAM
 shim to validate prebuilt images. Regenerate prebuilt images after changing the
