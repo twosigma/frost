@@ -217,11 +217,17 @@ for 1,024 CPU clocks in a row. While the DDR accepts nothing, the load waits.
 Each image load needs a new handover. After it, one write passes at a time.
 
 The synchronized board reset clears a 16-bit startup timer and holds the
-BRAM programming port in reset. It also blocks the port's write strobes
-without a clock edge, so a write interrupted by a clock stop cannot reach the
-BRAM when the clocks return. The CPU waits for the startup timer and the
-image load, and `frost` synchronizes reset into both clock domains. The timer
-counts CPU/4 edges, so reset cannot end while the clocks are stopped. The
+BRAM programming port in reset. It also blocks unsampled write strobes from
+the programming port without a clock edge, so an unsampled write interrupted
+by a clock stop cannot reach the BRAM when the clocks return. If the
+programming port already sampled a strobe on a CPU/4 edge before the stop
+(for example, an early-strobe write interrupted before AXI acceptance), the
+data copy has already been written and the instruction stage's latched write
+still completes on the first returning CPU/4 edge while the image-load hold
+remains asserted. After a board reset during a load, start the load again.
+The CPU waits for the startup timer and the image load, and `frost`
+synchronizes reset into both clock domains. The timer counts CPU/4 edges, so
+reset cannot end while the clocks are stopped. The
 [SoC](../hw/rtl/soc_top/README.md) needs its clocks to run through reset.
 
 ## RISC-V debug over BSCAN (OpenOCD)
