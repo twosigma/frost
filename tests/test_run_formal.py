@@ -98,7 +98,7 @@ L1D_JOINT_TASKS = tuple(
     for kind in ("prove", "bmc", "cover")
 )
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
-    ("fp_leaf_ieee_equiv", "scalar64_bmc"): 3060,
+    ("fp_leaf_ieee_equiv", "scalar64_bmc"): 3540,
     ("vec_fp_lane_dead_ff_equiv", "caller128_fp16sum_r0_prove"): 600,
     ("vec_fp_lane_dead_ff_equiv", "caller128_fp16sum_r1_prove"): 600,
     ("vec_fp_lane_dead_ff_equiv", "int_exec128_prove"): 600,
@@ -536,7 +536,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_vmu_ctx", "route_bmc"): 4200,
     ("vec_vmu_ctx", "v512_bmc"): 4860,
     ("vec_vmu_ctx", "v512_cover"): 900,
-    ("vec_vmu_ctx", "route_v512_bmc"): 3780,
+    ("vec_vmu_ctx", "route_v512_bmc"): 4440,
     ("vec_vmu_ctx", "err_bmc"): 4320,
     ("vec_vmu_ctx", "err_cover"): 300,
     ("vec_vmu_ctx", "ctx_fast_bmc"): 3900,
@@ -585,7 +585,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_due", "bf16_cover"): 300,
     ("vec_fp_mem_overlap", "bmc"): 1800,
     ("vec_fp_mem_overlap", "cover"): 300,
-    ("vec_fp_mem_overlap", "queue_bmc"): 3420,
+    ("vec_fp_mem_overlap", "queue_bmc"): 3960,
     ("vec_fp_mem_overlap", "queue_cover"): 600,
     ("vec_fp_mem_overlap", "queue_cover_release"): 360,
     ("vec_ordered_add", "add16_bmc"): 600,
@@ -749,13 +749,13 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_home", "env_prove"): 390,
     ("coherence_l1d_home", "metadata_prove"): 450,
     ("coherence_l1d_home", "owned_prove"): 2400,
-    ("coherence_l1d_home", "request_prove"): 480,
+    ("coherence_l1d_home", "request_prove"): 600,
     ("coherence_l1d_home", "path_prove"): 600,
-    ("coherence_l1d_home", "routing_prove"): 480,
+    ("coherence_l1d_home", "routing_prove"): 540,
     ("coherence_l1d_home", "match_prove"): 240,
     ("coherence_l1d_home", "probe_prove"): 240,
     ("coherence_l1d_home", "store_ring_prove"): 600,
-    ("coherence_l1d_home", "store_pair_prove"): 1200,
+    ("coherence_l1d_home", "store_pair_prove"): 1260,
     ("coherence_l1d_home", "store_shape_prove"): 600,
     ("coherence_l1d_home", "store_lookup_prove"): 600,
     ("coherence_l1d_home", "store_install_prove"): 600,
@@ -960,7 +960,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_sc_wa", "sc_wa_s1_cover"): 2460,
     ("coherence_sc_wa", "sc_wa_s2_cover"): 3600,
     ("coherence_sc_wa", "sc_wa_s3_cover"): 3600,
-    ("coherence_sc_wa", "sc_wa_general_bmc"): 8040,
+    ("coherence_sc_wa", "sc_wa_general_bmc"): 9360,
     ("coherence_sc_wa", "sc_wa_general_cover"): 1920,
     ("coherence_home", "coh_home_control_prove"): 1800,
     ("coherence_home", "coh_home_control64_prove"): 1800,
@@ -1139,11 +1139,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_multi_store_bmc"): 12000,
     ("coherence_l1d", "coh_l1d_conf1_stores_bmc"): 4800,
     ("coherence_l1d", "coh_l1d_conf1_paths_bmc"): 11460,
-    ("coherence_l1d", "coh_l1d_conf1_multi_store_bmc"): 12600,
+    ("coherence_l1d", "coh_l1d_conf1_multi_store_bmc"): 14220,
     ("coherence_l1d", "coh_l1d_multi_grant_bmc"): 16620,
     ("coherence_l1d", "coh_l1d_multi_grant_ep0_bmc"): 2700,
     ("coherence_l1d", "coh_l1d_multi_grant_ep1_bmc"): 17100,
-    ("coherence_l1d", "coh_l1d_multi_grant_ep2_bmc"): 8760,
+    ("coherence_l1d", "coh_l1d_multi_grant_ep2_bmc"): 8940,
     ("coherence_l1d", "coh_l1d_multi_grant_ep3_bmc"): 240,
     ("coherence_l1d", "coh_l1d_multi_acquire_bmc"): 16080,
     ("coherence_l1d", "coh_l1d_multi_path_bmc"): 15120,
@@ -1198,7 +1198,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_buffer_contract_bmc"): 1560,
     ("coherence_l1d", "coh_l1d_zero_stream_line_bmc"): 5460,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep0_bmc"): 9000,
-    ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_read_bmc"): 4200,
+    ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_read_bmc"): 4440,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_store_bmc"): 900,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_lookahead_bmc"): 300,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_prefetch_bmc"): 1380,
@@ -1226,7 +1226,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "cover_four"): 7200,
     ("coherence_store_boundary", "bmc_intervening_same_flow"): 13080,
     ("coherence_store_boundary", "bmc_intervening_fatal"): 1200,
-    ("coherence_store_boundary", "bmc_load_same"): 4440,
+    ("coherence_store_boundary", "bmc_load_same"): 5160,
     ("coherence_store_boundary", "bmc_amo_same"): 17520,
     ("coherence_store_boundary", "bmc_amo_other"): 17100,
     ("coherence_store_boundary", "bmc_amo_other_home_state"): 1380,
@@ -1235,7 +1235,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "bmc_amo_other_c2b"): 13200,
     ("coherence_store_boundary", "bmc_amo_same_owner"): 12480,
     ("coherence_store_boundary", "bmc_amo_same_fatal"): 3900,
-    ("coherence_store_boundary", "bmc_amo_other_fatal"): 9000,
+    ("coherence_store_boundary", "bmc_amo_other_fatal"): 10500,
     ("coherence_store_boundary", "bmc_load_same_probe_launch"): 9420,
     ("coherence_store_boundary", "bmc_probe_kept_same"): 13920,
     ("coherence_store_boundary", "bmc_probe_kept_other_flow"): 5220,
@@ -1297,14 +1297,14 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("line_client_link", "line_link1_eight_bmc"): 6000,
     ("line_client_link", "line_link1_eight_cover"): 1140,
     ("line_client_link", "line_link1_cover"): 2400,
-    ("load_queue", "bmc"): 3420,
+    ("load_queue", "bmc"): 3960,
     ("load_queue", "cover"): 1680,
     ("load_queue", "cover_depth14"): 1500,
     ("load_queue", "bmc_no_prepare_busy_amo"): 1200,
     ("load_queue", "bmc_no_prepare_busy_queue"): 2400,
     ("load_queue", "cover_no_prepare_busy"): 1680,
     ("load_queue", "cover_no_prepare_busy_depth14"): 1500,
-    ("load_queue", "bmc_probe_launch"): 3540,
+    ("load_queue", "bmc_probe_launch"): 4140,
     ("load_queue", "cover_probe_launch"): 2640,
     ("load_queue", "cover_probe_launch_depth14"): 1500,
     ("load_queue", "bmc_core_config_amo"): 1800,
@@ -14155,8 +14155,13 @@ def _sby_task_timeouts_s(sby_path: Path) -> dict[str, int]:
     }
 
 
+# A parameterized mutation can impose a tighter limit than its function.
+# Use collected_case_budget for the per-parameter checks in both budget tests.
 def formal_case_budget(node: str) -> TaskBudget:
-    """Resolve every collected proof, mutation and tool check's actual allowance."""
+    """Return the proof, tool or mutation function limit.
+
+    Use collected_case_budget for a mutation parameter's tighter limit.
+    """
     from formal_selection import TOOL_CHECK
 
     if node == TOOL_CHECK:
@@ -14189,6 +14194,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     from _pytest.mark.expression import Expression
 
     from formal_selection import collect_nodes
+    from ci_formal import collected_case_budget
 
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
@@ -14526,7 +14532,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert formal_task_timeout_s("rob_retire_successor", "bmc") == retire_limits["bmc"]
     selected_by_shard: dict[str, list[str]] = {name: [] for name in filters}
     owner: dict[str, str] = {}
-    task_budgets = {node: formal_case_budget(node) for node in nodes}
+    task_budgets = {node: collected_case_budget(node) for node in nodes}
     for node in nodes:
 
         def matches_keyword(keyword: str, /, **kwargs: str | int | bool | None) -> bool:
@@ -20688,9 +20694,9 @@ def test_coherence_sc_wa_contract() -> None:
         "mode": "bmc",
         "depth": "56",
         "aigsmt": "boolector",
-        "timeout": "8040",
+        "timeout": "9360",
     }
-    assert formal_task_timeout_s(target.name, "sc_wa_general_bmc") == 8040
+    assert formal_task_timeout_s(target.name, "sc_wa_general_bmc") == 9360
     assert gen_bmc["[engines]"] == ["abc bmc3 -g"]
     assert "select -assert-none t:$check r:FLAVOR=assume %i" in gen_bmc["[script]"]
     assert "select -assert-count 4 t:$check r:FLAVOR=assert %i" in gen_bmc["[script]"]
@@ -22670,7 +22676,7 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
         ("stream_hint_bmc", "31", "1200", "abc bmc3 -c"),
         ("stream_line_bmc", "31", "5460", "abc bmc3 -g"),
         ("stream_upper_ep0_bmc", "31", "9000", "abc bmc3 -c"),
-        ("stream_upper_ep1_read_bmc", "31", "4200", "abc bmc3 -c"),
+        ("stream_upper_ep1_read_bmc", "31", "4440", "abc bmc3 -c"),
         ("stream_upper_ep1_store_bmc", "31", "900", "abc bmc3 -g"),
         ("stream_upper_ep1_lookahead_bmc", "31", "300", "abc bmc3 -g"),
         ("stream_upper_ep1_prefetch_bmc", "31", "1380", "abc bmc3 -c"),
@@ -30050,7 +30056,7 @@ def test_fatal_frame_validation(
         ("coherent_rs_control", "coh_rs_control_int_prove", 150),
         ("coherence_l1d", "coh_l1d_conf1_stores_bmc", 4800),
         ("coherence_l1d", "coh_l1d_conf1_paths_bmc", 11460),
-        ("coherence_l1d", "coh_l1d_conf1_multi_store_bmc", 12600),
+        ("coherence_l1d", "coh_l1d_conf1_multi_store_bmc", 14220),
         ("rs_payload_twin", "bmc_cdb", 5520),
         ("rs_payload_twin", "bmc_cdb_2", 6300),
         ("rs_payload_twin", "bmc_commit_2", 12000),
@@ -30097,7 +30103,7 @@ def test_fatal_frame_validation(
         ("coherence_store_boundary", "bmc_four_value_3", 9360),
         ("coherence_store_boundary", "bmc_intervening_same_flow", 13080),
         ("coherence_store_boundary", "bmc_intervening_fatal", 1200),
-        ("coherence_store_boundary", "bmc_load_same", 4440),
+        ("coherence_store_boundary", "bmc_load_same", 5160),
         ("coherence_store_boundary", "bmc_amo_same", 17520),
         ("coherence_store_boundary", "bmc_amo_other", 17100),
         ("coherence_store_boundary", "bmc_amo_other_home_state", 1380),
@@ -30106,7 +30112,7 @@ def test_fatal_frame_validation(
         ("coherence_store_boundary", "bmc_amo_other_c2b", 13200),
         ("coherence_store_boundary", "bmc_amo_same_owner", 12480),
         ("coherence_store_boundary", "bmc_amo_same_fatal", 3900),
-        ("coherence_store_boundary", "bmc_amo_other_fatal", 9000),
+        ("coherence_store_boundary", "bmc_amo_other_fatal", 10500),
         ("coherence_store_boundary", "bmc_load_same_probe_launch", 9420),
         ("coherence_store_boundary", "bmc_probe_kept_same", 13920),
         ("coherence_store_boundary", "bmc_probe_kept_other_flow", 5220),
@@ -30164,7 +30170,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_multi_grant_bmc", 16620),
         ("coherence_l1d", "coh_l1d_multi_grant_ep0_bmc", 2700),
         ("coherence_l1d", "coh_l1d_multi_grant_ep1_bmc", 17100),
-        ("coherence_l1d", "coh_l1d_multi_grant_ep2_bmc", 8760),
+        ("coherence_l1d", "coh_l1d_multi_grant_ep2_bmc", 8940),
         ("coherence_l1d", "coh_l1d_multi_grant_ep3_bmc", 240),
         ("coherence_l1d", "coh_l1d_multi_acquire_bmc", 16080),
         ("coherence_l1d", "coh_l1d_multi_path_bmc", 15120),
@@ -31315,8 +31321,26 @@ if __name__ == "__main__":
     sys.exit(main())
 
 
+def test_vector_mutation_limits_by_parameter() -> None:
+    """The two three-worker mutations must not extend their siblings' limits."""
+    from ci_formal import collected_case_budget
+    import test_vec_mem_admit_mutations as admit
+    import test_vec_vmu_fwd_mutations as fwd
+
+    for bug in admit.MUTATIONS:
+        node = f"tests/{admit.__name__}.py::test_admission_rejects_planted_bug[{bug}]"
+        expected = 3000 if bug == "retired_flush" else 2580
+        assert collected_case_budget(node).runner_s == expected, bug
+    for bug in fwd.MUTATIONS:
+        node = f"tests/{fwd.__name__}.py::test_vec_vmu_fwd_rejects_planted_bug[{bug}]"
+        expected = 660 if bug == "exemption_drops_load_report" else 540
+        assert collected_case_budget(node).runner_s == expected, bug
+
+
 def test_vector_memory_measured_allowances() -> None:
     """Audit every CI task reading the changed vector memory modules."""
+    from ci_formal import collected_case_budget
+
     root = Path(__file__).resolve().parents[1]
     measurements = json.loads(
         (root / "formal/vec_memory_measurements.json").read_text()
@@ -31397,7 +31421,7 @@ def test_vector_memory_measured_allowances() -> None:
         if key in SBY_TASK_TIMEOUT_OVERRIDES_S:
             assert SBY_TASK_TIMEOUT_OVERRIDES_S[key] == allowance, key
     for row in measurements["mutations"]:
-        allowance = formal_case_budget(row["case"]).effective_s
+        allowance = collected_case_budget(row["case"]).effective_s
         assert row["seconds"] > 0
         assert allowance >= 2.2 * row["seconds"], (row, allowance)
 

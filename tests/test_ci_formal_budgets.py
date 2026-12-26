@@ -377,6 +377,23 @@ def test_formal_budget_enforces_parallel_margin_and_allows_concurrent_pack() -> 
         check_formal_shard_budgets(shards, selected, limits, fixture)
 
 
+def test_three_workers_scale_two_worker_observations() -> None:
+    """The full three-worker factor applies even after a two-worker pass."""
+    shards, selected, _, fixture = plan()
+    shards[0]["workers"] = 3
+    selected["New job"] = ["proof"]
+    fixture["measurements"] = {
+        "proof": {"seconds": 100, "parallel_workers": 2, "source": "receipt"}
+    }
+    # 100 * 1.28 * 2.2 = 281.6 seconds. Both limits must round up.
+    check_formal_shard_budgets(
+        shards, selected, {"proof": TaskBudget(282, 282)}, fixture
+    )
+    for limit in (TaskBudget(281), TaskBudget(282, 281)):
+        with pytest.raises(AssertionError, match="below 2.2"):
+            check_formal_shard_budgets(shards, selected, {"proof": limit}, fixture)
+
+
 def test_formal_budget_scales_serial_measurements_under_parallel_workers() -> None:
     """Serial task records are scaled by the 4-CPU contention factor when workers > 1."""
     names = [f"t{i}" for i in range(4)]

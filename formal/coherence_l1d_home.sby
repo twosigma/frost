@@ -59,13 +59,13 @@ profile7: skip 50
 env: timeout 390
 metadata: timeout 450
 owned: timeout 2400
-request: timeout 480
+request: timeout 600
 path: timeout 600
-routing: timeout 480
+routing: timeout 540
 match: timeout 240
 probe: timeout 240
 partition: timeout 600
-store_pair: timeout 1200
+store_pair: timeout 1260
 covers: timeout 360
 endpoints_cover: timeout 420
 env_prove: timeout 390

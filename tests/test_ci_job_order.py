@@ -22,6 +22,7 @@ import math
 import re
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
@@ -277,10 +278,23 @@ def test_parallel_formal_jobs_follow_their_memory_plan(
     peaks: dict[str, int | None] = {**worker_peaks}
     shards = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
     parallel = [shard for shard in shards if shard["workers"] > 1]
-    assert parallel
+    assert Counter(row["workers"] for row in shards) == {1: 7, 2: 61, 3: 4}
+    assert {
+        row["memory_index"]: (row["shard"], row["timeout_minutes"])
+        for row in parallel
+        if row["workers"] == 3
+    } == {
+        7: ("Coherence L1D 8", 330),
+        8: ("Coherence L1D 9", 330),
+        65: ("Coherence system serial 16", 360),
+        72: ("Core and vector serial 6", 360),
+    }
     for shard in parallel:
         name, workers = shard["shard"], shard["workers"]
         tasks = formal_tasks_by_shard[name]
+        if workers == 3:
+            largest = sorted((worker_peaks[node] for node in tasks), reverse=True)
+            assert len(largest) >= 3 and sum(largest[:3]) < budget, name
         pending = ci_parallel._order_longest_first(list(tasks), estimates)
         running: dict[str, dict[str, Any]] = {}
         now = Decimal(0)
