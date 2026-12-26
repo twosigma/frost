@@ -32,8 +32,11 @@
 // Vector gathers (vrgather.vv, vrgatherei16.vv) pipeline index lookup with
 // source gather reads at one element per cycle (plus a single-register vs2
 // snapshot fast path at LMUL <= 1), and vcompress.vm scans one source element
-// per cycle into a VLEN-bit destination staging buffer. Fixed-point,
-// carry/borrow, extensions and divide execute one element at a time.
+// per cycle into a VLEN-bit destination staging buffer. Integer divide and
+// remainder (vdiv*, vrem*) dispatch active elements dynamically across a
+// four-lane vec_div_lane pool with a registered launch stage, 0-cycle
+// masked-element skip, and a shared writeback demux. Fixed-point,
+// carry/borrow, and extensions execute one element at a time.
 // Register-file read addresses, read data (two cycles via vec_engine's
 // registered VRF output) and write outputs are registered. Inactive bytes are
 // held.
@@ -81,39 +84,44 @@ module vec_int_exec #(
     output logic [VLEN-1:0] o_wdata,
     output logic [Bytes-1:0] o_wbe
 );
-  typedef enum logic [4:0] {
-    IDLE,
-    PRE,
-    PRE_RD,
-    SNAP,
-    ADDRESS,
-    READ,
-    READ2,
-    CAPTURE,
-    EXTRACT,
-    INDEX,
-    GREAD,
-    GREAD2,
-    GCAP,
-    GEXTRACT,
-    LAUNCH,
-    WAIT_RESULT,
-    PRODUCT,
-    ROUND_START,
-    ROUND_WAIT,
-    FORMAT,
-    WRITE,
-    ADVANCE,
-    SLIDE_RUN,
-    GATHER_RUN,
-    GM_LAUNCH = 24,
-    GM_WAIT,
-    COMP_RUN = 26,
-    GR_FEED = 27,
-    GR_WAIT,
-    ML_WRITE,
-    MS_FEED,
-    MS_WAIT
+  typedef enum logic [5:0] {
+    IDLE        = 6'd0,
+    PRE         = 6'd1,
+    PRE_RD      = 6'd2,
+    SNAP        = 6'd3,
+    ADDRESS     = 6'd4,
+    READ        = 6'd5,
+    READ2       = 6'd6,
+    CAPTURE     = 6'd7,
+    EXTRACT     = 6'd8,
+    INDEX       = 6'd9,
+    GREAD       = 6'd10,
+    GREAD2      = 6'd11,
+    GCAP        = 6'd12,
+    GEXTRACT    = 6'd13,
+    LAUNCH      = 6'd14,
+    WAIT_RESULT = 6'd15,
+    PRODUCT     = 6'd16,
+    ROUND_START = 6'd17,
+    ROUND_WAIT  = 6'd18,
+    FORMAT      = 6'd19,
+    WRITE       = 6'd20,
+    ADVANCE     = 6'd21,
+    SLIDE_RUN   = 6'd22,
+    GATHER_RUN  = 6'd23,
+    GM_LAUNCH   = 6'd24,
+    GM_WAIT     = 6'd25,
+    COMP_RUN    = 6'd26,
+    GR_FEED     = 6'd27,
+    GR_WAIT     = 6'd28,
+    ML_WRITE    = 6'd29,
+    MS_FEED     = 6'd30,
+    MS_WAIT     = 6'd31,
+    DIV_ADDR    = 6'd32,
+    DIV_RD      = 6'd33,
+    DIV_SNAP    = 6'd34,
+    DIV_RUN     = 6'd35,
+    DIV_WRITE   = 6'd36
   } state_e;
   state_e state;
   logic [31:0] insn_q;
@@ -386,6 +394,71 @@ module vec_int_exec #(
     endcase
   endfunction
 
+  // Extract one register group's execution-mask bits packed in [0 .. (Bytes>>w)-1].
+  function automatic logic [Bytes-1:0] reg_mask_elems(input logic [VLEN-1:0] v0,
+                                                      input logic [2:0] g, input logic [1:0] w);
+    logic [  Bytes-1:0] m0;
+    logic [Bytes/2-1:0] m1;
+    logic [Bytes/4-1:0] m2;
+    logic [Bytes/8-1:0] m3;
+    unique case (g)
+      3'd0: begin
+        m0 = v0[0+:Bytes];
+        m1 = v0[0+:(Bytes/2)];
+        m2 = v0[0+:(Bytes/4)];
+        m3 = v0[0+:(Bytes/8)];
+      end
+      3'd1: begin
+        m0 = v0[Bytes+:Bytes];
+        m1 = v0[(Bytes/2)+:(Bytes/2)];
+        m2 = v0[(Bytes/4)+:(Bytes/4)];
+        m3 = v0[(Bytes/8)+:(Bytes/8)];
+      end
+      3'd2: begin
+        m0 = v0[2*Bytes+:Bytes];
+        m1 = v0[2*(Bytes/2)+:(Bytes/2)];
+        m2 = v0[2*(Bytes/4)+:(Bytes/4)];
+        m3 = v0[2*(Bytes/8)+:(Bytes/8)];
+      end
+      3'd3: begin
+        m0 = v0[3*Bytes+:Bytes];
+        m1 = v0[3*(Bytes/2)+:(Bytes/2)];
+        m2 = v0[3*(Bytes/4)+:(Bytes/4)];
+        m3 = v0[3*(Bytes/8)+:(Bytes/8)];
+      end
+      3'd4: begin
+        m0 = v0[4*Bytes+:Bytes];
+        m1 = v0[4*(Bytes/2)+:(Bytes/2)];
+        m2 = v0[4*(Bytes/4)+:(Bytes/4)];
+        m3 = v0[4*(Bytes/8)+:(Bytes/8)];
+      end
+      3'd5: begin
+        m0 = v0[5*Bytes+:Bytes];
+        m1 = v0[5*(Bytes/2)+:(Bytes/2)];
+        m2 = v0[5*(Bytes/4)+:(Bytes/4)];
+        m3 = v0[5*(Bytes/8)+:(Bytes/8)];
+      end
+      3'd6: begin
+        m0 = v0[6*Bytes+:Bytes];
+        m1 = v0[6*(Bytes/2)+:(Bytes/2)];
+        m2 = v0[6*(Bytes/4)+:(Bytes/4)];
+        m3 = v0[6*(Bytes/8)+:(Bytes/8)];
+      end
+      default: begin
+        m0 = v0[7*Bytes+:Bytes];
+        m1 = v0[7*(Bytes/2)+:(Bytes/2)];
+        m2 = v0[7*(Bytes/4)+:(Bytes/4)];
+        m3 = v0[7*(Bytes/8)+:(Bytes/8)];
+      end
+    endcase
+    unique case (w)
+      2'd0:    reg_mask_elems = m0;
+      2'd1:    reg_mask_elems = {{(Bytes / 2) {1'b0}}, m1};
+      2'd2:    reg_mask_elems = {{(3 * Bytes / 4) {1'b0}}, m2};
+      default: reg_mask_elems = {{(7 * Bytes / 8) {1'b0}}, m3};
+    endcase
+  endfunction
+
   // Adjacent source register pair {hi_raddr, lo_raddr} for destination group g.
   function automatic logic [9:0] slide_src_pair(input logic [4:0] base_vs2, input logic [2:0] g,
                                                 input logic up, input logic [2:0] roff,
@@ -639,6 +712,118 @@ module vec_int_exec #(
   logic mask_valid, red_valid, fixed_valid, div_valid;
   logic [63:0] mask_result, red_result, fixed_result, div_result;
   logic fixed_sat;
+
+  // Dynamic-dispatch four-lane divider pool with a registered launch stage,
+  // per-lane completion hold buffers, 0-cycle masked-element skip, and a
+  // single shared 64-to-VLEN writeback demux.
+  localparam int unsigned DivLanes = 4;
+  localparam int unsigned DivLaneBits = $clog2(DivLanes);
+  // Divider control flops (reset in control block).
+  logic [DivLanes-1:0] div_lane_busy_q, div_lane_done_q;
+  logic div_launch_valid_q, div_cap_v0_q;
+  logic [Bytes-1:0] div_pending_mask_q;
+  // Divider datapath flops (reset-free).
+  logic [2:0] div_first_g_q, div_last_g_q, div_g_q;
+  logic [ByteBits-1:0] div_vstart_elo_q, div_vlm1_elo_q;
+  logic [DivLaneBits-1:0] div_launch_lane_q;
+  logic [ByteBits-1:0] div_launch_elem_q;
+  logic [63:0] div_launch_a_q, div_launch_b_q;
+  logic [DivLanes-1:0][ByteBits-1:0] div_lane_elem_q;
+  logic [DivLanes-1:0][63:0] div_lane_hold_q;
+  // Divider combinational helpers.
+  logic [DivLanes-1:0] div_lane_ivalid, div_lane_ovalid, div_lane_avail, div_wb_oh;
+  logic [DivLanes-1:0][63:0] div_lane_result;
+  logic [ByteBits-1:0] div_vstart_elo_d, div_vlm1_elo_d;
+  logic [Bytes-1:0] div_grp_mask, div_snap_pending, div_wb_elem_be;
+  logic [VLEN-1:0] div_cur_v0, div_wb_rep;
+  logic div_pend_valid, div_avail_any, div_issue_fire, div_wb_valid, div_run_done;
+  logic [ByteBits-1:0] div_pend_elem, div_pend_boff, div_wb_elem, div_wb_boff;
+  logic [DivLaneBits-1:0] div_avail_lane, div_wb_lane;
+  logic [63:0] div_raw_a, div_raw_b, div_ext_a, div_ext_b, div_wb_res;
+  logic [2:0] div_g_next;
+
+  always_comb begin
+    unique case (sew_q)
+      2'd0: begin
+        div_vstart_elo_d = vstart_q[ByteBits-1:0];
+        div_vlm1_elo_d   = vl_m1[ByteBits-1:0];
+      end
+      2'd1: begin
+        div_vstart_elo_d = {1'b0, vstart_q[ByteBits-2:0]};
+        div_vlm1_elo_d   = {1'b0, vl_m1[ByteBits-2:0]};
+      end
+      2'd2: begin
+        div_vstart_elo_d = {2'b00, vstart_q[ByteBits-3:0]};
+        div_vlm1_elo_d   = {2'b00, vl_m1[ByteBits-3:0]};
+      end
+      default: begin
+        div_vstart_elo_d = {3'b000, vstart_q[ByteBits-4:0]};
+        div_vlm1_elo_d   = {3'b000, vl_m1[ByteBits-4:0]};
+      end
+    endcase
+
+    div_cur_v0   = div_cap_v0_q ? i_rdata[3] : mask0_q;
+    div_grp_mask = reg_mask_elems(div_cur_v0, div_g_q, sew_q);
+    for (int unsigned i = 0; i < Bytes; i++) begin
+      logic div_in_reg, div_ge_vs, div_le_vl;
+      unique case (sew_q)
+        2'd0:    div_in_reg = 1'b1;
+        2'd1:    div_in_reg = (i < (Bytes / 2));
+        2'd2:    div_in_reg = (i < (Bytes / 4));
+        default: div_in_reg = (i < (Bytes / 8));
+      endcase
+      div_ge_vs = (div_g_q != div_first_g_q) || (ByteBits'(i) >= div_vstart_elo_q);
+      div_le_vl = (div_g_q != div_last_g_q) || (ByteBits'(i) <= div_vlm1_elo_q);
+      div_snap_pending[i] = div_in_reg && div_ge_vs && div_le_vl && (insn_q[25] || div_grp_mask[i]);
+    end
+
+    div_pend_valid = |div_pending_mask_q;
+    div_pend_elem  = '0;
+    for (int i = Bytes - 1; i >= 0; i--) begin
+      if (div_pending_mask_q[i]) div_pend_elem = ByteBits'(i);
+    end
+    for (int k = 0; k < DivLanes; k++) begin
+      div_lane_avail[k] = !div_lane_busy_q[k] && !div_lane_done_q[k] &&
+          !(div_launch_valid_q && (div_launch_lane_q == DivLaneBits'(k)));
+    end
+    div_avail_any  = |div_lane_avail;
+    div_avail_lane = '0;
+    for (int k = DivLanes - 1; k >= 0; k--) begin
+      if (div_lane_avail[k]) div_avail_lane = DivLaneBits'(k);
+    end
+    div_issue_fire = (state == DIV_RUN) && div_pend_valid && div_avail_any;
+
+    div_pend_boff = ByteBits'(div_pend_elem << sew_q);
+    div_raw_a = extract_elem64(regs_q[0], div_pend_boff, sew_q);
+    div_raw_b = use_scalar ? cut(scalar_q, sew_q) : extract_elem64(regs_q[1], div_pend_boff, sew_q);
+    div_ext_a = f6[0] ? sext(div_raw_a, sew_q) : div_raw_a;
+    div_ext_b = f6[0] ? sext(div_raw_b, sew_q) : div_raw_b;
+
+    div_wb_valid = (state == DIV_RUN) && (|div_lane_done_q);
+    div_wb_lane = '0;
+    for (int k = DivLanes - 1; k >= 0; k--) begin
+      if (div_lane_done_q[k]) div_wb_lane = DivLaneBits'(k);
+    end
+    div_wb_oh   = DivLanes'(1) << div_wb_lane;
+    div_wb_elem = div_lane_elem_q[div_wb_lane];
+    div_wb_res  = div_lane_hold_q[div_wb_lane];
+    div_wb_boff = ByteBits'(div_wb_elem << sew_q);
+    div_wb_rep  = {Lanes{replicate64(div_wb_res, sew_q)}};
+    for (int b = 0; b < Bytes; b++) begin
+      logic [ByteBits-1:0] bv;
+      bv = ByteBits'(b);
+      unique case (sew_q)
+        2'd0:    div_wb_elem_be[b] = bv == div_wb_boff;
+        2'd1:    div_wb_elem_be[b] = bv[ByteBits-1:1] == div_wb_boff[ByteBits-1:1];
+        2'd2:    div_wb_elem_be[b] = bv[ByteBits-1:2] == div_wb_boff[ByteBits-1:2];
+        default: div_wb_elem_be[b] = bv[ByteBits-1:3] == div_wb_boff[ByteBits-1:3];
+      endcase
+    end
+
+    div_run_done = !div_pend_valid && !div_launch_valid_q && (div_lane_busy_q == '0) &&
+        div_wb_valid && ((div_lane_done_q & ~div_wb_oh) == '0);
+    div_g_next = div_g_q + 3'd1;
+  end
 
   // Pipelined 64-bit mask-unit stream (vmsbf/vmsof/vmsif, viota.m, vid.v).
   // SNAP captures vs2, v0 and old vd before the first write.
@@ -1258,17 +1443,36 @@ module vec_int_exec #(
       .o_result(fixed_result),
       .o_sat(fixed_sat)
   );
+  assign div_valid  = div_lane_ovalid[0];
+  assign div_result = div_lane_result[0];
+  for (genvar k = 0; k < DivLanes; k++) begin : gen_div_valid
+    assign div_lane_ivalid[k] = (state == DIV_RUN) && div_launch_valid_q &&
+        (div_launch_lane_q == DivLaneBits'(k));
+  end
   vec_div_lane u_div (
       .i_clk(i_clk),
       .i_rst(i_rst),
-      .i_valid(state == LAUNCH && divide_op),
+      .i_valid(div_lane_ivalid[0]),
       .i_signed(f6[0]),
       .i_rem(f6[1]),
-      .i_a(f6[0] ? sext(a_q, sew_q) : a_q),
-      .i_b(f6[0] ? sext(b_q, sew_q) : b_q),
-      .o_valid(div_valid),
-      .o_result(div_result)
+      .i_a(div_launch_a_q),
+      .i_b(div_launch_b_q),
+      .o_valid(div_lane_ovalid[0]),
+      .o_result(div_lane_result[0])
   );
+  for (genvar k = 1; k < DivLanes; k++) begin : gen_div
+    vec_div_lane u_div (
+        .i_clk(i_clk),
+        .i_rst(i_rst),
+        .i_valid(div_lane_ivalid[k]),
+        .i_signed(f6[0]),
+        .i_rem(f6[1]),
+        .i_a(div_launch_a_q),
+        .i_b(div_launch_b_q),
+        .o_valid(div_lane_ovalid[k]),
+        .o_result(div_lane_result[k])
+    );
+  end
 
   // Address to writeback is two VRF stages, the arithmetic pipeline
   // and a registered write. Only the newest final read controls idle.
@@ -1333,7 +1537,7 @@ module vec_int_exec #(
 
   // act_q follows ex_q. Keep the operation tag beside it even when the
   // next instruction is already reading. A reduction has no gm_valid tag.
-  logic pmu_dot_q, pmu_red_q, pmu_mask_q, pmu_perm_q;
+  logic pmu_dot_q, pmu_red_q, pmu_mask_q, pmu_perm_q, pmu_div_q;
   always_ff @(posedge i_clk) begin
     pmu_dot_q <= ex_q.mul_op[3];
     pmu_red_q <= !i_rst && red_read_q[1] && (|red_act_in);
@@ -1343,15 +1547,17 @@ module vec_int_exec #(
         ((state == GATHER_RUN) && !ga_done_q &&
             (ga_sc_q ? ((ga_sc_phase_q == 2'd3) && (|ga_sc_wbe)) : (ga_wb_v && ga_wb_act))) ||
         ((state == COMP_RUN) && cp_ex_v_q && cp_sel));
+    pmu_div_q <= !i_rst && (state == DIV_RUN) && div_wb_valid;
   end
   assign o_pmu_mul = gm_valid_q[0] && (|act_q);
   assign o_pmu_dot = gm_valid_q[0] && pmu_dot_q && (|act_q[2*MulLanes-1:0]);
   // These non-product operations share the integer event with the group
   // pipeline. One active reduction input, mask word, slide/gather/compress
-  // beat or serial element.
-  assign o_pmu_integer = pmu_red_q || pmu_mask_q || pmu_perm_q || state == ML_WRITE ||
-      (state == LAUNCH && write_element_q);
-  assign o_pmu_iter = state >= ADDRESS && state <= ADVANCE;
+  // beat, retired divide element or serial element.
+  assign o_pmu_integer = pmu_red_q || pmu_mask_q || pmu_perm_q || pmu_div_q ||
+      state == ML_WRITE || (state == LAUNCH && write_element_q);
+  assign o_pmu_iter = (state >= ADDRESS && state <= ADVANCE) ||
+      (state >= DIV_ADDR && state <= DIV_WRITE);
 
   assign o_idle = (state == IDLE) && !we_q;
   assign o_we = we_q;
@@ -1385,6 +1591,11 @@ module vec_int_exec #(
       cp_cap_q <= 1'b0;
       cp_r1_v_q <= 1'b0;
       cp_ex_v_q <= 1'b0;
+      div_lane_busy_q <= '0;
+      div_lane_done_q <= '0;
+      div_launch_valid_q <= 1'b0;
+      div_cap_v0_q <= 1'b0;
+      div_pending_mask_q <= '0;
     end else begin
       we_q  <= gm_valid_q[MulStages-1] || red_last_sr_q[0];
       o_sat <= 1'b0;
@@ -1434,6 +1645,12 @@ module vec_int_exec #(
                 cp_cap_q <= 1'b1;
                 cp_r1_v_q <= 1'b0;
                 cp_ex_v_q <= 1'b0;
+              end
+            end else if (divide_op) begin
+              if (!body) state <= IDLE;
+              else begin
+                div_cap_v0_q <= 1'b1;
+                state <= offset_start ? DIV_ADDR : DIV_RD;
               end
             end else if ((mask_logic || mask_unit_op) && !body) begin
               state <= IDLE;
@@ -1525,7 +1742,7 @@ module vec_int_exec #(
           LAUNCH: state <= simple_op ? FORMAT : WAIT_RESULT;
           WAIT_RESULT: begin
             if (mul_ovalid) state <= PRODUCT;
-            else if (fixed_valid || div_valid) state <= FORMAT;
+            else if (fixed_valid) state <= FORMAT;
           end
           PRODUCT: state <= ROUND_START;
           ROUND_START: state <= ROUND_WAIT;
@@ -1537,6 +1754,36 @@ module vec_int_exec #(
           end
           WRITE: state <= ADVANCE;
           ADVANCE: state <= ADDRESS;
+          DIV_ADDR: state <= DIV_RD;
+          DIV_RD: state <= DIV_SNAP;
+          DIV_SNAP: begin
+            div_cap_v0_q <= 1'b0;
+            if (div_snap_pending != '0) begin
+              div_pending_mask_q <= div_snap_pending;
+              state <= DIV_RUN;
+            end else if (div_g_q == div_last_g_q) begin
+              state <= IDLE;
+            end else begin
+              state <= DIV_ADDR;
+            end
+          end
+          DIV_RUN: begin
+            for (int k = 0; k < DivLanes; k++) begin
+              if (div_launch_valid_q && (div_launch_lane_q == DivLaneBits'(k)))
+                div_lane_busy_q[k] <= 1'b1;
+              else if (div_lane_ovalid[k]) div_lane_busy_q[k] <= 1'b0;
+
+              if (div_lane_ovalid[k]) div_lane_done_q[k] <= 1'b1;
+              else if (div_wb_valid && (div_wb_lane == DivLaneBits'(k))) div_lane_done_q[k] <= 1'b0;
+            end
+            div_launch_valid_q <= div_issue_fire;
+            if (div_issue_fire) div_pending_mask_q[div_pend_elem] <= 1'b0;
+            if (div_run_done) begin
+              we_q  <= 1'b1;
+              state <= DIV_WRITE;
+            end
+          end
+          DIV_WRITE: state <= (div_g_q == div_last_g_q) ? IDLE : DIV_ADDR;
           default: state <= IDLE;
         endcase
     end
@@ -1665,6 +1912,16 @@ module vec_int_exec #(
           cp_be_q <= '0;
           out_idx_q <= 16'd0;
           raddr_q[0] <= vs2 + 5'((vstart_q << sew_q) >> ByteBits);
+        end else if (divide_op && body) begin
+          div_first_g_q <= first_g_raw[2:0];
+          div_last_g_q <= last_g_raw[2:0];
+          div_g_q <= first_g_raw[2:0];
+          div_vstart_elo_q <= div_vstart_elo_d;
+          div_vlm1_elo_q <= div_vlm1_elo_d;
+          if (offset_start) begin
+            raddr_q[0] <= vs2 + 5'(first_g_raw);
+            raddr_q[1] <= vs1 + 5'(first_g_raw);
+          end
         end
       end
       SLIDE_RUN: begin
@@ -1811,8 +2068,6 @@ module vec_int_exec #(
         end else if (fixed_valid) begin
           result_q <= fixed_result;
           sat_q <= fixed_sat && active_q;
-        end else if (div_valid) begin
-          result_q <= div_result;
         end
       end
       PRODUCT: begin
@@ -1839,6 +2094,44 @@ module vec_int_exec #(
         end
       end
       ADVANCE: idx_q <= idx_q + 1;
+      DIV_SNAP: begin
+        if (div_cap_v0_q) mask0_q <= i_rdata[3];
+        regs_q[0] <= i_rdata[0];
+        regs_q[1] <= i_rdata[1];
+        waddr_q   <= vd + {2'b00, div_g_q};
+        wbe_q     <= '0;
+        if ((div_snap_pending == '0) && (div_g_q != div_last_g_q)) begin
+          div_g_q    <= div_g_next;
+          raddr_q[0] <= vs2 + {2'b00, div_g_next};
+          raddr_q[1] <= vs1 + {2'b00, div_g_next};
+        end
+      end
+      DIV_RUN: begin
+        if (div_issue_fire) begin
+          div_launch_lane_q <= div_avail_lane;
+          div_launch_elem_q <= div_pend_elem;
+          div_launch_a_q    <= div_ext_a;
+          div_launch_b_q    <= div_ext_b;
+        end
+        for (int k = 0; k < DivLanes; k++) begin
+          if (div_launch_valid_q && (div_launch_lane_q == DivLaneBits'(k)))
+            div_lane_elem_q[k] <= div_launch_elem_q;
+          if (div_lane_ovalid[k]) div_lane_hold_q[k] <= div_lane_result[k];
+        end
+        if (div_wb_valid) begin
+          for (int b = 0; b < Bytes; b++) begin
+            if (div_wb_elem_be[b]) wdata_q[8*b+:8] <= div_wb_rep[8*b+:8];
+          end
+          wbe_q <= wbe_q | div_wb_elem_be;
+        end
+      end
+      DIV_WRITE: begin
+        if (div_g_q != div_last_g_q) begin
+          div_g_q    <= div_g_next;
+          raddr_q[0] <= vs2 + {2'b00, div_g_next};
+          raddr_q[1] <= vs1 + {2'b00, div_g_next};
+        end
+      end
       default: ;
     endcase
   end
@@ -1872,6 +2165,8 @@ module vec_int_exec #(
       else $error("vec_int_exec: mask_op_sel reached LAUNCH");
       assert (!(state == LAUNCH && (slide_op || gather_op || compress)))
       else $error("vec_int_exec: slide/gather/compress reached LAUNCH");
+      assert (!(state == LAUNCH && divide_op))
+      else $error("vec_int_exec: divide_op reached LAUNCH");
       if (state == SLIDE_RUN)
         assert (slide_op)
         else $error("vec_int_exec: non-slide op in SLIDE_RUN");
@@ -1881,6 +2176,28 @@ module vec_int_exec #(
       if (state == COMP_RUN)
         assert (compress)
         else $error("vec_int_exec: non-compress op in COMP_RUN");
+      if (state >= DIV_ADDR && state <= DIV_WRITE)
+        assert (divide_op)
+        else $error("vec_int_exec: non-divide op in DIV_* state");
+      if (state != DIV_RUN)
+        assert (!div_launch_valid_q && (div_lane_busy_q == '0) && (div_lane_done_q == '0))
+        else $error("vec_int_exec: divider pool active outside DIV_RUN");
+      for (int k = 0; k < DivLanes; k++) begin
+        assert (!div_lane_ovalid[k] ||
+                ((state == DIV_RUN) && div_lane_busy_q[k] && !div_lane_done_q[k]))
+        else $error("vec_int_exec: unexpected divider lane %0d completion", k);
+        assert (!(div_launch_valid_q && (div_launch_lane_q == DivLaneBits'(k)) &&
+                  (div_lane_busy_q[k] || div_lane_done_q[k] || div_lane_ovalid[k])))
+        else $error("vec_int_exec: divider lane %0d double-issue or hold-buffer overwrite", k);
+        assert (!(div_lane_busy_q[k] && div_lane_done_q[k]))
+        else $error("vec_int_exec: divider lane %0d simultaneously busy and done", k);
+      end
+      if (state == DIV_WRITE)
+        assert (we_q && (wbe_q != '0))
+        else $error("vec_int_exec: DIV_WRITE without active write enables");
+      assert (!((state >= DIV_ADDR && state <= DIV_WRITE) &&
+                (gm_valid_q[MulStages-1] || red_last_sr_q[0])))
+      else $error("vec_int_exec: divide write collided with product/reduction write");
       if (state == MS_FEED || state == MS_WAIT)
         assert (mask_unit_op)
         else $error("vec_int_exec: non-mask op in MS_FEED/MS_WAIT");

@@ -342,6 +342,12 @@ int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_fixed.o_resul
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_fixed.o_sat g_integration.g_int_exec.g_contracts.int_fix_dut[64]
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_div.o_result g_integration.g_int_exec.g_contracts.int_div_gold
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_div.o_result g_integration.g_int_exec.g_contracts.int_div_dut
+int_exec_prove: connect -nomap -set \g_integration.g_int_exec.dut.gen_div[1].u_div.o_result g_integration.g_int_exec.g_contracts.int_div1_dut
+int_exec_prove: connect -nomap -set \g_integration.g_int_exec.dut.gen_div[2].u_div.o_result g_integration.g_int_exec.g_contracts.int_div2_dut
+int_exec_prove: connect -nomap -set \g_integration.g_int_exec.dut.gen_div[3].u_div.o_result g_integration.g_int_exec.g_contracts.int_div3_dut
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.div_wb_rep g_integration.g_int_exec.g_contracts.int_div_wbrep_dut
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.div_grp_mask g_integration.g_int_exec.g_contracts.int_div_gmask_dut
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.div_wb_elem_be g_integration.g_int_exec.g_contracts.int_div_wbbe_dut
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.ml_merged g_integration.g_int_exec.g_contracts.int_ml_merged_gold
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.ml_merged g_integration.g_int_exec.g_contracts.int_ml_merged_dut
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.abyte g_integration.g_int_exec.g_contracts.int_abyte_gold
