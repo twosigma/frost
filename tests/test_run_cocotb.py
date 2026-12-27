@@ -8838,7 +8838,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_debug_module",
         hdl_toplevel_module="debug_module",
         description=(
-            "DMI reset, activation, resume acknowledgement, GO cancellation on reset and "
+            "DMI reset, activation, running-hart resume requests, new requests "
+            "at resume completion, GO cancellation on reset and "
             "deactivation, first halt after publication and dirty-word priority, "
             "busy error priority, Access Register bit 23, slice stalls and "
             "program-buffer autoexec and store lanes"

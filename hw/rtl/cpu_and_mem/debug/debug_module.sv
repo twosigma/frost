@@ -35,13 +35,13 @@
  * on that clock edge. The command completes when the hart parks again.
  * Exceptions other than ebreak set cmderr 3 unless a busy error takes priority.
  * Unless haltreq is set in the same write, resumereq redirects a halted
- * hart to the resume word. dret leaves Debug Mode, then resumeack asserts.
- * The dret can also be that of a program a deactivation left running in Debug
- * Mode, before the hart takes GO. So a pending resume ends, acknowledged,
- * whenever the hart is seen outside Debug Mode, unless reset, deactivation or
- * a fatal stop ends it first. A resume GO can then read 1 for the first clock
- * outside Debug Mode; the hart takes no GO there, and the next edge withdraws
- * it.
+ * hart to the resume word. Seeing the hart outside Debug Mode ends
+ * a pending resume, unless reset, deactivation or a fatal stop ended it
+ * first. A program that outlived a deactivation can execute its own dret
+ * before the hart takes GO. A fresh resumereq without haltreq clears
+ * resumeack even on the edge acknowledging that exit. A resume GO can
+ * read 1 for the first clock outside Debug Mode. The hart takes no GO
+ * there and the next edge withdraws it.
  *
  * A fatally stopped hart (i_hart_fatal_stop) cannot run Debug Mode code, so
  * it reads as unavailable until the reset that clears the stop: dmstatus
@@ -265,11 +265,10 @@ module debug_module #(
   assign dmcontrol_write = dmi_write && (addr == AddrDmcontrol);
   assign dm_clear = !dmactive_q || (dmcontrol_write && !wdata[0]);
 
-  // A resumereq without haltreq clears resumeack. When the same write sets
-  // ndmreset, resumeack stays clear even if an earlier resume completes on
-  // that edge.
-  logic ndmreset_resume_write;
-  assign ndmreset_resume_write = dmcontrol_write && wdata[30] && !wdata[31] && wdata[1];
+  // The hart is already running on the edge where the DM sees a DRET.
+  // A fresh resume request clears the ack even on that edge (section 3.5).
+  logic resume_write;
+  assign resume_write = dmcontrol_write && wdata[30] && !wdata[31];
 
   logic sel_progbuf;
   logic [2:0] progbuf_idx;
@@ -576,7 +575,7 @@ module debug_module #(
         // Losing Debug Mode to reset or fatal stop is not a DRET.
         res_state_q <= ResIdle;
       end else if (res_exit) begin
-        if (!ndmreset_resume_write) resumeack_q <= 1'b1;
+        if (!resume_write) resumeack_q <= 1'b1;
         res_state_q <= ResIdle;
       end else begin
         unique case (res_state_q)
@@ -728,13 +727,12 @@ module debug_module #(
         assert (!cmd_busy);
       if (res_busy) assert (!resumeack_q);
       if ($past(unavail && res_busy)) assert (!resumeack_q);
-      // A resumereq that sets ndmreset reads unacknowledged after its edge,
-      // also when an earlier resume completes on it. Otherwise a completing
-      // resume is acknowledged, from whichever state it completes.
-      if ($past(dmcontrol_write && wdata[30] && !wdata[31] && wdata[1] && !i_rst && !dm_clear))
+      // A fresh effective request clears even a coincident completion.
+      // A suppressed request leaves that completion acknowledged.
+      if ($past(dmcontrol_write && wdata[30] && !wdata[31] && !i_rst && !dm_clear))
         assert (!resumeack_q);
       if ($past(res_busy && !i_debug_mode && !unavail && !i_rst && !dm_clear &&
-                !(dmcontrol_write && wdata[30] && !wdata[31] && wdata[1])))
+                !(dmcontrol_write && wdata[30] && !wdata[31])))
         assert (resumeack_q);
       // Only a pending resume seen outside Debug Mode sets resumeack.
       if (resumeack_q && !$past(resumeack_q))
@@ -765,6 +763,9 @@ module debug_module #(
       // A resumereq that sets ndmreset on the edge where a resume completes.
       cover ($past(res_state_q == ResWait && !i_debug_mode && !unavail && !i_rst && !dm_clear &&
                    dmcontrol_write && wdata[30] && !wdata[31] && wdata[1]) && !resumeack_q);
+      // The same overlap with no reset and with the hart already running.
+      cover ($past(res_state_q == ResWait && !i_debug_mode && !unavail && !i_rst && !dm_clear &&
+                   dmcontrol_write && wdata[30] && !wdata[31] && !wdata[1]) && !resumeack_q);
       cover ($past(haltreq_q && !o_haltreq && !park_ready_q) && o_haltreq);
       // A program's own dret ends a resume before the hart takes GO: while the
       // slice is being published, and with the resume GO up.

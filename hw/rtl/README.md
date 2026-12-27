@@ -474,8 +474,10 @@ A resume completes when the module sees the hart outside Debug Mode, normally
 after the `dret` at the resume word. Deactivating the module does not stop a
 program running in Debug Mode, and after reactivation the module accepts a
 `resumereq` while that program is running. The program's own `dret` then
-completes the pending resume, before or after GO is presented, and sets
-`resumeack`. No GO stays pending for a later halt. A GO presented before that
+completes the pending resume before or after GO is presented. This sets
+`resumeack` unless a new `resumereq` without `haltreq` arrives on the
+same edge. The running hart ignores the new request and the module clears
+both acknowledgement bits. No GO stays pending for a later halt. A GO presented before that
 `dret` can read 1 for the first clock outside Debug Mode, where the hart takes
 none, and the next edge withdraws it.
 
