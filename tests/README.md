@@ -135,6 +135,8 @@ cause, including a carry out of the low four word-address bits.
 The `mops` bench executes every Zimop and Zcmop variant in M, S and U modes,
 checks dependent consumers and unchanged register, CSR and memory state, and
 checks the original compressed encoding in `mtval` for reserved neighbors.
+It also runs uncontended LR.D/SC.D retry loops with each native and
+compressed NTL hint immediately before the SC, alongside NOP controls.
 The decompressor bench compares all 65,536 inputs with a specification oracle
 and the Python predecode mirror.
 
@@ -1065,8 +1067,8 @@ Run the scalar floating-point checks with `./scripts/frost.py cocotb <target>`.
 
 | Target | Checks |
 | --- | --- |
-| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags at half, single and double precision against Berkeley SoftFloat, including boxed neighbors of exact cancellation, each upper bit of a half box, half ties on both sides of the normal boundary, RV32/RV64 clipping and multiply and divide rounding boundaries. A separate case measures engine latency against per-operation limits, including seven cycles for normal H-to-S, H-to-D and S-to-D conversions. |
-| [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar FDIV and FSQRT routed to the unified radix-16/radix-8 `fp_div_unit`, including root digit transitions and cancellation during subnormal normalization. |
+| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags at half, single and double precision against Berkeley SoftFloat, including boxed neighbors of exact cancellation, each upper bit of a half box, half ties on both sides of the normal boundary, RV32/RV64 clipping and multiply and divide rounding boundaries. Later exact digits cover subnormal midpoint quotients, exact binary squares and their neighbors. A separate case measures engine latency against per-operation limits, including seven cycles for normal H-to-S, H-to-D and S-to-D conversions. |
+| [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar FDIV and FSQRT routed to the unified radix-16/radix-8 `fp_div_unit`, including root digit transitions, the early return cycle for exact roots and quotients at later digits, and cancellation during subnormal normalization. |
 | [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Half-, single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench checks result bits, flags and seven-cycle slot order across a bubble and a reset with two operations in flight. |
 | [`fp_shim`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py) | Fast-path latency, issue after completion, result tags, flush handling and the format each unit takes from the instruction bits. |
 | [`fplat_probe`](../sw/apps/fplat_probe) | Dependent chains (including H/S/D square root), independent streams and pointer walks check results, retired instructions and minimum cycles in the full processor. The registered build bounds dependent and independent add, multiply and FMA, dependent fast-pipe sign-injection and min/max, dependent divide at both precisions, and double-precision load-to-use. |
@@ -3897,6 +3899,11 @@ fault-only-first load, the masked and translated uncached beat addresses with
 their mid-run faults, and a mid-run interrupt that resumes from the same tagged
 base and `vstart`.
 
+`test_fault_only_first_runs` checks eight-field e16,mf4 segments with a
+page fault or a cached read error on field seven. The first active segment
+traps at index zero and trims `vl` at a later index even if all earlier
+segments were masked off or before `vstart`. An empty mask skips the walk.
+
 `test_line_stride_read_routing` checks a load from four consecutive 64-byte
 lines. Only cached DDR produces VMU descriptors that can train the L2.
 BRAM, device and Svpbmt NC/IO reads issue exact-width uncached beats.
@@ -3907,6 +3914,11 @@ in the cycle before every beat and check alignment, PMA, Svpbmt NC/IO and
 bus-error faults with exact `xtval` and `vstart`, fault-only-first trimming,
 the pending head-fault flag (`o_vmem_head_fault`) and mid-run interrupt
 boundaries (`vstart == last_beat_elem + 1`).
+`test_segment_device_replay` checks that a fault in translation, permission
+or alignment on a later field prevents all transfers for that segment. It
+also models a device that fails the second field after accepting the first.
+Reissuing the store at the reported `vstart` repeats a FIFO write, and
+continuing after a fault-only-first trim repeats a FIFO read.
 `test_checked_stride_to_svpbmt_io` follows a masked stride-eight load
 from the last cached sector of one page to a Svpbmt IO page. It stalls the
 uncached grant and checks the two active IO words' addresses, widths, register
@@ -4463,18 +4475,20 @@ fault-only-first instructions. Directed tests also exercise faults, `vstart`,
 and register overlap.
 
 The unordered floating-point sums, `vfredusum.vs` and `vfwredusum.vs`, may
-add the seed and the active elements along any binary tree, rounding at each
-node, so most operands have several legal results. Spike adds in element order
-and FROST in a tree. Before Spike records the results of these two
-instructions, [`rvv_sum_operands.py`](rvv_sum_operands.py) replaces their
-operands (for `vl > 0`) with ones that every tree adds to one value with one
-set of flags: exact sums, one tiny or half-ulp operand for the rounding modes,
-overflow (range-end inexact for widening), infinities, NaNs, signed zeros and
-subnormals, with signaling NaNs in the inactive and tail elements. It also
-makes each program check `fflags` after each sum.
-`pytest tests/test_riscv_vector_tests.py -k sum_` checks small sums against
-every binary tree, larger sums against sampled trees and both folds, and the
-flag checks on Spike.
+add the seed and active elements along any binary tree and round each node in a
+format with range and precision at least as great as the destination format.
+Arbitrary operands can have several legal results.
+Spike adds in element order and FROST adds in a tree. Before Spike records the
+results, [`rvv_sum_operands.py`](rvv_sum_operands.py) replaces operands for
+`vl > 0` with ones that give one result and flag set across reduction trees.
+The cases exercise exact sums, tiny and half-ulp addends, overflow, infinities,
+NaNs, signed zeros and subnormals. Widening range-end sums with active elements
+raise NX. They also raise OF when rounding toward infinity of the seed's sign.
+Inactive and tail slots in the rewritten cases hold signaling NaNs. Every sum
+checks `fflags`, including when `vl = 0`.
+`pytest tests/test_riscv_vector_tests.py -k sum_` enumerates small trees and
+samples larger trees, including both folds, at destination precision. It also
+checks the operand constraints for higher precision and the flag checks on Spike.
 
 ```bash
 # Run one class in full on the native RTL simulator.
@@ -4962,7 +4976,7 @@ runs all six with coverage.
 
 | Key | Direct check |
 | --- | --- |
-| `vec_cfg_unit_v128`, `vec_cfg_unit_v256`, `vec_cfg_unit_v512` | All three vset forms, all 256 low bytes of `vtype`, every reserved bit, all immediate AVLs and register AVL boundaries. Check `vill`, type, x0 selection, VLMAX and VL before the CSR file handles `rd=x0`. |
+| `vec_cfg_unit_v128`, `vec_cfg_unit_v256`, `vec_cfg_unit_v512` | All three vset forms, all 256 low bytes of `vtype`, every reserved bit, all immediate AVLs and every register AVL from zero through twice VLMAX, plus high-bit probes. Check `vill`, type, x0 selection, VLMAX and VL before the CSR file handles `rd=x0`. |
 | `vec_fixed_lane` | All 65,536 byte pairs in each `vxrm` mode for each binary operation at SEW 8, with both carry and borrow settings where applicable. Clips use a double-width source. Wider boundaries include every effective scaling and clipping shift, halfway neighbors, signed limits, multiply saturation and extensions. Check each full result and saturation bit four clocks after launch, including gaps in the stream. |
 | `vec_div_lane` | Signed and unsigned division and remainder at SEW 8 through 64 with extended operands. Check exact variable radix-4, power-of-two, and fast-path latencies, SEW worst-case cycle bounds, 67-bit high-divisor thresholds, mid-flight reset in every state, and immediate reuse. |
 | `vec_ordered_sum` | Alternate native FP16, FP32 and FP64 with FP16-to-FP32 and FP32-to-FP64 sums. Also issue same-width adds on consecutive cycles at each width, checking bubbles and reset with results in flight. Compare every step with SoftFloat in all five rounding modes, including signed zeros, NaNs and ties. Pause between launches, feed back each observed result and check the running OR of the returned flags. Widening requests hold their operands until they return, and same-width ones change them a cycle after launch. The FP executor checks the final hardware flag pulse. |
@@ -4999,6 +5013,10 @@ The divide-pool cases drive four consecutive launches with staggered radix-4
 step counts. They require all four lanes to return in the same cycle,
 track each result from its launch lane to the element selected as the
 buffers drain, and compare all registers with the element model.
+`reset_before_arithmetic_write` resets the pool with one to four held
+results, then cancels a saturating product. It checks a masked narrowing
+clip and an in-place fractional multiply. The clip of -257 shifted by one
+returns -128 in every rounding mode. Only RDN and ROD should saturate.
 
 The `vec_vrf` and `vec_vrf_3w` benches start with `unwritten_reads`.
 Every subset of two or more readers addresses the same unwritten entry
@@ -5008,6 +5026,10 @@ on the write edge and the next edge while all other bytes remain unwritten.
 
 The `vec_engine_split_v*` tests overlap the next instruction's setup with
 compare writeback and check both old-destination and mask dependencies.
+`reduction_handoffs` issues a reduction on the last read of an older
+reduction for all 16 pairs of element widths, or of a multiply for
+each new width. It checks the exact write cycles, enabled bytes and
+values with partial and empty masks.
 Before the bench fills the register file, `first_equal_reads` checks
 `vxor`, `vsub` and `vssub` of a register with itself, including the
 saturation output. It checks that `vfsgnjx` clears every sign, `vmflt`
@@ -5199,6 +5221,11 @@ In the four-lane VLEN 256 configuration with registered reads,
 consecutive conversions at LMUL 1, 2 and 4. It also checks masked tails,
 in-place conversion and a destination ending at v31.
 
+At every VLEN, `bf16_context_reuse` crosses a narrowing conversion
+with a separate scalar-vector widening MAC, then consumes both results.
+It checks lane and instruction flags, both directions of legal register
+overlap, and preservation of masked and tail elements across six operations.
+
 With the default sum unit, dependent same-width ordered additions start
 three, four or five clocks apart at FP16, FP32 or FP64 when operands are
 ready. Two-element ordered widening sums check seven and eight clocks
@@ -5314,7 +5341,7 @@ of flag isolation. Each case checks the blocked launch, consecutive lane
 results, enabled write bytes and the clock of the single invalid pulse.
 The benches also check masked and widened register groups, mixed return
 latencies, competing broadcast and arithmetic writes, precise flags and
-reset. Both the default two-lane
+reset. Both the default
 benches and the explicit `vec_fp_overlap_sum_v*` variants use the dedicated
 sum unit. With `FROST_VEC_SUM_UNIT=0`, FP32 and FP64 sums, including widening
 forms, wait for older FP work and hold younger instructions until the sum
@@ -5324,6 +5351,10 @@ the sum unit also check that sums release their sources and mask once the
 elements are read. They forward elements and seeds from a producer in flight, move a
 sum's result across lane returns and broadcast writes, run random conflicting
 mixes, and reset at each clock of a multiply, its sum and a younger addition.
+At LMUL 8 the FP16 checks interrupt ordered sums while the 32-beat input
+queue blocks the source, or on the last beat when the group cannot fill it.
+An immediate masked unordered sum reuses the registers, changes result width
+and rounds a tie. Only the canceled operation sees active signaling NaNs.
 `vec_fp_vmu_sum_v*` repeat the memory hazards below with that unit, where an FP
 instruction holds a load only until it has read its sources. Rounded dependent chains
 sweep FP32/64 arithmetic, vector and scalar forms, all rounding modes,
@@ -5446,7 +5477,11 @@ distance four through nine and split SHA-512 from eight through eleven.
 An alternating `vsha2cl`, `vsha2ch`, `vsha2cl` chain reads the preceding
 result at distance four and the other state register at distance eight.
 Single SHA-256 groups exercise reset and reuse at each active
-cycle. The split-engine tests put dependent crypto and ALU operations
+cycle. `reset_group_writes` interrupts SHA-512, GHASH, AES and masked
+carry-less multiply at every edge of a restarted operation. It checks
+the writes visible through the reset edge and immediately reuses the
+destination for a broadcast AES round with a fresh key.
+The split-engine tests put dependent crypto and ALU operations
 immediately after those writes. `stream_bypass_hazards` compares overlapping
 AES, GHASH, carry-less multiply and SHA operations with an independent model.
 It issues two writes to the same register two clocks apart. When the second
@@ -8267,6 +8302,10 @@ shard checks require each unit bench to appear once.
 | Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
 
+The `vec_cfg_unit_v*` budgets keep the hosted allowance and add 2.2 times
+the measured local simulation time for the full AVL sweep, rounded up.
+The expanded checks reuse the same RTL build.
+
 The estimate benches in F and H share a 2 GB reservation for
 `vec_fp_estimate_multi`. This conservative estimate allows for the wider
 pipeline above the 1.2 GB allowance of the single-format top. The hosted
@@ -9179,7 +9218,24 @@ source/source EEW reservation in the vector specification's Vector Operands
 section. The comparator checks that rule separately from the instruction
 functions, using operand names and the reference's SEW/LMUL, and reports those
 cases as `reserved_width`. Those counts are specification checks, not agreements
-with Spike. Every other legality outcome must agree with the reference. Use
+with Spike. All other outcomes in the Spike sweep must agree with the reference.
+The integer comparator also checks `vl=0` directly against the register
+rules for `vrgatherei16.vv`, `vwaddu.vv`, `vwmaccu.vv`, `vnsrl.wv` and
+`vmseq.vv`. Each `EMPTY` line counts all register triples and both mask
+settings across the 22 legal SEW/LMUL pairs with undisturbed policies.
+
+The crypto comparator checks every OP-V bits 31:12 pattern against the
+three reference form lists plus configuration, BF16 and packed dots. It
+also checks 32,768 vector load/store control combinations (including mew
+and all four addressing modes) for rejection or routing as a load or store.
+This is decode only, before register geometry and memory permissions.
+
+The same run checks all 32,768 combinations of OP-VE funct6,
+vm, funct3 and vs1 against the supported reference match masks at e32,m1.
+Each of the 202 recognized combinations also exercises lengths zero through
+four and start indices zero through three. This checks both decode and the
+final legality decision, including rejection of unsupported SM instructions.
+These checks are separate from the Spike execution totals. Use
 `--negative-control` to check that a flipped outcome fails the comparison.
 
 `python3 tests/test_vector_integer_corners.py --vlen 256 --rtl` adds fixed-point
