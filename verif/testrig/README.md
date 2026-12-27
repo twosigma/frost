@@ -89,6 +89,10 @@ repository root:
 ./scripts/frost.py run python3 tests/test_testrig.py --ddr-capacity-log2-bytes 37 --trace-dir verif/testrig/traces
 ```
 
+`FROST_SAIL_RISCV_SIM` can select a wrapper that stays alive while it runs
+Sail. The runner verifies that the listener belongs to the launched process
+or one of its children and leaves the connection available to `QCVEngine`.
+
 The runner reuses a matching `rvfi_dii` build when available. Changes to
 DDR capacity, VLEN or WFI timeout can select a different model or trigger a
 clean rebuild. After model preparation the runner writes `sw.mem` and

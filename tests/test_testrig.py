@@ -49,6 +49,7 @@ import json
 import os
 import random
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -224,8 +225,31 @@ def free_ports() -> tuple[int, int]:
 DII_TEST_TIMEOUT_S = 60
 
 
+def _process_tree_holds_socket(proc: Path, sockets: set[str]) -> bool:
+    """Look for a socket in the launched process or a wrapper's child."""
+    pending = [proc]
+    while pending:
+        current = pending.pop()
+        try:
+            for descriptor in (current / "fd").iterdir():
+                try:
+                    if os.readlink(descriptor) in sockets:
+                        return True
+                except FileNotFoundError:
+                    continue
+            for task in (current / "task").iterdir():
+                try:
+                    children = (task / "children").read_text().split()
+                except FileNotFoundError:
+                    continue
+                pending.extend(proc.parent / child for child in children)
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return False
+
+
 def wait_for_sail_listener(process: subprocess.Popen[Any], port: int) -> None:
-    """Wait for Sail's own listening socket without consuming its only connection."""
+    """Wait for the selected Sail process to listen without connecting to it."""
     proc = Path("/proc") / str(process.pid)
     deadline = time.monotonic() + DII_TEST_TIMEOUT_S
     while time.monotonic() < deadline:
@@ -245,17 +269,50 @@ def wait_for_sail_listener(process: subprocess.Popen[Any], port: int) -> None:
                             and int(fields[1].rsplit(":", 1)[1], 16) == port
                         ):
                             sockets.add(f"socket:[{fields[9]}]")
-            if sockets:
-                for descriptor in (proc / "fd").iterdir():
-                    try:
-                        if os.readlink(descriptor) in sockets:
-                            return
-                    except FileNotFoundError:
-                        continue
+            if sockets and _process_tree_holds_socket(proc, sockets):
+                return
         except (FileNotFoundError, ProcessLookupError):
             pass
         time.sleep(0.01)
     raise TimeoutError(f"Sail did not listen on RVFI-DII port {port}")
+
+
+def test_sail_listener_wait_follows_a_wrapper_without_using_its_connection() -> None:
+    """A Python stand-in accepts one connection from the eventual client."""
+    listener = (
+        "import socket\n"
+        "with socket.socket() as server:\n"
+        "    server.bind(('127.0.0.1', 0))\n"
+        "    print(server.getsockname()[1], flush=True)\n"
+        "    server.listen(1)\n"
+        "    server.settimeout(10)\n"
+        "    peer, _ = server.accept()\n"
+        "    with peer:\n"
+        "        peer.sendall(b'ready')\n"
+    )
+    wrapper = "import subprocess, sys; raise SystemExit(subprocess.call(sys.argv[1:]))"
+    process = subprocess.Popen(
+        [sys.executable, "-c", wrapper, sys.executable, "-c", listener],
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stdout is not None
+        assert select.select([process.stdout], [], [], 10)[0], (
+            "listener never bound a port"
+        )
+        port = int(process.stdout.readline())
+        wait_for_sail_listener(process, port)
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as peer:
+            assert peer.recv(5, socket.MSG_WAITALL) == b"ready"
+        assert process.wait(timeout=10) == 0
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=10)
+        if process.stdout is not None:
+            process.stdout.close()
 
 
 def tool_path(name: str, environment_variable: str) -> str:
