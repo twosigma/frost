@@ -374,7 +374,9 @@ could rise only on entry would never rise then, leaving the FSM stuck. The
 trap unit redirects to `mepc`, `sepc`, or `dpc`, and its full flush, which
 arrives with `i_mret_done`, clears the ROB, xRET included.
 
-WFI waits for any pending interrupt, even with global interrupts masked.
+WFI always traps in U. In S with `mstatus.TW` set it traps immediately,
+even with an interrupt pending. TW leaves M execution unchanged.
+Any pending interrupt can wake a legal WFI, even if disabled or delegated.
 If retirement is blocked, the serializer remembers the wake across holds
 and younger branch recovery. Retirement consumes the wake and a full
 flush discards it. For an interrupt or halt that takes over a waiting

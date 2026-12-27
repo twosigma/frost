@@ -445,8 +445,17 @@ low-BRAM debug slice. A `dmcontrol` write that sets both `haltreq` and
 `resumereq` requests a halt. A halt requested across reset release saves
 the boot address in `dpc`.
 
+Only hart 0 is selectable. Both `hartsel` and `hasel` read zero.
+`hartinfo` reads `0x002017b4` for two scratch registers and one
+64-bit CSR at `0x7b4` that maps the data pair.
+While `abstractcs.busy` is set, the debugger must leave `haltreq`,
+`resumereq` and `ackhavereset` clear on writes to `dmcontrol`.
+These writes can still change the halt request, clear the resume
+acknowledgement or clear the reset indication, respectively.
+
 The module supports 64-bit GPR transfers, 32-bit GPR reads into `data0`
-that preserve `data1`, and an eight-word program buffer. The write-only
+that preserve `data1`, and an eight-word program buffer. A 32-bit GPR
+write returns the unsupported-command error. The write-only
 `command` register reads as zero. The module retains the last command for
 autoexec. In `abstractauto`, bits 1:0 select the two data words and bits
 23:16 select the eight program words. Reading or writing a selected
@@ -523,17 +532,14 @@ independent CPU and SoC clocks the core enters reset a few clocks later. A GO
 that is due when `ndmreset` is written can still read 1 for that one clock.
 The next edge withdraws it, and a take on that edge is cancelled.
 
-When the module is already active (`dmactive` 1 before the write), a
-`dmcontrol` write that sets `resumereq` and `ndmreset` without `haltreq`
-clears `resumeack`, also when an earlier resume completes on the same clock.
-The resume it asks for never raises GO and does not stay pending. This holds
-with one clock and with independent clocks. Without `resumereq`, or with
-`haltreq`, the write keeps the acknowledgement of a resume that completes on
-that clock. After the reset the hart runs, or halts if `haltreq` is set. Debug
-Spec 0.13.2 defines what each of these fields does but no order between them.
-It permits this result: the state after reset depends only on the halt
-requests (sections 3.2 and 3.4), and an unavailable hart owes no response to a
-resume (section 3.5).
+For a `dmcontrol` write that keeps the module active, `resumereq`
+without `haltreq` clears `resumeack` even when a previous resume completes
+on that clock. This holds with or without `ndmreset`. Otherwise the
+completion sets `resumeack`. A request combined with `ndmreset` never
+raises GO or stays pending, with either shared or independent clocks.
+After reset the hart runs, or halts if `haltreq` is set. Debug Spec 0.13.2
+sections 3.2 and 3.4 make the halt requests determine the state after reset.
+An unavailable hart owes no response to a resume (section 3.5).
 
 A fatal memory-error stop of the hart makes the debug module report it as
 unavailable: `dmstatus` `allunavail` and `anyunavail` read 1, and `allrunning`,
