@@ -42,6 +42,12 @@
       "memory_peak_bytes": 2808115200
     },
     {
+      "target": "vec_fp_roll_csr",
+      "task": "lanes2_prove",
+      "seconds": 299.961,
+      "source": "local-formal-cpu"
+    },
+    {
       "target": "vec_fp_roll_unit",
       "task": "lanes2_zero_bmc",
       "seconds": 160.422,
@@ -1407,8 +1413,8 @@
     {
       "target": "vec_fp_roll_csr",
       "task": "prove",
-      "seconds": 203.819,
-      "source": "local-zvvm-default"
+      "seconds": 324.031,
+      "source": "local-formal-cpu"
     }
   ],
   "mutations": [

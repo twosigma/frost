@@ -175,6 +175,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_roll_csr", "original_prove"): 3600,
     ("vec_fp_roll_csr", "original_bmc"): 3600,
     ("vec_fp_roll_csr", "original_cover"): 3600,
+    ("vec_fp_roll_csr", "lanes2_prove"): 3600,
+    ("vec_fp_roll_csr", "lanes2_bmc"): 3600,
+    ("vec_fp_roll_csr", "lanes2_cover"): 3600,
+    ("vec_fp_roll_csr", "lanes2_original_prove"): 3600,
+    ("vec_fp_roll_csr", "lanes2_original_bmc"): 3600,
+    ("vec_fp_roll_csr", "lanes2_original_cover"): 3600,
     ("vec_fp_roll_lanes", "prove"): 600,
     ("vec_fp_roll_lanes", "bmc"): 600,
     ("vec_fp_roll_lanes", "cover"): 600,
@@ -3862,8 +3868,13 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_fp_roll_csr.sby",
         "Vector and BF16 matrix flag ownership, CPU completion and CSR observation ordering",
-        tasks=("prove",),
+        tasks=("prove", "lanes2_prove"),
         local_tasks=(
+            "lanes2_bmc",
+            "lanes2_cover",
+            "lanes2_original_prove",
+            "lanes2_original_bmc",
+            "lanes2_original_cover",
             "bmc",
             "cover",
             "original_prove",
@@ -18436,7 +18447,9 @@ def test_pm_mode_select_ddr36_define_value(tmp_path: Path) -> None:
         runner.run_formal(target, task)
 
 
-@pytest.mark.parametrize("name", ["vec_fp_pair", "vec_fp_roll_unit", "vec_fp_cut"])
+@pytest.mark.parametrize(
+    "name", ["vec_fp_pair", "vec_fp_roll_unit", "vec_fp_cut", "vec_fp_roll_csr"]
+)
 def test_vector_fp_lane_variants(name: str) -> None:
     """Check both lane counts against the same schedules and properties."""
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
@@ -18450,7 +18463,8 @@ def test_vector_fp_lane_variants(name: str) -> None:
         assert four.engines == two.engines and four.files == two.files
         commands = four.commands(directory)
         (reader,) = [cmd for cmd in commands if cmd[0] == "read_slang"]
-        reader[reader.index("-GLANES=4")] = "-GLANES=2"
+        lanes = "-GVECTOR_FP_LANES" if name == "vec_fp_roll_csr" else "-GLANES"
+        reader[reader.index(f"{lanes}=4")] = f"{lanes}=2"
         if name == "vec_fp_cut" and not key.startswith("original_"):
             # One extra assertion for at least two beats per rolling group.
             (count,) = [
@@ -32994,7 +33008,11 @@ def test_vector_memory_measured_allowances() -> None:
         }
         for task in target.tasks
         if (target.name, task)
-        not in {("vec_fp_roll_csr", "prove"), ("vec_fp_roll_unit", "lanes2_zero_bmc")}
+        not in {
+            ("vec_fp_roll_csr", "prove"),
+            ("vec_fp_roll_csr", "lanes2_prove"),
+            ("vec_fp_roll_unit", "lanes2_zero_bmc"),
+        }
     }
     connected |= {("vec_pair_bf16", f"pair_{order}_bmc") for order in ("first", "last")}
     # Only the head comparisons in zvvm_off_equiv elaborate the MMU.
