@@ -1519,6 +1519,13 @@ to `0x7ff`, `mcountinhibit` to zero and `stimecmp` to all ones.
 | `mepc`, `sepc`, `dpc` | Keep bit 1, clear bit 0 |
 | `medeleg` | Writable mask `0xb3ff`. Bit 0 is writable even though IALIGN=16 precludes instruction-address-misaligned traps |
 | `mideleg` | Writable mask `0x2222` for supervisor interrupts and counter overflow |
+| `mcause`, `scause` | Keep all 64 bits on a software write, even for codes the hart never raises |
+| `mtval`, `stval` | Keep all 64 bits on a software write, including noncanonical addresses |
+| `satp` | Bare and Sv39 keep the low nine ASID bits and all 44 PPN bits. Software must write zero for Bare. Other MODE values leave the entire CSR unchanged |
+| `miselect`, `siselect` | Values above `0x1ff` read back as `0x1ff` |
+| `menvcfg.CBIE`, `senvcfg.CBIE` | Writing `10` stores `00`. Builds with `CBO_INVAL_AS_FLUSH` also map `11` to `01` |
+| `senvcfg.PMM` | `00` disables masking, `10` masks seven bits and `11` masks sixteen. Writing `01` keeps the previous field value |
+| `mhpmevent3` through `mhpmevent10` | An unsupported event code reads back as zero. OF and the M, S and U inhibit bits remain writable |
 
 ## CSR writes
 
