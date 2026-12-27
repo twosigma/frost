@@ -616,9 +616,9 @@
     "vec_red_unit": 33,
     "vec_sha2_group": 21,
     "vec_source_eew": 22,
-    "vec_unit_memorder_v128": 44,
-    "vec_unit_memorder_v256": 60,
-    "vec_unit_memorder_v512": 158,
+    "vec_unit_memorder_v128": 110,
+    "vec_unit_memorder_v256": 141,
+    "vec_unit_memorder_v512": 198,
     "vec_unit_offhead_v128": 18,
     "vec_unit_offhead_v256": 22,
     "vec_unit_offhead_v512": 28,
@@ -3315,6 +3315,24 @@
         "vec_engine_split_v128": 11077222400,
         "vec_engine_split_v256": 11077222400,
         "vec_engine_split_v512": 11077222400
+      }
+    },
+    {
+      "base_commit": "56987363e51113de24edb62646a9ab8d0a9a7c1a",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean Clang builds and complete registered simulations in frost. Values are CPU seconds for the runner and children. Keep the higher of the existing allowance and the clean local cost. Memory is the shared container peak at completion.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_unit_memorder.py": "9ecb8bf652afc07e3bfbe8c3f3234c30f3faec7170afe68f6725a956223718b2"
+      },
+      "measured_seconds": {
+        "vec_unit_memorder_v128": 109.432,
+        "vec_unit_memorder_v256": 140.56,
+        "vec_unit_memorder_v512": 197.628
+      },
+      "container_memory_peak_bytes": {
+        "vec_unit_memorder_v128": 11077222400,
+        "vec_unit_memorder_v256": 11077222400,
+        "vec_unit_memorder_v512": 11077222400
       }
     }
   ],
