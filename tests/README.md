@@ -3234,7 +3234,9 @@ running, and it halts once the reply arrives. The older-load-fault case checks
 both the return stack and the architectural state of a younger indirect call
 discarded by the trap. The branch fall-through test watches both ROB allocation
 and retirement ports for paired arithmetic, load, store and illegal instructions.
-It checks both outcomes and steps a branch with a younger store.
+It checks both outcomes and steps a branch with a younger store. The separate
+compressed-breakpoint case checks Debug Mode entry at the fall-through PC and
+execution at the target when the branch is taken.
 `debug_openocd_test` runs
 OpenOCD and GDB sessions through `remote_bitbang`, `cache_counters_openocd`
 reads the cache profiling counters that way with `fpga/debug/cache_counters.py`,

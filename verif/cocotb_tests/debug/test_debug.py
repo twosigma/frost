@@ -789,11 +789,11 @@ async def test_absent_trigger_program_buffer(dut: Any) -> None:
     assert (await dm.read_dpc(), await dm.read_gpr(7)) == (pc + 4, 0x25)
 
 
-@cocotb.test()
-@takes_last_edge
-async def test_branch_fallthrough_recovery(dut: Any) -> None:
+async def _check_branch_fallthrough_recovery(
+    dut: Any, *, breakpoint_only: bool
+) -> None:
     """Observe actual two-wide allocations, retirement, trap precision and debugger stops."""
-    dm = await _halt_for_trigger_probe(dut)
+    dm = await (_park(dut) if breakpoint_only else _halt_for_trigger_probe(dut))
     cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
     data = 0x1F000
     handler = 0x1E800
@@ -844,7 +844,8 @@ async def test_branch_fallthrough_recovery(dut: Any) -> None:
         await dm.resume(wait_halted=True)
         paired, predicted_taken, retired = await observer
         trap = kind == "trap" and not taken
-        executed = not (trap or taken or kind == "step")
+        breakpoint = kind == "breakpoint" and not taken
+        executed = not (trap or breakpoint or taken or kind == "step")
         assert retired.count(pc) == 1 and retired.count(successor) == int(executed), (
             kind,
             taken,
@@ -860,10 +861,16 @@ async def test_branch_fallthrough_recovery(dut: Any) -> None:
             assert await dm.read_dpc() == (pc + 8 if taken else successor)
         else:
             assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_EBREAK
-            assert await dm.read_dpc() == (handler if trap else pc + 12)
             if trap:
+                assert await dm.read_dpc() == handler
                 assert await dm.read_csr(CSR_MCAUSE) == 2
+            elif breakpoint:
+                assert await dm.read_dpc() == successor, (
+                    f"C.EBREAK at {successor:#x} failed to enter Debug Mode"
+                )
+                assert await dm.read_gpr(12) == 0
             else:
+                assert await dm.read_dpc() == pc + 12
                 assert await dm.read_gpr(12) == value + 1
         assert await dm.read_csr(CSR_MEPC) == (successor if trap else trap_before)
         assert paired or predicted_taken, f"missing predicted-NT pair at {pc:#x}"
@@ -871,16 +878,17 @@ async def test_branch_fallthrough_recovery(dut: Any) -> None:
 
     # BEQ x8, zero, +8 or C.BEQZ x8, +8. Fill to the common target with
     # C.NOPs. A dependent read there checks the restored mapping on a miss.
-    for index, (kind, length, partner, width) in enumerate(
-        (
-            ("alu", 2, 0x0485, 2),  # C.ADDI x9, 1
-            ("load", 4, 0x6104, 2),  # C.LD x9, 0(x10)
-            ("store", 2, store(11, 10, 8), 4),
-            ("alu", 4, addi(9, 9, 1), 4),
-            ("trap", 4, 0, 2),  # C.UNIMP
-            ("step", 4, store(11, 10, 8), 4),
-        )
-    ):
+    cases: tuple[tuple[str, int, int, int], ...] = (
+        ("alu", 2, 0x0485, 2),  # C.ADDI x9, 1
+        ("load", 4, 0x6104, 2),  # C.LD x9, 0(x10)
+        ("store", 2, store(11, 10, 8), 4),
+        ("alu", 4, addi(9, 9, 1), 4),
+        ("trap", 4, 0, 2),  # C.UNIMP
+        ("step", 4, store(11, 10, 8), 4),
+    )
+    if breakpoint_only:
+        cases = (("breakpoint", 4, INSN_C_EBREAK, 2),)
+    for index, (kind, length, partner, width) in enumerate(cases):
         pc = 0x1E100 + 16 * index
         successor = pc + length
         branch = 0xC401 if length == 2 else 0x0004_0463
@@ -913,6 +921,20 @@ async def test_branch_fallthrough_recovery(dut: Any) -> None:
                 break
         else:
             raise AssertionError(f"no paired taken run at {pc:#x}")
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_branch_fallthrough_recovery(dut: Any) -> None:
+    """Check branch pairs with arithmetic, load, store, trap and single step."""
+    await _check_branch_fallthrough_recovery(dut, breakpoint_only=False)
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_paired_compressed_breakpoint(dut: Any) -> None:
+    """Take the breakpoint on fall-through and discard it on a taken branch."""
+    await _check_branch_fallthrough_recovery(dut, breakpoint_only=True)
 
 
 @cocotb.test()
