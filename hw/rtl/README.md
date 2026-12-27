@@ -1,9 +1,10 @@
 # FROST RTL
 
 This directory holds FROST's synthesizable SystemVerilog: a single-hart
-RV64GCBV out-of-order CPU, its memory system, and its peripherals. The CPU
-schedules with Tomasulo's algorithm, decodes, renames, and commits up to two
-instructions per cycle, and runs M, S, and U modes with Sv39 virtual memory.
+RV64GCB out-of-order CPU, its memory system, and its peripherals. The
+vector configuration adds V. The CPU schedules with Tomasulo's algorithm,
+decodes, renames, and commits up to two instructions per cycle, and runs
+M, S, and U modes with Sv39 virtual memory.
 Around it sit 256 KiB of on-chip BRAM, a three-cache hierarchy over a
 configurable DDR aperture, an APLIC, a RISC-V debug module, and a 10GBASE-R
 NIC.
@@ -436,9 +437,9 @@ See the OpenOCD configurations in `fpga/debug/`.
 Halt and single-step requests use the trap machinery, which drains stores and
 protects atomic operations and device reads. Debug Mode saves `dpc` and
 `dcsr`, masks interrupts, and runs the module's commands from the reserved
-low-BRAM debug slice. If a write sets both `haltreq` and `resumereq`, the
-module ignores the resume request and leaves the resume acknowledgement
-alone. A halt requested across reset release saves the boot address in `dpc`.
+low-BRAM debug slice. A `dmcontrol` write that sets both `haltreq` and
+`resumereq` requests a halt. A halt requested across reset release saves
+the boot address in `dpc`.
 
 The module supports 64-bit GPR transfers, 32-bit GPR reads into `data0`
 that preserve `data1`, and an eight-word program buffer. The write-only
@@ -450,9 +451,10 @@ becomes visible to the hart before the command executes. Hart stores
 do not trigger autoexec. The buffer supports AUIPC and control
 transfers to code both inside and outside the buffer.
 
-Access Register requires bit 23 to be zero. A set bit 23 or any
-unsupported command or option reports `cmderr` 2 even on a running hart.
-A supported command needs a halted, parked hart.
+Access Register requires bit 23 to be zero. With no command in progress
+and a clear `cmderr`, an unsupported command or option reports `cmderr` 2
+before the hart state is checked. A supported command needs a halted,
+parked hart and an idle resume state.
 
 While a command runs, writes to `abstractcs`, `abstractauto` or `command`,
 and reads or writes of data or program-buffer words set `cmderr` to 1 if
