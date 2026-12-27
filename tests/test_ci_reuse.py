@@ -95,7 +95,7 @@ def test_synthesis_key_covers_the_script_sources(
     monkeypatch.setattr(test_run_yosys.YosysRunner, "setup_sw_mem", lambda self: None)
     monkeypatch.setattr(
         test_run_yosys.YosysRunner,
-        "convert_nic_sources",
+        "convert_sv2v_sources",
         lambda self, files, directory, defines, timeout: files,
     )
     monkeypatch.delenv("FROST_DDR_CAPACITY_LOG2_BYTES", raising=False)
@@ -1527,7 +1527,7 @@ def test_synthesis_hook_marks_passes_and_skips_them(
     monkeypatch.setattr(test_run_yosys.YosysRunner, "setup_sw_mem", lambda self: None)
     monkeypatch.setattr(
         test_run_yosys.YosysRunner,
-        "convert_nic_sources",
+        "convert_sv2v_sources",
         lambda self, files, directory, defines, timeout: files,
     )
     calls = {"yosys": 0}

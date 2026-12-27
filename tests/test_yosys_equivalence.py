@@ -254,7 +254,7 @@ def elaborate(directory: Path, cases: list[str]) -> None:
     defines = " ".join(
         (RTL_OPTIONS, *(f"-I{path}" for path in sorted(runner.include_dirs)))
     )
-    sources = runner.convert_nic_sources(sources, native, defines, ELABORATION_SECONDS)
+    sources = runner.convert_sv2v_sources(sources, native, defines, ELABORATION_SECONDS)
     # Match the full frontend workflow and elaborate the parameterizations
     # reachable from platform_top once, during hierarchy.
     native_read = [f"read_verilog -sv -defer {defines} {path}" for path in sources]

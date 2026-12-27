@@ -5870,7 +5870,10 @@ aligned doubleword load inside that window.
 Synthesizes `platform_top` (the CPU tile, SoC memory system, and NIC, from
 `hw/rtl/frost.f`) with portable coarse synthesis (`generic`) and with full
 Xilinx UltraScale+ synthesis. Both fail on unresolved modules or latches.
-sv2v converts the NIC, MAC, and PCS sources for Yosys first. Generic
+sv2v converts the NIC, MAC, PCS and BF16 matrix pair sources for Yosys
+first. In `vec_matrix_bf16_pair`, native field selects on indexed arrays
+of packed structs would otherwise leave both lanes' product metadata
+undriven. A focused `check -assert` covers the pair after conversion. Generic
 synthesis does not check device mapping or timing. Each Xilinx synthesis run
 has a three-hour timeout, which `FROST_YOSYS_XILINX_TIMEOUT_SEC` overrides; CI
 gives each partition two hours.
@@ -5987,7 +5990,7 @@ The standalone Ethernet MAC/PCS has its own
 ### `test_yosys_equivalence.py`
 
 The Generic and checks synthesis shard compares the portable flow
-(`read_verilog`, with sv2v for the NIC and MAC) with `read_slang` on
+(`read_verilog`, with sv2v for the NIC, MAC and BF16 pair) with `read_slang` on
 the generic `SYNTHESIS` view of `hw/rtl/frost.f`. The native read defers
 elaboration to `hierarchy`, which builds the reachable parameterizations.
 The eager read in `test_run_yosys.py` covers modules outside that hierarchy
@@ -6142,8 +6145,8 @@ and proof evidence retain their existing seven-day policy.
 | Vector synthesis | `SYNTHESIS`, `VECTOR=1`, `VLEN=256`; includes one shared FP16, FP32 and FP64 multiply-add pipeline (`vec_fd_fma`) per vector lane |
 
 Both readers see `YOSYS`, as native `read_verilog` defines it implicitly.
-The native path uses the production sv2v conversion for the NIC and MAC;
-that conversion receives `SYNTHESIS` and the view's defines, without `YOSYS`.
+The native path uses the production sv2v conversion for the NIC, MAC and
+BF16 matrix pair. The conversion receives `SYNTHESIS` and the view's defines, without `YOSYS`.
 Slang reads their original SystemVerilog with `YOSYS` defined. Native Xilinx
 reads use Yosys's primitive library as opaque cells; slang uses the typed
 interfaces. SRAM macro pins come from the ASIC flow's Liberty files for both readers; their
@@ -6265,7 +6268,7 @@ and enable, clocks and initial contents.
 
 Slang gives `bit`, `int` and enum variables based on them the zero initial
 value that IEEE 1800 specifies for two-state types. Native `read_verilog`,
-the NIC's sv2v conversion and Vivado give them none. A register of such a
+sv2v and Vivado give them none. A register of such a
 type therefore states its initial value, or the comparison reports
 different initialization.
 
@@ -8647,8 +8650,8 @@ computes a key for each one, a SHA-256 over:
 
 - for a formal task, the `.sby` file and the path and content of every file
   in its `[files]` section; for synthesis, the Yosys script the test
-  generates, every `read_verilog` source (including the sv2v conversion of the
-  NIC), and every file other than Python and Markdown in the working
+  generates, every `read_verilog` source (including the sv2v output for the
+  NIC, MAC and BF16 matrix pair), and every file other than Python and Markdown in the working
   directory, the source directories and the `-I` directories, where Yosys
   resolves includes and `$readmemh` names;
 - the task's timeout, and the source of `tests/test_run_formal.py` or

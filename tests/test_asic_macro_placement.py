@@ -245,11 +245,11 @@ def _elaborate_platform_top(
         runner = YosysRunner(memory_images=False)
         sources = runner.parse_filelist(runner.filelist)
         # The flow's defines, source list and top parameters (asic/config.mk;
-        # asic/orfs.py prepare): sv2v for the NIC and MAC, then Yosys's frontend.
+        # asic/orfs.py prepare): sv2v for the NIC, MAC and BF16 pair, then Yosys.
         defines = "-DSYNTHESIS -DFROST_SRAM_MACROS" + "".join(
             f" -I{include}" for include in sorted(runner.include_dirs)
         )
-        converted = runner.convert_nic_sources(sources, directory, "-DSYNTHESIS", 300)
+        converted = runner.convert_sv2v_sources(sources, directory, "-DSYNTHESIS", 300)
         converted += [
             str(ROOT / "asic/sram/frost_sram_1w1r.sv"),
             str(ROOT / "asic/sram/frost_sram_2rw.sv"),
@@ -357,7 +357,7 @@ def _elaborate_platform_top(
 def _platform_top_rams_cache(
     tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
 ) -> dict[str, dict[str, list[Any]]]:
-    """Convert shared NIC sources once and elaborate selected clock configs concurrently."""
+    """Run sv2v once and elaborate the selected clock configurations concurrently."""
     from test_run_yosys import YosysRunner
 
     if shutil.which("yosys") is None or shutil.which("sv2v") is None:
@@ -377,7 +377,7 @@ def _platform_top_rams_cache(
     defines = "-DSYNTHESIS -DFROST_SRAM_MACROS" + "".join(
         f" -I{include}" for include in sorted(runner.include_dirs)
     )
-    converted = runner.convert_nic_sources(sources, shared_dir, "-DSYNTHESIS", 300)
+    converted = runner.convert_sv2v_sources(sources, shared_dir, "-DSYNTHESIS", 300)
     converted += [
         str(ROOT / "asic/sram/frost_sram_1w1r.sv"),
         str(ROOT / "asic/sram/frost_sram_2rw.sv"),
@@ -444,7 +444,7 @@ def test_mac_rejects_loopback_with_independent_clocks(tmp_path: Path) -> None:
         pytest.skip("yosys or sv2v is missing")
     rtl = ROOT / "hw/rtl"
     runner = YosysRunner(memory_images=False)
-    converted = runner.convert_nic_sources(
+    converted = runner.convert_sv2v_sources(
         runner.parse_filelist(runner.filelist), tmp_path, orfs.SV2V_DEFINES, 300
     )
     script = (
