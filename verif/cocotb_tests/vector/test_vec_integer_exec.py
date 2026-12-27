@@ -2376,6 +2376,33 @@ async def perm_slide_gather_compress_pipe(dut: Any) -> None:
     assert writes == [(8, 0b11)], f"expected one partial terminal write, saw {writes}"
     checked += 1
 
+    # Select two of every three elements across three source registers. Each
+    # alias must pack two complete destination registers through the direct port.
+    elements_per_reg = vlen // 32
+    vl = 3 * elements_per_reg
+    selection = sum(1 << element for element in range(vl) if element % 3 != 1)
+    all_bytes = (1 << (vlen // 8)) - 1
+    for vd, vs2, vs1 in ((8, 8, 24), (8, 16, 8), (0, 16, 24)):
+        _, writes = await run_perm_op(
+            "compress",
+            0x17,
+            2,
+            sew=32,
+            lm_code=2,
+            lm=4,
+            vl=vl,
+            start=0,
+            vm=1,
+            vd=vd,
+            vs2=vs2,
+            vs1=vs1,
+            scalar=0,
+            vs1_vals={vs1: selection},
+            vs2_vals={vs2 + offset: rng.getrandbits(vlen) for offset in range(4)},
+        )
+        assert writes == [(vd, all_bytes), (vd + 1, all_bytes)], (vd, vs2, vs1, writes)
+        checked += 1
+
     dut._log.info(
         "perm_slide_gather_compress_pipe VLEN=%d: %d cases matched",
         vlen,

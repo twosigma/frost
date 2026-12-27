@@ -5156,6 +5156,10 @@ bit or a widening invalid flag, or report division one cycle early. Each
 such run should fail its comparison. The [leading-zero proof](../formal/fp_pipe_lzc.sby)
 runs separately with `./scripts/frost.py formal --target fp_pipe_lzc`.
 
+The direct `vcompress.vm` cases exercise two complete register writes with
+the destination sharing the mask source or data source, and with v0 as the
+destination. They check both write addresses, byte masks and every register.
+
 The `vec_integer_exec_v*` engine benches compare completion times for the
 base-vector and Zvbb forms covered by Zvkt with opposite vector, mask and scalar
 operands. They separately compare all registers,
