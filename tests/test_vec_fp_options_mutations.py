@@ -110,7 +110,7 @@ MUTATIONS = {
     "due_after_cancel": PlantedBug(
         "vec_fp_due",
         "vec_fp_exec",
-        "assign due_hold = due_position && (issue_q ? !roll_short :",
+        "assign due_hold = due_position && (issue_q ? (!roll_short && !roll_single) :",
         "assign due_hold = due_position && (issue_q ? 1'b1 :",
         16,
         "p_due",

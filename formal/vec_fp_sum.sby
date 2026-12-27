@@ -1,5 +1,5 @@
 [tasks]
-cover small ordered anycover
+cover small ordered anycover smtcover
 prove small ordered oprove
 counts_prove full ordered oprove
 slots_prove full ordered oprove
@@ -7,7 +7,7 @@ bounds_prove full ordered oprove
 order_prove full ordered oprove
 data_prove full ordered oprove
 ports_prove full ordered oprove
-unordered_cover usmall unordered anycover
+unordered_cover usmall unordered anycover smtcover
 unordered_prove usmall unordered uprove
 unordered_counts_prove ufull unordered uprove
 unordered_slots_prove ufull unordered uprove
@@ -15,17 +15,24 @@ unordered_bounds_prove ufull unordered uprove
 unordered_order_prove ufull unordered uprove
 unordered_data_prove ufull unordered uprove
 unordered_ports_prove ufull unordered uprove
+lanes4_cover small4 ordered anycover smtcover
+lanes4_prove small4 ordered oprove
+lanes4_unordered_cover usmall4 unordered anycover directed
+lanes4_unordered_prove usmall4 unordered uprove
 
 [options]
 anycover: mode cover
-anycover: depth 24
+smtcover: depth 24
+directed: depth 32
+directed: vcd_sim on
 ~anycover: mode prove
 oprove: depth 3
 uprove: depth 2
 timeout 1800
 
 [engines]
-anycover: smtbmc boolector
+smtcover: smtbmc boolector
+lanes4_unordered_cover: btor btormc
 # Check the whole induction window in one query.
 oprove: smtbmc boolector -- --noincr -t 0:3:3
 uprove: smtbmc --nopresat boolector -- --noincr
@@ -35,16 +42,21 @@ small: read_slang --top vec_fp_sum_formal --single-unit -DSYNTHESIS -GDEPTH=4 -G
 full: read_slang --top vec_fp_sum_formal --single-unit -DSYNTHESIS -GDEPTH=32 -GUNORDERED=0 vec_f2f_widen.sv vec_fp_sum.sv vec_fp_sum_formal.sv
 usmall: read_slang --top vec_fp_sum_formal --single-unit -DSYNTHESIS -GDEPTH=4 -GUNORDERED=1 vec_f2f_widen.sv vec_fp_sum.sv vec_fp_sum_formal.sv
 ufull: read_slang --top vec_fp_sum_formal --single-unit -DSYNTHESIS -GDEPTH=32 -GUNORDERED=1 vec_f2f_widen.sv vec_fp_sum.sv vec_fp_sum_formal.sv
+small4: read_slang --top vec_fp_sum_formal --single-unit -DSYNTHESIS -GDEPTH=4 -GUNORDERED=0 -GLANES=4 vec_f2f_widen.sv vec_fp_sum.sv vec_fp_sum_formal.sv
+lanes4_unordered_prove: read_slang --top vec_fp_sum_formal --single-unit -DSYNTHESIS -GDEPTH=4 -GUNORDERED=1 -GLANES=4 vec_f2f_widen.sv vec_fp_sum.sv vec_fp_sum_formal.sv
+directed: read_slang --top vec_fp_sum_formal --single-unit -DSYNTHESIS -GDEPTH=4 -GUNORDERED=1 -GLANES=4 -GDIRECTED_COVER=1 vec_f2f_widen.sv vec_fp_sum.sv vec_fp_sum_formal.sv
 hierarchy -top vec_fp_sum_formal
 script free_undefined.ys
 prep -top vec_fp_sum_formal -flatten
+small4: select -assert-count 69 t:$check r:FLAVOR=assert %i
+usmall4: select -assert-count 125 t:$check r:FLAVOR=assert %i
 small: select -assert-count 61 t:$check r:FLAVOR=assert %i
 full: select -assert-count 201 t:$check r:FLAVOR=assert %i
-ordered: select -assert-count 5 t:$check r:FLAVOR=assume %i
 ordered: select -assert-count 7 t:$check r:FLAVOR=cover %i
 usmall: select -assert-count 119 t:$check r:FLAVOR=assert %i
 ufull: select -assert-count 343 t:$check r:FLAVOR=assert %i
-unordered: select -assert-count 5 t:$check r:FLAVOR=assume %i
+~directed: select -assert-count 5 t:$check r:FLAVOR=assume %i
+directed: select -assert-count 6 t:$check r:FLAVOR=assume %i
 unordered: select -assert-count 9 t:$check r:FLAVOR=cover %i
 # With the full queue each group is proved on its own. It assumes only groups
 # before it, which other tasks prove. The rest is left out.

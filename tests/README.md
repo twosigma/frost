@@ -5106,7 +5106,8 @@ SoftFloat for the FP results and an exact integer model for BF16.
   two solo controls. With read-ahead enabled, a multiply followed by FP
   work cannot join at offsets 5 through 14. With a second dot or a load
   in place of the second FP instruction, it must join at all ten offsets.
-- The first FP operation launches at +4 and uses 16 two-lane beats.
+- The first FP operation launches at +4. Conversion uses 16 two-lane
+  beats. The two multiply forms use eight four-lane beats at VLEN 256.
   Without read-ahead each of the three refills takes three clocks,
   or four for widening. A dependent follower waits for writeback, adding
   ten clocks for conversion, nine for FP32 multiply-accumulate or eleven
@@ -5297,17 +5298,19 @@ exceptional values, scalar NaN boxing, source aliases and repeated destination
 reuse. Prepared candidates check first-beat recurrence, rounded return-to-launch
 distance, replacement, changed geometry, withdrawal and intervening writes.
 The 24-operation chains launch ten clocks apart when the consumer can
-capture the rounded return immediately. A full FP32 register at VLEN 512
-requires eight pairs. From the third operation on, writes to the same
-destination invalidate the prepared read. Setup then takes four clocks
-and the first beat issues twelve clocks after the previous first beat.
+capture the rounded return immediately. With four lanes a full FP32
+register at VLEN 512 takes four beats. In the two-lane configuration
+it requires eight beats. From the third operation on, writes to the
+same destination invalidate the prepared read. For eight beats, setup
+then takes four clocks and first beats launch twelve clocks apart.
 Incomplete producers, mismatched element widths, and longer, masked or restarted
 consumers check the dependency fallback. Directed multi-producer cases check
 shrinking writers to one register followed by an intermediate-length consumer,
 and a consumer reading two destinations through a VRF refresh and rounded
-forwarding. At VLEN 512 the younger FP32 producer sends both seven and
-eight pairs. The consumer issues on the older producer's last write in
-the first case and one clock later in the second.
+forwarding. At VLEN 512 the younger FP32 producer sends three or four
+beats with four lanes, seven or eight with two. The consumer issues
+on the older producer's last write except in the eight-beat case,
+where the last launch pushes admission back one clock.
 The `vec_fp_overlap_reg_v*` configurations build `vec_fp_exec` in
 the CPU's `REGISTERED_HAZARD=1` and `PREDECODED_OVERLAP=1` mode, drive the
 `i_next_a`/`i_next_b` queue-head interface, and assert both fast and forwarded

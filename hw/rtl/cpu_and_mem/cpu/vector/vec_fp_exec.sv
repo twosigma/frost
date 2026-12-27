@@ -16,15 +16,24 @@
 
 // Committed floating-point execution. Read addresses, element
 // extraction, arithmetic and writes are registered. Setting VRF_REG_DATA=1
-// accommodates an extra VRF output register stage in vec_engine. Inactive
-// elements contribute no exception flags.
-// Independent elements stream from register snapshots into parallel lanes.
-// FP compares stream two elements per cycle, gather active mask bits into a
-// snapshot of old vd, and emit one final VRF write. FP min/max reductions
-// stream two elements per cycle into a bounded partial-accumulator pool across
-// both misc lanes, collapse remaining partials, and emit one final write.
-// A rolling stream replaces one word while saving its last pair and
-// keeps the instruction mask for every group.
+// accommodates an extra VRF output register stage in vec_engine. With
+// SUM_UNIT=1 (two or four lanes), vec_fp_sum handles FP16, FP32, FP64 and
+// widening sum reductions (ordered forms evaluate in index order,
+// unordered forms follow a fixed tree of positions independent of the mask,
+// FP16 sums retain FP-context issue exclusivity while still executing in
+// vec_fp_sum). With SUM_UNIT=0, all sum reductions use the exclusive
+// sequential path. Inactive elements contribute no exception flags.
+// Independent elements stream from register snapshots into parallel lanes
+// (two full lanes plus two reduced FMA/misc lanes when LANES=4; ops outside
+// FMA/misc dynamically step at beat width 2 on the full lanes).
+// FP compares stream up to LANES elements per cycle, gather active mask bits
+// into a snapshot of old vd, and emit one final VRF write. FP min/max
+// reductions stream up to LANES elements per cycle into a bounded
+// partial-accumulator pool across all misc lanes, collapse remaining partials,
+// and emit one final write.
+// A rolling stream replaces one word while saving its last beat (or reads
+// ahead three words in single-beat FP64 mode) and keeps the instruction mask
+// for every group.
 // A FIFO carries each beat's destination and active slots until packed writeback.
 // Two tagged contexts retain masks and flags until their writes drain. With
 // SUM_UNIT, FP16/32/64 sums stream to vec_fp_sum and release their sources
@@ -49,13 +58,14 @@ module vec_fp_exec #(
     // The caller states i_rw_mask and i_wr_mask after each edge through
     // i_next_*; see vec_fp_contexts.
     parameter bit REGISTERED_HAZARD = 1'b0,
-    parameter int unsigned LANES = 2,
+    parameter int unsigned LANES = (VLEN >= 256) ? 4 : 2,
     parameter bit FP_ROLLING = vec_pkg::FpRolling,
     // Standalone users connect the VRF directly. An engine supplies the
     // selected physical rows and ownership from its shared read mux.
     parameter bit EXTERNAL_READ_MUX = 1'b0,
     parameter bit DOT_PAIR = 1'b0,
-    // Run FP16, FP32 and FP64 sums in vec_fp_sum, beside the lanes.
+    // Run FP16, FP32, FP64 and widening sums in vec_fp_sum (FP32/FP64/widening
+    // sums overlap beside the lanes; FP16 sums keep FP-context exclusivity).
     parameter bit SUM_UNIT = vec_pkg::FpSumUnit,
     localparam int unsigned Bytes = VLEN / 8,
     localparam int unsigned ByteBits = $clog2(Bytes),
@@ -143,13 +153,17 @@ module vec_fp_exec #(
   (* dont_touch = "true" *) logic serial_we_q;
   logic pre_q, pre2_q, snap_q, extract_q, issue_q;
   logic reserve_serial;
-  // One widest register supplies 8, 4 or 2 pairs. Decode PRE from the
-  // accepted descriptor because aw and dw update on that same edge.
-  localparam bit Rolling = FP_ROLLING && VLEN == 256 && LANES == 2 && VRF_REG_DATA;
-  localparam bit Pair = DOT_PAIR && VLEN == 256 && LANES == 2 && VRF_REG_DATA &&
+  // One widest register supplies 8, 4, 2 or 1 beats depending on LANES and beat
+  // width. Decode PRE from the accepted descriptor because aw and dw update on
+  // that same edge.
+  localparam bit Rolling = FP_ROLLING && VLEN == 256 && (LANES == 2 || LANES == 4) && VRF_REG_DATA;
+  localparam bit Pair = DOT_PAIR && VLEN == 256 && (LANES == 2 || LANES == 4) && VRF_REG_DATA &&
       EXTERNAL_READ_MUX && REGISTERED_HAZARD;
-  localparam bit Sum = SUM_UNIT && LANES == 2;
-  localparam bit RedMinMax = LANES == 2;
+  localparam bit Sum = SUM_UNIT && (LANES == 2 || LANES == 4);
+  localparam bit RedMinMax = (LANES == 2 || LANES == 4);
+  localparam int unsigned MmMaxPool = LANES + 1;
+  localparam int unsigned MmCntBits = $clog2(MmMaxPool + 1);
+  localparam int unsigned MmFltBits = (LANES == 4) ? 5 : 4;
   // A sum streams its elements to its unit instead of the lanes. sum_new_q
   // marks one that has not opened the unit yet.
   logic incoming_sum, incoming_sum_fp16, incoming_consumer, decoded_overlap;
@@ -158,15 +172,13 @@ module vec_fp_exec #(
   logic [ VLEN-1:0] mask_accum_q;
   logic [Bytes-1:0] mask_wbe_q;
   logic redminmax_q, mm_active_q, mm_prod_done_q, mm_pmu_q;
-  logic [1:0] mm_cnt_q, mm_cnt_next, mm_pop, mm_rem;
-  logic [3:0] mm_flt_q, mm_flt_next;
-  logic [2:0][63:0] mm_acc_q, mm_acc_next;
+  logic [MmCntBits-1:0] mm_cnt_q, mm_cnt_next;
+  logic [MmFltBits-1:0] mm_flt_q, mm_flt_next;
+  logic [MmMaxPool-1:0][63:0] mm_acc_q, mm_acc_next;
   logic [4:0] mm_flags_q, mm_ret_flags;
-  logic mm_open, mm_can_launch, mm_step, mm_has_stream, mm_s_two, mm_s_one;
-  logic [1:0] mm_s_act, mm_l_launch;
-  logic [63:0] mm_s_only, mm_l0_a, mm_l0_b, mm_l1_a, mm_l1_b;
-  logic mm_push_s, mm_keep, mm_base_v, mm_r0_v, mm_r1_v, mm_emit_write;
-  logic [63:0] mm_keep_val, mm_base_val;
+  logic mm_open, mm_can_launch, mm_step, mm_has_stream, mm_emit_write;
+  logic [LANES-1:0] mm_s_act, mm_l_launch, mm_r_v;
+  logic [LANES-1:0][63:0] mm_l_a, mm_l_b;
   logic sum_q, sum_new_q, sum_issue_q, sum_open, sum_step;
   logic sum_free, sum_ready, sum_done, sum_take, sum_owner, sum_double;
   logic [4:0] sum_vd, sum_flags;
@@ -190,12 +202,14 @@ module vec_fp_exec #(
   logic roll_arith_same, roll_arith_wide, roll_cvt, roll_unary;
   logic [1:0] widest_d;
   logic [15:0] last_element, last_group, pair_count;
-  logic [2:0] last_pair, last_pair_q, last_group_q;
+  logic [2:0] last_pair, last_pair_q, last_group_q, due_pair;
   logic [2:0] group_q, group_d, pair_q, pair_d;
   logic [6:0] pairs_left_q;
-  logic roll_more, roll_short, roll_swap, roll_cross, roll_cancel;
+  logic roll_more, roll_short, roll_single, roll_swap, roll_cross, roll_cancel;
   logic request_next, advance_source, advance_source_b, due_d;
-  logic [2:0] due_q;
+  logic op_uses_4lanes_d, op_uses_4lanes_q;
+  logic [15:0] beat_width;
+  logic [ 2:0] due_q;
   logic [2:0][VLEN/32-1:0] slice_due_q, slice_load;
   logic [2:0][VLEN/32-1:0][2:0] slice_word_q;
   logic due_position, due_hold, due_step;
@@ -278,8 +292,12 @@ module vec_fp_exec #(
 `ifdef FROST_VEC_FP_TEST
   logic [LANES-1:0] block_q;
   always_ff @(posedge i_clk) block_q <= i_rst ? '0 : i_block_next;
-  assign lane_readies = real_ready & ~block_q;
-  assign lane_readies_next = real_ready_next & ~i_block_next;
+  // Pipelined min/max reductions run solely on non-blocking misc lanes
+  // (o_ready/o_ready_next are always 1); ignore synthetic test backpressure on
+  // redminmax_q so test harnesses cannot overflow the bounded partial pool.
+  assign lane_readies = (RedMinMax && redminmax_q) ? real_ready : (real_ready & ~block_q);
+  assign lane_readies_next = (RedMinMax && redminmax_q) ? real_ready_next :
+      (real_ready_next & ~i_block_next);
 `else
   assign lane_readies = real_ready;
   assign lane_readies_next = real_ready_next;
@@ -291,16 +309,19 @@ module vec_fp_exec #(
   logic stream_result;
   logic [15:0] beat_idx;
   logic [4:0] beat_flags;
-  logic [127:0] packed_result;
-  logic [15:0] packed_enable;
+  localparam int unsigned PackedBits  = 64 * LANES;
+  localparam int unsigned PackedBytes = 8 * LANES;
+  logic [ PackedBits-1:0] packed_result;
+  logic [PackedBytes-1:0] packed_enable;
   localparam int unsigned HeadByteBits = (ByteBits > 7) ? ByteBits : 7;
   localparam int unsigned MaxSkipElems = 4 * Bytes;
   localparam int unsigned MaxSkipBits = $clog2(MaxSkipElems);
   localparam int unsigned MaxGroupElems = Bytes / 2;
   localparam int unsigned GroupElemBits = $clog2(MaxGroupElems);
-  localparam int unsigned MaxGroupBeats = MaxGroupElems / LANES;
+  localparam int unsigned MinBeatLanes = (LANES >= 2) ? 2 : 1;
+  localparam int unsigned MaxGroupBeats = MaxGroupElems / MinBeatLanes;
   localparam int unsigned BeatIdxBits = $clog2(MaxGroupBeats);
-  localparam int unsigned LaneShift = (LANES > 1) ? 1 : 0;
+  localparam int unsigned LaneShiftBase = (LANES >= 2) ? 1 : 0;
   localparam int unsigned SkipChunks = MaxSkipElems / 8;
   localparam int unsigned SkipChunkBits = $clog2(SkipChunks);
   localparam int unsigned W2BeatBits = (BeatIdxBits > 1) ? (BeatIdxBits - 1) : 1;
@@ -343,10 +364,12 @@ module vec_fp_exec #(
   logic [1:0] aw_d, bw_d, dw_d;
   logic [63:0] scalar_element_q, broadcast_pattern_q;
   logic [15:0] broadcast_byte_q, broadcast_limit_q;
-  // Two physical lanes share one register snapshot and one packed write port.
-  // The aligned first beat masks off slots before vstart.
-  assign beat_idx = idx_q & ~(16'(LANES - 1));
-  assign following_idx = stream_q ? beat_idx + 16'(LANES) : idx_q + 16'd1;
+  // Physical lanes share one register snapshot and one packed write port.
+  // At LANES=4, ops outside FMA/misc execute at beat_width=2 on the two full
+  // lanes. The aligned first beat masks off slots before vstart.
+  assign beat_width = (LANES == 4) ? (op_uses_4lanes_q ? 16'd4 : 16'd2) : 16'(LANES);
+  assign beat_idx = idx_q & ~(beat_width - 16'd1);
+  assign following_idx = stream_q ? beat_idx + beat_width : idx_q + 16'd1;
   assign group_end = ((following_idx << group_width) & 16'(Bytes - 1)) == 0;
   // Launch reads registered verdicts. The lane controls change only in PRE
   // and SNAP (or on fast_accept into EXTRACT), before STREAM, so each lane's
@@ -657,10 +680,12 @@ module vec_fp_exec #(
   endfunction
   function automatic logic [15:0] beat_to_elem(input logic [2:0] grp,
                                                input logic [BeatIdxBits-1:0] b);
+    logic [15:0] beat_off;
+    beat_off = (LANES == 4 && op_uses_4lanes_q) ? (16'(b) << 2) : (16'(b) << LaneShiftBase);
     case (group_width)
-      2'd1:    beat_to_elem = (16'(grp) << (ByteBits - 1)) | (16'(b) << LaneShift);
-      2'd2:    beat_to_elem = (16'(grp) << (ByteBits - 2)) | (16'(b) << LaneShift);
-      default: beat_to_elem = (16'(grp) << (ByteBits - 3)) | (16'(b) << LaneShift);
+      2'd1:    beat_to_elem = (16'(grp) << (ByteBits - 1)) | beat_off;
+      2'd2:    beat_to_elem = (16'(grp) << (ByteBits - 2)) | beat_off;
+      default: beat_to_elem = (16'(grp) << (ByteBits - 3)) | beat_off;
     endcase
   endfunction
   function automatic logic [3:0] tzcnt8(input logic [7:0] v);
@@ -680,7 +705,7 @@ module vec_fp_exec #(
     r2 = tzcnt8(vp[23:16]);
     r3 = tzcnt8(vp[31:24]);
     if (MaxGroupBeats <= 8) begin
-      tzcnt_beats = {r0[3], r0[BeatIdxBits-1:0]};
+      tzcnt_beats = {r0[3], BeatIdxBits'(r0[2:0])};
     end else if (MaxGroupBeats <= 16) begin
       lo8 = r0[3];
       tzcnt_beats = (BeatIdxBits + 1)'({r0[3] | r1[3], !lo8, lo8 ? r0[2:0] : r1[2:0]});
@@ -698,11 +723,12 @@ module vec_fp_exec #(
   // Factorized zero-carry range mask over [idx_q, limit_q) at SNAP: 8-element
   // coarse blocks + 3-bit offsets mask v0 to active body elements only.
   logic [MaxSkipElems-1:0] snap_eff;
-  logic [MaxSkipElems/LANES-1:0] snap_beats;
+  logic [MaxSkipElems/MinBeatLanes-1:0] snap_beats;
   always_comb begin
     logic [SkipChunks-1:0] blk_gt_lo, blk_eq_lo, blk_lt_hi, blk_eq_hi;
     logic [7:0] off_ge_lo, off_lt_hi;
     logic lo_ge_max;
+    logic [MaxGroupBeats-1:0] snap_g0_beats2;
     lo_ge_max = |idx_q[15:MaxSkipBits];
     for (int c = 0; c < SkipChunks; c++) begin
       blk_gt_lo[c] = (SkipChunkBits'(c) > idx_q[MaxSkipBits-1:3]);
@@ -721,22 +747,33 @@ module vec_fp_exec #(
             (blk_lt_hi[c] || (blk_eq_hi[c] && off_lt_hi[b]));
       end
     end
-    for (int j = 0; j < MaxSkipElems / LANES; j++) begin
-      snap_beats[j] = |snap_eff[LANES*j+:LANES];
+    for (int j = 0; j < MaxSkipElems / MinBeatLanes; j++) begin
+      snap_beats[j] = |snap_eff[MinBeatLanes*j+:MinBeatLanes];
     end
     snap_group_active = 8'd0;
     for (int g = 0; g < 8; g++) begin
       case (group_width)
-        2'd1: snap_group_active[g] = |snap_beats[(g*(Bytes/(2*LANES)))+:(Bytes/(2*LANES))];
-        2'd2: snap_group_active[g] = |snap_beats[(g*(Bytes/(4*LANES)))+:(Bytes/(4*LANES))];
-        default: snap_group_active[g] = |snap_beats[(g*(Bytes/(8*LANES)))+:(Bytes/(8*LANES))];
+        2'd1:
+        snap_group_active[g] = |snap_beats[(g*(Bytes/(2*MinBeatLanes)))+:(Bytes/(2*MinBeatLanes))];
+        2'd2:
+        snap_group_active[g] = |snap_beats[(g*(Bytes/(4*MinBeatLanes)))+:(Bytes/(4*MinBeatLanes))];
+        default:
+        snap_group_active[g] = |snap_beats[(g*(Bytes/(8*MinBeatLanes)))+:(Bytes/(8*MinBeatLanes))];
       endcase
     end
     case (group_width)
-      2'd1: snap_g0_beats = snap_beats[0+:MaxGroupBeats];
-      2'd2: snap_g0_beats = MaxGroupBeats'(snap_beats[0+:(Bytes/(4*LANES))]);
-      default: snap_g0_beats = MaxGroupBeats'(snap_beats[0+:(Bytes/(8*LANES))]);
+      2'd1: snap_g0_beats2 = snap_beats[0+:MaxGroupBeats];
+      2'd2: snap_g0_beats2 = MaxGroupBeats'(snap_beats[0+:(Bytes/(4*MinBeatLanes))]);
+      default: snap_g0_beats2 = MaxGroupBeats'(snap_beats[0+:(Bytes/(8*MinBeatLanes))]);
     endcase
+    if (LANES == 4 && op_uses_4lanes_q) begin
+      snap_g0_beats = '0;
+      for (int b = 0; b < MaxGroupBeats / 2; b++) begin
+        snap_g0_beats[b] = |snap_g0_beats2[2*b+:2];
+      end
+    end else begin
+      snap_g0_beats = snap_g0_beats2;
+    end
   end
   assign snap_g0_rem = snap_g0_beats & ~MaxGroupBeats'(1);
   assign {snap_any_active, snap_grp0} = tzcnt8(snap_group_active);
@@ -754,29 +791,32 @@ module vec_fp_exec #(
     logic [MaxGroupElems-1:0] grp_m, grp_eff;
     logic [GroupElemBits-1:0] lo_k, lim_lo;
     logic [3:0] lim_hi;
+    logic [BeatIdxBits-1:0] beat_in_grp2;
+    logic [MaxGroupBeats-1:0] read_grp_beats2;
     case (group_width)
       2'd1: begin
         grp_m = mask_q[(int'(cur_grp_q)*(Bytes/2))+:MaxGroupElems];
         lo_k = idx_q[GroupElemBits-1:0];
         lim_hi = limit_q[GroupElemBits+:4];
         lim_lo = limit_q[GroupElemBits-1:0];
-        beat_in_grp = idx_q[LaneShift+:BeatIdxBits];
+        beat_in_grp2 = idx_q[LaneShiftBase+:BeatIdxBits];
       end
       2'd2: begin
         grp_m = MaxGroupElems'(mask_q[(int'(cur_grp_q)*(Bytes/4))+:(Bytes/4)]);
         lo_k = GroupElemBits'(idx_q[GroupElemBits-2:0]);
         lim_hi = limit_q[(GroupElemBits-1)+:4];
         lim_lo = GroupElemBits'(limit_q[GroupElemBits-2:0]);
-        beat_in_grp = BeatIdxBits'(idx_q[LaneShift+:W2BeatBits]);
+        beat_in_grp2 = BeatIdxBits'(idx_q[LaneShiftBase+:W2BeatBits]);
       end
       default: begin
         grp_m = MaxGroupElems'(mask_q[(int'(cur_grp_q)*(Bytes/8))+:(Bytes/8)]);
         lo_k = GroupElemBits'(idx_q[GroupElemBits-3:0]);
         lim_hi = limit_q[(GroupElemBits-2)+:4];
         lim_lo = GroupElemBits'(limit_q[GroupElemBits-3:0]);
-        beat_in_grp = (BeatIdxBits > 2) ? BeatIdxBits'(idx_q[LaneShift+:W3BeatBits]) : '0;
+        beat_in_grp2 = (BeatIdxBits > 2) ? BeatIdxBits'(idx_q[LaneShiftBase+:W3BeatBits]) : '0;
       end
     endcase
+    beat_in_grp = (LANES == 4 && op_uses_4lanes_q) ? (beat_in_grp2 >> 1) : beat_in_grp2;
     for (int k = 0; k < MaxGroupElems; k++) begin
       logic ge_lo, lt_hi;
       ge_lo = (GroupElemBits'(k) >= lo_k);
@@ -785,7 +825,15 @@ module vec_fp_exec #(
       grp_eff[k] = grp_m[k] && ge_lo && lt_hi;
     end
     for (int b = 0; b < MaxGroupBeats; b++) begin
-      read_grp_beats[b] = |grp_eff[LANES*b+:LANES];
+      read_grp_beats2[b] = |grp_eff[MinBeatLanes*b+:MinBeatLanes];
+    end
+    if (LANES == 4 && op_uses_4lanes_q) begin
+      read_grp_beats = '0;
+      for (int b = 0; b < MaxGroupBeats / 2; b++) begin
+        read_grp_beats[b] = |read_grp_beats2[2*b+:2];
+      end
+    end else begin
+      read_grp_beats = read_grp_beats2;
     end
   end
   assign {read_b_found, read_b_pos} = tzcnt_beats(read_grp_beats);
@@ -900,8 +948,10 @@ module vec_fp_exec #(
   end
   if (Sum) begin : g_sum
     // The unit opens as the first beat's operands are captured and reserves the
-    // sum's one write. The last beat finishes the producer, so the executor can
-    // accept its next instruction while the unit adds.
+    // sum's one write. The last beat finishes the producer; when context
+    // permission allows overlap (FP32/FP64/widening sums; FP16 sums remain
+    // exclusive among FP contexts), the executor can accept its next
+    // instruction while the unit adds.
     assign sum_issue_q = state == STREAM && sum_q;
     assign sum_step = sum_issue_q && sum_ready;
     assign sum_open = (extract_q || snap_to_stream || capture_to_stream) &&
@@ -918,7 +968,9 @@ module vec_fp_exec #(
       if (sum_take) serial_context <= sum_owner;
       else if (state == FORMAT || dot_pair_q) serial_context <= context_q;
     end
-    vec_fp_sum u_sum (
+    vec_fp_sum #(
+        .LANES(LANES)
+    ) u_sum (
         .i_clk(i_clk),
         .i_rst(i_rst),
         .i_open(sum_open),
@@ -930,9 +982,9 @@ module vec_fp_exec #(
         .o_free(sum_free),
         .i_beat(sum_issue_q),
         .i_last(sum_open ? (f6 == 6'h01 || f6 == 6'h31) : (following_idx >= limit_q)),
-        // At open, indicate whether lane 1 exists on the last beat. A
-        // masked lane there must be distinguishable from the tail.
-        .i_active(sum_issue_q ? stream_active_q : {!limit_q[0], 1'b0}),
+        // At open, pass the last lane index in the low log2(LANES) bits.
+        // A masked position there must be distinguishable from the tail.
+        .i_active(sum_issue_q ? stream_active_q : LANES'(limit_q - 16'd1)),
         .i_data(stream_a_q),
         .i_seed(stream_b_q[0]),
         .o_ready(sum_ready),
@@ -1068,11 +1120,154 @@ module vec_fp_exec #(
       end
     end
   end
-  // Pipelined 2-lane vfredmin.vs / vfredmax.vs token-pool reducer.
-  // Seeds acc[0] with vs1[0] at SNAP (zero synthetic identities), streams 2
-  // active elements/cycle across both vec_fp_misc_multi lanes, and collapses
-  // the bounded pool (at most 3 stored partials) to one final write.
-  if (RedMinMax) begin : g_redminmax
+  assign op_uses_4lanes_d = (LANES == 4) && (lane_kind == 3'd0 || lane_kind == 3'd1);
+  // Pipelined LANES-lane vfredmin.vs / vfredmax.vs token-pool reducer.
+  // Seeds acc[0] with vs1[0] at SNAP (zero synthetic identities), streams up
+  // to LANES active elements/cycle across all vec_fp_misc_multi lanes, and
+  // collapses the bounded pool (at most LANES+1 stored partials) to one write.
+  if (RedMinMax && LANES == 4) begin : g_redminmax4
+    localparam int unsigned MmPoolCap = 2 * LANES + 1;
+    localparam int unsigned MmTotalBits = $clog2(MmPoolCap + 1);
+    localparam int unsigned MmMaxFlt = (1 << MmFltBits) - 1 - LANES;
+    logic [MmPoolCap*64-1:0] mm_pool;
+    logic [MmTotalBits-1:0] mm_total, mm_pairs, pool_idx;
+    logic [MmCntBits-1:0] acc_dst;
+    logic mm_base_v;
+    logic [63:0] mm_base_val;
+    logic [MmFltBits-1:0] mm_l_cnt, mm_r_cnt;
+
+    assign mm_open = snap_q && redminmax_q && !idx_done_q;
+    assign mm_can_launch = (&lane_ready_q) && (mm_flt_q <= MmFltBits'(MmMaxFlt));
+    assign mm_step = issue_q && redminmax_q && !stall_beat &&
+        (!(|stream_active_q) || mm_can_launch);
+    assign mm_has_stream = issue_q && redminmax_q && !stall_beat && mm_can_launch;
+    assign mm_s_act = mm_has_stream ? stream_active_q : '0;
+    assign mm_r_v = mm_active_q ? lane_returns : '0;
+    assign mm_emit_write = mm_active_q && mm_prod_done_q &&
+        mm_flt_q == '0 && mm_cnt_q == MmCntBits'(1);
+
+    always_comb begin
+      mm_ret_flags = 5'd0;
+      mm_r_cnt = '0;
+      for (int l = 0; l < LANES; l++) begin
+        if (mm_r_v[l]) begin
+          mm_ret_flags |= lane_exceptions[l];
+          mm_r_cnt += MmFltBits'(1);
+        end
+      end
+      mm_pool = '0;
+      for (int i = 0; i < MmMaxPool; i++) begin
+        mm_pool[i*64+:64] = mm_acc_q[i];
+      end
+      pool_idx = MmTotalBits'(mm_cnt_q);
+      for (int l = 0; l < LANES; l++) begin
+        if (mm_s_act[l]) begin
+          for (int p = 0; p < MmPoolCap; p++) begin
+            if (pool_idx == MmTotalBits'(p)) mm_pool[p*64+:64] = stream_a_q[l];
+          end
+          pool_idx = pool_idx + MmTotalBits'(1);
+        end
+      end
+      mm_total = pool_idx;
+      mm_pairs = mm_total >> 1;
+      mm_l_launch = '0;
+      mm_l_a = '0;
+      mm_l_b = '0;
+      mm_l_cnt = '0;
+      mm_base_v = 1'b0;
+      mm_base_val = 64'd0;
+      if (mm_active_q && mm_can_launch) begin
+        for (int l = 0; l < LANES; l++) begin
+          if (MmTotalBits'(l) < mm_pairs) begin
+            mm_l_launch[l] = 1'b1;
+            mm_l_a[l] = mm_pool[2*l*64+:64];
+            mm_l_b[l] = mm_pool[(2*l+1)*64+:64];
+            mm_l_cnt += MmFltBits'(1);
+          end
+        end
+        mm_base_v = mm_total[0];
+        for (int p = 0; p <= LANES; p++) begin
+          if (mm_total[0] && mm_pairs == MmTotalBits'(p)) mm_base_val = mm_pool[2*p*64+:64];
+        end
+      end
+    end
+
+    assign mm_flt_next = mm_flt_q + mm_l_cnt - mm_r_cnt;
+
+    always_comb begin
+      mm_acc_next = mm_acc_q;
+      if (mm_can_launch) begin
+        acc_dst = '0;
+        if (mm_base_v) begin
+          mm_acc_next[0] = mm_base_val;
+          acc_dst = MmCntBits'(1);
+        end
+      end else begin
+        acc_dst = mm_cnt_q;
+      end
+      for (int l = 0; l < LANES; l++) begin
+        if (mm_r_v[l]) begin
+          for (int p = 0; p < MmMaxPool; p++) begin
+            if (acc_dst == MmCntBits'(p)) mm_acc_next[p] = lane_results[l];
+          end
+          acc_dst = acc_dst + MmCntBits'(1);
+        end
+      end
+      mm_cnt_next = acc_dst;
+    end
+
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        redminmax_q <= 1'b0;
+        mm_active_q <= 1'b0;
+        mm_prod_done_q <= 1'b0;
+        mm_cnt_q <= '0;
+        mm_flt_q <= '0;
+        mm_pmu_q <= 1'b0;
+      end else begin
+        mm_pmu_q <= issue_q && redminmax_q && mm_step && (|stream_active_q);
+        if (accept_instruction) begin
+          redminmax_q <= incoming_redminmax;
+          mm_active_q <= 1'b0;
+          mm_prod_done_q <= 1'b0;
+          mm_cnt_q <= '0;
+          mm_flt_q <= '0;
+        end else if (mm_open) begin
+          mm_active_q <= 1'b1;
+          mm_prod_done_q <= 1'b0;
+          mm_cnt_q <= MmCntBits'(1);
+          mm_flt_q <= '0;
+        end else if (mm_emit_write) begin
+          redminmax_q <= 1'b0;
+          mm_active_q <= 1'b0;
+          mm_prod_done_q <= 1'b0;
+          mm_cnt_q <= '0;
+          mm_flt_q <= '0;
+        end else begin
+          if (state == ADDRESS && idx_done_q && redminmax_q) redminmax_q <= 1'b0;
+          if (mm_active_q) begin
+            if (final_stream && redminmax_q) mm_prod_done_q <= 1'b1;
+            mm_cnt_q <= mm_cnt_next;
+            mm_flt_q <= mm_flt_next;
+          end
+        end
+      end
+    end
+
+    always_ff @(posedge i_clk) begin
+      if (mm_open) begin
+        mm_acc_q[0] <= cut(64'(i_rdata[1]), dw);
+        mm_flags_q  <= 5'd0;
+      end else if (mm_active_q) begin
+        mm_acc_q   <= mm_acc_next;
+        mm_flags_q <= mm_flags_q | mm_ret_flags;
+      end
+    end
+  end else if (RedMinMax) begin : g_redminmax
+    logic mm_s_two, mm_s_one, mm_push_s, mm_keep, mm_base_v;
+    logic [1:0] mm_pop, mm_rem;
+    logic [63:0] mm_s_only, mm_keep_val, mm_base_val;
+
     assign mm_open = snap_q && redminmax_q && !idx_done_q;
     assign mm_can_launch = (&lane_ready_q) && (mm_flt_q <= 4'd13);
     assign mm_step = issue_q && redminmax_q && !stall_beat &&
@@ -1082,55 +1277,52 @@ module vec_fp_exec #(
     assign mm_s_two = mm_s_act == 2'b11;
     assign mm_s_one = mm_s_act[0] ^ mm_s_act[1];
     assign mm_s_only = mm_s_act[0] ? stream_a_q[0] : stream_a_q[1];
-    assign mm_r0_v = mm_active_q && lane_returns[0];
-    assign mm_r1_v = mm_active_q && lane_returns[1];
-    assign mm_ret_flags = (mm_r0_v ? lane_exceptions[0] : 5'd0) |
-        (mm_r1_v ? lane_exceptions[1] : 5'd0);
+    assign mm_r_v = mm_active_q ? lane_returns : 2'b00;
+    assign mm_ret_flags = (mm_r_v[0] ? lane_exceptions[0] : 5'd0) |
+        (mm_r_v[1] ? lane_exceptions[1] : 5'd0);
     assign mm_emit_write = mm_active_q && mm_prod_done_q && mm_flt_q == 4'd0 && mm_cnt_q == 2'd1;
 
     always_comb begin
       mm_l_launch = 2'b00;
-      mm_l0_a = 64'd0;
-      mm_l0_b = 64'd0;
-      mm_l1_a = 64'd0;
-      mm_l1_b = 64'd0;
+      mm_l_a = '0;
+      mm_l_b = '0;
       mm_pop = 2'd0;
       mm_push_s = 1'b0;
       if (mm_active_q && mm_can_launch) begin
         if (mm_s_two) begin
           if (mm_cnt_q >= 2'd2) begin
             mm_l_launch = 2'b11;
-            mm_l0_a = stream_a_q[0];
-            mm_l0_b = mm_acc_q[0];
-            mm_l1_a = stream_a_q[1];
-            mm_l1_b = mm_acc_q[1];
+            mm_l_a[0] = stream_a_q[0];
+            mm_l_b[0] = mm_acc_q[0];
+            mm_l_a[1] = stream_a_q[1];
+            mm_l_b[1] = mm_acc_q[1];
             mm_pop = 2'd2;
           end else begin
             mm_l_launch = 2'b01;
-            mm_l0_a = stream_a_q[0];
-            mm_l0_b = stream_a_q[1];
+            mm_l_a[0] = stream_a_q[0];
+            mm_l_b[0] = stream_a_q[1];
             mm_pop = 2'd0;
           end
         end else if (mm_s_one) begin
           if (mm_cnt_q == 2'd3) begin
             mm_l_launch = 2'b11;
-            mm_l0_a = mm_s_only;
-            mm_l0_b = mm_acc_q[0];
-            mm_l1_a = mm_acc_q[1];
-            mm_l1_b = mm_acc_q[2];
+            mm_l_a[0] = mm_s_only;
+            mm_l_b[0] = mm_acc_q[0];
+            mm_l_a[1] = mm_acc_q[1];
+            mm_l_b[1] = mm_acc_q[2];
             mm_pop = 2'd3;
           end else if (mm_cnt_q >= 2'd1) begin
             mm_l_launch = 2'b01;
-            mm_l0_a = mm_s_only;
-            mm_l0_b = mm_acc_q[0];
+            mm_l_a[0] = mm_s_only;
+            mm_l_b[0] = mm_acc_q[0];
             mm_pop = 2'd1;
           end else begin
             mm_push_s = 1'b1;
           end
         end else if (mm_cnt_q >= 2'd2) begin
           mm_l_launch = 2'b01;
-          mm_l0_a = mm_acc_q[0];
-          mm_l0_b = mm_acc_q[1];
+          mm_l_a[0] = mm_acc_q[0];
+          mm_l_b[0] = mm_acc_q[1];
           mm_pop = 2'd2;
         end
       end
@@ -1142,22 +1334,22 @@ module vec_fp_exec #(
     assign mm_base_v = mm_keep || mm_push_s;
     assign mm_base_val = mm_push_s ? mm_s_only : mm_keep_val;
     assign mm_flt_next = mm_flt_q + 4'(mm_l_launch[0]) + 4'(mm_l_launch[1]) -
-        4'(mm_r0_v) - 4'(mm_r1_v);
+        4'(mm_r_v[0]) - 4'(mm_r_v[1]);
 
     always_comb begin
       mm_acc_next = mm_acc_q;
-      mm_cnt_next = 2'(mm_base_v) + 2'(mm_r0_v) + 2'(mm_r1_v);
+      mm_cnt_next = 2'(mm_base_v) + 2'(mm_r_v[0]) + 2'(mm_r_v[1]);
       if (mm_base_v) mm_acc_next[0] = mm_base_val;
-      else if (mm_r0_v) mm_acc_next[0] = lane_results[0];
-      else if (mm_r1_v) mm_acc_next[0] = lane_results[1];
+      else if (mm_r_v[0]) mm_acc_next[0] = lane_results[0];
+      else if (mm_r_v[1]) mm_acc_next[0] = lane_results[1];
       case ({
-        mm_base_v, mm_r0_v, mm_r1_v
+        mm_base_v, mm_r_v[0], mm_r_v[1]
       })
         3'b110, 3'b111: mm_acc_next[1] = lane_results[0];
         3'b101, 3'b011: mm_acc_next[1] = lane_results[1];
         default: ;
       endcase
-      if (mm_base_v && mm_r0_v && mm_r1_v) mm_acc_next[2] = lane_results[1];
+      if (mm_base_v && mm_r_v[0] && mm_r_v[1]) mm_acc_next[2] = lane_results[1];
     end
 
     always_ff @(posedge i_clk) begin
@@ -1212,12 +1404,10 @@ module vec_fp_exec #(
     assign mm_active_q = 1'b0;
     assign mm_prod_done_q = 1'b0;
     assign mm_pmu_q = 1'b0;
-    assign mm_cnt_q = 2'd0;
-    assign mm_cnt_next = 2'd0;
-    assign mm_pop = 2'd0;
-    assign mm_rem = 2'd0;
-    assign mm_flt_q = 4'd0;
-    assign mm_flt_next = 4'd0;
+    assign mm_cnt_q = '0;
+    assign mm_cnt_next = '0;
+    assign mm_flt_q = '0;
+    assign mm_flt_next = '0;
     assign mm_acc_q = '0;
     assign mm_acc_next = '0;
     assign mm_flags_q = 5'd0;
@@ -1226,23 +1416,12 @@ module vec_fp_exec #(
     assign mm_can_launch = 1'b0;
     assign mm_step = 1'b0;
     assign mm_has_stream = 1'b0;
-    assign mm_s_two = 1'b0;
-    assign mm_s_one = 1'b0;
-    assign mm_s_act = 2'b00;
-    assign mm_l_launch = 2'b00;
-    assign mm_s_only = 64'd0;
-    assign mm_l0_a = 64'd0;
-    assign mm_l0_b = 64'd0;
-    assign mm_l1_a = 64'd0;
-    assign mm_l1_b = 64'd0;
-    assign mm_push_s = 1'b0;
-    assign mm_keep = 1'b0;
-    assign mm_base_v = 1'b0;
-    assign mm_r0_v = 1'b0;
-    assign mm_r1_v = 1'b0;
+    assign mm_s_act = '0;
+    assign mm_l_launch = '0;
+    assign mm_r_v = '0;
+    assign mm_l_a = '0;
+    assign mm_l_b = '0;
     assign mm_emit_write = 1'b0;
-    assign mm_keep_val = 64'd0;
-    assign mm_base_val = 64'd0;
   end
 
   // Serial results come from lane 0, or from the dedicated adder for FP sums.
@@ -1254,7 +1433,7 @@ module vec_fp_exec #(
       stream_q ? stream_launch && stream_active_q[0] : serial_start;
   logic [LANES-1:0] pmu_normalize;
   // Addressing and return tags use architectural widths. Expand only
-  // the two lane inputs, retaining signaling payloads through FMA classify.
+  // the lane inputs, retaining signaling payloads through FMA classify.
   logic [1:0] lane_aw, lane_bw;
   logic [LANES-1:0][63:0] stream_a, stream_b;
   assign lane_aw = riscv_pkg::Bf16Mac && expand_q ? 2'd2 : aw;
@@ -1280,8 +1459,8 @@ module vec_fp_exec #(
       .i_signed(lane_signed_q),
       .i_neg_prod(lane_neg_prod_q),
       .i_neg_add(lane_neg_add_q),
-      .i_a(redminmax_q ? mm_l0_a : stream_q ? stream_a[0] : lane_a),
-      .i_b(redminmax_q ? mm_l0_b : stream_q ? stream_b[0] : lane_b),
+      .i_a(redminmax_q ? mm_l_a[0] : stream_q ? stream_a[0] : lane_a),
+      .i_b(redminmax_q ? mm_l_b[0] : stream_q ? stream_b[0] : lane_b),
       .i_c(stream_q ? stream_c_q[0] : lane_c),
       .o_pmu_normalize(pmu_normalize[0]),
       .o_ready(real_ready[0]),
@@ -1291,8 +1470,8 @@ module vec_fp_exec #(
       .o_result(lane_results[0]),
       .o_flags(lane_exceptions[0])
   );
-  for (genvar l = 1; l < LANES; l++) begin : g_lane
-    assign lane_launch[l] = (RedMinMax && l == 1 && redminmax_q) ? mm_l_launch[1] :
+  for (genvar l = 1; l < (LANES > 2 ? 2 : LANES); l++) begin : g_lane
+    assign lane_launch[l] = (RedMinMax && redminmax_q) ? mm_l_launch[l] :
         stream_launch && stream_active_q[l];
     vec_fp_lane #(
         .EXECUTOR_ONLY(1'b1)
@@ -1309,10 +1488,39 @@ module vec_fp_exec #(
         .i_signed(lane_signed_q),
         .i_neg_prod(lane_neg_prod_q),
         .i_neg_add(lane_neg_add_q),
-        .i_a((RedMinMax && l == 1 && redminmax_q) ? mm_l1_a : stream_a[l]),
-        .i_b((RedMinMax && l == 1 && redminmax_q) ? mm_l1_b : stream_b[l]),
+        .i_a((RedMinMax && redminmax_q) ? mm_l_a[l] : stream_a[l]),
+        .i_b((RedMinMax && redminmax_q) ? mm_l_b[l] : stream_b[l]),
         .i_c(stream_c_q[l]),
         .o_pmu_normalize(pmu_normalize[l]),
+        .o_ready(real_ready[l]),
+        .o_ready_next(real_ready_next[l]),
+        .o_latency(),
+        .o_valid(lane_returns[l]),
+        .o_result(lane_results[l]),
+        .o_flags(lane_exceptions[l])
+    );
+  end
+  for (genvar l = 2; l < LANES; l++) begin : g_lite_lane
+    assign lane_launch[l] = (RedMinMax && redminmax_q) ? mm_l_launch[l] :
+        stream_launch && stream_active_q[l];
+    assign pmu_normalize[l] = 1'b0;
+    vec_fp_fma_lite_lane #(
+        .EXECUTOR_ONLY(1'b1)
+    ) u_lane (
+        .i_clk(i_clk),
+        .i_rst(i_rst),
+        .i_valid(lane_launch[l]),
+        .i_kind(lane_kind_q),
+        .i_op(lane_op_q),
+        .i_aw(lane_aw),
+        .i_bw(lane_bw),
+        .i_dw(dw),
+        .i_rm(lane_rm_q),
+        .i_neg_prod(lane_neg_prod_q),
+        .i_neg_add(lane_neg_add_q),
+        .i_a((RedMinMax && redminmax_q) ? mm_l_a[l] : stream_a[l]),
+        .i_b((RedMinMax && redminmax_q) ? mm_l_b[l] : stream_b[l]),
+        .i_c(stream_c_q[l]),
         .o_ready(real_ready[l]),
         .o_ready_next(real_ready_next[l]),
         .o_latency(),
@@ -1330,20 +1538,20 @@ module vec_fp_exec #(
       if (lane_returns[l]) beat_flags |= lane_exceptions[l];
       case (head_dw_q)
         0: begin
-          packed_result |= 128'(lane_results[l][7:0]) << (8 * l);
-          if (head_active_q[l]) packed_enable |= 16'h1 << l;
+          packed_result |= PackedBits'(lane_results[l][7:0]) << (8 * l);
+          if (head_active_q[l]) packed_enable |= PackedBytes'(8'h01) << l;
         end
         1: begin
-          packed_result |= 128'(lane_results[l][15:0]) << (16 * l);
-          if (head_active_q[l]) packed_enable |= 16'h3 << (2 * l);
+          packed_result |= PackedBits'(lane_results[l][15:0]) << (16 * l);
+          if (head_active_q[l]) packed_enable |= PackedBytes'(8'h03) << (2 * l);
         end
         2: begin
-          packed_result |= 128'(lane_results[l][31:0]) << (32 * l);
-          if (head_active_q[l]) packed_enable |= 16'hf << (4 * l);
+          packed_result |= PackedBits'(lane_results[l][31:0]) << (32 * l);
+          if (head_active_q[l]) packed_enable |= PackedBytes'(8'h0f) << (4 * l);
         end
         default: begin
-          packed_result |= 128'(lane_results[l]) << (64 * l);
-          if (head_active_q[l]) packed_enable |= 16'hff << (8 * l);
+          packed_result |= PackedBits'(lane_results[l]) << (64 * l);
+          if (head_active_q[l]) packed_enable |= PackedBytes'(8'hff) << (8 * l);
         end
       endcase
     end
@@ -1382,18 +1590,27 @@ module vec_fp_exec #(
       if (accept_instruction) pair_waddr_q <= i_insn[11:7];
       else if (pair_q_pop) pair_waddr_q <= pair_waddr_q + 5'd1;
     end
-    vec_fp_pair_queue u_pair_queue (
+    logic pair_beat_wide;
+    if (LANES == 4) begin : g_pair_wide
+      assign pair_beat_wide = |head_active_q[3:2];
+    end else begin : g_pair_narrow
+      assign pair_beat_wide = 1'b0;
+    end
+    vec_fp_pair_queue #(
+        .LANES(LANES)
+    ) u_pair_queue (
         .i_clk(i_clk),
         .i_rst(i_rst),
         .i_clear(accept_instruction && i_pair),
         .i_beat(dot_pair_q && stream_result),
         .i_beat_reg(head_byte_q[6:5]),
         .i_beat_bank(head_byte_q[4:3]),
-        .i_beat_data(packed_result[63:0]),
+        .i_beat_data(packed_result[32*LANES-1:0]),
         .i_grant(dot_pair_q && i_wr_grant),
         .o_valid(pair_q_valid),
         .o_data(pair_q_data),
-        .o_pop(pair_q_pop)
+        .o_pop(pair_q_pop),
+        .i_beat_wide(pair_beat_wide)
     );
   end else begin : g_no_dot_pair
     assign dot_pair_q = 1'b0;
@@ -1485,7 +1702,7 @@ module vec_fp_exec #(
   // Stream returns already carry the matching active mask. The ordered
   // feedback launch consumes the NEXT element, including across mask holes.
   // Count a broadcast at the write grant, once per output register, and a
-  // pipelined min/max reduction once per active two-element stream beat.
+  // pipelined min/max reduction once per active stream beat.
   assign o_pmu_fp = (stream_result && (|head_active_q)) ||
       (pmu_launch_q && active_q) || (ordered_continue && ordered_next_active_q) ||
       broadcast_grant || (Sum && ordered_launch) || mm_pmu_q;
@@ -1528,7 +1745,8 @@ module vec_fp_exec #(
   assign roll_arith_wide = (sew_q == 1 || sew_q == 2) &&
       (insn_q[14:12] == 1 || scalar_form_d) &&
       (f6 == 6'h30 || f6 == 6'h32 || f6 == 6'h34 || f6 == 6'h36 ||
-       f6 == 6'h38 || f6 >= 6'h3c);
+       f6 == 6'h38 || f6 >= 6'h3c ||
+       (riscv_pkg::VectorZvfbfwma && !Bf16Rolling && sew_q == 1 && bf_mac_d));
   assign roll_cvt = insn_q[14:12] == 1 && f6 == 6'h12 &&
       ((vs1[4:3] == 2'b00 && vs1[2:1] != 2'b10) ||
        ((sew_q == 1 || sew_q == 2) && vs1[4:3] == 2'b01 && vs1 != 5'd13) ||
@@ -1538,20 +1756,21 @@ module vec_fp_exec #(
       (roll_arith_same || roll_arith_wide || roll_cvt || roll_unary);
   assign widest_d = aw_d > dw_d ? aw_d : dw_d;
   assign last_element = vl_q != 0 ? vl_q - 16'd1 : 16'd0;
-  assign pair_count = (vl_q >> 1) + 16'(vl_q[0]);
+  assign pair_count = op_uses_4lanes_d ? ((vl_q >> 2) + 16'(|vl_q[1:0])) :
+      ((vl_q >> 1) + 16'(vl_q[0]));
   always_comb begin
     case (widest_d)
       1: begin
         last_group = last_element >> 4;
-        last_pair  = 3'd7;
+        last_pair  = op_uses_4lanes_d ? 3'd3 : 3'd7;
       end
       2: begin
         last_group = last_element >> 3;
-        last_pair  = 3'd3;
+        last_pair  = op_uses_4lanes_d ? 3'd1 : 3'd3;
       end
       default: begin
         last_group = last_element >> 2;
-        last_pair  = 3'd1;
+        last_pair  = op_uses_4lanes_d ? 3'd0 : 3'd1;
       end
     endcase
   end
@@ -1564,45 +1783,59 @@ module vec_fp_exec #(
       overlap_saved_q && roll_shape &&
       !forwardable_q[context_q] && forward_sources_q == 0 && last_group != 0 && last_group < 8;
   assign roll_more = group_q < last_group_q;
-  assign roll_short = last_pair_q == 1;
-  // The final pair leaves the old snapshot on the penultimate step. A
+  assign roll_short = last_pair_q == 3'd1;
+  assign roll_single = (LANES == 4) && (last_pair_q == 3'd0);
+  assign due_pair = (last_pair_q == 3'd0) ? 3'd0 : (last_pair_q - 3'd1);
+  // The final beat leaves the old snapshot on the penultimate step (or the
+  // single beat directly extracts the arriving next word in roll_single). A
   // masked hole consumes a position even though it reserves no write.
   assign roll_due = issue_q && due_position;
   assign roll_swap = roll_due && stream_step && current_match;
   assign roll_miss = roll_due && stream_step && !current_match;
-  assign roll_cross = roll_q && swapped_q && roll_more && pair_q == last_pair_q && stream_step;
-  assign roll_cancel = roll_due && roll_short && !stream_step;
+  assign roll_cross = roll_single ? roll_swap :
+      (roll_q && swapped_q && roll_more && pair_q == last_pair_q && stream_step);
+  assign roll_cancel = roll_due && (roll_short || roll_single) && !stream_step;
   assign roll_d = pre_q ? roll_eligible :
       roll_q && !roll_cancel && !roll_miss && !final_stream && !accept_instruction;
   assign group_d = pre_q ? '0 : group_q + 3'(roll_cross);
-  assign pair_d = pre_q || roll_cross ? '0 : pair_q + 3'(roll_q && stream_step && !final_stream);
+  assign pair_d = pre_q || roll_cross ? '0 :
+      pair_q + 3'(roll_q && !roll_single && stream_step && !final_stream);
   // Only predecode the position. Qualify the bank enables with the step
-  // on the actual capture edge, so a stalled last pair can wait in place.
+  // on the actual capture edge, so a stalled last beat can wait in place.
   // An accept, PRE and a lookahead miss never lead to this position, so the
   // decode leaves them out. The late step joins last.
-  assign due_position = roll_q && roll_more && pair_q == last_pair_q - 3'd1;
-  assign due_hold = due_position && (issue_q ? !roll_short :
+  assign due_position = roll_q && roll_more && pair_q == due_pair;
+  assign due_hold = due_position && (issue_q ? (!roll_short && !roll_single) :
       stream_q && (state == OPERANDS || (extract_q && operands_ready) ||
                    snap_to_stream || capture_to_stream));
   assign due_step = roll_q && roll_more && following_idx < limit_q &&
-      (swapped_q && pair_q == last_pair_q ? roll_short && group_q + 3'd1 < last_group_q :
-       pair_q == last_pair_q - 3'd2 && (!group_end || bf_roll_installed_q) && operands_ready);
+      (roll_single ? (roll_swap && group_q + 3'd1 < last_group_q) :
+       (swapped_q && pair_q == last_pair_q ? roll_short && group_q + 3'd1 < last_group_q :
+        pair_q == last_pair_q - 3'd2 && (!group_end || bf_roll_installed_q) && operands_ready));
   assign due_d = stream_step ? due_step : due_hold;
 
-  // For two-pair groups request 1 at PRE2, 2 at EXTRACT and g+3 at
-  // each crossing. A missed first step discards the lookahead because
-  // the following word may overtake it. Longer groups have time to
-  // request 1 at SNAP and g+2 at each swap. Compare before truncation.
-  assign request_next = roll_q && (roll_short ?
-      (pre2_q || (extract_q && last_group_q >= 2) ||
-       (roll_cross && 4'(group_q) + 4'd3 <= 4'(last_group_q))) :
-      (snap_q || (roll_swap && 4'(group_q) + 4'd2 <= 4'(last_group_q))));
-  assign advance_source = aw == dw || addr_tag_q.word_idx[0];
-  assign advance_source_b = bw == dw || addr_tag_q.word_idx[0];
+  // For single-beat groups (LANES=4 FP64) lead by 3: request 1 at PRE, 2 at
+  // PRE2, 3 at SNAP, and g+4 at each crossing. For two-beat groups request 1
+  // at PRE2, 2 at EXTRACT and g+3 at each crossing. A missed step in either
+  // short regime discards lookahead because the following word may overtake
+  // it. Longer groups request 1 at SNAP and g+2 at each swap.
+  assign request_next = (pre_q && roll_eligible && last_pair == 3'd0) ||
+      (roll_q && (roll_single ?
+          ((pre2_q && last_group_q >= 3'd2) || (snap_q && last_group_q >= 3'd3) ||
+           (roll_cross && 4'(group_q) + 4'd4 <= 4'(last_group_q))) :
+          roll_short ?
+          (pre2_q || (extract_q && last_group_q >= 3'd2) ||
+           (roll_cross && 4'(group_q) + 4'd3 <= 4'(last_group_q))) :
+          (snap_q || (roll_swap && 4'(group_q) + 4'd2 <= 4'(last_group_q)))));
+  wire use_b_d = !scalar_form_d && !conversion_d && f6 != 6'h13;
+  wire use_b_req = pre_q ? use_b_d : use_b_q;
+  assign advance_source   = (pre_q ? (aw_d == dw_d) : (aw == dw)) || addr_tag_q.word_idx[0];
+  assign advance_source_b = (pre_q ? (bw_d == dw_d) : (bw == dw)) || addr_tag_q.word_idx[0];
 
-  // The requested word can lead the consumer by two. Derive the expected
-  // key independently from the accepted bases and the *consumer* position.
-  // The descriptor, widths and owner stay fixed until the last pair steps.
+  // The requested word can lead the consumer by up to three. Derive the
+  // expected key independently from the accepted bases and the *consumer*
+  // position. The descriptor, widths and owner stay fixed until the last beat
+  // steps.
   logic [2:0] next_word;
   assign next_word = pre_q ? 3'd1 : group_q + 3'd2;
   always_ff @(posedge i_clk) begin
@@ -1611,7 +1844,7 @@ module vec_fp_exec #(
       expected_q[0] <= vs2 + (5'(next_word) >> (dw_d - aw_d));
       expected_q[1] <= vs1 + (5'(next_word) >> (dw_d - bw_d));
       expected_q[2] <= vd + 5'(next_word);
-      use_b_q <= !scalar_form_d && !conversion_d && f6 != 6'h13;
+      use_b_q <= use_b_d;
     end
     // Mirror both registered read stages even on a repeated address.
     rf_rows_q <= selected_addr;
@@ -1735,7 +1968,25 @@ module vec_fp_exec #(
   // Emitting one cycle after the last returning beat keeps mask_accum_q updates
   // purely registered and strictly disjoint from stream_result.
   assign cmp_emit_write = cmp_q && cmp_prod_done_q && tag_count_q == 0 && !stream_result;
-  if (LANES == 2) begin : g_cmp_accum2
+  if (LANES == 4) begin : g_cmp_accum4
+    always_ff @(posedge i_clk) begin
+      if (state == SNAP && cmp_q) begin
+        mask_accum_q <= i_rdata[2];
+        mask_wbe_q <= '0;
+        cmp_ne_q <= f6 == 6'h1c;
+      end else if (stream_result && cmp_q) begin
+        for (int k = 0; k < VLEN / 4; k++) begin
+          if (head_idx_q[MaskBits-1:2] == (MaskBits - 2)'(k)) begin
+            if (head_active_q[0]) mask_accum_q[4*k] <= lane_results[0][0] ^ cmp_ne_q;
+            if (head_active_q[1]) mask_accum_q[4*k+1] <= lane_results[1][0] ^ cmp_ne_q;
+            if (head_active_q[2]) mask_accum_q[4*k+2] <= lane_results[2][0] ^ cmp_ne_q;
+            if (head_active_q[3]) mask_accum_q[4*k+3] <= lane_results[3][0] ^ cmp_ne_q;
+          end
+        end
+        if (|head_active_q) mask_wbe_q[head_idx_q[MaskBits-1:3]] <= 1'b1;
+      end
+    end
+  end else if (LANES == 2) begin : g_cmp_accum2
     always_ff @(posedge i_clk) begin
       if (state == SNAP && cmp_q) begin
         mask_accum_q <= i_rdata[2];
@@ -1863,7 +2114,9 @@ module vec_fp_exec #(
   function automatic logic [3*ByteBits-1:0] element_offsets_lane(input logic [15:0] base_ei,
                                                                  input int unsigned lane_i);
     logic [ByteBits-1:0] ei_l;
-    ei_l = (LANES > 1) ? {base_ei[ByteBits-1:1], 1'(lane_i)} : base_ei[ByteBits-1:0];
+    if (LANES == 4 && op_uses_4lanes_q) ei_l = {base_ei[ByteBits-1:2], 2'(lane_i)};
+    else if (LANES > 1) ei_l = {base_ei[ByteBits-1:1], 1'(lane_i)};
+    else ei_l = base_ei[ByteBits-1:0];
     element_offsets_lane = {ByteBits'(ei_l << aw), ByteBits'(ei_l << bw), ByteBits'(ei_l << dw)};
   endfunction
   function automatic logic [191:0] lane_operands(input logic [3*ByteBits-1:0] offsets,
@@ -1900,14 +2153,16 @@ module vec_fp_exec #(
       else capture_next_idx = beat_idx;
     end else if (state == CAPTURE) begin
       capture_next_idx = capture_to_stream ? (mask_skip ? la_beat_elem : following_idx) : beat_idx;
-    end else if (state == WAIT_RESULT) capture_next_idx = following_idx & ~(16'(LANES - 1));
+    end else if (state == WAIT_RESULT) capture_next_idx = following_idx & ~(beat_width - 16'd1);
     else if (state == EXTRACT) capture_next_idx = mask_skip ? la_beat_elem : following_idx;
-    else capture_next_idx = mask_skip ? la_beat_elem : (following_idx + 16'(LANES));
+    else capture_next_idx = mask_skip ? la_beat_elem : (following_idx + beat_width);
   end
   logic [LANES-1:0][ByteBits-1:0] pre_ei;
   always_comb begin
     for (int l = 0; l < LANES; l++) begin
-      pre_ei[l] = (LANES > 1) ? {beat_idx[ByteBits-1:1], 1'(l)} : beat_idx[ByteBits-1:0];
+      if (LANES == 4 && op_uses_4lanes_d) pre_ei[l] = {idx_q[ByteBits-1:2], 2'(l)};
+      else if (LANES > 1) pre_ei[l] = {idx_q[ByteBits-1:1], 1'(l)};
+      else pre_ei[l] = idx_q[ByteBits-1:0];
     end
   end
   always_ff @(posedge i_clk) begin
@@ -1943,7 +2198,8 @@ module vec_fp_exec #(
         {stream_a_q[l], stream_b_q[l], stream_c_q[l]} <= lane_operands(
             stream_offsets_q[l],
             forward_data[l],
-            (state == SNAP || state == CAPTURE) ? i_rdata[2:0] : regs_q
+            (state == SNAP || state == CAPTURE || (state == STREAM && roll_q && roll_single)) ?
+                i_rdata[2:0] : regs_q
         );
       end
     end
@@ -2045,6 +2301,7 @@ module vec_fp_exec #(
         bf_mac_q <= bf_mac_d;
         expand_q <= bf_mac_d;
         lane_kind_q <= lane_kind;
+        op_uses_4lanes_q <= op_uses_4lanes_d;
         lane_op_q <= lane_op;
         lane_rm_q <= lane_rm;
         lane_signed_q <= lane_signed;
@@ -2072,7 +2329,7 @@ module vec_fp_exec #(
         if (first_snapshot_q) begin
           source_idx_q <= '0;
           for (int l = 0; l < LANES; l++) begin
-            stream_active_q[l] <= (beat_idx + 16'(l)) >= idx_q &&
+            stream_active_q[l] <= (l < 2 || op_uses_4lanes_q) && (beat_idx + 16'(l)) >= idx_q &&
                 (beat_idx + 16'(l)) < limit_q &&
                 (insn_q[25] || i_rdata[3][MaskBits'(beat_idx + 16'(l))]);
           end
@@ -2110,7 +2367,8 @@ module vec_fp_exec #(
       CAPTURE: begin
         if (stream_q) begin
           for (int l = 0; l < LANES; l++) begin
-            stream_active_q[l] <= lane_active(beat_idx + 16'(l), idx_q);
+            stream_active_q[l] <= (l < 2 || op_uses_4lanes_q) &&
+                lane_active(beat_idx + 16'(l), idx_q);
           end
         end
       end
@@ -2124,7 +2382,8 @@ module vec_fp_exec #(
         active_q <= scalar_move || merge_op || insn_q[25] || mask_q[MaskBits'(idx_q)];
         flags_q  <= '0;
         for (int l = 0; l < LANES; l++) begin
-          stream_active_q[l] <= lane_active(beat_idx + 16'(l), idx_q);
+          stream_active_q[l] <= (l < 2 || op_uses_4lanes_q) &&
+              lane_active(beat_idx + 16'(l), idx_q);
         end
       end
       OPERANDS: begin
@@ -2170,7 +2429,8 @@ module vec_fp_exec #(
           if (!mask_dest && !reduce_op) raddr_q[2] <= raddr_q[2] + 5'd1;
         end
         for (int l = 0; l < LANES; l++) begin
-          stream_active_q[l] <= lane_active(eff_following_idx + 16'(l), 16'd0);
+          stream_active_q[l] <= (l < 2 || op_uses_4lanes_q) &&
+              lane_active(eff_following_idx + 16'(l), 16'd0);
         end
       end
       BCAST_FORMAT:
@@ -2202,7 +2462,7 @@ module vec_fp_exec #(
     // both halves of a narrow register before that port advances.
     if (request_next) begin
       if (advance_source) raddr_q[0] <= raddr_q[0] + 5'd1;
-      if (use_b_q && advance_source_b) raddr_q[1] <= raddr_q[1] + 5'd1;
+      if (use_b_req && advance_source_b) raddr_q[1] <= raddr_q[1] + 5'd1;
       raddr_q[2] <= raddr_q[2] + 5'd1;
     end else if (prefetch_candidate) begin
       raddr_q[0] <= i_insn[24:20];
@@ -2267,6 +2527,7 @@ module vec_fp_exec #(
       group_width <= prepare_sew_q;
       scalar_element_q <= unbox(i_scalar, prepare_sew_q);
       lane_kind_q <= 0;
+      op_uses_4lanes_q <= (LANES == 4);
       lane_op_q <= prefetch_insn_q[31:26] == 6'h24 ? 4'd1 :
           prefetch_insn_q[31:26] >= 6'h28 ? 4'd0 : 4'd2;
       lane_rm_q <= i_frm;
@@ -2281,7 +2542,7 @@ module vec_fp_exec #(
   end
 
 `ifndef SYNTHESIS
-  initial assert (LANES == 1 || LANES == 2);
+  initial assert ((LANES == 1 || LANES == 2 || LANES == 4) && LANES * 64 <= VLEN);
   // Checks start at the first reset: registers are arbitrary before it in
   // random-start simulation.
   logic sim_reset_seen_q = 1'b0;
@@ -2331,21 +2592,39 @@ module vec_fp_exec #(
       assert (!(cmp_q && redminmax_q));
       if (cmp_q) begin
         assert (!(cmp_emit_write && !cmp_reserved_q));
-        if (stream_result) assert (LANES == 1 || !head_idx_q[0]);
+        if (stream_result)
+          assert (LANES == 1 || (LANES == 4 ? (head_idx_q[1:0] == 2'b00) : !head_idx_q[0]));
       end
       if (mm_active_q) begin
         assert (redminmax_q && !stream_launch && tag_count_q == 0 && !stream_result);
-        assert (mm_pop <= mm_cnt_q && (!mm_can_launch || mm_rem <= 2'd1));
-        assert (!(mm_keep && mm_push_s));
-        assert (!(mm_emit_write && (mm_r0_v || mm_r1_v || (|mm_l_launch))));
+        assert (!(mm_emit_write && ((|mm_r_v) || (|mm_l_launch))));
       end
       if (stream_launch) assert (idx_q < limit_q && (|stream_active_q));
       if ($past(fast_accept && !i_rst)) begin
         assert (lane_kind_q == lane_kind && lane_op_q == lane_op && lane_rm_q == lane_rm);
+        assert (op_uses_4lanes_q == op_uses_4lanes_d);
         assert (lane_neg_prod_q == lane_neg_prod && lane_neg_add_q == lane_neg_add);
         assert (swap_ab_q == swap_ab && dest_a_q == dest_a);
         assert (aw == aw_d && bw == bw_d && dw == dw_d && !ordered_sum_q);
         assert (reduce_op == reduce_op_d);
+      end
+    end
+  end
+  if (LANES == 4) begin : g_check_mm_pool
+    always_ff @(posedge i_clk) begin
+      if (sim_reset_seen_q && !i_rst) begin
+        if (mm_active_q) assert (mm_cnt_q <= MmCntBits'(MmMaxPool));
+        if (|lane_launch[LANES-1:2])
+          assert (op_uses_4lanes_q && (lane_kind_q == 3'd0 || lane_kind_q == 3'd1));
+        if (!op_uses_4lanes_q && stream_q && issue_q) assert (stream_active_q[LANES-1:2] == '0);
+      end
+    end
+  end else if (RedMinMax) begin : g_check_mm_pool2
+    always_ff @(posedge i_clk) begin
+      if (sim_reset_seen_q && !i_rst && mm_active_q) begin
+        assert (g_redminmax.mm_pop <= mm_cnt_q);
+        assert (g_redminmax.mm_rem <= 2'd1);
+        assert (!(g_redminmax.mm_keep && g_redminmax.mm_push_s));
       end
     end
   end
@@ -2394,13 +2673,14 @@ module vec_fp_exec #(
         end
         if (issue_q) begin
           assert (group_q <= last_group_q && pair_q <= last_pair_q);
-          assert (idx_q == ((16'(group_q) << (5 - int'(group_width))) + 16'(pair_q) * 2));
-          assert (16'(pairs_left_q) == ((vl_q - idx_q + 16'd1) >> 1));
+          assert (idx_q == ((16'(group_q) << (5 - int'(group_width))) + 16'(pair_q) * beat_width));
+          assert (16'(pairs_left_q) == (op_uses_4lanes_q ?
+                  ((vl_q - idx_q + 16'd3) >> 2) : ((vl_q - idx_q + 16'd1) >> 1)));
           if (roll_more) begin
-            assert (swapped_q == (pair_q == last_pair_q));
+            assert (swapped_q == (!roll_single && pair_q == last_pair_q));
             assert (expected_word_q == group_q + 3'd1);
           end
-          assert (roll_cross == (group_end && stream_step && !final_stream));
+          assert (roll_cross == (group_end && stream_step && !final_stream && !roll_miss));
         end
       end
       assert (due_q == {3{roll_due}});
@@ -2451,8 +2731,10 @@ module vec_fp_exec #(
       if (stream_q && (state == EXTRACT || state == OPERANDS ||
           (state == STREAM && (!mask_skip || !skip_next_group_end_q)))) begin
         for (int l = 0; l < LANES; l++) begin
-          assert (stream_offsets_q[l] ==
-                  element_offsets((state == EXTRACT ? beat_idx : eff_following_idx) + 16'(l)));
+          if (l < 2 || op_uses_4lanes_q)
+            assert (stream_offsets_q[l] == element_offsets(
+                (state == EXTRACT ? beat_idx : eff_following_idx) + 16'(l)
+            ));
         end
       end
       if (state == LAUNCH)
@@ -2500,7 +2782,10 @@ module vec_fp_exec #(
           if (pair_take) p_pair_rows : assert (!row_unwritten);
           if (stream_result)
             p_pair_beat :
-            assert (head_dw_q == 2 && (&head_active_q) && head_byte_q[2:0] == 0 &&
+            assert (head_dw_q == 2 &&
+                    (g_dot_pair.pair_beat_wide ?
+                     ((&head_active_q) && head_byte_q[3:0] == 0) :
+                     (&head_active_q[1:0] && head_byte_q[2:0] == 0)) &&
                     ((tags_q[tag_head_q] << tag_dw_q[tag_head_q]) >> 7) == 0 &&
                     head_context_q == context_q);
           p_pair_writer : assert (!stream_we_q && !serial_we_q && !broadcast_pending_q);

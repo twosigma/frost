@@ -20,11 +20,12 @@
 // operation never rereads a written destination word.
 module vec_fp_roll_formal #(
     parameter bit LOCAL_CHECK = 0,
-    parameter int SHAPE = -1
+    parameter int SHAPE = -1,
+    parameter int unsigned LANES = 2
 ) (
     input logic clk,
     reset,
-    input logic [1:0] block,
+    input logic [LANES-1:0] block,
     input logic [3:0] geometry,
     input logic [1:0] delay_choice,
     input logic [7:0] length,
@@ -120,9 +121,9 @@ module vec_fp_roll_formal #(
   wire rst = !past || (LOCAL_CHECK && reset);
   logic [7:0] t;
   wire valid = !rst && t == 0;
-  wire [1:0] stalls = LOCAL_CHECK ? block :
+  wire [LANES-1:0] stalls = LOCAL_CHECK ? block :
       ((delay == 1 && t >= 4 && t <= 5) || (delay == 2 && t == 5) ||
-       (delay == 3 && (t == 7 || (t >= 10 && t < 13)))) ? 3 : 0;
+       (delay == 3 && (t == 7 || (t >= 10 && t < 13)))) ? {LANES{1'b1}} : '0;
   logic [3:0][4:0] addr;
   logic [3:0][255:0] rf, fabric;
   logic ready, we, idle;
@@ -137,6 +138,7 @@ module vec_fp_roll_formal #(
   end
   vec_fp_exec #(
       .VLEN(256),
+      .LANES(LANES),
       .VRF_REG_DATA(1),
       .PREDECODED_OVERLAP(1),
       .REGISTERED_HAZARD(1),
@@ -172,9 +174,10 @@ module vec_fp_roll_formal #(
   );
 
   wire step = dut.issue_q && (dut.stream_active_q == 0 || dut.stream_launch);
+  wire [2:0] due_pair = (dut.last_pair_q == 3'd0) ? 3'd0 : (dut.last_pair_q - 3'd1);
   wire at_due = dut.roll_q && dut.issue_q && dut.group_q < dut.last_group_q &&
-      dut.pair_q + 1 == dut.last_pair_q;
-  wire cancel = at_due && dut.last_pair_q == 1 && !step;
+      dut.pair_q == due_pair;
+  wire cancel = at_due && (dut.last_pair_q <= 3'd1) && !step;
   always @(posedge clk) begin
     past <= 1;
     if (rst) begin
@@ -235,7 +238,10 @@ module vec_fp_roll_formal #(
       if (past) begin
         p_accept : assert (!valid || dut.state == 0);
         p_phase : assert (dut.pre_q == (dut.state == 1) && dut.snap_q == (dut.state == 3));
-        p_size : assert (!dut.roll_q || dut.last_pair_q inside {1, 3, 7});
+        p_size :
+        assert (!dut.roll_q ||
+            (LANES == 4 ? (dut.last_pair_q inside {0, 1, 3, 7}) :
+             (dut.last_pair_q inside {1, 3, 7})));
         p_retry : assert ((!dut.pre_q || !dut.force_addr_q) && !dut.redminmax_q);
       end
     end
@@ -243,11 +249,18 @@ module vec_fp_roll_formal #(
   if (!LOCAL_CHECK) begin : g_walk
     logic [7:0] idx;
     logic canceled;
+    wire op_4 = (LANES == 4) && (shape != 4'd6);
+    wire [7:0] step_w = op_4 ? 8'd4 : 8'd2;
     wire [7:0] word_index = idx >> (5 - dest);
     wire [7:0] a_index = idx >> (5 - aw_w);
     wire [7:0] b_index = idx >> (5 - bw_w);
-    wire [7:0] pair_index = (idx & (epw - 1)) >> 1;
-    wire [1:0] live = {idx + 1 < vl && v0[idx+1], idx < vl && v0[idx]};
+    wire [7:0] pair_index = (idx & (epw - 1)) >> (op_4 ? 2 : 1);
+    logic [LANES-1:0] live;
+    always_comb begin
+      for (int k = 0; k < int'(LANES); k++) begin
+        live[k] = (k < 2 || op_4) && (idx + 8'(k) < vl) && v0[idx+8'(k)];
+      end
+    end
     wire [63:0] a_mask = aw_w == 1 ? 64'hffff : aw_w == 2 ? 64'hffffffff : '1;
     wire [63:0] b_mask = bw_w == 1 ? 64'hffff : bw_w == 2 ? 64'hffffffff : '1;
     wire [63:0] dest_mask = dest == 1 ? 64'hffff : dest == 2 ? 64'hffffffff : '1;
@@ -259,7 +272,7 @@ module vec_fp_roll_formal #(
         idx <= 0;
         canceled <= 0;
       end else begin
-        if (step) idx <= idx + 2;
+        if (step) idx <= idx + step_w;
         if (cancel) canceled <= 1;
         if (valid) assert (ready);
         if (dut.issue_q) begin
@@ -267,15 +280,17 @@ module vec_fp_roll_formal #(
           p_active : assert (dut.stream_active_q == live);
           p_empty : assert (live != 0 || (step && !dut.stream_launch));
           p_mode : assert (dut.roll_q == (vec_pkg::FpRolling && !canceled));
-          for (int k = 0; k < 2; k++) begin
-            assert (dut.stream_a_q[k] == (dest_a_s ? exp_c : exp_a));
-            assert (!(uses_b_s || is_scalar_s) || dut.stream_b_q[k] == exp_b);
-            assert (dut.stream_c_q[k] == (dest_a_s ? exp_a : exp_c));
+          for (int k = 0; k < int'(LANES); k++) begin
+            assert (!(k < 2 || op_4) || dut.stream_a_q[k] == (dest_a_s ? exp_c : exp_a));
+            assert (!(k < 2 || op_4) || !(uses_b_s || is_scalar_s) || dut.stream_b_q[k] == exp_b);
+            assert (!(k < 2 || op_4) || dut.stream_c_q[k] == (dest_a_s ? exp_a : exp_c));
           end
           if (dut.roll_q) begin
             p_coordinates : assert (dut.group_q == word_index && dut.pair_q == pair_index);
-            p_remaining : assert (dut.pairs_left_q == (vl - idx + 1) / 2);
-            p_cross : assert (dut.roll_cross == (step && (idx + 2) % epw == 0 && idx + 2 < vl));
+            p_remaining :
+            assert (dut.pairs_left_q == (op_4 ? ((vl - idx + 3) / 4) : ((vl - idx + 1) / 2)));
+            p_cross :
+            assert (dut.roll_cross == (step && (idx + step_w) % epw == 0 && idx + step_w < vl));
             p_service : assert (!at_due || !step || dut.current_match);
           end
         end
@@ -291,20 +306,31 @@ module vec_fp_roll_formal #(
         c_q4 : cover (dest == 2 && dut.issue_q && word_index == 7);
         c_q8 : cover (dest == 1 && dut.issue_q && word_index == 7);
         c_empty : cover (step && live == 0);
-        c_tail : cover (step && live == 1 && idx + 1 == vl);
+        c_tail :
+        cover (LANES == 4 ? (step && idx + step_w > vl && (|live)) :
+               (step && live == 1 && idx + 1 == vl));
         if (vec_pkg::FpRolling) begin
           c_cancel : cover (cancel);
           c_cross_wait : cover (dut.roll_q && dut.swapped_q && !step);
           c_recovery : cover (canceled && dut.state == 7);
           if (SHAPE < 0) begin
             c_double :
-            cover (shape == 4 && dut.roll_q && dut.roll_short && dut.issue_q && word_index == 7);
-            c_vfmadd : cover (shape == 5 && dut.roll_q && dut.issue_q && word_index == 7);
+            cover (shape == 4 && dut.roll_q &&
+                   (LANES == 4 ? dut.roll_single : dut.roll_short) &&
+                   dut.issue_q && word_index == 7);
+            c_vfmadd :
+            cover (shape == 5 && dut.roll_q &&
+                   (LANES == 4 ? dut.roll_short : 1'b1) &&
+                   dut.issue_q && word_index == 7);
             c_vfcvt : cover (shape == 6 && dut.roll_q && dut.issue_q && word_index == 7);
             c_vfwadd_wf :
-            cover (shape == 7 && dut.roll_q && dut.roll_short && dut.issue_q && word_index == 7);
+            cover (shape == 7 && dut.roll_q &&
+                   (LANES == 4 ? dut.roll_single : dut.roll_short) &&
+                   dut.issue_q && word_index == 7);
             c_vfwadd_wv :
-            cover (shape == 8 && dut.roll_q && dut.roll_short && dut.issue_q && word_index == 7);
+            cover (shape == 8 && dut.roll_q &&
+                   (LANES == 4 ? dut.roll_single : dut.roll_short) &&
+                   dut.issue_q && word_index == 7);
           end
         end
       end
@@ -316,18 +342,20 @@ endmodule
 // samples it exactly once, so these four walks exhaust the same inputs.
 // Keep arbitrary backpressure in the local proof and free cover choices.
 module vec_fp_roll_walk_formal #(
-    parameter int SHAPE = 0
+    parameter int SHAPE = 0,
+    parameter int unsigned LANES = 2
 ) (
     input logic clk,
     reset,
-    input logic [1:0] block,
+    input logic [LANES-1:0] block,
     input logic [3:0] geometry,
     input logic [7:0] length,
     input logic [255:0] mask
 );
   for (genvar k = 0; k < 4; k++) begin : g_delay
     vec_fp_roll_formal #(
-        .SHAPE(SHAPE)
+        .SHAPE(SHAPE),
+        .LANES(LANES)
     ) walk (
         .clk(clk),
         .reset(reset),

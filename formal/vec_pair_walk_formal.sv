@@ -129,6 +129,59 @@ module vec_fp_lane #(
 endmodule
 
 // verilog_lint: waive module-filename
+module vec_fp_fma_lite_lane #(
+    parameter bit EXECUTOR_ONLY = 1'b0
+) (
+    input logic i_clk,
+    i_rst,
+    i_valid,
+    input logic [2:0] i_kind,
+    input logic [3:0] i_op,
+    input logic [1:0] i_aw,
+    i_bw,
+    i_dw,
+    input logic [2:0] i_rm,
+    input logic i_neg_prod,
+    i_neg_add,
+    input logic [63:0] i_a,
+    i_b,
+    i_c,
+    output logic o_ready,
+    o_ready_next,
+    o_valid,
+    output logic [4:0] o_latency,
+    output logic [63:0] o_result,
+    output logic [4:0] o_flags
+);
+  vec_fp_lane #(
+      .EXECUTOR_ONLY(EXECUTOR_ONLY)
+  ) u_impl (
+      .i_clk,
+      .i_rst,
+      .i_valid,
+      .i_kind,
+      .i_op,
+      .i_aw,
+      .i_bw,
+      .i_dw,
+      .i_rm,
+      .i_signed(1'b0),
+      .i_neg_prod,
+      .i_neg_add,
+      .i_a,
+      .i_b,
+      .i_c,
+      .o_pmu_normalize(),
+      .o_ready,
+      .o_ready_next,
+      .o_valid,
+      .o_latency,
+      .o_result,
+      .o_flags
+  );
+endmodule
+
+// verilog_lint: waive module-filename
 module vec_ordered_sum (
     input logic i_clk,
     i_rst,
@@ -439,10 +492,21 @@ module vec_pair_walk_formal #(
   end
 
   if (Bf16) begin : g_bf16
+    // At LANES=2, BF16 uses dedicated bf_roll_take; at LANES=4, Bf16Rolling
+    // is disabled and widening BF16 ops use ordinary roll_swap. Track BF16 and
+    // non-BF16 read-ahead swaps separately so both lanes regimes prove and
+    // cover all three modes.
+    wire bf16_ahead = u.u_engine.u_fp_exec.bf_roll_take ||
+        (u.u_engine.u_fp_exec.roll_swap && riscv_pkg::vector_bf16(
+        u.u_engine.u_fp_exec.insn_q
+    ));
+    wire fp_ahead = u.u_engine.u_fp_exec.roll_swap && !riscv_pkg::vector_bf16(
+        u.u_engine.u_fp_exec.insn_q
+    );
     logic bf16_ahead_q, fp_ahead_q;
     always_ff @(posedge i_clk) begin
-      bf16_ahead_q <= !rst && (bf16_ahead_q || u.u_engine.u_fp_exec.bf_roll_take);
-      fp_ahead_q   <= !rst && (fp_ahead_q || u.u_engine.u_fp_exec.roll_swap);
+      bf16_ahead_q <= !rst && (bf16_ahead_q || bf16_ahead);
+      fp_ahead_q   <= !rst && (fp_ahead_q || fp_ahead);
       if (!rst) begin
         // A BF16 instruction is never marked to share the ports and never does,
         // and the executor's three modes exclude each other.
@@ -464,8 +528,8 @@ module vec_pair_walk_formal #(
         c_bf16_waits :
         cover (u.count_q != 0 && riscv_pkg::vector_bf16(u.e_insn) && u.dot_owned_q && !u.aux_idle);
         c_pair_bars : cover (u.count_q != 0 && riscv_pkg::vector_bf16(u.e_insn) && u.pair_fp_q);
-        c_bf16_ahead : cover (u.u_engine.u_fp_exec.bf_roll_take);
-        c_fp_ahead : cover (u.u_engine.u_fp_exec.roll_swap);
+        c_bf16_ahead : cover (bf16_ahead);
+        c_fp_ahead : cover (fp_ahead);
         c_all_modes : cover (!contended && joined_q && bf16_ahead_q && fp_ahead_q);
       end
     end
@@ -482,7 +546,7 @@ module vec_pair_bf16_cover #(
     input logic i_clk,
     input logic i_peers
 );
-  localparam logic [5:0][3:0] Program = FORM == 4 ? 24'he6459a : 24'h5e1139;
+  localparam logic [5:0][3:0] Program = FORM == 4 ? 24'he6459a : 24'h5e1239;
   logic [5:0][12:0] program_bits;
   always_comb begin
     for (int k = 0; k < 6; k++) program_bits[k] = i_peers ? '0 : 13'(Program[k]);

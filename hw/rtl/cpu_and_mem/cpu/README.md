@@ -2296,8 +2296,11 @@ leading-zero quotient-length skipping (`1..32` steps) and two-/three-cycle
 fast paths.
 
 `vec_fp_exec` snapshots operand registers and streams independent elements
-through two `vec_fp_lane` instances. Pipelined arithmetic and conversions accept one
-beat per cycle, with up to two active elements per beat. A 32-entry destination
+through two full `vec_fp_lane` instances. At VLEN 256 and above, two
+`vec_fp_fma_lite_lane` instances join them for arithmetic, miscellaneous
+operations, comparisons and min/max reductions. These accept up to four
+elements per beat. Conversions, estimates, divide and square root use the
+two full lanes. A 32-entry destination
 FIFO associates each beat with its instruction context, destination format,
 aligned element index and active slots. Returned elements pack into one write
 through the existing VRF port. Two instruction contexts retain register masks,
@@ -2344,23 +2347,23 @@ When an equal-width FP stream finishes a register and its ports are free
 of operand preparation, the final beat advances `vs2`, `vs1` and `vd`
 addresses for general element-wise streams, `vs2` and `vs1` only for
 streamed mask comparisons (`vmfeq`..`vmfge`), and `vs2` only for
-two-lane `vfredmin.vs`/`vfredmax.vs` reductions. Mixed widths use the
+streamed `vfredmin.vs`/`vfredmax.vs` reductions. Mixed widths use the
 general address stage.
 
 Unmasked `vfmv.v.f` broadcasts copy a prepared register pattern per transfer;
 `vl` and `vstart` bound the byte enables. A tagged pending broadcast write waits
 behind packed arithmetic writes. The final formatting edge can admit an
 independent instruction while the old payload drains. FP mask comparisons
-stream two elements per cycle across both lanes, gather active bits into a
+stream up to four elements per cycle, gather active bits into a
 snapshot of old `vd`, and emit one final write when at least one element is
-active (and no write when empty or fully masked). With two lanes, `vfredmin.vs`
-and `vfredmax.vs` stream two elements per cycle across both miscellaneous lanes
-into a three-entry partial pool seeded from raw `vs1[0]`, collapse remaining
+active (and no write when empty or fully masked). With two or four lanes, `vfredmin.vs`
+and `vfredmax.vs` stream one element per lane per cycle
+into a `LANES + 1` entry partial pool seeded from raw `vs1[0]`, collapse remaining
 partials, and emit one final write when `vstart < vl` (preserving raw `vs1[0]`
 with zero flags when all elements are masked, and writing nothing for
 `vl == 0`). Masked `vfmerge.vfm`, slides and single-lane min/max reductions
 retain sequential service. Sum reductions use the exclusive serial path
-with one lane or `FROST_VEC_SUM_UNIT=0`. With two lanes, the default
+with one lane or `FROST_VEC_SUM_UNIT=0`. With two or four lanes, the default
 `FROST_VEC_SUM_UNIT=1` routes FP16, FP32 and FP64 sums, including widening
 forms, to the dedicated unit. After the operand reads, sums with FP32 or
 FP64 results can accumulate beside younger FP instructions. Same-width FP16
@@ -2380,7 +2383,7 @@ arithmetic adds two stages before the shared multiply-add pipeline.
 See [lane return ownership](vector/README.md#lane-return-ownership) for
 the arithmetic and conversion latencies at the lane interface.
 
-Each physical lane has one `vec_fp_misc_multi`, `vec_fdivsqrt_multi`,
+Each full lane has one `vec_fp_misc_multi`, `vec_fdivsqrt_multi`,
 `vec_fp_estimate_multi`, `vec_f2i_multi` and `vec_i2f_multi`. Each fixed
 pipeline accepts a new format every cycle and returns its registered format.
 `vec_fp_estimate_multi` runs as a four-stage fixed-latency pipeline (unit depth

@@ -14,8 +14,8 @@
  *    limitations under the License.
  */
 
-// One FP16, FP32 or FP64 sum reduction, run beside the two lanes. The executor
-// opens the unit, hands over the source elements two at a time in index order
+// One FP16, FP32 or FP64 sum reduction, run beside the FP lanes. The executor
+// opens the unit, hands over the source elements LANES at a time in index order
 // and is then free for its next instruction. Beats wait in a queue for the
 // adder; one that finds the queue empty goes straight to the operand register.
 //
@@ -28,13 +28,15 @@
 // with one live child copies it bit for bit. With neither, it stays empty.
 module vec_fp_sum #(
     // Beats the queue holds, a power of two.
-    parameter int unsigned DEPTH = 32
+    parameter int unsigned DEPTH = 32,
+    // Source elements carried per beat (2 or 4).
+    parameter int unsigned LANES = 2
 ) (
     input logic i_clk,
     i_rst,
     // Open a sum while o_free. These controls hold until i_take. On the i_open
-    // cycle (before any beat), i_last selects unordered mode and i_active[1]
-    // tells whether the last beat has a second position, regardless of mask.
+    // cycle (before any beat), i_last selects unordered mode and the low
+    // log2(LANES) bits of i_active give the last lane index, regardless of mask.
     input logic i_open,
     input logic [1:0] i_aw,
     i_dw,
@@ -46,13 +48,13 @@ module vec_fp_sum #(
     // i_open, carries the seed.
     input logic i_beat,
     i_last,
-    input logic [1:0] i_active,
-    input logic [1:0][63:0] i_data,
+    input logic [LANES-1:0] i_active,
+    input logic [LANES-1:0][63:0] i_data,
     input logic [63:0] i_seed,
     output logic o_ready,
     // The result and its flags hold from o_done until i_take. o_done rises with
     // the last unordered node (including a copy). Ordered sums also wait
-    // for any trailing inactive pairs and for widening operands to release.
+    // for any trailing inactive beats and for widening operands to release.
     output logic o_done,
     input logic i_take,
     output logic o_owner,
@@ -75,8 +77,10 @@ module vec_fp_sum #(
     input logic [63:0] i_add_result,
     input logic [4:0] i_add_flags
 );
-  localparam int unsigned PtrBits = $clog2(DEPTH);
+  localparam int unsigned PtrBits  = $clog2(DEPTH);
+  localparam int unsigned ElemBits = $clog2(LANES);
   typedef logic [PtrBits-1:0] ptr_t;
+  typedef logic [ElemBits-1:0] elem_t;
 
   logic busy_q, first_q, last_q, drained_q, unordered_q;
   assign o_free   = !busy_q;
@@ -95,7 +99,8 @@ module vec_fp_sum #(
   logic [63:0] widen_out, widen_data_q;
   logic u_x_valid, u_x_inv, u_add, ord_done, u_done;
   logic [63:0] u_x_data;
-  logic odd_q, a_live_q, widen_live_s1_q, widen_live_s2_q, u_x_live;
+  elem_t last_lane_q;
+  logic a_live_q, widen_live_s1_q, widen_live_s2_q, u_x_live;
   logic b_live_q, acc1_live_q, left_live, node_start, node_return;
   logic [63:0] node_result;
 
@@ -159,30 +164,55 @@ module vec_fp_sum #(
   assign add_done = (ord_add && !wide_q) || (hold_q && i_add_valid);
 
   // Source beats
-  logic [1:0][63:0] data_q[DEPTH];
-  logic [1:0] active_q[DEPTH];
+  logic [LANES-1:0][63:0] data_q[DEPTH];
+  logic [LANES-1:0] active_q[DEPTH];
   ptr_t wr_q, rd_q;
   logic [PtrBits:0] count_q, count_d;
-  logic push, pop, window_free, held, queued, second_q, second, found;
-  logic [1:0][63:0] head;
-  logic [1:0] head_active;
+  logic push, pop, window_free, held, queued, found, has_more;
+  elem_t elem_q, pick_idx, next_idx;
+  logic [LANES-1:0][63:0] head;
+  logic [LANES-1:0] head_active, rem_active;
   assign push = i_beat && o_ready;
   assign held = count_q != 0;
   assign queued = held || push;
   assign head = held ? data_q[rd_q] : i_data;
   assign head_active = held ? active_q[rd_q] : i_active;
   assign window_free = unordered_q ? 1'b1 : (!a_valid_q || add_done);
-  // Only ordered sums skip mask holes. In unordered mode both turns run.
-  // On the second turn the beat is held, so the odd tail is the last and
-  // only queued beat. Discard its high lane before it reaches the tree.
-  assign second = second_q || (!unordered_q && !head_active[0]);
-  assign found = unordered_q ? !(second_q && last_q && count_q == 1 && odd_q) :
-      (!second || head_active[1]);
-  // Predecode the number of turns before the queue read.
+  // Ordered mode selects the next two active indices. Unordered mode
+  // consumes every position, including mask holes. Lane zero always exists.
+  // Only a held final beat can reach a lane beyond the vector length.
+  always_comb begin
+    for (int i = 0; i < LANES; i++) begin
+      rem_active[i] = (ElemBits'(i) >= elem_q) && head_active[i];
+    end
+    found = 1'b0;
+    pick_idx = '0;
+    has_more = 1'b0;
+    next_idx = '0;
+    for (int i = 0; i < LANES; i++) begin
+      if (rem_active[i]) begin
+        if (!found) begin
+          found = 1'b1;
+          pick_idx = ElemBits'(i);
+        end else if (!has_more) begin
+          has_more = 1'b1;
+          next_idx = ElemBits'(i);
+        end
+      end
+    end
+    if (unordered_q) begin
+      pick_idx = elem_q;
+      next_idx = elem_q + 1'b1;
+      found = !(last_q && count_q == 1 && elem_q > last_lane_q);
+      has_more = !(&elem_q);
+    end
+  end
+
+  // Predecode whether a beat needs another turn after its first.
   logic two_turns, two_turns_q[DEPTH], split_beat;
-  assign split_beat = unordered_q || (&i_active);
+  assign split_beat = unordered_q || (|(i_active & (i_active - 1'b1)));
   assign two_turns = held ? two_turns_q[rd_q] : split_beat;
-  assign pop = queued && window_free && (second_q || !two_turns);
+  assign pop = queued && window_free && !(elem_q == '0 ? two_turns : has_more);
   assign count_d = count_q + (PtrBits + 1)'(push) - (PtrBits + 1)'(pop);
 
   // The seed starts the running sum as the first beat arrives.
@@ -245,11 +275,11 @@ module vec_fp_sum #(
       wide_q <= i_aw != i_dw;
       o_owner <= i_owner;
       o_vd <= i_vd;
-      odd_q <= !i_active[1];
+      last_lane_q <= elem_t'(i_active);
       first_q <= 1'b1;
       last_q <= 1'b0;
       drained_q <= 1'b0;
-      second_q <= 1'b0;
+      elem_q <= '0;
       flags_q <= '0;
       wr_q <= '0;
       rd_q <= '0;
@@ -261,7 +291,7 @@ module vec_fp_sum #(
       end
       if (pop) rd_q <= rd_q + 1'b1;
       if (pop && count_d == 0 && (last_q || (push && i_last))) drained_q <= 1'b1;
-      if (queued && window_free) second_q <= !second_q && two_turns;
+      if (queued && window_free) elem_q <= has_more ? next_idx : '0;
       if (i_add_valid || u_x_inv)
         flags_q <= flags_q | (i_add_valid ? i_add_flags : 5'd0) | {u_x_inv, 4'b0};
     end
@@ -271,8 +301,8 @@ module vec_fp_sum #(
       two_turns_q[wr_q] <= split_beat;
     end
     if (window_free) begin
-      a_q <= second ? head[1] : head[0];
-      a_live_q <= head_active[second];
+      a_q <= head[pick_idx];
+      a_live_q <= head_active[pick_idx];
     end
     widen_live_s1_q <= a_live_q;
     widen_live_s2_q <= widen_live_s1_q;
@@ -318,6 +348,7 @@ module vec_fp_sum #(
 
 `ifndef SYNTHESIS
   initial assert (DEPTH == 1 << PtrBits);
+  initial assert (LANES == 2 || LANES == 4);
   // Checks start at the first reset: registers are arbitrary before it in
   // random-start simulation.
   logic sim_reset_seen_q = 1'b0;

@@ -5375,7 +5375,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         key: CocotbRunConfig(
             python_test_module=f"cocotb_tests.vector.test_vec_fp_{module}",
             hdl_toplevel_module="vec_fp_exec",
-            description=description,
+            description=f"{description} (two-lane control at VLEN 256)",
             include_in_pytest=False,
             verilator_extra_args=(
                 "--assert",

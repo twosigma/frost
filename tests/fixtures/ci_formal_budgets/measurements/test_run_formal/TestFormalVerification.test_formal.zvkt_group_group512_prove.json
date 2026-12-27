@@ -1,9 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_group_group512_prove]": {
-    "seconds": 106.234,
-    "source": "local-vector-fp-owner-admission",
-    "memory_peak_bytes": 2288975463,
-    "memory_source": "ci-50897768355",
+    "seconds": 323.835,
+    "source": "local-vector-forwarding-cpu",
+    "memory_peak_bytes": 3165700096,
+    "memory_source": "local-vector-forwarding-cpu",
     "observations": [
       {
         "seconds": 66,

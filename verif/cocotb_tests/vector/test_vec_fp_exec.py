@@ -286,12 +286,21 @@ def element(name: str, sew: int, a: int, b: int, c: int, rm: int) -> tuple[int, 
 
 def has_sum_unit(dut: Any) -> bool:
     """Whether FP sums have their own dedicated unit."""
-    return int(dut.SUM_UNIT.value) == 1 and int(dut.LANES.value) == 2
+    return int(dut.SUM_UNIT.value) == 1 and int(dut.LANES.value) in (2, 4)
+
+
+def op_beat_width(name: str, lanes: int) -> int:
+    """Return dynamic beat width (2 for div/sqrt/cvt/estimate on 4-lane FP)."""
+    if lanes == 4 and (
+        name in {"div", "rdiv", "sqrt", "rec7", "rsqrt7"} or name.startswith("cvt")
+    ):
+        return 2
+    return lanes
 
 
 @cache
 def sum_tree(
-    vlen: int, reg_data: bool, aw: int, dw: int, vl: int
+    vlen: int, lanes: int, reg_data: bool, aw: int, dw: int, vl: int
 ) -> list[tuple[int, int, int]]:
     """Build (cycle, left, right) nodes before seeing a mask, data or DUT trace.
 
@@ -299,7 +308,7 @@ def sum_tree(
     gets the next number. An arriving leaf has priority over a second
     waiting partial. A returning node is available on the following clock.
     """
-    # PRE, optional PRE2, SNAP, then one two-position beat per cycle.
+    # PRE, optional PRE2, SNAP, then one LANES-wide beat per cycle.
     # A destination-width group incurs READ, optional READ2 and CAPTURE,
     # plus ADDRESS for mixed widths. A full FIFO stalls the producer only
     # while there is enough buffered work to hide those gaps.
@@ -311,7 +320,7 @@ def sum_tree(
     returns: dict[int, int] = {}
     turn = 0
     for i in range(vl):
-        beat = 3 + int(reg_data) + i // 2 + i // per_group * gap
+        beat = 3 + int(reg_data) + i // lanes + i // per_group * gap
         turn = max(turn + 1, beat + 1 + 2 * int(aw != dw))
         arrivals[turn] = i + 1
     nodes: list[tuple[int, int, int]] = []
@@ -332,6 +341,7 @@ def sum_tree(
 
 def unordered_sum(
     model: Model,
+    lanes: int,
     reg_data: bool,
     aw: int,
     dw: int,
@@ -343,7 +353,7 @@ def unordered_sum(
     rm: int,
 ) -> tuple[int, list[tuple[int, int]], int]:
     """Evaluate the positional tree, including exact widening and empty children."""
-    nodes = sum_tree(model.vlen, reg_data, aw, dw, vl)
+    nodes = sum_tree(model.vlen, lanes, reg_data, aw, dw, vl)
     values: list[int | None] = [model.elem(vs1, 0, dw)]
     ROUNDING.value = rm
     TININESS.value = 1
@@ -757,7 +767,7 @@ async def floating_point_families(dut: Any) -> None:
         unordered_pipelined = sum_unit and name in {"redusum", "wredusum"}
         if unordered_pipelined and vl:
             expected_flags, expected_pairs, write_cycle = unordered_sum(
-                model, reg_data, aw, dw, vl, vm, vd, vs2, vs1, rm
+                model, int(dut.LANES.value), reg_data, aw, dw, vl, vm, vd, vs2, vs1, rm
             )
         else:
             expected_flags = execute(
@@ -825,14 +835,14 @@ async def floating_point_families(dut: Any) -> None:
                     f"{context}: missing dedicated sum additions"
                 )
         if sum_unit and name == "redosum" and sew >= 16:
-            # The queue hides register boundaries. A pair of elements with neither
+            # The queue hides register boundaries. A beat with no elements
             # active takes one clock, so after a long run of them the next active
             # element can come late. The queue is then empty, and a new register
             # adds its read time.
             interval = 3 if sew == 16 else 4 if sew == 32 else 5
             for k in range(1, len(added)):
                 gap = ordered_launch_cycles[k] - ordered_launch_cycles[k - 1]
-                skipped = max(added[k] // 2 - added[k - 1] // 2 - 1, 0)
+                skipped = max(added[k] // lanes - added[k - 1] // lanes - 1, 0)
                 per_register = vlen // sew
                 crossed = added[k] // per_register - added[k - 1] // per_register
                 late = 1 + skipped + (0 if vm else crossed * (6 + int(reg_data)))
@@ -882,16 +892,16 @@ async def floating_point_families(dut: Any) -> None:
             assert activity["writes"] == (1 if active else 0), (
                 f"{context}: streamed compare must emit a single mask write"
             )
-            if vm and start == 0 and vl >= group and lanes == 2:
-                assert activity["parallel"] == 2, (
-                    f"{context}: compare did not launch both lanes"
+            if vm and start == 0 and vl >= group and lanes in (2, 4):
+                assert activity["parallel"] == min(lanes, group), (
+                    f"{context}: compare did not launch full parallel beat"
                 )
         if name in {"redmin", "redmax"}:
             active = [i for i in added if i >= start]
             assert activity["writes"] == (1 if start < vl else 0), (
                 f"{context}: redmin/redmax write count mismatch"
             )
-            if lanes == 2:
+            if lanes in (2, 4):
                 assert activity["launches"] == len(active), (
                     f"{context}: redmin/redmax launch count != active elements"
                 )
@@ -916,7 +926,8 @@ async def floating_point_families(dut: Any) -> None:
             assert activity["launches"] == len(active), (
                 f"{context}: inactive lane launch"
             )
-            beats = {i // lanes for i in active}
+            bw = op_beat_width(name, lanes)
+            beats = {i // bw for i in active}
             assert activity["writes"] == len(beats), f"{context}: unpacked or lost beat"
         assert got_flags == expected_flags, (
             f"{context}: flags {got_flags:#x} != {expected_flags:#x}"
@@ -1281,9 +1292,9 @@ async def cmp_and_redminmax_corners(dut: Any) -> None:
         assert pulses == (1 if expected_flags else 0), f"{ctx}: flag pulses={pulses}"
         if name in {"redmin", "redmax"}:
             assert stats["writes"] == (1 if start < vl else 0), f"{ctx}: writes"
-            if lanes == 2:
+            if lanes in (2, 4):
                 assert stats["launches"] == len(active), f"{ctx}: launches"
-                expected_beats = len({i // 2 for i in active})
+                expected_beats = len({i // lanes for i in active})
                 assert stats["pmu_fp"] == expected_beats, (
                     f"{ctx}: pmu_fp {stats['pmu_fp']} != {expected_beats}"
                 )
@@ -1936,7 +1947,7 @@ async def interleaved_usum_corners(dut: Any) -> None:
         unordered_pipe = sum_unit and name in {"redusum", "wredusum"}
         if unordered_pipe and vstart < vl:
             exp_flags, expected_pairs, write_cycle = unordered_sum(
-                model, reg_data, aw, dw, vl, vm, vd, vs2, vs1, rm
+                model, int(dut.LANES.value), reg_data, aw, dw, vl, vm, vd, vs2, vs1, rm
             )
         else:
             exp_flags = (
@@ -2239,4 +2250,389 @@ async def interleaved_usum_corners(dut: Any) -> None:
         checked,
         vlen,
         int(sum_unit),
+    )
+
+
+@cocotb.test()
+async def test_lanes4_2plus2_regressions(dut: Any) -> None:
+    """Verify dynamic 2-lane beat_width ops, lite-lane widening FMA, and roll_single."""
+    start_clock_in_reset(dut, 10)
+    vlen = len(dut.o_wdata)
+    lanes = int(dut.LANES.value)
+    reg_data = int(dut.VRF_REG_DATA.value)
+    dut.i_valid.value = 0
+    dut.i_prepare.value = 0
+    dut.i_rw_mask.value = 0xFFFFFFFF
+    dut.i_wr_mask.value = 0xFFFFFFFF
+    dut.i_insn.value = 0
+    dut.i_sew.value = 1
+    dut.i_vl.value = 0
+    dut.i_vstart.value = 0
+    dut.i_scalar.value = 0
+    dut.i_frm.value = 0
+    dut.i_rdata.value = 0
+    if hasattr(dut, "i_block_next"):
+        dut.i_block_next.value = 0
+        dut.i_refill_fault.value = 0
+    for _ in range(3):
+        await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    await FallingEdge(dut.i_clk)
+    rng = random.Random(20261227 + vlen + lanes)
+    model = Model(vlen)
+    memory = [0] * 32
+
+    async def exec_op(
+        name: str,
+        f6: int,
+        f3: int,
+        sew: int,
+        vl: int,
+        vm: int,
+        rm: int,
+        vd: int,
+        vs2: int,
+        vs1: int,
+        start: int = 0,
+        scalar: int = 0,
+        v0: int = -1,
+        max_cycles: int = 600,
+        stall_cycles: frozenset[int] = frozenset(),
+    ) -> tuple[int, int, bool]:
+        for r in range(32):
+            memory[r] = rng.getrandbits(vlen)
+        if v0 >= 0:
+            memory[0] = v0 & ((1 << vlen) - 1)
+        # Inject signaling NaNs into lanes 2 and 3 of vs2/vs1 for widening checks.
+        if name.startswith("w") and vl >= 4:
+            aw, _, _, _ = geometry(name, sew)
+            snan_a = (
+                0x7C01 if aw == 16 else 0x7F800001 if aw == 32 else 0x7FF0000000000001
+            )
+            snan_b = (
+                0x7C01 if sew == 16 else 0x7F800001 if sew == 32 else 0x7FF0000000000001
+            )
+            model.regs = memory.copy()
+            model.set_elem(vs2, 2, aw, snan_a)
+            model.set_elem(vs1, 3, sew, snan_b)
+            memory[:] = model.regs
+        else:
+            model.regs = memory.copy()
+        insn = (
+            (f6 << 26)
+            | (vm << 25)
+            | (vs2 << 20)
+            | (vs1 << 15)
+            | (f3 << 12)
+            | (vd << 7)
+            | 0x57
+        )
+        expected_flags = execute(
+            model, name, sew, vl, vm, vd, vs2, vs1, scalar, f3 == 5, rm, start
+        )
+        dut.i_valid.value = 1
+        dut.i_insn.value = insn
+        dut.i_sew.value = {8: 0, 16: 1, 32: 2, 64: 3}[sew]
+        dut.i_vl.value = vl
+        dut.i_vstart.value = start
+        dut.i_scalar.value = scalar
+        dut.i_frm.value = rm
+        dut.i_rw_mask.value = 0xFFFFFFFF
+        dut.i_wr_mask.value = 0xFFFFFFFF
+        read_pipe = [0] * (reg_data + 1)
+        got_flags = 0
+        writes = 0
+        saw_roll_single = False
+        for cyc in range(max_cycles):
+            await RisingEdge(dut.i_clk)
+            await Timer(1, unit="ns")
+            raddrs = [(int(dut.o_raddr.value) >> (5 * p)) & 0x1F for p in range(4)]
+            sampled = sum(memory[a] << (vlen * p) for p, a in enumerate(raddrs))
+            if int(dut.roll_q.value) and int(dut.roll_single.value):
+                saw_roll_single = True
+            if int(dut.o_we.value):
+                writes += 1
+                waddr = int(dut.o_waddr.value)
+                wdata = int(dut.o_wdata.value)
+                wbe = int(dut.o_wbe.value)
+                cur = memory[waddr]
+                for b in range(vlen // 8):
+                    if (wbe >> b) & 1:
+                        cur = (cur & ~(0xFF << (8 * b))) | (wdata & (0xFF << (8 * b)))
+                memory[waddr] = cur
+            if int(dut.o_flags_valid.value):
+                got_flags |= int(dut.o_flags.value)
+            done = cyc > 0 and int(dut.o_idle.value)
+            await FallingEdge(dut.i_clk)
+            dut.i_valid.value = 0
+            if hasattr(dut, "i_block_next"):
+                dut.i_block_next.value = (
+                    (1 << lanes) - 1 if (cyc + 1) in stall_cycles else 0
+                )
+            read_pipe.append(sampled)
+            dut.i_rdata.value = read_pipe.pop(0)
+            if done:
+                break
+        else:
+            raise AssertionError(
+                f"timeout (infinite loop?) on {name} sew={sew} vl={vl} vm={vm} start={start}"
+            )
+        assert got_flags == expected_flags, (
+            f"{name} sew={sew} vl={vl} vm={vm}: flags {got_flags:#x} != {expected_flags:#x}"
+        )
+        for r in range(32):
+            assert memory[r] == model.regs[r], (
+                f"{name} sew={sew} vl={vl} vm={vm}: v{r} {memory[r]:#x} != {model.regs[r]:#x}"
+            )
+        return writes, cyc, saw_roll_single
+
+    checked = 0
+    # 1. Multi-beat beat_width==2 operations on LANES=4 (div/sqrt/cvt/estimate):
+    #    both unmasked and masked (with mask holes and vstart > 0), multi-LMUL.
+    bw2_ops = [
+        ("div", 0x20, 1, 32, 0),
+        ("rdiv", 0x21, 5, 32, 0),
+        ("div", 0x20, 1, 64, 0),
+        ("sqrt", 0x13, 1, 32, 0),
+        ("sqrt", 0x13, 1, 64, 0),
+        ("rec7", 0x13, 1, 32, 5),
+        ("rsqrt7", 0x13, 1, 32, 4),
+        ("cvt3", 0x12, 1, 32, 3),  # vfcvt.f.x.v
+        ("cvt1", 0x12, 1, 32, 1),  # vfcvt.x.f.v
+        ("cvt12", 0x12, 1, 16, 12),  # vfwcvt.f.f.v FP16->FP32
+        ("cvt12", 0x12, 1, 32, 12),  # vfwcvt.f.f.v FP32->FP64
+        ("cvt20", 0x12, 1, 16, 20),  # vfncvt.f.f.w FP32->FP16
+        ("cvt20", 0x12, 1, 32, 20),  # vfncvt.f.f.w FP64->FP32
+    ]
+    for name, f6, f3, sew, vs1 in bw2_ops:
+        per_reg = vlen // max(geometry(name, sew)[:2])
+        for vl, vm, start, v0 in (
+            (2 * per_reg, 1, 0, -1),
+            (2 * per_reg - 1, 0, 0, 0x55555555),
+            (2 * per_reg, 0, 3, 0xA5A5A5A5),
+            (per_reg + 2, 0, 0, 0),
+        ):
+            await exec_op(
+                name,
+                f6,
+                f3,
+                sew,
+                vl,
+                vm,
+                0,
+                vd=16,
+                vs2=8,
+                vs1=vs1 if f6 in (0x12, 0x13) else 24,
+                start=start,
+                scalar=0xFFFFFFFF3FC00000,
+                v0=v0,
+                max_cycles=1400,
+            )
+            checked += 1
+
+    # 2. .vv widening FMA/add/sub/mul and .wv widening add/sub exercising BOTH
+    #    u_widen_a & u_widen_b on lite lanes 2-3 (including sNaN invalid flags).
+    wide_ops = [
+        ("wmacc", 0x3C, 1),
+        ("wnmacc", 0x3D, 1),
+        ("wmsac", 0x3E, 1),
+        ("wnmsac", 0x3F, 1),
+        ("wadd", 0x30, 1),
+        ("wsub", 0x32, 1),
+        ("wadd_w", 0x34, 1),
+        ("wsub_w", 0x36, 1),
+        ("wmul", 0x38, 1),
+    ]
+    for name, f6, f3 in wide_ops:
+        for sew in (16, 32):
+            per_reg = vlen // (2 * sew)
+            for vl, vm in ((4 * per_reg, 1), (3 * per_reg + 1, 0)):
+                await exec_op(
+                    name, f6, f3, sew, vl, vm, 0, vd=16, vs2=8, vs1=24, v0=0xF3F3F3F3
+                )
+                checked += 1
+
+    # 3. roll_single (FP64 LMUL=2/4/8 and FP32->FP64 widening LMUL=4) with
+    #    full registers, partial tails, masks, and lane backpressure stalls.
+    fp64_per_reg = vlen // 64
+    roll_single_hits = 0
+    stall_sets = (
+        (frozenset(), frozenset({4, 5}), frozenset({6, 9, 10}))
+        if hasattr(dut, "i_block_next")
+        else (frozenset(),)
+    )
+    for stalls in stall_sets:
+        for name, f6, sew, vl, vm in (
+            ("macc", 0x2C, 64, 2 * fp64_per_reg, 1),
+            ("macc", 0x2C, 64, 4 * fp64_per_reg, 1),
+            ("macc", 0x2C, 64, 8 * fp64_per_reg, 1),
+            ("macc", 0x2C, 64, 5 * fp64_per_reg + 3, 0),
+            ("add", 0x00, 64, 4 * fp64_per_reg, 1),
+            ("mul", 0x24, 64, 4 * fp64_per_reg, 1),
+            ("wmacc", 0x3C, 32, 4 * fp64_per_reg, 1),
+            ("wadd_w", 0x34, 32, 4 * fp64_per_reg, 1),
+        ):
+            _, _, saw_rs = await exec_op(
+                name,
+                f6,
+                1,
+                sew,
+                vl,
+                vm,
+                0,
+                vd=16,
+                vs2=8,
+                vs1=24,
+                v0=0x5A5A5A5A,
+                stall_cycles=stalls,
+            )
+            roll_single_hits += int(saw_rs)
+            checked += 1
+    if vlen == 256 and lanes == 4 and reg_data and int(dut.FP_ROLLING.value):
+        assert roll_single_hits >= 6, (
+            f"expected roll_single active, got {roll_single_hits}"
+        )
+
+    # 4. Dedicated 4-lane compare witnesses with sNaN, nonzero vstart, and
+    #    inactive masked neighbors sharing the same destination mask byte.
+    for name, f6, f3 in (
+        ("eq", 0x18, 1),
+        ("ne", 0x1C, 1),
+        ("lt", 0x1B, 1),
+        ("le", 0x19, 1),
+        ("gt", 0x1D, 5),
+        ("ge", 0x1F, 5),
+    ):
+        for sew in (16, 32, 64):
+            per_reg = vlen // sew
+            for start, vl, vm, v0 in (
+                (0, min(2 * per_reg, 12), 0, 0x00000A5B),
+                (1, min(2 * per_reg, 11), 0, 0x000005D6),
+                (3, min(2 * per_reg, 10), 1, -1),
+            ):
+                if start >= vl:
+                    continue
+                for r in range(32):
+                    memory[r] = rng.getrandbits(vlen)
+                memory[0] = (v0 & ((1 << vlen) - 1)) if v0 >= 0 else ((1 << vlen) - 1)
+                snan = (
+                    0x7C01
+                    if sew == 16
+                    else 0x7F800001
+                    if sew == 32
+                    else 0x7FF0000000000001
+                )
+                model.regs = memory.copy()
+                # Place sNaNs on both active and masked-out lanes in the same
+                # mask byte so only active lanes raise NV and update vd bits.
+                for idx in (0, 2, 3, 5):
+                    if idx < vl:
+                        model.set_elem(8, idx, sew, snan)
+                memory[:] = model.regs
+                insn = (
+                    (f6 << 26)
+                    | (vm << 25)
+                    | (8 << 20)
+                    | (24 << 15)
+                    | (f3 << 12)
+                    | (16 << 7)
+                    | 0x57
+                )
+                expected_flags = execute(
+                    model,
+                    name,
+                    sew,
+                    vl,
+                    vm,
+                    16,
+                    8,
+                    24,
+                    0xFFFFFFFF3FC00000,
+                    f3 == 5,
+                    0,
+                    start,
+                )
+                dut.i_valid.value = 1
+                dut.i_insn.value = insn
+                dut.i_sew.value = {16: 1, 32: 2, 64: 3}[sew]
+                dut.i_vl.value = vl
+                dut.i_vstart.value = start
+                dut.i_scalar.value = 0xFFFFFFFF3FC00000
+                dut.i_frm.value = 0
+                dut.i_rw_mask.value = 0xFFFFFFFF
+                dut.i_wr_mask.value = 0xFFFFFFFF
+                read_pipe = [0] * (reg_data + 1)
+                got_flags = 0
+                for cyc in range(600):
+                    await RisingEdge(dut.i_clk)
+                    await Timer(1, unit="ns")
+                    raddrs = [
+                        (int(dut.o_raddr.value) >> (5 * p)) & 0x1F for p in range(4)
+                    ]
+                    sampled = sum(memory[a] << (vlen * p) for p, a in enumerate(raddrs))
+                    if int(dut.o_we.value):
+                        waddr = int(dut.o_waddr.value)
+                        wdata = int(dut.o_wdata.value)
+                        wbe = int(dut.o_wbe.value)
+                        cur = memory[waddr]
+                        for b in range(vlen // 8):
+                            if (wbe >> b) & 1:
+                                cur = (cur & ~(0xFF << (8 * b))) | (
+                                    wdata & (0xFF << (8 * b))
+                                )
+                        memory[waddr] = cur
+                    if int(dut.o_flags_valid.value):
+                        got_flags |= int(dut.o_flags.value)
+                    done = cyc > 0 and int(dut.o_idle.value)
+                    await FallingEdge(dut.i_clk)
+                    dut.i_valid.value = 0
+                    if hasattr(dut, "i_block_next"):
+                        dut.i_block_next.value = 0
+                    read_pipe.append(sampled)
+                    dut.i_rdata.value = read_pipe.pop(0)
+                    if done:
+                        break
+                else:
+                    raise AssertionError(
+                        f"compare timeout: {name} sew={sew} start={start}"
+                    )
+                assert got_flags == expected_flags, (
+                    name,
+                    sew,
+                    start,
+                    got_flags,
+                    expected_flags,
+                )
+                assert memory[16] == model.regs[16], (
+                    f"{name} sew={sew} start={start}: {memory[16]:#x} != {model.regs[16]:#x}"
+                )
+                checked += 1
+
+    # 5. Synthetic test-only backpressure (i_block_next=all-ones) during
+    #    vfredmin.vs/vfredmax.vs must never overflow the bounded partial pool.
+    if hasattr(dut, "i_block_next"):
+        for name, f6 in (("redmin", 0x05), ("redmax", 0x07)):
+            for sew in (16, 32, 64):
+                vl = min(vlen // sew, 16)
+                await exec_op(
+                    name,
+                    f6,
+                    1,
+                    sew,
+                    vl,
+                    1,
+                    0,
+                    vd=16,
+                    vs2=8,
+                    vs1=24,
+                    stall_cycles=frozenset(range(4, 16)),
+                )
+                checked += 1
+
+    dut._log.info(
+        "%d 2+2 lite / dynamic beat_width / roll_single regressions passed (VLEN=%d LANES=%d roll_single=%d)",
+        checked,
+        vlen,
+        lanes,
+        roll_single_hits,
     )

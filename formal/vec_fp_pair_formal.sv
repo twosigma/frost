@@ -73,6 +73,59 @@ module vec_fp_lane #(
   end
 endmodule
 
+// verilog_lint: waive module-filename
+module vec_fp_fma_lite_lane #(
+    parameter bit EXECUTOR_ONLY = 1'b0
+) (
+    input logic i_clk,
+    i_rst,
+    i_valid,
+    input logic [2:0] i_kind,
+    input logic [3:0] i_op,
+    input logic [1:0] i_aw,
+    i_bw,
+    i_dw,
+    input logic [2:0] i_rm,
+    input logic i_neg_prod,
+    i_neg_add,
+    input logic [63:0] i_a,
+    i_b,
+    i_c,
+    output logic o_ready,
+    o_ready_next,
+    o_valid,
+    output logic [4:0] o_latency,
+    output logic [63:0] o_result,
+    output logic [4:0] o_flags
+);
+  vec_fp_lane #(
+      .EXECUTOR_ONLY(EXECUTOR_ONLY)
+  ) u_impl (
+      .i_clk,
+      .i_rst,
+      .i_valid,
+      .i_kind,
+      .i_op,
+      .i_aw,
+      .i_bw,
+      .i_dw,
+      .i_rm,
+      .i_signed(1'b0),
+      .i_neg_prod,
+      .i_neg_add,
+      .i_a,
+      .i_b,
+      .i_c,
+      .o_pmu_normalize(),
+      .o_ready,
+      .o_ready_next,
+      .o_valid,
+      .o_latency,
+      .o_result,
+      .o_flags
+  );
+endmodule
+
 // The sharing forms never start a reduction.
 // verilog_lint: waive module-filename
 module vec_ordered_sum (
@@ -109,7 +162,7 @@ module vec_fp_pair_formal #(
   // Predict both lane returns from the instruction, independently of
   // the executor's decoded widths, tag queue and service model.
   localparam int Latency = SHAPE == 0 ? 10 : riscv_pkg::FpPipeDepth + (SHAPE == 1 ? 2 : 4);
-  logic [Latency-1:0][1:0] due_q;
+  logic [Latency-1:0][3:0] due_q;
   localparam logic [15:0] Scalar = 16'h3c51, Poison = 16'hdead;
   logic [7:0] t = 8'd0;
   wire rst = t == 8'd0;
@@ -221,7 +274,8 @@ module vec_fp_pair_formal #(
   logic [7:0] denied_q;
   logic done_q, flagged_q;
   wire returned = dut.lane_returns[0];
-  wire [4:0] beat_flags = dut.lane_exceptions[0] | dut.lane_exceptions[1];
+  wire [4:0] beat_flags = dut.lane_exceptions[0] | dut.lane_exceptions[1] |
+      ((SHAPE != 0) ? (dut.lane_exceptions[2] | dut.lane_exceptions[3]) : 5'd0);
   always_ff @(posedge i_clk) begin
     if (rst) begin
       grants_q <= '0;
@@ -256,7 +310,7 @@ module vec_fp_pair_formal #(
     end
   end
   wire capture = dut.state == 5'd7 || dut.state == 5'd3;
-  wire [2:0] reserved = 3'(launches_q[4:2]);
+  wire [2:0] reserved = (SHAPE == 0) ? 3'(launches_q[4:2]) : 3'(launches_q[3:1]);
   always_ff @(posedge i_clk) begin
     // An m2 source may only overlap the upper half of its m4 destination.
     if (!rst && SHAPE == 2) a_overlap : assume (vs2[4:2] != vd[4:2] || vs2[1]);

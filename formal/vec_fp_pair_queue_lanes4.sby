@@ -1,0 +1,29 @@
+[tasks]
+lanes4_prove direct4 prove_mode
+lanes4_registered_prove registered4 prove_mode
+lanes4_cover direct4 cover_mode
+lanes4_registered_cover registered4 cover_mode
+
+[options]
+prove_mode: mode prove
+prove_mode: depth 12
+cover_mode: mode cover
+cover_mode: depth 30
+timeout 600
+
+[engines]
+smtbmc boolector
+
+[script]
+direct4: read_slang --top vec_fp_pair_queue_formal -GLANES=4 --single-unit -DSYNTHESIS vec_fp_pair_queue.sv vec_fp_pair_queue_formal.sv
+registered4: read_slang --top vec_fp_pair_queue_formal -GREG_OUT=1 -GLANES=4 --single-unit -DSYNTHESIS vec_fp_pair_queue.sv vec_fp_pair_queue_formal.sv
+hierarchy -top vec_fp_pair_queue_formal
+script free_undefined.ys
+prep -top vec_fp_pair_queue_formal -flatten
+select -assert-count 8 t:$check r:FLAVOR=assert %i
+select -assert-count 7 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_pair_queue.sv
+vec_fp_pair_queue_formal.sv
+free_undefined.ys

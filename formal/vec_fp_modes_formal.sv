@@ -54,6 +54,59 @@ module vec_fp_lane #(
 endmodule
 
 // verilog_lint: waive module-filename
+module vec_fp_fma_lite_lane #(
+    parameter bit EXECUTOR_ONLY = 1'b0
+) (
+    input logic i_clk,
+    i_rst,
+    i_valid,
+    input logic [2:0] i_kind,
+    input logic [3:0] i_op,
+    input logic [1:0] i_aw,
+    i_bw,
+    i_dw,
+    input logic [2:0] i_rm,
+    input logic i_neg_prod,
+    i_neg_add,
+    input logic [63:0] i_a,
+    i_b,
+    i_c,
+    output logic o_ready,
+    o_ready_next,
+    o_valid,
+    output logic [4:0] o_latency,
+    output logic [63:0] o_result,
+    output logic [4:0] o_flags
+);
+  vec_fp_lane #(
+      .EXECUTOR_ONLY(EXECUTOR_ONLY)
+  ) u_impl (
+      .i_clk,
+      .i_rst,
+      .i_valid,
+      .i_kind,
+      .i_op,
+      .i_aw,
+      .i_bw,
+      .i_dw,
+      .i_rm,
+      .i_signed(1'b0),
+      .i_neg_prod,
+      .i_neg_add,
+      .i_a,
+      .i_b,
+      .i_c,
+      .o_pmu_normalize(),
+      .o_ready,
+      .o_ready_next,
+      .o_valid,
+      .o_latency,
+      .o_result,
+      .o_flags
+  );
+endmodule
+
+// verilog_lint: waive module-filename
 module vec_ordered_sum (
     input logic i_clk,
     i_rst,
@@ -71,7 +124,9 @@ module vec_ordered_sum (
   assign {o_valid, o_result, o_flags} = any;
 endmodule
 
-module vec_fp_modes_formal (
+module vec_fp_modes_formal #(
+    parameter int unsigned LANES = 4
+) (
     input logic i_clk,
     i_rst,
     i_valid,
@@ -103,6 +158,7 @@ module vec_fp_modes_formal (
   logic [3:0][4:0] raddr;
   vec_fp_exec #(
       .VLEN(256),
+      .LANES(LANES),
       .VRF_REG_DATA(1),
       .REGISTERED_HAZARD(1),
       .EXTERNAL_READ_MUX(1),
@@ -146,7 +202,7 @@ module vec_fp_modes_formal (
   wire [4:0] sources = {
     x.bf_roll_request, x.request_next, x.prefetch_candidate, x.state == Address, step
   };
-  initial assert (x.Pair && x.Rolling && x.Bf16Rolling);
+  initial assert (x.Pair && x.Rolling && (x.Bf16Rolling == (LANES == 2)));
   always_ff @(posedge i_clk) begin
     past_valid <= 1'b1;
     if (!past_valid) assume (i_rst);
@@ -159,7 +215,7 @@ module vec_fp_modes_formal (
     if (past_valid && !i_rst) begin
       p_one_mode : assert ($onehot0({x.dot_pair_q, x.roll_q, x.bf_roll_q, x.sum_q}));
       p_pair_form : assert (!x.dot_pair_q || !bf16);
-      p_roll_form : assert (!x.roll_q || (x.roll_shape && !bf16));
+      p_roll_form : assert (!x.roll_q || (x.roll_shape && (!x.Bf16Rolling || !bf16)));
       p_bf_roll_form : assert (!x.bf_roll_q || bf16);
       // Only same-width arithmetic lets a successor read ahead of it.
       p_forwardable :
@@ -175,7 +231,9 @@ module vec_fp_modes_formal (
                         x.issue_q == (x.state == Stream && !x.sum_q));
       c_pair : cover (x.dot_pair_q && x.state == Stream);
       c_roll : cover (x.roll_q && x.request_next);
-      c_bf_roll : cover (x.bf_roll_q && x.bf_roll_request);
+      c_mode_extra :
+      cover (LANES == 2 ? (x.bf_roll_q && x.bf_roll_request) :
+             (x.roll_q && x.roll_single && x.request_next));
     end
   end
 endmodule

@@ -677,6 +677,7 @@ def fp_spacing(
     kind: str,
     *,
     rolling: bool,
+    lanes: int,
     dependent: bool,
     join_at: int | None = None,
     flags: int = 0,
@@ -687,15 +688,20 @@ def fp_spacing(
     # the widening multiply.
     wide = kind == "scale"
     lane = 1 + (8 if kind == "cvt" else 7 + 2 * int(wide)) + 1
-    # PRE, PRE2 and SNAP put the first launch at +4. Two lanes consume
-    # 32 elements. Without read-ahead each further register costs READ,
+    # PRE, PRE2 and SNAP put the first launch at +4. Conversions
+    # always use two lanes. Without read-ahead each further register costs READ,
     # READ2 and CAPTURE, plus ADDRESS when the operand widths differ.
     registers = 4
-    beats = registers * (256 // 32) // 2
+    width = 2 if kind == "cvt" else lanes
+    beats = registers * (256 // 32) // width
     refill = (registers - 1) * (3 + int(wide))
     next_issue = 4 + beats
     if not rolling or join_at is not None:
         next_issue += refill
+    elif width == 4:
+        # With only two beats per output register the first read-ahead
+        # request must start before beat zero can launch.
+        next_issue += 1
     if join_at is None:
         # A reader must wait for the last return and its registered write.
         return next_issue + (lane if dependent else 0)
@@ -721,6 +727,7 @@ async def join_times(dut: Any) -> None:
         PairOp("scale", vd=12, vs2=28, scalar=0xFFFFFFFFFFFF3555),
     ):
         read_ahead = bool(int(dut.FP_ROLLING.value))
+        lanes = int(dut.u_engine.u_fp_exec.LANES.value)
         guarded = int(read_ahead and first.kind != "cvt")
         for relation, source in (("dependent", first.vd), ("independent", 24)):
             second = PairOp("cvt", vd=24, vs2=source)
@@ -730,7 +737,9 @@ async def join_times(dut: Any) -> None:
                 program += [dot, *[PairOp("scalar")] * scalars, first, second, *drain]
             h = await execute(dut, rng, program, delay=0)
             dependent = source == first.vd
-            solo = fp_spacing(first.kind, rolling=read_ahead, dependent=dependent)
+            solo = fp_spacing(
+                first.kind, rolling=read_ahead, lanes=lanes, dependent=dependent
+            )
             delays = []
             for scalars in range(JOINS + 2):
                 a, b, c = h.issued[1 + 3 * scalars :][:3]
@@ -741,6 +750,7 @@ async def join_times(dut: Any) -> None:
                 spacing = fp_spacing(
                     first.kind,
                     rolling=read_ahead,
+                    lanes=lanes,
                     dependent=dependent,
                     join_at=offset if joins else None,
                     flags=h.ref.fp_flags[2 * scalars],

@@ -29,7 +29,11 @@ from cocotb.triggers import Timer
 from cocotb_tests.vector.test_vec_engine import Model
 from cocotb_tests.vector.test_vec_fcvt import fp_value
 from cocotb_tests.vector.test_vec_fp_exec import element, geometry, has_sum_unit, unbox
-from cocotb_tests.vector.test_vec_fp_overlap import Instruction, Producer
+from cocotb_tests.vector.test_vec_fp_overlap import (
+    Instruction,
+    Producer,
+    op_beat_width,
+)
 
 MASK64 = (1 << 64) - 1
 ALL = (1 << 256) - 1
@@ -137,7 +141,13 @@ class Record:
     """One generation, including old operands and the complete reference result."""
 
     def __init__(
-        self, model: Model, op: Op, number: int, edge: int, rolling: bool = False
+        self,
+        model: Model,
+        op: Op,
+        number: int,
+        edge: int,
+        rolling: bool = False,
+        lanes: int = 2,
     ):
         """Run the scalar oracle on the pre-instruction image."""
         self.op = op
@@ -154,7 +164,8 @@ class Record:
         self.value = {}
         self.exceptions = {}
         self.red = op.name == "redosum"
-        self.start = op.start & ~1
+        self.beat_width = op_beat_width(op.name, lanes)
+        self.start = op.start & ~(self.beat_width - 1)
         self.last = op.vl
         old = Model(256)
         old.regs = model.regs.copy()
@@ -192,7 +203,10 @@ class Record:
             )
             c = old.elem(op.vd, 0 if self.red else i, dw)
             self.operands[i] = (a, b, c)
-            self.active[i & ~1] = self.active.get(i & ~1, 0) | 1 << (i % 2)
+            beat_base = i & ~(self.beat_width - 1)
+            self.active[beat_base] = self.active.get(beat_base, 0) | 1 << (
+                i % self.beat_width
+            )
             v, f = element(op.name, op.sew, a, b, c, op.rm)
             self.value[i], self.exceptions[i] = v, f
             self.flags |= f
@@ -202,14 +216,16 @@ class Record:
                 model.set_elem(op.vd, i, dw, v)
         if self.red and op.vl:
             model.set_elem(op.vd, 0, dw, acc)
-        self.writes = Producer.from_result(self.owner, op, model, self.mask).writes
+        self.writes = Producer.from_result(
+            self.owner, op, model, self.mask, lanes=lanes
+        ).writes
         self.mask_skip = not self.red and not op.vm and not (rolling and op.rolls())
         if (self.red and not op.sum_unit) or self.op.start >= self.last:
             self.expected_beats: list[int] = []
         elif self.mask_skip:
             self.expected_beats = sorted(self.active)
         else:
-            self.expected_beats = list(range(self.start, self.last, 2))
+            self.expected_beats = list(range(self.start, self.last, self.beat_width))
         self.finished = False
         self.canceled = False
 
