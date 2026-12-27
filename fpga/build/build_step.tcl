@@ -384,15 +384,28 @@ proc cluster_split_event_payload_crosses {cpu} {
     return 0
 }
 
+# Primitives that match the filter and are in none of the named regions. Moving a cell
+# out of a region its parent is in makes Vivado assign the parent's other
+# contents one by one, so the parent itself then has no region to look at.
+proc cells_outside_pblocks {filter pblocks} {
+    foreach pblock $pblocks {append filter " && PBLOCK != $pblock"}
+    return [get_cells -quiet -hierarchical -filter "IS_PRIMITIVE && REF_NAME != GND && REF_NAME != VCC && $filter"]
+}
+
 # Before placement starts, reject registers that vcu118_cluster_slr1.xdc missed
 # and stages that synthesis merged into shift registers.
 proc check_cluster_floorplan {} {
     set cpu [cluster_split_cpu]
-    set blocks [get_pblocks -quiet -of_objects [get_cells $cpu/cluster_memory]]
-    if {"pblock_cluster_slr1" ni $blocks} {error "Incorrect cluster memory floorplan: '$blocks'"}
-    set blocks [get_pblocks -quiet -of_objects [get_cells $cpu/cluster_memory/memory_fabric]]
-    if {"pblock_slr2" ni $blocks || "pblock_cluster_slr1" in $blocks} {
-        error "Incorrect memory fabric floorplan: '$blocks'"
+    set cluster $cpu/cluster_memory
+    # The fabric and its reset leaf stay in SLR2; the links are checked below.
+    set loose [cells_outside_pblocks "NAME =~ $cluster/* && NAME !~ $cluster/memory_fabric/* && NAME !~ $cluster/link_* && NAME !~ $cluster/*rst_leaf_q_reg*" pblock_cluster_slr1]
+    if {[llength $loose]} {
+        error "Incorrect cluster memory floorplan: [llength $loose] cells outside pblock_cluster_slr1, first [lindex $loose 0]"
+    }
+    # A fabric LUT that drives a link register is in the links' SLR2 region.
+    set loose [cells_outside_pblocks "NAME =~ $cluster/memory_fabric/*" {pblock_slr2 pblock_links_slr2}]
+    if {[llength $loose]} {
+        error "Incorrect memory fabric floorplan: [llength $loose] cells outside SLR2, first [lindex $loose 0]"
     }
     set regions [dict create]
     foreach register [get_cells -quiet -hierarchical -filter "(REF_NAME =~ FD* || REF_NAME =~ SRL*) && (NAME =~ $cpu/link_* || NAME =~ $cpu/cluster_memory/link_*)"] {
@@ -451,6 +464,12 @@ proc slr_crossing_nets {} {
     return $crossing
 }
 
+# The SLR of a pin's cell. The pin itself has none when its net stays inside one
+# logic block, as from a LUT to the register beside it.
+proc pin_slr {pin} {
+    return [get_slrs -quiet -of_objects [get_cells [get_property PARENT_CELL $pin]]]
+}
+
 # The next valid or credit-return register of a link can take its data from one
 # LUT, which adds the reset or the probe link's hold. Both the source and every
 # load must be a base stage register or a recognized replica, the source must be
@@ -472,7 +491,7 @@ proc link_receive_lut {cpu link source cell slr} {
         if {[get_property REF_PIN_NAME $load] ne "D" || ![llength $parsed] ||
             [lrange $parsed 0 2] ne $next ||
             ![cluster_split_replica_suffix [lindex $parsed 4]] ||
-            [get_slrs -of_objects $load] ne $slr} {return {}}
+            [pin_slr $load] ne $slr} {return {}}
         lappend registers $sink
     }
     return $registers
@@ -525,7 +544,7 @@ proc check_cluster_crossings {} {
             set source_reference ""
         } else {
             set source [get_property PARENT_CELL $driver]
-            set source_slr [get_slrs -of_objects $driver]
+            set source_slr [pin_slr $driver]
             set source_reference [get_property REF_NAME [get_cells $source]]
         }
         # Global routing carries a clock or a high-fanout reset to every SLR.
@@ -537,7 +556,7 @@ proc check_cluster_crossings {} {
         set loads {}
         set sinks {}
         foreach load [get_pins -quiet -leaf -of_objects $net -filter {DIRECTION == IN}] {
-            set slr [get_slrs -of_objects $load]
+            set slr [pin_slr $load]
             if {$slr ne $source_slr} {
                 lappend loads $load
                 dict set sinks [get_property PARENT_CELL $load] $slr

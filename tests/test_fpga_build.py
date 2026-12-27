@@ -4177,6 +4177,9 @@ def cluster_check_procedures(tmp_path_factory: pytest.TempPathFactory) -> Path:
         (3, "registered", "registered=50 receive_lut=13", ""),
         (2, "boundary_registers", "transmit_registers=63 receive_registers=50", ""),
         (2, "merged_payload", "registered=48 receive_lut=13", ""),
+        # A fabric LUT that drives a link register joins the links' region.
+        (2, "fabric_lut_into_link", "registered=50 receive_lut=13", ""),
+        (3, "fabric_lut_into_link", "registered=50 receive_lut=13", ""),
         # Global buffers and the vector unit's own crossings never fail.
         (2, "buffered_reset", "report_only global=1 vector=0", ""),
         (2, "vector", "report_only global=0 vector=2", ""),
@@ -4294,6 +4297,8 @@ def cluster_check_procedures(tmp_path_factory: pytest.TempPathFactory) -> Path:
         # The crossing runs in the link's direction.
         (3, "reverse_valid", "", "link_c has no registered valid crossing"),
         (2, "reversed_events", "", "link_events has no registered payload crossing"),
+        (2, "cluster_cell_outside", "", "1 cells outside pblock_cluster_slr1"),
+        (2, "fabric_cell_outside", "", "1 cells outside SLR2"),
         # A folded event link's payload crosses from the first stage of a lane
         # into the next, on the sending and receiving sides.
         (2, "same_stage_event", "", "link_events needs a registered payload crossing"),

@@ -99,12 +99,13 @@ proc compare {object property operator pattern} {
         == {return [expr {$value eq $pattern}]}
         != {return [expr {$value ne $pattern}]}
         =~ {return [string match $pattern $value]}
+        !~ {return [expr {![string match $pattern $value]}]}
     }
 }
 proc keep {objects filter} {
     if {$filter ne ""} {
-        regsub -all {(\w+)\s*(==|!=|=~)\s*("[^"]*"|[^\s()"]+)} $filter {[compare $object \1 \2 \3]} filter
-        regsub -all {!(IS_\w+)} $filter {![get_property \1 $object]} filter
+        regsub -all {(\w+)\s*(==|!=|=~|!~)\s*("[^"]*"|[^\s()"]+)} $filter {[compare $object \1 \2 \3]} filter
+        regsub -all {(!|\m)(IS_\w+)} $filter {\1[get_property \2 $object]} filter
         set objects [lmap object $objects {if $filter {set object} else continue}]
     }
     return [result [lsort -unique $objects]]
@@ -115,6 +116,7 @@ proc get_property {property objects} {
         switch -- $property {
             NAME {set object}
             REF_NAME {set ::reference($object)}
+            PBLOCK {region_of $object}
             IS_PRIMITIVE {expr {$::reference($object) ne ""}}
             LOC {expr {$::case eq "boundary_registers" && [string match FD* $::reference($object)] ? "LAGUNA_X0Y0" : "SLICE_X0Y0"}}
             PARENT_CELL {file dirname $object}
@@ -189,9 +191,16 @@ proc get_nets {args} {
 }
 proc get_slrs {args} {
     if {![llength $args]} {return {SLR0 SLR1 SLR2}}
-    lassign $args option pin
+    lassign [lsearch -all -inline -not -exact $args -quiet] option object
     if {$option ne "-of_objects"} {error "unexpected query $args"}
-    return $::placed([file dirname $pin])
+    if {![info exists ::net_of($object)]} {return $::placed($object)}
+    # A register's data pin has no SLR when a LUT beside it drives the pin.
+    if {[file tail $object] eq "D"} {
+        foreach pin $::net_pins($::net_of($object)) {
+            if {[file tail $pin] eq "O" && $::placed([file dirname $pin]) eq $::placed([file dirname $object])} {return {}}
+        }
+    }
+    return $::placed([file dirname $object])
 }
 proc get_clock_regions {option slr} {
     if {$option ne "-of_objects"} {error "unexpected query $option"}
@@ -239,10 +248,26 @@ proc add_cells_to_pblock {name cells} {
         set ::region($cell) $name
     }
 }
+# Removing a cell that is in a region through a parent takes the parent out of
+# the region and assigns the parent's other contents one by one, as Vivado does.
 proc remove_cells_from_pblock {name cells} {
     if {![llength $cells]} {error "no cells for $name"}
     foreach cell $cells {
-        if {[region_of $cell] eq $name} {set ::region($cell) ""}
+        if {[region_of $cell] ne $name} {continue}
+        set path $cell
+        while {![info exists ::region($path)]} {
+            set scope [file dirname $path]
+            foreach other [array names ::reference $scope/*] {
+                if {$other ne $path && [file dirname $other] eq $scope && ![info exists ::region($other)]} {
+                    lappend siblings $other
+                }
+            }
+            set path $scope
+        }
+        foreach other [expr {[info exists siblings] ? $siblings : {}}] {set ::region($other) $name}
+        unset -nocomplain siblings
+        set ::region($path) ""
+        set ::region($cell) ""
     }
 }
 
@@ -479,6 +504,7 @@ events_link $cpu/link_events $home $cpu/hart_group $stages [leaf_reset events] \
 switch -- $case {
     registered - boundary_registers - events_folded - events_folded_no_hop {}
     swapped_event_sides - reversed_events - same_stage_event_after_floorplan -
+    cluster_cell_outside - fabric_cell_outside -
     event_bit45_gen_stage0_after_floorplan -
     event_bit45_gen_stage_neg1_after_floorplan -
     event_bit45_always_stage_neg1_after_floorplan -
@@ -488,6 +514,13 @@ switch -- $case {
     event_bit45_gen_invalid_after_floorplan -
     skipped_event_stage_after_floorplan {}
     events_full_width - events_narrower_than_the_rtl {}
+    fabric_lut_into_link {
+        # Synthesis can put the LUT that drives a link's first register in the
+        # block that sends to the link.
+        remove_cell $memory/link_down_resp/valid_q\[0\]_i_1
+        cell $fabric/valid_q\[0\]_i_1 LUT2 I0 $fabric/link_down_resp_valid I1 $memory/rst_leaf_7 \
+            O $memory/link_down_resp/valid_next
+    }
     same_stage_event {same_stage_event}
     skipped_event_stage {skipped_event_stage}
     disconnected_event_stage {disconnected_event_stage}
@@ -920,6 +953,9 @@ foreach step {opt place} {
             } $region($name)]
         }
     }
+    # Constraints that miss one cell of the cluster memory or of the fabric.
+    if {$case eq "cluster_cell_outside"} {set region($home/state_q_reg) pblock_slr2}
+    if {$case eq "fabric_cell_outside"} {set region($fabric/state_q_reg) pblock_cluster_slr1}
     check_cluster_floorplan
 }
 if {$region_soft(pblock_cluster_slr1) || $region_soft(pblock_links_slr2)} {error "soft cluster region"}
