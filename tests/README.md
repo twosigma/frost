@@ -5491,7 +5491,9 @@ all rounding modes, signed special values, cancellation, alignment, ties,
 subnormals, overflow, and all-inactive signaling-NaN seeds. Reset during each
 ordered and unordered form checks that no partial result or flag survives.
 For randomized comparison and min/max tests, the length respects the chosen
-SEW and LMUL. The executor bench also drives nonzero compare starts directly.
+SEW and LMUL. Directed comparisons also place signaling NaNs before a
+nonzero start or under the mask. With finite active operands, they require
+the invalid flag to stay clear.
 
 Divide and square root checks count launches and completed beats independently.
 With operands ready, full iterations must start 14, 21 or 35 clocks apart

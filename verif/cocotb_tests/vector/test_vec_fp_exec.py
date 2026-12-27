@@ -2511,10 +2511,11 @@ async def test_lanes4_2plus2_regressions(dut: Any) -> None:
     ):
         for sew in (16, 32, 64):
             per_reg = vlen // sew
-            for start, vl, vm, v0 in (
-                (0, min(2 * per_reg, 12), 0, 0x00000A5B),
-                (1, min(2 * per_reg, 11), 0, 0x000005D6),
-                (3, min(2 * per_reg, 10), 1, -1),
+            for start, vl, vm, v0, inactive_snan in (
+                (0, min(2 * per_reg, 12), 0, 0x00000A5B, False),
+                (1, min(2 * per_reg, 11), 0, 0x000005D6, False),
+                (3, min(2 * per_reg, 10), 1, -1, False),
+                (1, min(2 * per_reg, 8), 0, 0b1010_0101, True),
             ):
                 if start >= vl:
                     continue
@@ -2529,11 +2530,21 @@ async def test_lanes4_2plus2_regressions(dut: Any) -> None:
                     else 0x7FF0000000000001
                 )
                 model.regs = memory.copy()
-                # Place sNaNs on both active and masked-out lanes in the same
-                # mask byte so only active lanes raise NV and update vd bits.
-                for idx in (0, 2, 3, 5):
-                    if idx < vl:
-                        model.set_elem(8, idx, sew, snan)
+                scalar = 0xFFFFFFFF3FC00000
+                if inactive_snan:
+                    # The active comparisons use finite operands. The set mask
+                    # bit before vstart and masked neighbors all hold sNaNs.
+                    one = {16: 0x3C00, 32: 0x3F800000, 64: 0x3FF0000000000000}[sew]
+                    scalar = (((1 << (64 - sew)) - 1) << sew) | one
+                    for idx in range(vl):
+                        active = idx >= start and bool(v0 & (1 << idx))
+                        model.set_elem(8, idx, sew, one if active else snan)
+                        model.set_elem(24, idx, sew, one)
+                else:
+                    # Mix active and inactive NaNs to test the NV-setting path.
+                    for idx in (0, 2, 3, 5):
+                        if idx < vl:
+                            model.set_elem(8, idx, sew, snan)
                 memory[:] = model.regs
                 insn = (
                     (f6 << 26)
@@ -2553,17 +2564,19 @@ async def test_lanes4_2plus2_regressions(dut: Any) -> None:
                     16,
                     8,
                     24,
-                    0xFFFFFFFF3FC00000,
+                    scalar,
                     f3 == 5,
                     0,
                     start,
                 )
+                if inactive_snan:
+                    assert expected_flags == 0, (name, sew, "finite active operands")
                 dut.i_valid.value = 1
                 dut.i_insn.value = insn
                 dut.i_sew.value = {16: 1, 32: 2, 64: 3}[sew]
                 dut.i_vl.value = vl
                 dut.i_vstart.value = start
-                dut.i_scalar.value = 0xFFFFFFFF3FC00000
+                dut.i_scalar.value = scalar
                 dut.i_frm.value = 0
                 dut.i_rw_mask.value = 0xFFFFFFFF
                 dut.i_wr_mask.value = 0xFFFFFFFF
@@ -2603,11 +2616,8 @@ async def test_lanes4_2plus2_regressions(dut: Any) -> None:
                         f"compare timeout: {name} sew={sew} start={start}"
                     )
                 assert got_flags == expected_flags, (
-                    name,
-                    sew,
-                    start,
-                    got_flags,
-                    expected_flags,
+                    f"{name} sew={sew} start={start} inactive_snan={inactive_snan}: "
+                    f"flags {got_flags:#x} != {expected_flags:#x}"
                 )
                 assert memory[16] == model.regs[16], (
                     f"{name} sew={sew} start={start}: {memory[16]:#x} != {model.regs[16]:#x}"
