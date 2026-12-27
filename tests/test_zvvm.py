@@ -1335,7 +1335,7 @@ def test_cpu_ooo_zvvm_elaboration_guards(
     expect_ok: bool,
     match_text: str,
 ) -> None:
-    """Verify cpu_ooo accepts legal Zvvm configurations and rejects invalid ones at elaboration."""
+    """Check legal Zvvm configurations and diagnostics at elaboration."""
     returncode, output = _zvvm_elaboration_results[tuple(flags)]
     if expect_ok:
         assert returncode == 0, output[-4000:]

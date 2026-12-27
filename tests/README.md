@@ -5292,8 +5292,9 @@ checks issue order, registers, memory and the flags of each FP instruction, with
 SoftFloat for the FP results and an exact integer model for BF16.
 
 - Fourteen directed programs place one register conflict or one restarted dot
-  at a time, with and without a full flush of a live pair. They check which
-  instructions join and issue beside it.
+  at a time. Each runs twice. In a paired build the second pass flushes a live
+  pair in the ten programs that can join. The checks identify the instructions
+  that join or issue beside it.
 - An FP instruction waits behind a live pair, once with separate registers and
   twice with a register in conflict. Event 0x029 must count the wait in the
   last two cases and not in the first.

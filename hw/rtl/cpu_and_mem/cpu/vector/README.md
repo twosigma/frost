@@ -679,13 +679,14 @@ The integer executor and the group pipeline also keep write port 0. A sharing
 FP instruction collects each result register in `vec_fp_pair_queue`, which
 writes it whole in a clock when neither of them writes. An instruction writes
 at most four registers and the queue holds four, so it never applies
-backpressure. The FP context releases a register with the actual write.
+backpressure. Each granted register write removes one pending write. The
+FP context keeps the destination mask reserved until it retires.
 
-Once a register has waited 32 clocks, `vec_unit` grants issue to no more dots
-or group forms until it is written. The grant is a register, so an
-instruction that received it one clock earlier can still issue. After that
-the FP register waits only for the writes of instructions that have issued.
-The limit does not apply to loads and stores.
+After the paired queue has requested port 0 for 32 consecutive clocks
+without a grant, `vec_unit` stops granting issue to dots and group forms.
+The grant is registered, so an instruction that received it one clock
+earlier can still issue. Each granted write or empty cycle clears the wait
+count. The limit does not apply to loads and stores.
 
 Register results, FP flags and `vxsat` match the exclusive schedule. The gain
 depends on the program. A dot followed by an independent FP instruction runs

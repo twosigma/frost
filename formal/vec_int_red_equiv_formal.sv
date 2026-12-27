@@ -25,10 +25,11 @@
 // - Both schedules check the addresses for the same immutable architectural
 //   VRF snapshot. The VLEN=512 DUT induction proves the stronger property
 //   for arbitrary two-cycle source returns, including that snapshot. The
-//   other tasks read the snapshot indexed by registered o_raddr, with
-//   independent noise driven before age 2, on unused ports, on non-first beats
-//   for seed/mask, and on odd high-half beats at VLEN=512 (proving mask0_q and
-//   VLEN=512 regs_q[0] snapshot integrity).
+//   other tasks read the snapshot indexed by registered o_raddr. Both sides
+//   see independent noise before age 2 and on unused ports. Only the DUT
+//   sees noise in place of matching seed and mask returns after the first
+//   beat and in place of matching odd high-half returns at VLEN=512. These
+//   cases check the saved mask0_q and regs_q[0] snapshot.
 // - Keeps gold.beat_a, gold.red_act_in, gold.u_red, dut.red_word_in,
 //   dut.red_act_in, dut.u_red, gold.o_wdata, and dut.o_wdata completely
 //   concrete and uncut.
@@ -49,8 +50,9 @@
 //       (with modular 64-bit addition associative in Z/2^64Z), so both
 //       schedules evaluate the identical RVV 1.0 reduction.
 //   (3) SIDE=2: Joint cover traces instantiate both gold and dut over the same
-//       VRF snapshot and witness matching concrete writebacks across all SEWs,
-//       masking, widening, multi-beat, all-masked beat, and VLEN=512 high half.
+//       VRF snapshot and witness matching concrete writebacks for each SEW,
+//       masking and widening. Separate DUT goals reach a multi-beat write,
+//       an all-masked beat and the VLEN=512 high half.
 module vec_int_red_equiv_formal #(
     parameter int VLEN = 128,
     parameter int SIDE = 1,  // 0=gold prove, 1=dut prove, 2=joint cover
@@ -1986,8 +1988,7 @@ module vec_int_red_equiv_formal #(
     wire [VLEN-1:0] eff_d_wdata = g_dut.red_dut_wrote_q ? g_dut.red_dut_wdata_q : g_dut.dut.o_wdata;
     always @(posedge i_clk) begin
       if (seen && !i_rst) begin
-        // Joint concrete equivalence witness across all 4 SEWs, masking,
-        // widening, multi-beat, all-masked beat, and VLEN=512 high half.
+        // Match the writes for each SEW, masking and widening.
         cover (red_txn_q && g_gold.gold.we_q && red_sew_q == 2'd0 &&
                g_gold.gold.o_wdata == eff_d_wdata && g_gold.gold.o_wdata != '0);
         cover (red_txn_q && g_gold.gold.we_q && red_sew_q == 2'd1 &&
@@ -2000,6 +2001,7 @@ module vec_int_red_equiv_formal #(
                g_gold.gold.o_wdata == eff_d_wdata);
         cover (red_txn_q && g_gold.gold.we_q && red_wide_exp_q &&
                g_gold.gold.o_wdata == eff_d_wdata);
+        // Reach the remaining scenarios on the DUT.
         cover (red_txn_q && g_dut.dut.we_q && g_dut.dut.rd_last_q >= 7'd1);
         cover (red_txn_q && g_dut.dut.red_read_q[1] && g_dut.d_in_se_act == 16'd0);
         if (RedRegShift != 0)
