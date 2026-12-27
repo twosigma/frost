@@ -2489,8 +2489,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherent_rs_control.sby",
-        "Coherent allocation masks, issue metadata and controls, shift and count equality; "
-        "the INT hint equality holds while every valid nonbranch window row has its hint "
+        "Coherent allocation masks, issue metadata and controls, shift and count equality. "
+        "The age task checks the primary grant, index and both halves of the forwarding "
+        "controls. The INT hint equality holds while every valid nonbranch window row has its hint "
         "set, a relation rs_int_equiv proves from reset.",
         tasks=(
             "coh_rs_control_prove",
