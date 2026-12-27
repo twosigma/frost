@@ -1077,7 +1077,7 @@ int main(void)
 
     /* S: WARL masks and the MPP reserved-encoding fold. */
     csr_write(medeleg, ~0ul);
-#ifdef __CHERI_PURE_CAPABILITY__
+#if defined(__CHERI_PURE_CAPABILITY__) || defined(FROST_RVY_DESIGN)
     /* RVY also makes the CHERI exception causes 32 to 36 delegable. */
     all_ok &= report("S medeleg-warl", csr_read(medeleg), 0x1F0000B3FFul);
 #else

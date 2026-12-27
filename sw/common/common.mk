@@ -277,9 +277,12 @@ endif
 ifeq ($(FROST_RVY)-$(FROST_RVY_HYBRID),1-1)
 IMEM_INIT_RVY_FLAG += --rvy-hybrid
 endif
-# An RVY design's capability tag table takes the top 1/128 of DDR, where an
-# access faults, unless its tags are stored outside DDR.
+# FROST_RVY_DESIGN tells an integer program that it runs on an RVY design, where
+# some CSR fields differ and cbo.inval always executes as cbo.flush. An RVY
+# design's capability tag table takes the top 1/128 of DDR, where an access
+# faults, unless its tags are stored outside DDR.
 ifeq ($(FROST_RVY),1)
+CFLAGS += -DFROST_RVY_DESIGN=1
 ifneq ($(FROST_RVY_EXTERNAL_TAGS),1)
 CFLAGS += -DFROST_RVY_TAG_TABLE=1
 endif

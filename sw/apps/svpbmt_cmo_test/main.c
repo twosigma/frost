@@ -250,9 +250,14 @@ static volatile unsigned long *const root = (volatile unsigned long *) PT_ROOT;
 static volatile unsigned long *const l1 = (volatile unsigned long *) PT_L1;
 static volatile unsigned long *const l0 = (volatile unsigned long *) PT_L0;
 
-/* Standalone builds default to ordinary invalidation. */
+/* Standalone builds default to ordinary invalidation, or to flushing on an RVY
+ * design. */
 #ifndef EXPECT_CBIE
+#ifdef FROST_RVY_DESIGN
+#define EXPECT_CBIE 1
+#else
 #define EXPECT_CBIE 3
+#endif
 #endif
 
 int main(void)
