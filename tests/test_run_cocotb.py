@@ -3975,7 +3975,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Supervisor traps, returns, delegation, TSR/TVM/TW in M and S, "
             "CSR permissions, "
-            "absent trigger CSRs in M, S and U, and fence.i in S and U"
+            "absent trigger and context CSRs in M, S and U, and fence.i in S and U"
         ),
     ),
     "csr_rmw_test": CocotbRunConfig(

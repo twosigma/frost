@@ -20,7 +20,7 @@
  * The M handler records mcause and MPP, then returns to an mscratch
  * continuation. The S handler records scause, sepc, stval and SPP, then
  * either ecalls to M (cause 9) or clears STIE/SSIE and resumes with SRET.
- * Case R also checks the trap state and destination for absent trigger CSRs.
+ * Case R checks the trap state and destination for absent trigger and context CSRs.
  * Case V uses a separate S handler to model signal delivery, sigreturn
  * and restart at the original U-mode ecall, with timer interrupts near SRET.
  */
@@ -529,8 +529,13 @@ static int report(const char *name, unsigned long got, unsigned long want)
 #define PRIV_M 3ul
 
 static const unsigned trigger_forms[] = {1, 2, 3, 5, 6, 7};
-#define TRIGGER_CSR_FIRST 0x7a0u
-#define TRIGGER_CSR_COUNT 5u
+/* Sdtrig also assigns tcontrol and the four context CSRs, including the
+ * old mscontext alias. Use one address list in the probes and their oracle. */
+#define TRIGGER_CSRS 0x7a0, 0x7a1, 0x7a2, 0x7a3, 0x7a4, 0x7a5, 0x5a8, 0x6a8, 0x7a8, 0x7aa
+#define TRIGGER_LIST(...) #__VA_ARGS__
+#define TRIGGER_LIST_STR(...) TRIGGER_LIST(__VA_ARGS__)
+static const unsigned trigger_csrs[] = {TRIGGER_CSRS};
+#define TRIGGER_CSR_COUNT (sizeof(trigger_csrs) / sizeof(trigger_csrs[0]))
 #define TRIGGER_PROBES_PER_CSR (4u * sizeof(trigger_forms) / sizeof(trigger_forms[0]))
 #define TRIGGER_PROBE_COUNT (TRIGGER_CSR_COUNT * TRIGGER_PROBES_PER_CSR)
 
@@ -568,6 +573,7 @@ __attribute__((naked, aligned(4))) static void b_trigger_csrs(void)
 {
     /* Each two-word entry probes a CSR and returns to the loop body. The
      * whole table runs in one privilege before the ECALL back to the caller. */
+    /* clang-format off */
     __asm__ volatile(
         "li   a1, -1\n"
         "la   a2, g_trigger_results\n"
@@ -576,7 +582,7 @@ __attribute__((naked, aligned(4))) static void b_trigger_csrs(void)
         "1: li a0, 0x5a5a\n jr a3\n"
         ".option push\n .option norvc\n .balign 4\n"
         "trigger_csr_probes:\n"
-        ".irp csr, 0x7a0, 0x7a1, 0x7a2, 0x7a3, 0x7a4\n"
+        ".irp csr, " TRIGGER_LIST_STR(TRIGGER_CSRS) "\n"
         " .irp form, 1, 2, 3, 5, 6, 7\n"
         "  .irp rd, 0, 10\n"
         "   .irp src, 0, 11\n"
@@ -590,11 +596,12 @@ __attribute__((naked, aligned(4))) static void b_trigger_csrs(void)
         "2: add a0, a0, zero\n sd a0, 40(a2)\n"
         "addi a2, a2, 48\n addi a3, a3, 8\n bne a3, a4, 1b\n"
         "trigger_csr_exit: ecall\n j .\n");
+    /* clang-format on */
 }
 
 static int check_trigger_probe(unsigned index, unsigned long priv, unsigned deleg)
 {
-    unsigned csr = TRIGGER_CSR_FIRST + index / TRIGGER_PROBES_PER_CSR;
+    unsigned csr = trigger_csrs[index / TRIGGER_PROBES_PER_CSR];
     unsigned slot = index % TRIGGER_PROBES_PER_CSR;
     unsigned rd = (slot & 2u) ? 10u : 0u;
     unsigned src = (slot & 1u) ? 11u : 0u;
@@ -653,7 +660,7 @@ static int test_absent_trigger_csrs(void)
     }
     for (unsigned i = 0; i < TRIGGER_CSR_COUNT; i++) {
         uart_puts(failed[i] ? "[FAIL] R absent trigger CSR " : "[PASS] R absent trigger CSR ");
-        uart_hex(TRIGGER_CSR_FIRST + i);
+        uart_hex(trigger_csrs[i]);
         uart_puts("\r\n");
         ok &= !failed[i];
     }
