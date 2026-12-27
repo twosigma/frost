@@ -2887,6 +2887,11 @@ multiply-add to retire and the vector unit to become idle.
 `vec_pair_bf16` reaches a join with a packed dot and read-ahead swaps for both
 BF16 and non-BF16 FP operations in one program (via `bf_roll_take` at two lanes
 or BF16-qualified `roll_swap` at the default four lanes).
+At VLEN 256 the dedicated two-lane reader can handle BF16 conversions
+and multiply-adds on streams starting at zero with more than eight
+elements. With that path disabled, general read-ahead can handle BF16
+widening and widening multiply-adds with two or four lanes. BF16 narrowing
+on the general path needs four lanes. A restart uses ordinary reads.
 
 The formal command inventory includes the `setundef` commands in the local
 BF16 retirement witness.
@@ -4185,6 +4190,9 @@ the recurrence before it consumes them. The 14-cycle bound includes a complete
 8-bit operation, with arbitrary operands, kills and accept delays inside that
 window. The 64-bit `divider` simulation checks Python integer division and
 cycle counts, including early termination and setup cancellation.
+Alignment uses an upper bound on the quotient bit length. Each radix-16
+step produces four bits, so the first digit can be zero. For example,
+64 divided by 7 takes two steps, producing the digits 0 and 9.
 
 Run `./scripts/frost.py formal --target divider_reach` for the 64-bit
 invariant and its covers. CI runs all seven tasks in one job. The six
