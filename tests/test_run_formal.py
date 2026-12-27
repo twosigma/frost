@@ -500,6 +500,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "uncached_fault_bmc"): 1500,
     ("vec_head_mmu", "stride_fault_e0_bmc"): 660,
     ("vec_head_mmu", "index_fault_e0_bmc"): 600,
+    ("vec_head_pbmt", "prove"): 120,
+    ("vec_head_pbmt", "cover"): 120,
     ("vec_head_mmu", "run_hold_prove"): 60,
     ("vec_head_mmu", "span_lemma_prove"): 60,
     ("vec_head_mmu", "stride_lemma_prove"): 60,
@@ -1066,6 +1068,14 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("ptw", "bmc_resp_errors"): 4140,
     ("ptw", "cover_resp_errors"): 180,
     ("ptw_pbmt_alias", "bmc_small"): 60,
+    ("ptw_pbmt_alias", "cover_1g"): 60,
+    ("ptw_pbmt_alias", "cover_2g"): 60,
+    ("ptw_pbmt_alias", "cover_4g"): 60,
+    ("ptw_pbmt_alias", "cover_8g"): 60,
+    ("ptw_pbmt_alias", "cover_16g"): 60,
+    ("ptw_pbmt_alias", "cover_32g"): 60,
+    ("ptw_pbmt_alias", "cover_64g"): 60,
+    ("ptw_pbmt_alias", "cover_128g"): 60,
     ("ptw_pbmt_alias", "bmc_1g"): 60,
     ("ptw_pbmt_alias", "bmc_2g"): 60,
     ("ptw_pbmt_alias", "bmc_4g"): 60,
@@ -3971,6 +3981,12 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "vec_head_pbmt.sby",
+        "Page class and head holds at VLEN 256 with stride spans enabled, "
+        "including translated NC and IO beats after fallback to an element run",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "vec_head_mmu_pm.sby",
         "Head vector translation under PMLEN 7 and 16. Check aligned walk, fault and uncached "
         "addresses under Sv39 and Bare, and the exact faulting byte, vstart and fault-only-first "
@@ -4256,11 +4272,20 @@ FORMAL_TARGETS = [
     FormalTarget(
         "ptw_pbmt_alias.sby",
         "Svpbmt alias decode, and whole-leaf NC/IO faults and answers at all three "
-        "Sv39 levels, on enabled maps and on default and relocated 256 MiB DDR maps",
+        "Sv39 levels, with alias-window fault witnesses on enabled maps and "
+        "overlap checks on default and relocated 256 MiB DDR maps",
         tasks=(
             "bmc_small",
             "bmc_relocated",
             "cover_relocated",
+            "cover_1g",
+            "cover_2g",
+            "cover_4g",
+            "cover_8g",
+            "cover_16g",
+            "cover_32g",
+            "cover_64g",
+            "cover_128g",
             "bmc_1g",
             "bmc_2g",
             "bmc_4g",
@@ -9650,6 +9675,11 @@ SBY_TASKS = [
     ("bmc16", "Bounded local equivalence at depth 16"),
     ("bmc32", "Bounded local equivalence at depth 32"),
     ("bmc_1g", "Bounded physical-address check at a 1 GiB DDR capacity"),
+    ("cover_1g", "NC/IO alias-window faults at a 1 GiB DDR capacity"),
+    ("cover_4g", "NC/IO alias-window faults at a 4 GiB DDR capacity"),
+    ("cover_8g", "NC/IO alias-window faults at an 8 GiB DDR capacity"),
+    ("cover_16g", "NC/IO alias-window faults at a 16 GiB DDR capacity"),
+    ("cover_32g", "NC/IO alias-window faults at a 32 GiB DDR capacity"),
     ("bmc_small", "Disabled alias decode and aligned Sv39 leaf faults at 256 MiB"),
     ("bmc_relocated", "Whole-leaf NC/IO faults on a relocated 256 MiB DDR map"),
     ("cover_relocated", "NC/IO faults at all Sv39 leaf sizes on the relocated DDR map"),

@@ -5645,6 +5645,10 @@ hits, and reports provider and L1I geometry.
 `rvfi_memory_l1i32` repeats that check with a 32 KiB L1I. Both smoke
 configurations use a 4 KiB L1D and 16 KiB shared cache to limit setup cost.
 They force full VPI visibility to inspect fixture geometry and fetch activity.
+Both also use JTAG to patch the upper word and then both words of a BRAM
+doubleword through an Sv39 NC leaf. A physical read and single steps check
+the data and the instruction mirror. A program buffer that stores into
+itself checks the debug module's copy.
 The fixture keeps response-error reporting disabled; production provider and
 memory-error benches cover that policy.
 

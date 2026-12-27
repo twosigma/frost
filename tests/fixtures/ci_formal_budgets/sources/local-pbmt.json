@@ -1,0 +1,5 @@
+{
+  "local-pbmt": {
+    "description": "Each task ran separately in a fresh project container with no reuse. Wall seconds, including container startup and the formal runner. The memory peak comes from memory.peak of the container."
+  }
+}

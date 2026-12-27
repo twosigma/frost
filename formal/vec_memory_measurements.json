@@ -758,6 +758,18 @@
       "source": "local-pointer-masking"
     },
     {
+      "target": "vec_head_pbmt",
+      "task": "prove",
+      "seconds": 29.04,
+      "source": "local-pbmt"
+    },
+    {
+      "target": "vec_head_pbmt",
+      "task": "cover",
+      "seconds": 32.23,
+      "source": "local-pbmt"
+    },
+    {
       "target": "vec_head_prepare",
       "task": "prepare_bmc",
       "seconds": 1560.0,

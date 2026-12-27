@@ -4937,7 +4937,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=True,
         description=(
             "RVFI platform checks CLINT aliases with real DDR instructions, "
-            "prediction and direct64 fills and hits"
+            "prediction, direct64 fills and hits, NC instruction patches and program buffer writes"
         ),
         verilator_extra_args=(
             "+define+FROST_RVFI_MEMORY",
@@ -11402,7 +11402,7 @@ for _legacy in (
 # Check the default and VCU118 instruction caches without instruction injection.
 TEST_REGISTRY["rvfi_memory_l1i32"] = replace(
     TEST_REGISTRY["rvfi_memory"],
-    description="RVFI CLINT aliases and cached fetch with a 32 KiB four-way L1I",
+    description="RVFI CLINT aliases, 32 KiB L1I fetch, NC instruction patches and program buffer writes",
     verilator_extra_args=(
         *TEST_REGISTRY["rvfi_memory"].verilator_extra_args,
         "-GL1I_CACHE_BYTES=32768",

@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[ptw_pbmt_alias_cover_32g]": {
+    "seconds": 10.31,
+    "source": "local-pbmt",
+    "memory_peak_bytes": 291807232
+  }
+}

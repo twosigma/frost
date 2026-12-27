@@ -2232,6 +2232,7 @@ jobs:
               or test_formal[vec_head_mmu_uncached_bmc]
               or test_formal[vec_head_mmu_uncached_seg_fault_bmc]
               or test_formal[vec_head_mmu_uncached_seg_irq_bmc]
+              or test_formal[vec_head_pbmt_
               or test_formal[vec_head_prepare_bounds_
               or test_formal[vec_head_prepare_prepare_cover]
               or test_formal[vec_hold_
