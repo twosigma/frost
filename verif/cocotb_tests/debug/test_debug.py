@@ -1556,7 +1556,7 @@ async def test_step_control_flow_and_fault(dut: Any) -> None:
 @cocotb.test()
 @takes_last_edge
 async def test_reset_immediately_after_resume(dut: Any) -> None:
-    """Send ndmreset in the next JTAG scan and locate the ack relative to DRET."""
+    """Check the resume acknowledgement across a reset in the next JTAG scan."""
     dm = await _park(dut)
     cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
     soc = dut.cpu_and_memory_subsystem.soc
@@ -1576,7 +1576,15 @@ async def test_reset_immediately_after_resume(dut: Any) -> None:
                 dret = cycle
             status = int(pins.dmstatus.value)
             if status & DMSTATUS_ALLRESUMEACK and ack == -1:
-                assert status & DMSTATUS_ALLRUNNING
+                # The DM reports unavailable as soon as it requests reset,
+                # before that reset can reach an independently clocked hart.
+                reset_requested = bool(int(pins.o_ndmreset.value))
+                expected = (
+                    DMSTATUS_ALLUNAVAIL if reset_requested else DMSTATUS_ALLRUNNING
+                )
+                assert (
+                    status & (DMSTATUS_ALLUNAVAIL | DMSTATUS_ALLRUNNING) == expected
+                ), f"acknowledged resume has wrong reset status {status:#x}"
                 ack = cycle
             if int(soc.o_cpu_rst.value):
                 assert int(pins.o_ndmreset.value)
@@ -1599,6 +1607,7 @@ async def test_reset_immediately_after_resume(dut: Any) -> None:
     await dm.ndmreset(False)
     status = await dm.wait_status(DMSTATUS_ALLRUNNING)
     assert status & DMSTATUS_ALLRESUMEACK and status & DMSTATUS_ALLHAVERESET
+    assert not status & DMSTATUS_ALLUNAVAIL
 
 
 @cocotb.test()
