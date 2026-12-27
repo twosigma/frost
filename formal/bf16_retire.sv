@@ -138,11 +138,17 @@ module bf16_ports (
 );
   logic [31:0] writing_load_mask;
   always_comb begin
+`ifdef BF16_RETIRE_IDLE_VMU
+    // The program covers replace the memory unit with an idle interface.
+    // Its load mask is zero and there are no internal contexts to inspect.
+    writing_load_mask = vec_unit.vmu_load_mask;
+`else
     writing_load_mask = 32'd0;
     for (int c = 0; c < 2; c++) begin
       if (vec_unit.u_vmu.ctx_load_report_q[c] && !vec_unit.vmu_wb_hold[c])
         writing_load_mask = writing_load_mask | vec_unit.vmu_ctx_mask[32*c+:32];
     end
+`endif
   end
   always_ff @(posedge clk)
     if (!rst) begin

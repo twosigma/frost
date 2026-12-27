@@ -2875,14 +2875,16 @@ every other free value to zero, except that `retire_cover` chooses a scenario
 of `bf16_retire_program.sv` (six are named; the other two values put the
 multiply-add first at SEW 32) and how long scenario 3's mispredicted branch
 waits. In `bf16_retire_program`, a short program enters at the decode stage of
-a CPU with a vector unit. The model includes the loop predictor and
-keeps the vector memory unit visible so the port assertions can observe
-outstanding load reports. `retire_cover` reaches a BF16 instruction that
-retires with a nonzero `vstart`, a mispredicted branch while a retired one
-enters the vector queue, and the traps of a conversion and a multiply-add at
-an unsupported element width. `drain_cover` retires the widening conversion,
-the narrowing conversion and the vector-vector multiply-add, and then finds
-the vector unit idle. `vec_pair_bf16` reaches a join with a packed dot and read-ahead swaps for both
+a CPU with a vector unit. The model includes the loop predictor. The program
+has no memory instructions, so the absent vector memory unit reports idle
+and ready with no load destinations. The separate ownership proofs keep the
+memory unit and inspect its outstanding load reports. `retire_cover` seeks a
+BF16 instruction that retires with a nonzero `vstart`, a mispredicted branch
+while a retired one enters the vector queue, and the traps of a conversion
+and a multiply-add at an unsupported element width. `drain_cover` asks for
+the widening conversion, the narrowing conversion and the vector-vector
+multiply-add to retire and the vector unit to become idle.
+`vec_pair_bf16` reaches a join with a packed dot and read-ahead swaps for both
 BF16 and non-BF16 FP operations in one program (via `bf_roll_take` at two lanes
 or BF16-qualified `roll_swap` at the default four lanes).
 
