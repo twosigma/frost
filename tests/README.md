@@ -9061,8 +9061,14 @@ before it does its work, which took about 160 seconds in the 140 Real Programs
 jobs of main run 48467437493. The gate job skips the image. A formal job
 can skip download and load when it reuses its whole selection, and a
 simulation job skips them when it reuses its pass. Synthesis
-jobs load the image before pytest checks the pass markers. Two changes
-reduce image setup time.
+jobs load the image before pytest checks the pass markers.
+
+The image installs its entrypoint, the input files for `frost.py doctor`,
+and the workspace directory in one layer with fixed timestamps on the files
+and directories it creates or writes into. Checkouts with the same image
+inputs can share the tool identity when their upstream layers match. Reuse
+keys include every layer's digest and the image environment. Each job that
+loads the image checks the exact exported archive.
 
 - The image is stored in the run as one zstd file (`/tmp/frost-dev.tar.zst`),
   uploaded without deflating it again (`compression-level: 0`), alongside its
