@@ -265,8 +265,10 @@ FP16 storage supports both FP32 inputs and queries and probabilities
 rounded to FP16. The sums use FP32. At VLEN 512 only the first
 register of each key subtotal is live. Concatenating those four registers
 avoids slides of partially filled groups. The checks cover a partial group,
-non-unit row padding, masked softmax, layer and RMS normalization, rotary
-pairs and first-maximum greedy selection. They compare with scalar results
+non-unit row padding, a late softmax maximum, fully masked rows, layer
+and RMS normalization, rotary pairs with two nonzero products and
+first-maximum greedy selection. The short cases guard both ends of each
+output and in-place buffer. The checks compare with scalar results
 and print `<<PASS>>` or `<<FAIL>>`.
 
 Use round-to-nearest with ties to even. Softmax subtracts the maximum

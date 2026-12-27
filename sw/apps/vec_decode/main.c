@@ -23,14 +23,29 @@
 
 enum { N = 19, STRIDE = 53, WIDTH = 48, DIM = 67 };
 
-static float key[N * STRIDE], q[WIDTH], p[N], scores[N + 1], sum[WIDTH + 1];
+static float key[N * STRIDE], q[WIDTH], p[N];
 static _Float16 half_key[N * STRIDE];
+
+/* Return the interior so either end can be checked after a vector store. */
+static float *guarded(float *storage, size_t n)
+{
+    storage[0] = -1234;
+    storage[n + 1] = 5678;
+    return storage + 1;
+}
+
+static void check_guards(const float *x, size_t n)
+{
+    VT_TRUE(x[-1] == -1234, "leading guard");
+    VT_TRUE(x[n] == 5678, "trailing guard");
+}
 
 static void attention(int mode)
 {
     const int single = mode == 2;
     const int rounded = mode == 1;
-    scores[N] = sum[WIDTH] = 1000;
+    float a[N + 2], b[WIDTH + 2];
+    float *scores = guarded(a, N), *sum = guarded(b, WIDTH);
     if (single) {
         scores32(scores, key, STRIDE, q, N);
         values32(sum, key, STRIDE, p, N);
@@ -54,17 +69,19 @@ static void attention(int mode)
         }
         VT_TRUE(__builtin_fabs(sum[j] - ref) < 0.00001, "value sum");
     }
-    VT_TRUE(scores[N] == 1000 && sum[WIDTH] == 1000, "attention guard");
+    check_guards(scores, N);
+    check_guards(sum, WIDTH);
 }
 
 static void softmax(void)
 {
-    float x[DIM];
+    float storage[DIM + 2];
+    float *x = guarded(storage, DIM);
     double ref[DIM], total = 0;
     for (int j = 0; j < DIM; ++j) {
-        /* exp(-j/8) for a permuted row. The recurrence is independent
-         * of the range reduction and polynomial in the vector kernel. */
-        int power = j * 13 % DIM;
+        /* The maximum at 47 arrives after the first chunk at both widths.
+         * Compute exp(-power/8) independently of the vector polynomial. */
+        int power = (j + 20) * 13 % DIM;
         x[j] = 1200 - power * 0.25f;
         ref[j] = 1;
         for (int i = 0; i < power; ++i)
@@ -76,6 +93,7 @@ static void softmax(void)
         total += ref[j];
     }
     VT_EQ(normalize_scores(x, DIM, 0.5f), 1, "active row");
+    check_guards(x, DIM);
     for (int i = 0; i < DIM; ++i) {
         VT_TRUE(__builtin_fabs(x[i] - ref[i] / total) < 1e-6, "probability");
         if (ref[i] == 0)
@@ -83,11 +101,24 @@ static void softmax(void)
         x[i] = -__builtin_inff();
     }
     VT_EQ(normalize_scores(x, DIM, 1), 0, "fully masked");
+    check_guards(x, DIM);
     VT_EQ(normalize_scores(x, 0, 1), 0, "empty row");
+    VT_TRUE(x[0] == -__builtin_inff(), "empty guard");
+    check_guards(x, DIM);
+    /* If the first chunk is masked, a later chunk can still make
+     * the row active. The normalized result is exactly one. */
+    x[47] = -40;
+    VT_EQ(normalize_scores(x, DIM, 1), 1, "late maximum");
+    check_guards(x, DIM);
+    for (int j = 0; j < DIM; ++j) {
+        VT_TRUE(x[j] == (j == 47 ? 1 : 0), "late probability");
+        x[j] = -__builtin_inff();
+    }
     /* Three lanes remain in the last chunk. A lone finite maximum
      * earlier in the row must survive both the max and sum updates. */
     x[15] = -40;
     VT_EQ(normalize_scores(x, DIM, 1), 1, "partial maximum");
+    check_guards(x, DIM);
     for (int j = 0; j < DIM; ++j) {
         VT_TRUE(x[j] == (j == 15 ? 1 : 0), "partial sum");
         x[j] = -__builtin_inff();
@@ -97,9 +128,11 @@ static void softmax(void)
     x[0] = 0;
     x[1] = -87;
     x[2] = -87.125f;
+    x[3] = 5678;
     VT_EQ(normalize_scores(x, 3, 1), 1, "cutoff row");
     VT_TRUE(x[0] == 1 && x[1] > 1.6458e-38f && x[1] < 1.6459e-38f && x[2] == 0, "cutoff");
-    x[0] = x[1] = x[2] = -__builtin_inff();
+    check_guards(x, 3);
+    x[0] = x[1] = x[2] = x[3] = -__builtin_inff();
     x[17] = x[64] = 5;
     VT_EQ(sample_greedy(x, DIM), 17, "first maximum");
     x[66] = 6;
@@ -108,7 +141,8 @@ static void softmax(void)
 
 static void norm(int rms)
 {
-    float x[DIM], gain[DIM], bias[DIM];
+    float storage[DIM + 2], gain[DIM], bias[DIM];
+    float *x = guarded(storage, DIM);
     double sum_sq = 0;
     double mean = rms ? 0 : 1;
     for (int j = 0; j < DIM; ++j) {
@@ -118,6 +152,7 @@ static void norm(int rms)
         sum_sq += (x[j] - mean) * (x[j] - mean);
     }
     normalize_layer(x, gain, rms ? NULL : bias, DIM, 0.125f, rms);
+    check_guards(x, DIM);
     double root;
     __asm__("fsqrt.d %0, %1" : "=f"(root) : "f"(sum_sq / DIM + 0.125));
     for (int j = 0; j < DIM; ++j) {
@@ -128,17 +163,27 @@ static void norm(int rms)
 
 static void rotary(void)
 {
-    float x[2 * DIM], c[DIM], s[DIM];
+    float storage[2 * DIM + 2], c[DIM], s[DIM];
+    float *x = guarded(storage, 2 * DIM);
     for (int j = 0; j < DIM; ++j) {
         c[j] = j & 1 ? 0 : -1;
         s[j] = j & 1 ? 1 : 0;
         x[2 * j] = j;
         x[2 * j + 1] = 2 * j + 1;
     }
+    /* Exercise both products together, including in the tail. */
+    for (int j = 2; j < DIM; j += 4) {
+        c[j] = 0.6f;
+        s[j] = 0.8f;
+    }
     rotate_pairs(x, c, s, DIM);
+    check_guards(x, 2 * DIM);
     for (int j = 0; j < DIM; ++j) {
-        VT_TRUE(x[2 * j] == j * c[j] - (2 * j + 1) * s[j], "rotary even");
-        VT_TRUE(x[2 * j + 1] == j * s[j] + (2 * j + 1) * c[j], "rotary odd");
+        double a = j, b = 2 * j + 1;
+        /* Allow two FP32 roundings for the oblique rotations. */
+        double tol = c[j] && s[j] ? 2e-7 * (a + b) : 0;
+        VT_TRUE(__builtin_fabs(x[2 * j] - (a * c[j] - b * s[j])) <= tol, "rotary even");
+        VT_TRUE(__builtin_fabs(x[2 * j + 1] - (a * s[j] + b * c[j])) <= tol, "rotary odd");
     }
 }
 
