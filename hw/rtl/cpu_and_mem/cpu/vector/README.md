@@ -258,6 +258,15 @@ keeps request order. Responses select the saved destination, byte mask
 and context by ID, including when a later sector finishes first. Clearing
 `ANY_FREE` selects strict rotation.
 
+# Segment accesses to devices
+
+The vector unit checks translation, permissions and alignment for the
+whole segment before issuing any field. It then accesses device registers
+one field at a time. An error response on a later field leaves earlier
+accesses in effect. Restarting at `vstart` repeats those accesses. So does
+continuing after a fault-only-first load shortens `vl`. Use segment instructions on
+device registers only when every register in the segment accepts the access.
+
 # Faster memory context turnaround
 
 The numeric build option `FROST_VEC_FAST_TURN` defaults to `1`. When enabled

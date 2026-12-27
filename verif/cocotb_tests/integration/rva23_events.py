@@ -194,7 +194,8 @@ class Site:
     def __post_init__(self) -> None:
         """Keep the whole parcel inside its page and inside the aperture."""
         assert self.width in (2, 4)
-        assert self.offset % self.width == 0 and self.offset + self.width <= PAGE
+        assert 0 <= self.offset <= PAGE - self.width, "parcel offset outside page"
+        assert self.offset % self.width == 0
         assert 0 <= self.page < APERTURE // PAGE
 
     @property
