@@ -489,6 +489,11 @@ Debug Spec 0.13.2 (section 3.2) resets the module only at power-up and while
 still reports version 2, authenticated and implicit `ebreak`. `ndmreset`
 and SYSRESET reset only the core.
 
+The transport reports `dtmcs` version 1, seven address bits and an
+idle hint of three. On the first DMI capture after power-on reset,
+the address, data and status read zero. A later capture following a
+NOP has no specified payload.
+
 A DMI request arriving during system reset waits for release. Writing
 `dtmcs.dmireset` clears sticky status and keeps the request. Writing
 `dtmcs.dmihardreset` also abandons the request immediately, so a new scan

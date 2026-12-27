@@ -3000,9 +3000,12 @@ mixed traffic case
 also drains the queue at 255 and 256 writes to catch completion count aliasing.
 `dtm_core` checks sticky status and hard reset with outstanding requests,
 including a coincident reply and a replacement queued while the core is held.
-The first scan after power-on reset must capture `op` 0 and request nothing,
-also when the reset interrupts a failed or unanswered access. Its captured
-address and data are unspecified, although section 6.1.5 lists zero for both.
+The first DMI scan after power-on reset must capture zero address,
+data and status before the first update. The test shifts in a NOP and
+checks that it sends no request. It repeats the check after resetting
+during a failed or unanswered access and checks the idle hint, address
+width and version in `dtmcs` each time. A successful read returns the
+full seven-bit address alongside its data.
 `debug_module` checks DMI replies, cancellation of a pending write, byte
 enables across program-buffer words, read and write autoexec for each
 program word, attempts to clear errors while busy,

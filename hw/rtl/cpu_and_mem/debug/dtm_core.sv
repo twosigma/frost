@@ -59,8 +59,8 @@
  * answers it. Thus release creates no phantom request and cannot strand a
  * busy transport. A stopped TCK holds reset until its clock resumes.
  * Payloads are stable before the receiving domain sees their toggle.
- * DMI captures before the first completed request have unspecified address
- * and data; these payload registers need no power-on reset.
+ * DMI section 6.1.5 specifies zero address and data on the first
+ * capture. Reset just the payload fields that this capture can see.
  */
 module dtm_core (
     // JTAG side (TCK domain, BSCAN-style bundle)
@@ -174,6 +174,7 @@ module dtm_core (
   always_ff @(posedge i_tck or posedge i_tck_power_on_rst) begin
     if (i_tck_power_on_rst) begin
       ack_seen_q <= 1'b0;
+      req_addr_q <= '0;
       req_toggle_q <= 1'b0;
       cancel_q <= 1'b0;
       queued_q <= 1'b0;
@@ -194,7 +195,10 @@ module dtm_core (
       end
     end
   end
-  always_ff @(posedge i_tck) if (!i_tck_power_on_rst && resp_keep) resp_data_tck <= resp_data_q;
+  always_ff @(posedge i_tck or posedge i_tck_power_on_rst) begin
+    if (i_tck_power_on_rst) resp_data_tck <= '0;
+    else if (resp_keep) resp_data_tck <= resp_data_q;
+  end
 
   always_ff @(posedge i_tck or posedge i_tck_power_on_rst) begin
     if (i_tck_power_on_rst) begin
