@@ -3398,6 +3398,38 @@
         "id_stage_vector": 701652992
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "964743eeba09483a72021303e6c8941fe0eb16a0",
+      "description": "Clean Clang builds with eight compiler jobs, one simulation thread, random start 270129, RTL assertions and toggle coverage. Each hosted allowance covers the additional live reset simulation.",
+      "measured_seconds": {
+        "if_stage": 198.81,
+        "if_stage_btb_512": 49.44,
+        "if_stage_halfword_key": 53.06,
+        "if_stage_cold_return": 57.8,
+        "if_stage_slot2_bimodal": 49.12
+      },
+      "container_memory_peak_bytes": {
+        "if_stage": 814194688,
+        "if_stage_btb_512": 775462912,
+        "if_stage_halfword_key": 895217664,
+        "if_stage_cold_return": 906158080,
+        "if_stage_slot2_bimodal": 906158080
+      },
+      "measured_peak_rss_bytes": {
+        "if_stage": 1388294144,
+        "if_stage_btb_512": 1342418944,
+        "if_stage_halfword_key": 1428344832,
+        "if_stage_cold_return": 1377480704,
+        "if_stage_slot2_bimodal": 1416314880
+      },
+      "additional_simulation_seconds": {
+        "if_stage": 0.12,
+        "if_stage_btb_512": 0.06,
+        "if_stage_halfword_key": 0.1,
+        "if_stage_cold_return": 0.14,
+        "if_stage_slot2_bimodal": 0.07
+      }
     }
   ],
   "hosted_measurements": [
