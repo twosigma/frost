@@ -6413,7 +6413,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, first request for short loads, per-command masks and "
+            "VMU sector ordering, short load issue and writeback, per-command masks and "
             "data, stalled slots, busy ID bypass, "
             "writeback under slot reuse, overlapping split loads, overlapping loads of "
             "different register widths, restart, two-context "
@@ -6427,7 +6427,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, first request for short loads, per-command masks and "
+            "VMU sector ordering, short load issue and writeback, per-command masks and "
             "data, stalled slots, busy ID bypass, "
             "writeback under slot reuse, overlapping split loads, overlapping loads of "
             "different register widths, restart, two-context "
@@ -6441,7 +6441,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, first request for short loads, per-command masks and "
+            "VMU sector ordering, short load issue and writeback, per-command masks and "
             "data, stalled slots, busy ID bypass, "
             "writeback under slot reuse, overlapping split loads, overlapping loads of "
             "different register widths, restart, two-context "

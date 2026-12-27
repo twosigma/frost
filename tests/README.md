@@ -4107,6 +4107,11 @@ Restarting at element 2 retires with `vl=2`.
 The `vec_vmu_v*` bench holds the first response until nine later sectors
 have issued across two contexts. It checks ID reuse and every register
 byte as the remaining slots cycle through writeback.
+Another case returns two lower IDs before ID 7 so that ID 7 has to compete
+for writeback even when an earlier reply starts alignment on arrival.
+For a single short load, the bench checks the memory wait indication on
+the response edge and the first VRF write two cycles after the later of
+reply and destination release.
 It also runs random programs of loads and stores on shared
 registers and sectors through both contexts, holding each command for random
 cycles and answering requests after random delays in random order. Every
@@ -4420,10 +4425,10 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself.
-The list contains 23 exceptions (12/6/5). A shorter path for writing
-element zero from a scalar recovers `dot_f64_fma_n64` at VLEN 256.
-Starting short aligned loads
-in the allocation stage recovers `dot_f32_ord_n64` and `dot_f32_fma_n64`
+The list contains 22 exceptions (11/6/5). Starting alignment on an
+arriving load reply recovers `gemv_f32_8x64` at VLEN 128. A shorter path
+for writing element zero from a scalar recovers `dot_f64_fma_n64` at
+VLEN 256. Starting short aligned loads in the allocation stage recovers `dot_f32_ord_n64` and `dot_f32_fma_n64`
 at VLEN 128 and `dot_i32_vwmacc_n64` at VLEN 256. Enabling early retired
 loads, single-span stride-8 word loads and faster VMU context turnaround
 by default recovers 14 pairs from the prior count of 48 (18/17/13).

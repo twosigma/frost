@@ -463,6 +463,7 @@ async def run_program(
     xr = 0
     drained = False
     first_accept: int | None = None
+    write_due: int | None = None
     overlapping: set[int] = set()
     blocked: set[int] = set()
     # With EARLY_LOAD the caller may hold back a retired load's register
@@ -575,6 +576,16 @@ async def run_program(
         req = service.offer(dut, bool(inputs["lc_req_ready"]), cycle)
         if inputs["lc_resp_valid"]:
             service.response(inputs["lc_resp_id"], inputs["lc_resp_data"], cycle)
+            if first_latency == 2:
+                # This isolated load has exactly one reply. A held result
+                # starts alignment when the older reader lets go.
+                release = max((end for _, end in held.values()), default=0)
+                write_due = max(cycle, release) + 2
+                assert bool(dut.o_pmu_wait.value) == (cycle < release)
+        if write_due is not None:
+            assert bool(dut.o_xw_en.value) == (cycle == write_due), (cycle, write_due)
+            if cycle == write_due:
+                write_due = None
         if req is not None:
             rid, addr, write, data, mask = req
             assert all(p["id"] != rid for p in pending), "identity reused"
@@ -707,7 +718,7 @@ async def run_program(
 
 @cocotb.test()
 async def test_short_load_first_request(dut: Any) -> None:
-    """Time an uncontended first offer and check every enabled byte."""
+    """Time the first offer and writeback, and check every enabled byte."""
     rng = random.Random(0x16_20)
     ppnbits = len(dut.i_seg0) - 15
     for eew in range(4):
@@ -1938,6 +1949,7 @@ async def test_last_slot_writeback_under_lower_id_reuse(
     done: set[int] = set()
     issued = accepted = reused = 0
     ready = picked = -1
+    replies = 0
     for cycle in range(2048):
         put(dut, cmd_valid=int(accepted < 2), lc_resp_valid=0)
         if accepted < 2:
@@ -1957,9 +1969,13 @@ async def test_last_slot_writeback_under_lower_id_reuse(
         eligible = pending.keys() - ({2} if hold_first and issued < 10 else set())
         if eligible and issued >= 6:
             rid = min(eligible)
-            if 7 in eligible and dut.wb_state_q.value:
+            # With an idle bypass a one-beat load can finish as ID 7
+            # arrives. Return two lower IDs first so a ready lower
+            # slot still competes when the last slot becomes ready.
+            if replies >= 2 and 7 in eligible and dut.wb_state_q.value:
                 rid = 7
                 ready = cycle + 1
+            replies += 1
             pa = pending.pop(rid)
             vd = 8 if pa < sectors[5] else 16
             data = bytes(((pa + i) * 13 + vd) & 255 for i in range(32))

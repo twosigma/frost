@@ -547,6 +547,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_vmu_short", "v256_cover"): 420,
     ("vec_vmu_short", "v512_bmc"): 420,
     ("vec_vmu_short", "v512_cover"): 420,
+    ("vec_vmu_writeback", "bmc"): 420,
+    ("vec_vmu_writeback", "cover"): 420,
     ("vec_vtype_tracker", "bmc"): 300,
     ("vec_vtype_tracker", "prove"): 300,
     ("vec_vtype_tracker", "cover"): 300,
@@ -4120,6 +4122,12 @@ FORMAL_TARGETS = [
         "vec_vmu_route_256.sby",
         "Two vector memory commands at VLEN 256 with arbitrary response order, "
         "partial element runs, held writes and watched-byte routing",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "vec_vmu_writeback.sby",
+        "Check two retired loads with reversed responses, arbitration, held or overlapping "
+        "destinations, memory wait events, register write dates and VMT release",
         tasks=("bmc", "cover"),
     ),
     FormalTarget(

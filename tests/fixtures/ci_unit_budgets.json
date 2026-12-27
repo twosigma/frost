@@ -628,9 +628,9 @@
     "vec_unit_offhead_v256": 22,
     "vec_unit_offhead_v512": 28,
     "vec_vmt": 17,
-    "vec_vmu_v128": 51,
+    "vec_vmu_v128": 55,
     "vec_vmu_v256": 52,
-    "vec_vmu_v512": 46,
+    "vec_vmu_v512": 58,
     "vec_vrf": 28,
     "vec_vrf_3w": 34,
     "vec_vrf_read_arbiter": 24,
@@ -3593,6 +3593,24 @@
         "vec_integer_exec_v128": 8084701184,
         "vec_integer_exec_v256": 8933109760,
         "vec_integer_exec_v512": 8933109760
+      }
+    },
+    {
+      "base_commit": "f47ffe83c34d59af353d713299e3808ffeeb1ffc",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "The measured base differs from 97a47e7e0e only by a comment in the FP executor. Clean Clang builds and complete VMU simulations with register write timing on short loads in frost. CPU seconds include runner and children. Keep the larger existing or measured allowance. Memory uses the shared container peak at completion.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_vmu.py": "0cbdf91e4a4d40b8b90cffd2464590d0bbe4937746c1758bb7878303d4f6a478"
+      },
+      "measured_seconds": {
+        "vec_vmu_v128": 54.147,
+        "vec_vmu_v256": 51.524,
+        "vec_vmu_v512": 57.083
+      },
+      "container_memory_peak_bytes": {
+        "vec_vmu_v128": 9870708736,
+        "vec_vmu_v256": 9870708736,
+        "vec_vmu_v512": 9870708736
       }
     }
   ],

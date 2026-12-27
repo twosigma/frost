@@ -325,6 +325,17 @@ once and delays only its register write:
 
 `vec_vmu` has a parameter of its own, `EARLY_LOAD`, which `vec_unit` sets.
 
+# Load reply to register write
+
+When writeback is idle, an eligible buffered sector goes first. Otherwise a
+successful reply to a load outside a checked sector run can start alignment
+as it arrives, provided that older writers and readers have released the
+destination. Its first enabled beat can reach the VRF two cycles later.
+The slot remains live for forwarding and for any subsequent beats. Replies
+that cannot start immediately wait in their slots. A checked sector run
+waits for every response so a fault on a second sector can still suppress
+the first write.
+
 # Stride-8 word loads as spans
 
 The numeric build option `FROST_VEC_STRIDE_SPAN` defaults to `1`. With `1`,

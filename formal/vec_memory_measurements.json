@@ -102,8 +102,9 @@
     {
       "target": "vec_vmu_short",
       "task": "v128_bmc",
-      "seconds": 78.01,
-      "source": "local-vector-short-select"
+      "seconds": 103.175,
+      "source": "local-vector-load-reply",
+      "previous_seconds": 78.01
     },
     {
       "target": "vec_vmu_short",
@@ -114,8 +115,9 @@
     {
       "target": "vec_vmu_short",
       "task": "v256_bmc",
-      "seconds": 108.302,
-      "source": "local-vector-short-load"
+      "seconds": 144.566,
+      "source": "local-vector-load-reply",
+      "previous_seconds": 108.302
     },
     {
       "target": "vec_vmu_short",
@@ -126,14 +128,27 @@
     {
       "target": "vec_vmu_short",
       "task": "v512_bmc",
-      "seconds": 132.408,
-      "source": "local-vector-short-select"
+      "seconds": 142.44,
+      "source": "local-vector-load-reply",
+      "previous_seconds": 132.408
     },
     {
       "target": "vec_vmu_short",
       "task": "v512_cover",
       "seconds": 118.119,
       "source": "local-vector-short-load"
+    },
+    {
+      "target": "vec_vmu_writeback",
+      "task": "bmc",
+      "seconds": 42.765,
+      "source": "local-vector-load-reply"
+    },
+    {
+      "target": "vec_vmu_writeback",
+      "task": "cover",
+      "seconds": 16.438,
+      "source": "local-vector-load-reply"
     },
     {
       "target": "vec_fp_mem_overlap",
@@ -433,16 +448,20 @@
     {
       "target": "vec_vmu_fwd_idle",
       "task": "prove",
-      "seconds": 48.75,
+      "seconds": 86.709,
       "reference_seconds": 48.75,
-      "rerun_seconds": 48.75
+      "rerun_seconds": 48.75,
+      "previous_seconds": 48.75,
+      "source": "local-vector-load-reply"
     },
     {
       "target": "vec_vmu_fwd_idle",
       "task": "cover",
-      "seconds": 7.58,
+      "seconds": 14.003,
       "reference_seconds": 7.58,
-      "rerun_seconds": 7.58
+      "rerun_seconds": 7.58,
+      "previous_seconds": 7.58,
+      "source": "local-vector-load-reply"
     },
     {
       "target": "vec_unit_prepare",
