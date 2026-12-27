@@ -2393,18 +2393,9 @@ and `vfredmax.vs` stream one element per lane per cycle
 into a `LANES + 1` entry partial pool seeded from raw `vs1[0]`, collapse remaining
 partials, and emit one final write when `vstart < vl` (preserving raw `vs1[0]`
 with zero flags when all elements are masked, and writing nothing for
-`vl == 0`). Masked `vfmerge.vfm` and slides retain sequential service.
-Sum reductions use the exclusive serial path with `FROST_VEC_SUM_UNIT=0`.
-With both supported lane counts, the default
-`FROST_VEC_SUM_UNIT=1` routes FP16, FP32 and FP64 sums, including widening
-forms, to the dedicated unit. After the operand reads, sums with FP32 or
-FP64 results can accumulate beside younger FP instructions. Same-width FP16
-sums keep exclusive FP context ownership. Ordered sums follow element order.
-Unordered sums use a fixed tree for each vector type and length. Masked
-positions leave holes in that tree. A node with one input copies it
-unchanged. Widening sums accumulate at twice SEW. See
-[floating-point accumulation](vector/README.md) for routing and source
-ownership.
+`vl == 0`). Masked `vfmerge.vfm` and slides retain sequential service. The
+[floating-point accumulation guide](vector/README.md) describes sum order,
+masking, and the serial path selected by `FROST_VEC_SUM_UNIT=0`.
 
 Each `vec_fp_lane` shares one seven-stage `fp_fma_pipe` across FP16, FP32
 and FP64 through `vec_fd_fma`, which boxes raw FP32 inputs and strips
