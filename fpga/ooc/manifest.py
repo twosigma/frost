@@ -81,7 +81,7 @@ DDR31_ADDRESS_BITS = (
     (10, 11),  # h5 dispatch and cluster banks
     (0, 5),  # h6 VMT segments, requests and fault
     (0, 2),  # h7 DDR AXI addresses
-    (1, 8),  # h8 predictor targets and fetch requests
+    (0, 6),  # h8 four backing targets and two fetch requests
     (6, 30),  # h9 router and L1D banks, including eight-lane packets
 )
 BUILD = dict(
