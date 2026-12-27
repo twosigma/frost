@@ -136,6 +136,46 @@ def test_bram_only_apps(app: str) -> None:
     assert result.returncode and "requires MEM_CONFIG=bram" in result.stderr
 
 
+def test_nic_dma_stress_orders_both_completions(tmp_path: Path) -> None:
+    """Order both the descriptor read and the DMA status input before data."""
+    obj = tmp_path / "stress.o"
+    subprocess.run(
+        [
+            CC,
+            "-O2",
+            "-fno-inline",
+            "-fno-ipa-cp",
+            "-ffreestanding",
+            "-march=rv64ima_zicsr",
+            "-mabi=lp64",
+            "-I",
+            SW / "lib/include",
+            "-c",
+            SW / "apps/nic_dma_stress/main.c",
+            "-o",
+            obj,
+        ],
+        check=True,
+        timeout=20,
+    )
+    body = subprocess.check_output(
+        ["riscv64-linux-objdump", "-dr", "--disassemble=test_stress", obj],
+        text=True,
+        timeout=10,
+    )
+    # FENCE pred/succ encode I/O input and normal memory read as 8 and 2.
+    # A stronger fence is fine as long as it orders both observations.
+    for match in re.finditer(r"(?m)^\s*\w+:\s+([0-9a-f]{8})\s+fence\b", body):
+        insn = int(match[1], 16)
+        if (insn >> 24) & 10 != 10 or not (insn >> 20) & 2:
+            continue
+        before, after = body[: match.start()], body[match.end() :]
+        if "wait_dd" in before and "dma_engine_status" in before:
+            assert re.search(r"\bld\s+", after)
+            return
+    pytest.fail("no fence orders descriptor and MMIO reads before data checks")
+
+
 def test_fsbl_ddr_probe_emits_writeback_and_invalidate(tmp_path: Path) -> None:
     """Check the cross-compiled probe forces writes out of cache before reloading."""
     obj = tmp_path / "fsbl.o"
