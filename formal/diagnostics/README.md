@@ -167,8 +167,8 @@ possible without training the table first. Lookup data, both ID lanes,
 dispatch, the integer reservation station, its side RAM and branch
 resolution stay connected. This checks the consumer for arbitrary valid
 rows. A hit makes no claim about predictor training from a cold reset.
-The seven covers passed locally with a container peak of 13,287,067,648
-bytes. This exceeds the 12,000,000,000-byte CI scheduling budget.
+An earlier individual run passed all seven covers with a container
+peak of 13,287,067,648 bytes. This exceeds the 12,000,000,000-byte CI scheduling budget.
 
 The CPU jobs inherit the initial reset, response ownership and stalled
 response stability rules of `fvtri_cpu`. The recovery parent uses 12 frames
@@ -208,6 +208,10 @@ at step 9. The separate [memory boundary check](../README.md#first-legal-buffere
 also starts at step zero. It requires first-slot allocation and a matching
 FENCE retirement with an empty buffer. Its first legal hit is at step 12
 under the buffer cover's input restrictions.
+
+The [local CPU diagnostics](../README.md#local-cpu-diagnostics)
+list the input models, bounds, time limits and goals for both modes
+of the fence, branch and recovery checks.
 
 ## Standalone safety and reachability
 

@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_drain_cover]": {
+    "seconds": 71.189,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 2013122560,
+    "observations": [
+      {
+        "seconds": 65.892,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 3489476608
+      }
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_pullback_prove]": {
+    "seconds": 11.574,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 2153717760,
+    "observations": [
+      {
+        "seconds": 11.539,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 1497452544
+      }
+    ]
+  }
+}

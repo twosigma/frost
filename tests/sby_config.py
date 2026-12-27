@@ -620,6 +620,14 @@ SCRIPT_FORMS: tuple[CommandForm, ...] = (
         log_kind="pass",
     ),
     CommandForm(
+        "memory_collect",
+        "memory_collect",
+        safe_reason=(
+            "groups the ports of an opened memory without changing its initial "
+            "contents, per-bit enables or write priority"
+        ),
+    ),
+    CommandForm(
         "memory_share_ports",
         "memory_share",
         required_flags=frozenset({"-nosat", "-nowiden"}),
