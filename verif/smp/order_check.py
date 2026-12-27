@@ -318,15 +318,25 @@ def read_events(lines: Iterable[str]) -> list[Event]:
         events.append(event)
     events.sort(key=lambda event: event.n)
     sites: set[str] = set()
+    hart_sites: dict[int, str] = {}
     for expected, event in enumerate(events, start=events[0].n if events else 0):
         if event.n != expected:
             raise TraceError(f"event log: event {expected} is missing or repeated")
+        if event.ev != "open":
+            continue
         if event.site in sites:
             raise TraceError(
                 f"event {event.n}: {event.site} left reset again; a log has one run"
             )
-        if event.ev == "open":
-            sites.add(event.site)
+        sites.add(event.site)
+        if event.hart == NO_HART:
+            continue
+        if event.hart in hart_sites:
+            raise TraceError(
+                f"event {event.n}: {event.site} and {hart_sites[event.hart]} "
+                f"both trace hart {event.hart}"
+            )
+        hart_sites[event.hart] = event.site
     return events
 
 

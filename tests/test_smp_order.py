@@ -6723,13 +6723,20 @@ def test_malformed_log() -> None:
         (trace_writer.lines([opened, gap]), "event 1 is missing or repeated"),
         (trace_writer.lines([opened, opened]), "event 1 is missing or repeated"),
         (trace_writer.lines([opened, again]), "a left reset again; a log has one run"),
+        (
+            trace_writer.lines([opened, again | {"site": "b"}]),
+            "b and a both trace hart 0",
+        ),
         (trace_writer.lines([opened, load]), "event 1: no such versions: 0 to 1"),
     ):
         with pytest.raises(TraceError, match=re.escape(message)):
             check({}, read_events(log))
     # Threads of a simulator may write events out of order.
     assert [
-        e.n for e in read_events(trace_writer.lines([again | {"site": "b"}, opened]))
+        e.n
+        for e in read_events(
+            trace_writer.lines([again | {"site": "b", "hart": 1}, opened])
+        )
     ] == [
         0,
         1,
