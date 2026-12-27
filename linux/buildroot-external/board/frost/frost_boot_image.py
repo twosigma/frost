@@ -709,7 +709,12 @@ def check_prebuilt_memory(path: Path, dtb: bytes, limit: int) -> int:
     """Check the preloaded words and initrd and return the usable DDR size."""
     size = dtb_memory_size(dtb, limit)
     end = 0
+    # The archive is the last packed region. Track the start of the final
+    # contiguous run of words, allowing holes before the archive.
+    run_start = 0
     for offset, words in _image_lines(path):
+        if offset > end:
+            run_start = offset
         end = offset + 4 * len(words)
         if end > size:
             break
@@ -718,6 +723,8 @@ def check_prebuilt_memory(path: Path, dtb: bytes, limit: int) -> int:
     initrd = fdt_chosen_initrd_range(dtb)
     if initrd and ((initrd[1] - DDR_BASE + 3) & ~3) != end:
         raise ValueError(f"{path}: preloaded image disagrees with the DTB initrd end")
+    if initrd and DDR_BASE + run_start > initrd[0]:
+        raise ValueError(f"{path}: missing preloaded words in the DTB initrd range")
     return size
 
 
@@ -877,6 +884,9 @@ def read_prebuilt_dtb(path: Path, mem_limit: int) -> bytes:
                     raise ValueError(
                         f"{path}: shim DTB slot exceeds the DTB memory bank"
                     )
+                initrd = fdt_chosen_initrd_range(dtb)
+                if initrd and initrd[0] != DDR_BASE + start + DTB_SLOT_BYTES:
+                    raise ValueError(f"{path}: initrd must start after the DTB slot")
                 return dtb
     raise ValueError(
         f"{path}: missing or truncated DTB at shim address {DDR_BASE + start:#x}"
