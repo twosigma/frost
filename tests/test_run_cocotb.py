@@ -6296,9 +6296,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_integer_exec",
             hdl_toplevel_module="vec_engine",
             description=(
-                "Integer, fixed-point ties and saturation, masked register aliases, permutation results, packed mask logic "
-                "with first reads, reduction seeds and masks at v31, overlap and vstart boundaries, "
-                "whole-register bursts, mixed-width groups "
+                "Integer, fixed-point ties and saturation, masked register aliases, permutation results "
+                "and terminal compress writes, packed mask logic with first reads, reduction seeds "
+                "and masks at v31, overlap and vstart boundaries, whole-register bursts, mixed-width groups "
                 "and continuous multiply, MAC, packed dot and reduction beats with byte enables, "
                 "packed carry, borrow and extension with exact write slots and byte enables "
                 "plus simultaneous divider returns, element routing and Zvkt operand-independent latency"

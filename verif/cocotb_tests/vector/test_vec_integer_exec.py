@@ -2281,7 +2281,7 @@ async def perm_slide_gather_compress_pipe(dut: Any) -> None:
                     )
 
     # 3. vcompress.vm: SEW=8..64, LMUL=1/8..8, all-0/all-1/alternating/edge
-    #    masks, vstart>0, vl=0, tail undisturbed, vd==vs2 / vd==vs1 safety,
+    #    masks, vstart>0, vl=0, tail undisturbed, direct executor alias stress,
     #    and pipelined 1 source element/cycle cadence.
     for sew in (8, 16, 32, 64):
         epr = vlen // sew
@@ -2351,6 +2351,30 @@ async def perm_slide_gather_compress_pipe(dut: Any) -> None:
                         assert cyc in (4 + n_el, 5 + n_el), (
                             f"compress latency sew={sew} lm={lm} n={n_el}: got {cyc}"
                         )
+
+    # Drive the reserved vd=vs1 overlap directly to check mask capture.
+    # Two selected elements across the source group leave a partial word
+    # that writes on the last cycle, when the internal state goes idle.
+    vl = vlen // 4
+    _, writes = await run_perm_op(
+        "compress",
+        0x17,
+        2,
+        8,
+        1,
+        2,
+        vl,
+        0,
+        1,
+        8,
+        16,
+        8,
+        0,
+        vs1_vals={8: 1 | (1 << (vl - 1))},
+        vs2_vals={16: 0xA5, 17: 0xB2 << (vlen - 8)},
+    )
+    assert writes == [(8, 0b11)], f"expected one partial terminal write, saw {writes}"
+    checked += 1
 
     dut._log.info(
         "perm_slide_gather_compress_pipe VLEN=%d: %d cases matched",
