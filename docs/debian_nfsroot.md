@@ -432,7 +432,8 @@ POSIX port and the Linux cross compiler. The static programs
 `frost_coremark_o3_rvc` use the same scalar ELF checks and atomic
 installation in `/usr/local/bin` as the stress program. The profiled build needs a GCC version compatible
 with the app's branch profiles. Use the pinned musl compiler for static
-builds. The ELF checks reject even unused vector routines in the C library.
+builds. The build checks the upstream source manifest. The ELF checks reject
+even unused vector routines in the C library.
 The record includes the GCC target triple so builds with different C
 libraries can be identified.
 

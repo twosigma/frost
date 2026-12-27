@@ -99,7 +99,8 @@ separate training data. The overview compares on-chip execution with two
 user-mode environments. The [full guide](sw/apps/coremark/README.md#benchmark-results)
 adds the three bare-metal DDR builds with translation off and gives validation
 throughput for all 13 configurations. The [record](sw/apps/coremark/scores.json)
-includes flags, image hashes and timings.
+identifies the measured FROST revision (`767a48ea4ede`) and gives its
+flags, image hashes and timings.
 
 With plain `-O3` on Debian, CoreMark scored 5.25 with the C extension enabled
 for its sources and 5.17 with it disabled. All other rows use the latter

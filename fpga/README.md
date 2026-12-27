@@ -695,7 +695,8 @@ Unset compiler, data set and memory overrides for these measurements.
 Use `--skip-coremark` to keep custom settings for other stages.
 
 Both official data sets must pass the reference CRCs and run for at least
-ten seconds each. On bare metal the runner checks the reported memory
+ten seconds each. The application builds check the upstream source
+manifest. On bare metal the runner checks the reported memory
 placement, build settings and configured CPU clock. On Debian it checks
 the guest executable's digest and reported compiler flags against the build.
 
@@ -705,7 +706,8 @@ with host time from the start banner to the report. A difference above 20%
 fails the measurement. Check `FROST_CPU_CLK_HZ` if the reported and elapsed
 times disagree.
 
-The runner divides iterations per second by CPU MHz and checks each data set
+The runner prints the FROST revisions for the run and the measured reference.
+It divides iterations per second by CPU MHz and checks each data set
 against its own entry in the [X3 record](../sw/apps/coremark/scores.json).
 The default allowed drop is 0.5% for bare metal and 1% for Debian and
 CoreMark-PRO. `--score-tolerance PCT` overrides all three. It accepts a

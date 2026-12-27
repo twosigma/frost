@@ -612,7 +612,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `cf_ext_test/` | Compressed double-precision FP loads and stores (Zcd) |
 | `clint_test/` | Byte through doubleword writes reach the aliased timer, advancing mtime reads fall between native samples, and the timer interrupt respects the programmed deadline |
 | `copy_pair/` | Paired cached-DDR copy, write, read, stride and chase measurements with optional continuous or periodic DMA. |
-| `coremark/` | EEMBC CoreMark, built without the C extension by default; see its [README](apps/coremark/README.md) and [Spike tools](apps/coremark/iss/README.md) |
+| `coremark/` | EEMBC CoreMark v1.02, built without the C extension by default. See its [README](apps/coremark/README.md) and [Spike tools](apps/coremark/iss/README.md). |
 | `coremark_pro/` | All nine EEMBC CoreMark-PRO workloads, loaded as `coremark_pro_<workload>`; the heap and large datasets live in DDR. `COREMARK_PRO_CACHE_COUNTERS=1` prints the cache counters' deltas over the timed region as one `FROST_CACHE_COUNTERS` line |
 | `csr_rmw_test/` | Old and new values for `csrrw`/`csrrs`/`csrrc`, including the same-register `mscratch` swap that OpenSBI's trap entry uses |
 | `csr_test/` | Checks `mstatus.MPP` and `MIE` after clearing and setting MIE with all sources masked. Covers the M-mode counter controls including `mcountinhibit`, 64-bit `mcycle`/`minstret` writes, HPM counter storage and fixed-event selectors, pure reads checked against the independent timer/retirement count, and the Zicsr rule that a `minstret` write replaces the writing instruction's own increment |
