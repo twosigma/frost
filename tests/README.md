@@ -5057,7 +5057,11 @@ The `vec_integer_exec_v*` engine benches compare completion times for the
 base-vector and Zvbb forms covered by Zvkt with opposite vector, mask and scalar
 operands. They separately compare all registers,
 tails, inactive elements and saturation against an element model across SEW,
-LMUL and rounding modes. For scaling shifts and narrowing clips, the directed
+LMUL and rounding modes. In `integer_families`, eight cases reach the
+second data register with a reduction seed, mask input or mask destination
+in `v31`. These operands still occupy one register at LMUL 2. The regular
+and widening sums start at 5 and add 7 and 11 across the register boundary.
+For scaling shifts and narrowing clips, the directed
 cases use source width `w`, counts 0, 1, 2, w−1, w, w+1 and 2w−1 in register
 forms and the subset that fits five bits in immediate forms. They check
 both retained parities, ties and adjacent representable remainders, signed

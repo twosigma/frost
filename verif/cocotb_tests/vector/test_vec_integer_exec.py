@@ -200,7 +200,7 @@ def execute(
     if name.startswith(("zext", "sext")):
         aw = sew // int(name[4:])
     is_reduction = name.startswith(("red", "wred"))
-    mask_names = {
+    packed = {
         "mandn",
         "mand",
         "mor",
@@ -212,10 +212,26 @@ def execute(
         "msbf",
         "msof",
         "msif",
-        "madc",
-        "msbc",
     }
-    accumulator = old.elem(vs1, 0, dw)
+    mask_names = packed | {"madc", "msbc"}
+    # A reduction seed or packed mask occupies one register regardless of
+    # LMUL. A speculative element read at v31 could run past the VRF even
+    # though the operation uses only the seed or a single mask bit.
+    accumulator = old.elem(vs1, 0, dw) if is_reduction else 0
+    vector_vs2 = name not in packed and name not in {"iota", "id", "mv_s_x"}
+    vector_vs1 = (
+        vector_vs2
+        and not scalar_form
+        and not is_reduction
+        and name != "compress"
+        and not name.startswith(("mv", "sext", "zext"))
+    )
+    reads_vd = name.startswith(("wmacc", "dot")) or name in {
+        "madd",
+        "nmsub",
+        "macc",
+        "nmsac",
+    }
     found = False
     count = 0
     sat = False
@@ -225,12 +241,12 @@ def execute(
         vl, start = (1, 0) if start == 0 and vl != 0 else (0, 0)
     vlmax = int(model.vlen // sew * lm)
     for i in range(start, vl):
-        a = old.elem(vs2, i, aw)
+        a = old.elem(vs2, i, aw) if vector_vs2 else 0
         bw = 16 if name == "rgatherei16" else sew
-        b = scalar if scalar_form else old.elem(vs1, i, bw)
+        b = old.elem(vs1, i, bw) if vector_vs1 else scalar
         b &= (1 << bw) - 1
         sa, sb = signed(a, aw), signed(b, bw)
-        c = old.elem(vd, i, dw) if not is_reduction else 0
+        c = old.elem(vd, i, dw) if reads_vd else 0
         mask = (old.regs[0] >> i) & 1
         active = bool(vm or mask)
         if name in {"adc", "madc", "sbc", "msbc", "mv_s_x"} or (
@@ -842,7 +858,7 @@ async def mixed_width_groups(dut: Any) -> None:
 
 @cocotb.test()
 async def integer_families(dut: Any) -> None:
-    """All encoded forms, element widths, LMULs, rounding modes and policies."""
+    """Check encoded forms, widths, LMULs, rounding, policies and v31 masks or seeds."""
     rng = random.Random(0x5A17)
     vlen = len(dut.i_xw_data)
     model = Model(vlen)
@@ -894,10 +910,30 @@ async def integer_families(dut: Any) -> None:
         for spec in SPECS
         if spec[0].startswith("wred") or (spec[2] == 3 and spec[3] is None)
     ]
+    # Enter the second data register with a one-register operand at v31.
+    # The tuples give vd, vs1, vs2. Each reduction should return 5 + 7 + 11.
+    at_top = {
+        "redsum": (1, 31, 8),
+        "wredsum": (1, 31, 8),
+        "msif": (1, 0, 31),
+        "mor": (1, 31, 8),
+        "msbf": (31, 0, 8),
+        "compress": (16, 31, 8),
+        "iota": (16, 0, 31),
+        "madc": (31, 16, 8),
+    }
+    first_top = len(cases) + len(directed)
+    directed.extend(
+        (spec, 32 if spec[0] == "wredsum" else 64, 0, False)
+        for spec in SPECS
+        if spec[0] in at_top and spec[2] in (0, 2)
+    )
+    top_checked: set[str] = set()
     last_lane: set[str] = set()
     for n, ((name, f6, f3, code), sew, rm, overlap) in enumerate(cases + directed):
         directed_case = n >= len(cases)
-        last = directed_case and name.startswith("wred")
+        top = n >= first_top
+        last = directed_case and not top and name.startswith("wred")
         width_change = name.startswith(("w", "nsr", "nclip"))
         if width_change and sew == 64:
             continue
@@ -949,6 +985,9 @@ async def integer_families(dut: Any) -> None:
         vl = rng.choice([0, 1, vlmax, rng.randrange(vlmax + 1)])
         if overlap or directed_case:
             vl = vlmax
+        if top:
+            vd, vs1, vs2 = at_top[name]
+            vl = vlen // sew + 1
         if directed_case and name != "adc":
             vm = 1
         check_operands(name, f3, f6, code, vm, vd, vs1, vs2, sew, lm)
@@ -978,6 +1017,9 @@ async def integer_families(dut: Any) -> None:
             if last and (r == vs1 or 8 <= r <= 15):
                 value = (0x8001 << (vlen - sew)) if r == 15 else 0
             model.regs[r] = value
+        if top:
+            model.regs[30], model.regs[31] = 0, 5
+            model.regs[8], model.regs[9] = 7, 11
         inputs = model.regs.copy()
         port_values = [scalar & ((1 << 64) - 1)]
         if f3 == 3:
@@ -1053,11 +1095,16 @@ async def integer_families(dut: Any) -> None:
                 if got != model.regs[r]:
                     raise AssertionError(f"{ctx} v{r}: {got:#x} != {model.regs[r]:#x}")
             checked += 1
+        if top:
+            if name in {"redsum", "wredsum"}:
+                assert model.elem(vd, 0, 64) == 5 + 7 + 11
+            top_checked.add(name)
         if last:
             assert model.elem(vd, 0, 32) == (
                 0x8001 if name == "wredsumu" else 0xFFFF8001
             )
             last_lane.add(name)
+    assert top_checked == at_top.keys()
     assert last_lane == {"wredsum", "wredsumu"}
     dut._log.info("%d instruction/width/rounding cases matched", checked)
 
