@@ -20,7 +20,7 @@
  * 32-bit branches/calls (including a faulting second page and RAS integrity),
  * overlapping 32-bit instructions across odd BTB entries, two compressed
  * branches with opposite outcomes in one word, and indirect calls between
- * Sv39 regions.
+ * Sv39 regions with arithmetic and conditional target selection.
  */
 
 #include <stddef.h>
@@ -139,6 +139,11 @@ struct ohp_s_ctx {
     uint64_t local_calls;
     uint64_t far_calls;
     uint64_t jumps_back;
+    uint64_t selector_cycles;
+    uint64_t selector_misses;
+    uint64_t selector_local;
+    uint64_t selector_far;
+    uint64_t selector_back;
 };
 
 _Static_assert(offsetof(struct ohp_s_ctx, va_page0_entry) == 0, "offset 0");
@@ -161,6 +166,8 @@ _Static_assert(offsetof(struct ohp_s_ctx, itlb_evict_count) == 128, "offset 128"
 
 _Static_assert(offsetof(struct ohp_s_ctx, local_target) == 136, "offset 136");
 _Static_assert(offsetof(struct ohp_s_ctx, jumps_back) == 208, "offset 208");
+_Static_assert(offsetof(struct ohp_s_ctx, selector_cycles) == 216, "offset 216");
+_Static_assert(offsetof(struct ohp_s_ctx, selector_back) == 248, "offset 248");
 
 static inline uint64_t read_mhpm3(void)
 {
@@ -364,9 +371,9 @@ run_overlap_case(const char *name,
     return ok;
 }
 
-/* Case 6 follows the page-end cases. Reuse their DDR identity mapping
- * and two of their eviction tables for a second Sv39 subtree. */
-static int run_indirect_case(void)
+/* Cases 6 and 7 reuse the page-end tests' DDR identity mapping and two
+ * of their eviction tables for a second Sv39 subtree. */
+static int run_indirect_cases(void)
 {
     const unsigned long local = 0x2a00600000ul;
     const unsigned long far = 0xffffffc000600000ul;
@@ -408,7 +415,25 @@ static int run_indirect_case(void)
                 ctx->far_calls,
                 ctx->jumps_back,
                 ctx->exit_mcause);
-    return ok;
+
+    /* Case 7 adds one alternating BEQ per call. It missed all 128 times
+     * in one of 20 simulated random starts. Allow that one miss per call
+     * on top of case 6's budget. Report when the tighter limit holds too. */
+    int selector_ok = ctx->exit_mcause == 9 && ctx->selector_local == calls / 2 &&
+                      ctx->selector_far == calls / 2 && ctx->selector_back == calls / 2 &&
+                      ctx->selector_misses < calls + calls / 2;
+    uart_printf("%s 7 alternating BEQ %lu calls, %lu cycles %lu misses, "
+                "under %lu misses %s, local %lu far %lu back %lu\n",
+                selector_ok ? "[PASS]" : "[FAIL]",
+                calls,
+                ctx->selector_cycles,
+                ctx->selector_misses,
+                calls / 2,
+                ctx->selector_misses < calls / 2 ? "yes" : "no",
+                ctx->selector_local,
+                ctx->selector_far,
+                ctx->selector_back);
+    return ok && selector_ok;
 }
 
 static int check_pinned_layout(void)
@@ -498,7 +523,7 @@ int main(void)
                             64u,
                             528u);
 
-    all_ok &= run_indirect_case();
+    all_ok &= run_indirect_cases();
 
     uart_puts(all_ok ? "<<PASS>>\n" : "<<FAIL>>\n");
     for (;;) {

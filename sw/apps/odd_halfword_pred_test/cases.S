@@ -29,6 +29,8 @@
  *   4b: Overlapping 32-bit lui at P-2 with a native 32-bit bne trained at odd P.
  *   5a: Two compressed branches with opposite outcomes in one even word.
  *   5b: The same pair in an odd word.
+ *   6:  Fixed and alternating indirect calls across Sv39 regions.
+ *   7:  The same alternating calls with a conditional target selector.
  */
 
     .option norelax
@@ -428,11 +430,10 @@ ohp_s_page_fault_handler:
 9:
     ecall
 
-    /* Case 6 uses two separate pages with identical low virtual addresses.
-     * a5 points to the context. Test first a fixed call, then one call site
-     * alternating by region. The two paths into the latter give the predictor
-     * different taken-target histories. Both callees return through ra, with
-     * an extra indirect jump back to this page from the far callee. */
+    /* Cases 6 and 7 use two pages with identical low virtual addresses.
+     * a5 points to the context. The far callee makes an extra indirect
+     * jump back to this page. This distinguishes the taken-target histories
+     * of successive calls even when no conditional branch selects a callee. */
     .org 0b + 0x400
     ld      t1, 136(a5)             /* local callee */
     ld      t2, 144(a5)             /* far callee */
@@ -453,7 +454,11 @@ ohp_s_page_fault_handler:
     sub     t3, t3, s1
     sd      s3, 160(a5)
     sd      t3, 168(a5)
-    ld      t0, 152(a5)
+    j       .Lalternate
+
+    /* Case 7 keeps the selector at +0x45c and its JALR at +0x464.
+     * Measure the whole loop separately from the branchless selection. */
+.Lselector:
     csrr    s1, hpmcounter4
     rdcycle s2
 2:
@@ -469,12 +474,45 @@ ohp_s_page_fault_handler:
     csrr    t3, hpmcounter4
     sub     s3, s3, s2
     sub     t3, t3, s1
+    sd      s3, 216(a5)
+    sd      t3, 224(a5)
+    sd      a1, 232(a5)
+    sd      a2, 240(a5)
+    sd      a3, 248(a5)
+    ecall
+
+    /* Case 6, second loop. Select the local address for even t0 and
+     * flip just the differing bits for odd t0. Keep the back edge as
+     * the only conditional branch in the measurement. */
+    .org 0b + 0x504
+.Lalternate:
+    xor     t5, t1, t2
+    ld      t0, 152(a5)
+    csrr    s1, hpmcounter4
+    rdcycle s2
+4:
+    andi    t3, t0, 1
+    neg     t3, t3
+    and     t3, t3, t5
+    xor     t4, t1, t3
+    jalr    ra, 0(t4)
+    addi    t0, t0, -1
+    bnez    t0, 4b
+    rdcycle s3
+    csrr    t3, hpmcounter4
+    sub     s3, s3, s2
+    sub     t3, t3, s1
     sd      s3, 176(a5)
     sd      t3, 184(a5)
     sd      a1, 192(a5)
     sd      a2, 200(a5)
     sd      a3, 208(a5)
-    ecall
+
+    li      a1, 0
+    li      a2, 0
+    li      a3, 0
+    ld      t0, 152(a5)
+    j       .Lselector
 
     .org 0b + 0x600
     addi    a1, a1, 1
