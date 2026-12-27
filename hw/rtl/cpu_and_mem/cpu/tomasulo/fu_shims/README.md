@@ -261,9 +261,10 @@ use the single-precision iteration counts. For normal operands:
 | FMV.X.*, FMV.*.X | 2 | 2 |
 
 An exact cancellation (a zero sum from normal operands) finishes a few cycles
-sooner than these ranges. Subnormal operands and results take longer, because
-the engine normalizes them a few bits per cycle. The slowest case, a double-precision FMA on
-subnormal operands, takes about 90 cycles.
+sooner than these ranges. Iterative operations can take extra cycles to
+normalize subnormal operands or results. The FP-to-integer conversion
+latencies apply to subnormal inputs as well. A double-precision FMA on
+subnormal operands takes about 90 cycles.
 
 ## Flushes
 
