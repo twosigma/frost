@@ -168,7 +168,7 @@ module coherence_l1d_put_formal #(
 
   localparam logic [3:0] Idle = 0, Lookup = 1, LookupWait = 2, Freeze = 4,
       Update = 5, UpdateWait = 6, ProbeAbsorb = 7, ProbeReply = 8;
-  localparam logic [3:0] GrantOp = 2, ProbeOp = 3, MaintOp = 4, TwinOp = 9;
+  localparam logic [3:0] StoreOp = 1, GrantOp = 2, ProbeOp = 3, MaintOp = 4, TwinOp = 9;
   wire lookup = dut.active && dut.phase_q == LookupWait && dut.array_valid;
   wire dirty = !dut.array_hit && dut.array_state == coherence_pkg::Modified &&
       !dut.array_home_current;
@@ -370,7 +370,10 @@ module coherence_l1d_put_formal #(
       p_launch : assert (!dut.next_grant_q || dut.array.phase_q == Tags);
       if (dut.array.write_pipe_q[1])
         p_write_pipe : assert (!dut.next_lookup && dut.operation_q != 0);
-      if (dut.phase_q == Freeze || dut.phase_q == Update) p_writer : assert (dut.operation_q != 0);
+      // A reused way can enter Update directly from Lookup. Carry the
+      // writer invariant back through that edge for the induction step.
+      if (dut.phase_q == Freeze || dut.phase_q == Update || dut.store_reuse_q)
+        p_writer : assert (dut.store_reuse_q ? dut.operation_q == StoreOp : dut.operation_q != 0);
       if (needs_bank && in_array) begin
         p_bank :
         assert (dut.array.bank_owner_q && !dut.array.tags_only_q &&

@@ -761,6 +761,33 @@ module coherence_l1d #(
   end
   assign probe_in = i_p;
   assign ack = i_wa;
+  // Consecutive Modified hits can alternate between two sectors. No
+  // probe, fill or eviction runs between a StoreOp and its continuation.
+  // Remember the preceding hit only within that chain. On commit, the
+  // successor is sealed as usual, including any simultaneous merge.
+  logic store_prior_valid_q, store_reuse_q;
+  logic [ADDR_WIDTH-1:5] store_prior_sector_q;
+  logic [WayBits-1:0] store_prior_way_q, store_reuse_way_q;
+  wire store_repeat = tail_addr[ADDR_WIDTH-1:5] == pending_addr_q[ADDR_WIDTH-1:5];
+  wire store_return = store_prior_valid_q && tail_addr[ADDR_WIDTH-1:5] == store_prior_sector_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      store_prior_valid_q <= 1'b0;
+      store_reuse_q <= 1'b0;
+    end else begin
+      if (phase_q == Idle || operation_q != StoreOp) store_prior_valid_q <= 1'b0;
+      else if (store_pop) store_prior_valid_q <= store_continue;
+      store_reuse_q <= store_pop && operation_q == StoreOp && store_continue &&
+          !store_zero[store_next_index] && !store_twin[store_next_index] &&
+          (store_repeat || store_return);
+    end
+    if (store_pop) begin
+      store_prior_sector_q <= pending_addr_q[ADDR_WIDTH-1:5];
+      store_prior_way_q <= way_q;
+      store_reuse_way_q <= store_repeat ? way_q : store_prior_way_q;
+    end
+  end
+
   // The first scalar in a store record contributes a lookup decision. Each
   // combined scalar contributes a buffer hit, including during a tag event.
   // Retries, probes and maintenance do not contribute demand events.
@@ -876,15 +903,18 @@ module coherence_l1d #(
       end
     end
   end
+  // The selected head goes straight to its write without a retry.
+  // A previous lookahead might already have counted its tag decision.
+  wire perf_reuse = active && store_reuse_q && !perf_store_seen_q[store_head_index];
   always_comb begin
     perf_raw = '0;
     perf_raw.store_combined = store_combined;
     perf_raw.store_combined_under_miss = store_combined && perf_outstanding != 0;
-    perf_raw.access = perf_access;
-    perf_raw.hit = perf_hit;
+    perf_raw.access = perf_access || perf_reuse;
+    perf_raw.hit = perf_hit || perf_reuse;
     perf_raw.miss = perf_access && !perf_hit;
     perf_raw.miss_outstanding = perf_outstanding;
-    perf_raw.hit_under_miss = perf_hit && perf_outstanding != 0;
+    perf_raw.hit_under_miss = (perf_hit || perf_reuse) && perf_outstanding != 0;
     perf_raw.path_hit = s3_valid_q && path_hit;
     perf_raw.path_hit_under_miss = s3_valid_q && path_hit && perf_outstanding != 0;
     perf_raw.writeback = active && phase_q == Freeze &&
@@ -3616,7 +3646,8 @@ module coherence_l1d #(
   // Skip a fast Lookup. Include Idle launches and all three write successors.
   logic array_req_valid;
   assign array_req_valid =
-      (active && ((phase_q == Lookup && !pf_skip_q) || next_store_q || next_read_q)) ||
+      (active && ((phase_q == Lookup && !pf_skip_q && !store_reuse_q) ||
+       next_store_q || next_read_q)) ||
       probe_launch || grant_launch || overlap_grant;
   coherence_array #(
       .ADDR_WIDTH(ADDR_WIDTH),
@@ -4755,7 +4786,8 @@ module coherence_l1d #(
       case (phase_q)
         Idle, Acquire: phase_base = Idle;
         Lookup:
-        if (pf_skip_q) phase_base = Idle;
+        if (store_reuse_q) phase_base = Update;
+        else if (pf_skip_q) phase_base = Idle;
         else if (array_ready) phase_base = LookupWait;
         LookupWait:
         if (array_valid) begin
@@ -5158,9 +5190,23 @@ module coherence_l1d #(
               end
             end
           end
-`ifndef FROST_XILINX_PRIMS
           Lookup:
-          if (pf_skip_q) phase_q <= Idle;
+          if (store_reuse_q) begin
+            // The promoted head supplies its own data and byte mask.
+            way_q <= store_reuse_way_q;
+            update_addr_q <= pending_addr_q;
+            image_q <= pending_data_q;
+            update_mask_q <= pending_mask_q;
+            state_q <= coherence_pkg::Modified;
+`ifdef STORE_BANK_PROOF
+            f_image_tainted <= 1'b0;
+`endif
+`ifndef FROST_XILINX_PRIMS
+            phase_q <= Update;
+`endif
+          end
+`ifndef FROST_XILINX_PRIMS
+          else if (pf_skip_q) phase_q <= Idle;
           else if (array_ready) phase_q <= LookupWait;
 `endif
           LookupWait:
@@ -5613,6 +5659,29 @@ module coherence_l1d #(
 `ifndef SYNTHESIS
   logic [7:0] reference_ready_next, reference_error_next, reference_valid_next, reference_miss_next;
 `ifndef FORMAL
+  // Independent permission history from the array's accepted writes.
+  // Any other tag write ends the run, including a probe downgrade.
+  logic [1:0] reference_store_valid_q;
+  logic [ADDR_WIDTH-1:0] reference_store_addr_q[2];
+  logic [WayBits-1:0] reference_store_way_q[2];
+  always_ff @(posedge i_clk) begin
+    if (i_rst) reference_store_valid_q <= '0;
+    else if (arr_tag_update) begin
+      if (operation_q == StoreOp && state_q == coherence_pkg::Modified)
+        reference_store_valid_q <= {reference_store_valid_q[0], 1'b1};
+      else reference_store_valid_q <= '0;
+      reference_store_addr_q[1] <= reference_store_addr_q[0];
+      reference_store_way_q[1] <= reference_store_way_q[0];
+      reference_store_addr_q[0] <= update_addr_q;
+      reference_store_way_q[0] <= way_q;
+    end
+    if (sim_reset_seen_q && !i_rst && active && store_reuse_q)
+      p_store_reuse_permission : assert (
+          (reference_store_valid_q[0] && pending_addr_q == reference_store_addr_q[0] &&
+           store_reuse_way_q == reference_store_way_q[0]) ||
+          (reference_store_valid_q[1] && pending_addr_q == reference_store_addr_q[1] &&
+           store_reuse_way_q == reference_store_way_q[1]));
+  end
   // A slot valid on two consecutive cycles holds one read, since a slot
   // reallocates only after its response clears it, and a lookup's address
   // holds from Idle through LookupWait. So the sampled sector comparison
@@ -5782,6 +5851,16 @@ module coherence_l1d #(
   end
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst) begin
+`ifndef FORMAL
+      if (active && store_reuse_q) begin
+        p_store_reuse_head : assert (phase_q == Lookup && operation_q == StoreOp &&
+            pending_q && store_selected_q == store_head_index && store_sealed[store_head_index] &&
+            !store_acquired[store_head_index] && !store_zero[store_head_index] &&
+            !store_twin[store_head_index] && pending_addr_q == lookup_addr_q);
+        p_store_reuse_exclusive : assert (store_read_turn_q && !array_req_valid &&
+            !store_pop && !probe_valid_q && !next_lookup);
+      end
+`endif
       p_store_endpoint_limit : assert ($countones(live & ep_store) <= (1 + MaxBorrowedStores));
       p_borrowed_store_limit : assert (
           $countones(live[EpSlots-1:1] & ep_store[EpSlots-1:1]) <= MaxBorrowedStores &&

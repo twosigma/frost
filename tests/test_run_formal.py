@@ -17118,7 +17118,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=238,
-        all_points=35991,
+        all_points=36025,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -17128,11 +17128,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=697,
+        registers=702,
         clock="i_clk",
         paired_free=576,
         gold_only_free=57,
-        gate_only_free=161,
+        gate_only_free=165,
         equiv_free=60,
         name_free=True,
         post_cut_checks=L1D_COMBINATIONAL_POINTS,
@@ -17142,7 +17142,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=243,
-        all_points=46342,
+        all_points=46376,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -17152,11 +17152,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=755,
+        registers=760,
         clock="i_clk",
         paired_free=593,
         gold_only_free=55,
-        gate_only_free=160,
+        gate_only_free=164,
         equiv_free=48,
         name_free=True,
         post_cut_checks=L1D_COMBINATIONAL_POINTS,
@@ -17166,7 +17166,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=245,
-        all_points=71005,
+        all_points=71039,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -17176,11 +17176,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=880,
+        registers=885,
         clock="i_clk",
         paired_free=646,
         gold_only_free=58,
-        gate_only_free=163,
+        gate_only_free=167,
         equiv_free=7,
         name_free=True,
         post_cut_checks=L1D_COMBINATIONAL_POINTS,
@@ -17190,7 +17190,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
         primitive_points=245,
-        all_points=70959,
+        all_points=70993,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -17200,11 +17200,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=870,
+        registers=875,
         clock="i_clk",
         paired_free=646,
         gold_only_free=58,
-        gate_only_free=163,
+        gate_only_free=167,
         equiv_free=7,
         name_free=True,
         post_cut_checks=L1D_COMBINATIONAL_POINTS,
@@ -25016,7 +25016,10 @@ def test_l1d_multi_partitions_complete() -> None:
         "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* "
         "c:$assert$coherence_l1d.sv:2*"
     ) in parts["coh_l1d_multi_hold_bmc"][2]
-    assert "c:$assert$coherence_l1d.sv:5*" in parts["coh_l1d_multi_read_bmc"][2]
+    assert (
+        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:6* %u"
+        in parts["coh_l1d_multi_read_bmc"][2]
+    )
 
     other = parts[other_name]
     assert len(other) == 4
@@ -25027,7 +25030,7 @@ def test_l1d_multi_partitions_complete() -> None:
         "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_* %d "
         "a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* "
         "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* c:$assert$coherence_l1d.sv:2* "
-        "c:$assert$coherence_l1d.sv:5* %u %u %u %u %u %i"
+        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:6* %u %u %u %u %u %u %i"
     )
     assert other[3] == "select -assert-count 38 t:$check r:FLAVOR=assert %i"
     assert kept_total + len(proved_path_checks) + 38 == 212

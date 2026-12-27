@@ -46,7 +46,7 @@ READ_REASON = (
     "(probe_in.opcode == coherence_pkg::ProbeRead &&\n"
     "        probe_in.reason == coherence_pkg::Replace)) &&"
 )
-LOOKUP_REQUEST = "(phase_q == Lookup && !pf_skip_q)"
+LOOKUP_REQUEST = "(phase_q == Lookup && !pf_skip_q && !store_reuse_q)"
 LATE_TURN = "(!pf_reply_q || pf_fast_q || (phase_q == Idle && probe_priority));"
 MUTATIONS = {
     # A tag write registered last cycle has not reached its counter yet.

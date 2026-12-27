@@ -207,6 +207,8 @@ always_ff @(posedge i_clk) begin
           (phase_q != LocalCheck || operation_q == ReadOp || operation_q == SCOp) &&
           (phase_q != Freeze || operation_q == GrantOp || operation_q == TwinOp ||
               operation_q == MaintOp) &&
+          (!store_reuse_q || (phase_q == Lookup && operation_q == StoreOp && !arr_tag_init &&
+              !next_lookup && !store_zero[store_head_index] && !store_twin[store_head_index])) &&
           (!next_lookup || (phase_q == UpdateWait && update_done)) &&
           (array.write_pipe_q != 2'b10 || phase_q == UpdateWait));
       if (j_service && operation_q == LookaheadOp)
