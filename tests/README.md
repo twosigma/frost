@@ -4499,7 +4499,10 @@ whole-register and mask loads at the low Sv39 canonical boundary. The checks
 cover `vl` trimming, data loaded before a fault, and `mepc`, `mcause`, `mtval`
 and `vstart` in the M-mode handler. `vec_mem_test_v256` checks Bare `x0` stride,
 zero extension of narrow indices, and the fault address and alignment of a
-four-field segment at the end of low BRAM.
+four-field segment at the end of low BRAM. The `vec_mem_test` variants check
+masked aligned 16 B and 32 B loads at each element width, including 16 B loads
+from the upper half of a sector. Empty, full, alternating and last-element
+masks check loaded, inactive and tail elements against scalar values.
 
 The `vec_stride_test_v128`, `vec_stride_test_v256`, and `vec_stride_test_v512`
 programs check strided vector loads and stores: every element width and EMUL
