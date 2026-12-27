@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_due_prove]": {
-    "seconds": 6.65,
-    "source": "local-vec-fp-options",
-    "memory_peak_bytes": 338960384
+    "seconds": 23.361,
+    "source": "local-vec-bf16-narrow",
+    "memory_peak_bytes": 299192320,
+    "memory_source": "local-vec-bf16-narrow",
+    "observations": [
+      {
+        "seconds": 6.65,
+        "source": "local-vec-fp-options",
+        "memory_peak_bytes": 338960384
+      }
+    ]
   }
 }

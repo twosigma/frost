@@ -160,15 +160,17 @@ same-width `vfcvt` and `vfclass` at FP16, FP32 and FP64, widening arithmetic
 and `vfwmaccbf16.{vv,vf}` when `Zvfbfmin`/`Zvfbfwma` is enabled and
 `Bf16Rolling` is `0` (including four lanes at VLEN 256), whenever
 overlap is allowed, the widest operand spans multiple registers and neither
-side uses forwarding. Operations outside FMA/misc (`vfdiv`, `vfsqrt`, `vfcvt`,
+side uses forwarding. Four-lane builds also admit BF16 narrowing under
+these conditions. Operations outside FMA/misc (`vfdiv`, `vfsqrt`, `vfcvt`,
 `vfrec7`, `vfrsqrt7`, and BF16 conversions) dynamically step at `beat_width=2`
-on the two full lanes. Narrowing conversions (`vfncvt.*`) and non-streaming or
-iterative operations remain excluded. The executor keeps the entire mask and
-uses absolute element offsets. For multi-beat register groups, the penultimate
-beat saves the last beat and replaces the operand snapshot; for effective
-four-wide streams (`beat_width=4`) whose widest operand is FP64 (4-lane FP64
-FMA/misc and FP32-to-FP64 widening FMA/add/sub/mul, giving `last_pair == 0`,
-one beat per 256-bit register), `roll_single` reads ahead by three words and
+on the two full lanes. Other narrowing conversions (`vfncvt.*`), non-streaming
+operations and iterative operations remain excluded. The executor keeps
+the entire mask and uses absolute element offsets. For multi-beat register
+groups, the penultimate beat saves the last beat and replaces the operand
+snapshot. For effective four-wide streams (`beat_width=4`) whose widest
+operand is FP64 (4-lane FP64 FMA/misc and FP32-to-FP64 widening
+FMA/add/sub/mul, giving `last_pair == 0`, one beat per 256-bit register),
+`roll_single` reads ahead by three words and
 extracts each arriving word directly. Conversions producing FP64 step at
 `beat_width=2` on the two full lanes and therefore take two beats per 256-bit
 register (`roll_short`). A masked beat can step without launching any lane. A
@@ -713,15 +715,13 @@ All configured FMA lanes expand raw multiplicands at the direct FP32 FMA input. 
 the original input for both the stored result and tininess (BF16 conversions
 step at `beat_width=2`). Both paths return nine clocks after lane acceptance.
 The dedicated `Bf16Rolling` path applies to registered two-lane VLEN 256
-streams starting at zero with more than eight elements. With four lanes at
-VLEN 256, `Bf16Rolling` is disabled and `vfwmaccbf16.{vv,vf}`
-and `vfwcvtbf16.f.f.v` use the ordinary `FROST_VEC_FP_ROLLING` path when
-enabled. Narrowing cannot use this path. At VLEN 256 a 64-element
-`vfncvtbf16.f.f.w` takes 74 clocks with four lanes versus 46 with two
-lanes with dedicated read-ahead, measured from acceptance through completion.
-In a VLEN 256 processor simulation, 36 such conversions took 2,831 cycles
-with four lanes and 1,823 cycles with two.
-A missing read token falls back to the ordinary register read
+streams starting at zero with more than eight elements. With four lanes
+at VLEN 256, `Bf16Rolling` is disabled. The general `FROST_VEC_FP_ROLLING`
+path covers both BF16 conversions and the MACs when enabled. Narrowing
+consumes four pairs from each FP32 source register. The source advances
+every group and the BF16 destination advances every second group. The
+executor checks both addresses against these strides before installing
+the data. A missing read token falls back to the ordinary register read
 sequence. Restarts, shorter streams and other configurations use the ordinary
 sequence throughout.
 

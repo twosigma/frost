@@ -5174,6 +5174,11 @@ launches. Other cases hold underflow, overflow and inexact flags in either
 lane while the other finishes, omit the busy lane from the next mask and
 reset with two live tags.
 
+In the four-lane VLEN 256 configuration with registered reads,
+`bf16_narrow_read_ahead` checks launch, write and flag cycles for three
+consecutive conversions at LMUL 1, 2 and 4. It also checks masked tails,
+in-place conversion and a destination ending at v31.
+
 With the default sum unit, dependent same-width ordered additions start
 three, four or five clocks apart at FP16, FP32 or FP64 when operands are
 ready. Two-element ordered widening sums check seven and eight clocks
@@ -9259,9 +9264,10 @@ controls, plus `vec_bf16_stream_rolling_v256` and
 `vec_bf16_stream_unreg_v256`. With registered reads at VLEN 256, a
 widening conversion starting at element zero can use ordinary FP
 read-ahead beyond eight elements even when BF16 read-ahead is disabled.
-Narrowing and BF16 multiply-accumulate need the BF16 option for that
-schedule. Set `FROST_BF16_EXHAUSTIVE=1` for the long
-stream sweep. Conversion tests exhaust widening and sample narrowing.
+The four-lane executor can also read ahead for narrowing on the
+ordinary path. With two lanes, narrowing uses the dedicated BF16 path.
+BF16 multiply-accumulate can use either path. Set
+`FROST_BF16_EXHAUSTIVE=1` for the long stream sweep. Conversion tests exhaust widening and sample narrowing.
 Use `vec_bf16_vmu_default_v256` to check memory reservations with the
 shipped early loads and fast turnaround. The local
 `vec_bf16_dot_default_v256` case mixes BF16, packed dots and FP
