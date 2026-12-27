@@ -1151,6 +1151,14 @@ SCRIPT_FORMS: tuple[CommandForm, ...] = (
         log_kind="pass",
     ),
     CommandForm(
+        "setundef_zero_undriven",
+        "setundef",
+        required_flags=frozenset({"-zero", "-undriven"}),
+        rejected_reason="-undriven -zero fixes both undefined bits and undriven nets",
+        transition="act",
+        log_kind="pass",
+    ),
+    CommandForm(
         "abc",
         "abc",
         opt_args=(("-g", (AND_GATE,)), ("-exe", (ABC_STDIO_ARG,))),
