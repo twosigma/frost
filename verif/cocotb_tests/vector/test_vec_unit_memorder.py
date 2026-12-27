@@ -750,6 +750,13 @@ class Harness:
         )
         self.pending.append({"id": rid, "data": payload, "due": self.cycle + delay})
 
+    def release_vmt(self, done_mask: int) -> None:
+        """Return slots after this edge's allocation, including on the last edge."""
+        for idx in range(4):
+            if done_mask >> idx & 1:
+                assert idx not in self.free_vmt, f"VMT entry {idx} freed twice"
+                self.free_vmt.append(idx)
+
     async def run(self, program: list[Op], limit: int = 20000, lmul: int = 1) -> None:
         """Dispatch, complete and retire the program; wait until the unit drains."""
         b = self.bench
@@ -762,12 +769,7 @@ class Harness:
         next_tag = 0
         commit: dict[str, int] = {}
         cdb_at: dict[int, int] = {}
-        freed: list[int] = []
         for _ in range(limit):
-            # A table entry released on the last edge can be allocated again
-            # one cycle later, as in the production table.
-            self.free_vmt += freed
-            freed = []
             pulses: dict[str, int] = dict(commit)
             commit = {}
             if next_op < len(program) and len(rob) < 8:
@@ -822,12 +824,7 @@ class Harness:
             b.set_state(i_lc_req_ready=int(self.rng.random() < 0.8))
             s = await self.step(pulses)
             self.accept(s["req"])
-            for idx in range(4):
-                if s["done_mask"] >> idx & 1:
-                    assert idx not in self.free_vmt + freed, (
-                        f"VMT entry {idx} freed twice"
-                    )
-                    freed.append(idx)
+            self.release_vmt(s["done_mask"])
             if s["comp"]["valid"]:
                 assert rob and s["comp"]["tag"] == rob[0]["tag"], (s["comp"], rob)
                 tag = rob[0]["tag"]
@@ -882,7 +879,7 @@ class Harness:
                 and not commit
                 and not self.pending
                 and s["idle"]
-                and len(self.free_vmt) + len(freed) == 4
+                and len(self.free_vmt) == 4
             ):
                 assert not self.queue and not self.slots and not self.checked_release
                 assert self.retired_memory == self.plans.keys()
@@ -925,6 +922,7 @@ async def check_program(
     h.response_delay = response_delay
     await h.bench.reset()
     await h.run(program, lmul=lmul)
+    assert sorted(h.free_vmt) == [0, 1, 2, 3]
     ref = Reference(h.vlen, init_mem, lmul=lmul)
     for op in program:
         ref.run(op)
@@ -3369,15 +3367,12 @@ async def test_zvvm_tile_memorder(dut: Any) -> None:
         next_tag = 0
         commit: dict[str, int] = {}
         cdb_at: dict[int, int] = {}
-        freed: list[int] = []
         vtox_results: list[int] = []
         unc_due: tuple[int, int] | None = None
         linear_tile_spans = 0
         elem_run_tiles = 0
 
         for _ in range(12000):
-            h.free_vmt += freed
-            freed = []
             pulses: dict[str, int] = dict(commit)
             commit = {}
             if unc_due is not None and h.cycle == unc_due[0]:
@@ -3462,8 +3457,7 @@ async def test_zvvm_tile_memorder(dut: Any) -> None:
                 cdb_at[tag] = h.cycle
                 if any(r["tag"] == tag and r["op"]["kind"] == "vtox" for r in rob):
                     vtox_results.append(s["comp"]["value"] & 0xFFFF_FFFF)
-            if s["done_mask"]:
-                freed.extend(i for i in range(4) if (s["done_mask"] >> i) & 1)
+            h.release_vmt(s["done_mask"])
             if rob:
                 head = rob[0]
                 if head["op"]["kind"] in ("vmem", "vtox"):
@@ -3490,7 +3484,7 @@ async def test_zvvm_tile_memorder(dut: Any) -> None:
                 and not h.pending
                 and unc_due is None
                 and s["idle"]
-                and len(h.free_vmt) + len(freed) == 4
+                and len(h.free_vmt) == 4
             ):
                 break
         else:
@@ -3555,6 +3549,7 @@ async def test_zvvm_tile_memorder(dut: Any) -> None:
         },
     ]
     vtox, s1_lin, s1_run = await exec_stream(s1_ops, lmul=1, vl=epr32)
+    assert sorted(h.free_vmt) == [0, 1, 2, 3]
     assert s1_lin >= 6 and s1_run == 0, (s1_lin, s1_run)
 
     # Apply exact architectural reference for Stream 1.
@@ -3575,7 +3570,7 @@ async def test_zvvm_tile_memorder(dut: Any) -> None:
         )
 
     # Stream 2 (m2, VL=2*epr32): non-linear element-run tiles (LD=5, LD=2^62,
-    # transposed & non-transposed, masked v0 store 0x10b57027) behind busy arith!
+    # transposed & non-transposed, masked v0 store 0x10c57027) behind busy arith!
     vl_m2 = 2 * epr32
     s2_ops: list[dict[str, Any]] = [
         # Seed v0 mask = 0x55555555 via vmv.v.x v0
@@ -3639,6 +3634,7 @@ async def test_zvvm_tile_memorder(dut: Any) -> None:
         },
     ]
     _, s2_lin, s2_run = await exec_stream(s2_ops, lmul=2, vl=vl_m2)
+    assert sorted(h.free_vmt) == [0, 1, 2, 3]
     assert s2_lin >= 2 and s2_run >= 5, (s2_lin, s2_run)
 
     # Apply exact architectural reference for Stream 2.
