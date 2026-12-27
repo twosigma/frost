@@ -681,6 +681,10 @@ writes it whole in a clock when neither of them writes. An instruction writes
 at most four registers and the queue holds four, so it never applies
 backpressure. Each granted register write removes one pending write. The
 FP context keeps the destination mask reserved until it retires.
+The arbiter uses the integer executor's read reservation and the two
+integer write enables directly. Matrix execution takes the ports only
+when both executors have drained and no pair is active. Its write enable
+therefore steers the physical port without feeding the FP queue grant.
 
 After the paired queue has requested port 0 for 32 consecutive clocks
 without a grant, `vec_unit` stops granting issue to dots and group forms.

@@ -207,7 +207,7 @@ module vec_engine #(
   logic [4:0] aux_waddr, int_exec_waddr, int_waddr;
   logic [VLEN-1:0] aux_wdata, int_exec_wdata, int_wdata;
   logic [Bytes-1:0] aux_wbe, int_exec_wbe, int_wbe;
-  logic int_we, d_extra, aux_rd_slot_next;
+  logic int_we, d_extra;
   assign d_extra = riscv_pkg::vector_int_exec_ok(i_insn);
   vec_int_exec #(
       .VLEN(VLEN),
@@ -370,7 +370,6 @@ module vec_engine #(
     assign aux_waddr = mx_busy_q ? mx_waddr : int_exec_waddr;
     assign aux_wdata = mx_busy_q ? mx_wdata : int_exec_wdata;
     assign aux_wbe = mx_busy_q ? mx_wbe : int_exec_wbe;
-    assign aux_rd_slot_next = mx_busy_q ? 1'b0 : int_exec_rd_slot_next;
     assign o_int_stream_ready = !mx_busy_q && int_exec_stream_ready;
     assign o_int_final_read = !mx_busy_q && int_exec_final_read;
     assign o_int_finishing = !mx_busy_q && int_exec_finishing;
@@ -395,7 +394,6 @@ module vec_engine #(
     assign aux_waddr = int_exec_waddr;
     assign aux_wdata = int_exec_wdata;
     assign aux_wbe = int_exec_wbe;
-    assign aux_rd_slot_next = int_exec_rd_slot_next;
     assign o_int_stream_ready = int_exec_stream_ready;
     assign o_int_final_read = int_exec_final_read;
     assign o_int_finishing = int_exec_finishing;
@@ -409,8 +407,8 @@ module vec_engine #(
   end
   if (Pair) begin : gen_pair_ports
     // One flop owns read ports 0..3 for a sharing FP instruction. Once
-    // i_pair_fp is active, i_pair_yield suppresses aux_rd_slot_next when FP
-    // asks for the next clock so FP wins fp_rd_grant_q on that edge and
+    // i_pair_fp is active, i_pair_yield suppresses int_exec_rd_slot_next
+    // when FP asks for the next clock so FP wins fp_rd_grant_q on that edge and
     // i_pair_grant pauses the integer multiplier read for that clock (on the
     // initial FP join, if a dot already reserved that clock before pair_fp_q
     // makes yield effective, the first PRE request can wait once). Every other
@@ -424,13 +422,18 @@ module vec_engine #(
         fp_rd_grant_q <= 1'b0;
         starve_q <= '0;
       end else begin
-        fp_rd_grant_q <= fp_rd_req_next && !aux_rd_slot_next;
+        fp_rd_grant_q <= fp_rd_req_next && !int_exec_rd_slot_next;
         if (!(i_pair_fp && fp_we && !fp_wr_grant)) starve_q <= '0;
         else if (!starve_q[5]) starve_q <= starve_q + 6'd1;
       end
     end
     assign fp_rd_grant = fp_rd_grant_q;
-    assign fp_wr_grant = !(aux_we || int_we);
+    // Only the integer executor and group pipe can compete with a paired
+    // FP write. Use their write controls directly. Waiting for aux_we
+    // would put matrix ownership on the path through queue pop and context
+    // release to the next read grant. Matrix still owns the physical ports
+    // while busy, when there is no pair and neither side requests a slot.
+    assign fp_wr_grant = !(int_exec_we || int_we);
     assign fp_rd_sel = i_pair_fp ? fp_rd_grant_q : !fp_idle;
     assign fp_wr_sel = i_pair_fp ? fp_wr_grant : !fp_idle;
     assign o_pair_starved = starve_q[5];
@@ -441,7 +444,7 @@ module vec_engine #(
     assign fp_wr_sel = !fp_idle;
     assign o_pair_starved = 1'b0;
     logic unused;
-    assign unused = &{1'b0, aux_rd_slot_next, fp_rd_req_next};
+    assign unused = &{1'b0, int_exec_rd_slot_next, fp_rd_req_next};
   end
   // Echo ownership and the actual post-arbitration rows to the FP reader.
   assign fp_read_selected = crypto_idle && fp_rd_sel;
@@ -1167,9 +1170,9 @@ module vec_engine #(
   end
   if (Pair) begin : gen_check_pair
     // The integer executor samples its rows on the edge that ends this clock.
-    logic aux_slot_q;
+    logic int_slot_q;
     always_ff @(posedge i_clk) begin
-      aux_slot_q <= !i_rst && aux_rd_slot_next;
+      int_slot_q <= !i_rst && int_exec_rd_slot_next;
       if (eng_reset_seen_q && !i_rst) begin
         p_pair_idle_ready : assert ((!fp_idle || fp_ready) && (!i_fp_valid || fp_ready));
         p_pair_admission :
@@ -1177,10 +1180,15 @@ module vec_engine #(
                 (crypto_idle && o_no_compare && !i_fp_valid && !i_fp_prepare && !i_crypto_valid));
         p_pair_join : assert (!i_fp_join || (i_fp_valid && o_pair_fp_ready));
         p_pair_level : assert (!(i_pair_fp && !fp_idle) || u_fp_exec.dot_pair_q);
+        // Check the reservation against the actual port whenever it can
+        // steer a write or a pop, including the last clock of a pair.
+        p_pair_write_grant : assert (!(i_pair_fp || fp_we) || fp_wr_grant == !(aux_we || int_we));
+        p_pair_matrix_quiet :
+        assert (!mx_busy_q || !(int_exec_rd_slot_next || fp_rd_req_next || fp_we));
         p_pair_one_writer : assert ($onehot0({crypto_we, aux_we, int_we}));
         // One owner reads in each clock, and each consumer gets its own rows.
-        p_pair_read_clash : assert (!(fp_rd_grant && aux_slot_q));
-        if (aux_slot_q && i_pair_fp) p_pair_aux_rows : assert (rf_raddr[3:0] == aux_raddr);
+        p_pair_read_clash : assert (!(fp_rd_grant && int_slot_q));
+        if (int_slot_q && i_pair_fp) p_pair_aux_rows : assert (rf_raddr[3:0] == aux_raddr);
         if (fp_rd_grant) p_pair_fp_rows : assert (i_pair_fp && rf_raddr[3:0] == fp_raddr);
         if (fp_read_selected) p_pair_echo_rows : assert (rf_raddr[3:0] == fp_raddr);
         if (seq_valid_q && i_pair_fp) p_pair_group_read : assert (o_pair_rd_done);
