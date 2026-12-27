@@ -762,6 +762,7 @@ def test_fast_checks_run_exact_lanes_keep_going_and_report_first_failure(
         [
             "pytest",
             "tests",
+            "fpga/ooc/tests",
             "-m",
             "not cocotb and not synthesis and not formal and not slow",
             "-v",

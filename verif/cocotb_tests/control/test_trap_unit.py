@@ -624,6 +624,47 @@ async def test_registered_interrupt_requires_current_mie(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_breakpoint_route_by_privilege(dut: Any) -> None:
+    """Route a breakpoint by the current privilege's ebreak bit before delegation."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    pc = 0x8000_1002
+    for priv, bit in ((PRIV_U, 0), (PRIV_S, 1), (PRIV_M, 2)):
+        for mask in range(8):
+            for delegated in (False, True):
+                await _reset(dut)
+                dut.i_priv.value = priv
+                dut.i_dcsr_ebreak.value = mask
+                dut.i_medeleg.value = int(delegated) << 3
+                dut.i_exception_valid.value = 1
+                dut.i_exception_cause.value = 3
+                dut.i_exception_pc.value = pc
+                await RisingEdge(dut.i_clk)
+                dut.i_exception_valid.value = 0
+                await Timer(1, unit="ns")
+
+                debug = bool(mask & (1 << bit))
+                supervisor = not debug and delegated and priv != PRIV_M
+                case = (priv, mask, delegated)
+                assert int(dut.o_trap_taken.value), case
+                assert not int(dut.o_trap_no_csr.value), case
+                assert int(dut.o_trap_pc.value) == pc, case
+                assert bool(dut.o_trap_to_d.value) == debug, case
+                assert bool(dut.o_trap_to_s.value) == supervisor, case
+                assert bool(dut.o_trap_enter_d.value) == debug, case
+                assert bool(dut.o_trap_save_s.value) == supervisor, case
+                assert bool(dut.o_trap_save_m.value) == (
+                    not debug and not supervisor
+                ), case
+                if debug:
+                    assert int(dut.o_dbg_cause.value) == 1, case
+                else:
+                    assert int(dut.o_trap_cause.value) == 3, case
+                    assert int(dut.o_trap_target.value) == (
+                        0x5000 if supervisor else 0x1000
+                    ), case
+
+
+@cocotb.test()
 async def test_exception_waits_for_committed_store_drain(dut: Any) -> None:
     """A load exception is not taken until the committed stores have drained."""
     Clock(dut.i_clk, 10, unit="ns").start()

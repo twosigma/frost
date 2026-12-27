@@ -63,16 +63,11 @@ def avls(op: str, limit: int) -> Iterator[tuple[int, int]]:
         yield 0, 0
         for bit in range(5):
             yield 1 << bit, 0
-        for avl in (
-            0,
-            1,
-            max(0, limit - 1),
-            limit,
-            limit + 1,
-            1 << 16,
-            1 << 63,
-            (1 << 64) - 1,
-        ):
+        # Include both ends of the strip-mining interval and every result
+        # that can be reused as an AVL. Exercise zero and one even with vill.
+        for avl in range(max(2, 2 * limit + 1)):
+            yield 31, avl
+        for avl in (1 << 16, 1 << 63, (1 << 64) - 1):
             yield 31, avl
 
 
@@ -147,7 +142,15 @@ async def configuration_matrix(dut: Any) -> None:
             6 if (zvvm_state and op == "VSETVL") else 0
         )
         assert len(legal) == expected_legal
-        assert checked == (256 + bits - 8) * (32 if op == "VSETIVLI" else 14)
+        if op == "VSETIVLI":
+            assert checked == (256 + bits - 8) * 32
+        else:
+            # Nine probes for x0, source selection and large AVLs, then
+            # 0..2*VLMAX for legal types or just 0 and 1 for illegal ones.
+            extra = sum(
+                2 * capacity(vlen, t, zvvm_state=zvvm_state, op=op) - 1 for t in legal
+            )
+            assert checked == 11 * (256 + bits - 8) + extra
         dut._log.info(
             "%s VLEN=%d zvvm=%d checked=%d legal types=%d",
             op,
