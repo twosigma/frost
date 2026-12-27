@@ -11274,6 +11274,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GMEM_RS_FP_COOLDOWN_SHORT=1",
         ),
     ),
+    "lq_coherence_port": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_lq_coherence_port",
+        hdl_toplevel_module="lq_coherence_port",
+        description="DMA replay of pending and resident load observations at the port interface",
+        required_cases=("test_pending_observation",),
+        verilator_extra_args=("--assert",),
+        unit_shard="a",
+    ),
     "tomasulo_coherence": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_coherence",
         hdl_toplevel_module="tomasulo_wrapper",
