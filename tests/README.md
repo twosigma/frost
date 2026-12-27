@@ -3241,11 +3241,10 @@ FROST_RANDOM_START_SEED=1 ./scripts/frost.py cocotb hello_world
 FROST_RANDOM_START_SEED=1 FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world
 ```
 
-A unit bench that drives its top's ports sees this state directly. Drive every
-input, idle ones included: an undriven input holds a random value, or zero if
-its port declares a default, which Verilator does not apply at the top level.
-Until reset has been clocked, outputs may reflect random state too, so check
-and record them only after the first edge with reset asserted.
+Drive every top-level input in a unit bench, including idle inputs.
+With random startup, an undriven input without a declared default can
+take a seeded random value. Sample outputs after the first clock edge
+with reset asserted.
 
 The mode uses `--x-initial unique`, `--x-assign unique`, `--x-initial-edge`,
 and Verilator's seeded random reset. Initial edges let an asynchronous reset
@@ -5121,8 +5120,9 @@ auto-gating by default and one error for each explicit override.
 * `vec_fp_roll_stall` reduces lane readiness with its matching prediction
   and checks cancellation and retention of the last pair. The first
   pair issues four clocks after acceptance. Two-pair read-ahead needs
-  one more clock for extraction. A stall on a due read requires one
-  fresh address, then consecutive launches through the remaining rows.
+  one more clock for extraction. A stall when a short group needs the
+  next word forces a fresh address. The test checks that read-ahead
+  restarts and launches consecutive beats through the remaining rows.
   The four-lane overlap bench checks a short FP64 add followed by
   independent FP32 and FP64 minimum, maximum, sign and class operations.
 * `vec_fp_refill_identity` perturbs a response only at consumption and
@@ -6936,7 +6936,7 @@ settings to the tool directly, as in
 | Variable | Purpose |
 |----------|---------|
 | `COCOTB_TEST_FILTER` | Test-function regex. The runner appends `$` to the value passed through `--testcase`. |
-| `COCOTB_RANDOM_SEED` | Random seed (set by `--random-seed`) |
+| `COCOTB_RANDOM_SEED` | Cocotb stimulus seed. The CLI's `--random-seed` sets it and supplies a DDR timing seed when `FROST_DDR_MODEL_SEED` is unset. |
 | `FROST_BOUNDARY_NEGATIVE` | Set to the directed case name in the boundary log (for example `mask`) to inject a result mismatch. |
 | `FROST_COCOTB_MEM_CONFIG` | Application memory tier (`bram` default, or `ddr`) |
 | `EXTRA_CFLAGS` | Additional firmware compiler flags. `scripts/frost.py` forwards them to the container. |
@@ -6946,7 +6946,7 @@ settings to the tool directly, as in
 | `FROST_DDR_MAX_STALL` | Maximum consecutive injected stalls on each of AR, AW and W independently (0..65535, default 3 in stress mode, otherwise 0). A full queue can still block requests. |
 | `FROST_DDR_{RD,WR,AR,AW,W}_SEED` | Override individual service or READY phases with values from 1 to 65535. |
 | `FROST_DDR_WATCHDOG` | AR no-progress limit in cycles (default 1024, 0 disables). Deliberate READY stalls, outstanding countdowns and response backpressure do not count. |
-| `WAVES=1` | Write FST waveforms to `tests/dump.fst` |
+| `WAVES=1` | Write `dump.fst` in the simulation working directory, which defaults to `tests/` |
 | `FROST_COVERAGE=1` | Build with line and branch coverage and the cover points (see [Coverage](#coverage)) |
 | `FROST_COVERAGE_TOGGLE` | With `FROST_COVERAGE=1`: `0` (the default) disables toggle coverage, `1` collects the default set, and `control` selects control signals. Both toggle sets build `frost` with `--public-flat-rw`. |
 | `FROST_COVERAGE_DIR` | Where each run writes its coverage file (default `tests/coverage`; a relative path starts at the repository root) |
@@ -7014,16 +7014,8 @@ Burst serialization, arbitration and backpressure can postpone transfers.
 
 ### Build products
 
-The image defaults both `tests/Makefile` cocotb models and the native runner
-(`hw/sim/native/Makefile`) to `clang++`. In CI, `test-native` pins
-`FROST_NATIVE_CXX=g++` (and the standalone `tests/net10g/` harnesses keep their
-own `g++` Makefile), so a full CI run still compiles the design with both
-compilers. `FROST_SIM_CXX=g++` builds the `tests/Makefile` cocotb models with
-GCC, and `FROST_NATIVE_CXX=g++` is the portable rollback to GCC for the native
-runner across `scripts/frost.py` and CI (for direct `make -C hw/sim/native`,
-command-line `CXX=g++` overrides an inherited `FROST_NATIVE_CXX`, while
-environment `CXX=g++` has lower precedence and is not forwarded by
-`scripts/frost.py`). CI takes `FROST_SIM_CXX` and `FROST_NATIVE_CXX` from the workflow's `env`,
+See the [tooling guide](../docs/tooling.md#tool-versions) for the C++ compiler
+defaults and overrides. CI takes `FROST_SIM_CXX` and `FROST_NATIVE_CXX` from the workflow's `env`,
 which the planner, the model producers and every consumer read, so changing one
 setting there moves all of them together with the model bundle keys and the
 simulation reuse keys. `test_run_cocotb.py` cleans a build made by the other
@@ -9539,6 +9531,9 @@ coverage across every architecture:
    RTL default changes.
 
 ## Integrated Matrix Extension (`Zvvm` 0.9.0) checks
+
+The [matrix switch table](../fpga/README.md#vector-and-floating-point-switches)
+lists the default settings by vector width.
 
 `tests/test_zvvm.py` checks the shared `fpga/common/zvvm.py` settings,
 complete accept/reject elaboration oracle across VLEN 128, 256, and 512,
