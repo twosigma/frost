@@ -19,8 +19,8 @@
 //
 // The CPU and the loader share the BRAM. The first offered write puts the CPU
 // in reset, and a gate between the two AXI cores holds that write until the
-// CPU clock domain has handed the BRAM over. Only the loader's release command
-// ends that reset, so the CPU never runs a partial image.
+// CPU clock domain has handed the BRAM over. A successful release command
+// ends that reset. The loader must restart the image after an interrupted load.
 //
 // The CPU issues nothing new in reset, but bus writes it issued earlier still
 // finish. A BRAM store can wait behind a DDR write for as long as the DDR
@@ -144,7 +144,7 @@ module xilinx_bram_loader #(
   // activity paths cannot look like release permission if every clear and its
   // effect arrive within one CPU/4 clock. There is no timeout
   // and a board reset does not end the hold, so a load that stalls or fails
-  // leaves the CPU in reset until this or a later load sends the release key,
+  // leaves the CPU in reset until a load completes a successful release,
   // or the FPGA is configured again. FPGA configuration starts without a hold,
   // so the built-in image runs without a loader. The address and key must match
   // fpga/load_software/file_to_bram.tcl.
@@ -200,7 +200,7 @@ module xilinx_bram_loader #(
 
   // Pass one write at a time. The gate closes only between writes, so neither
   // AXI core sees an offer withdrawn. The accepted address and data show whether
-  // a write is the release command, and its response puts that into effect. The
+  // a write is the release command, and an OKAY response puts it into effect. The
   // BRAM strobes cannot show it: a write without byte enables has none, and the
   // controller raises them before it accepts the write.
   logic aw_command_q = 1'b0, w_key_q = 1'b0;
@@ -226,6 +226,7 @@ module xilinx_bram_loader #(
         aw_command_q <= 1'b0;
         w_key_q <= 1'b0;
         release_q    <= !image_load_reset_n && aw_taken_q && w_taken_q &&
+            (axi_write_response == 2'b00) &&
             aw_command_q && w_key_q && !write_offer;
       end else begin
         if (controller_awvalid && controller_awready) begin

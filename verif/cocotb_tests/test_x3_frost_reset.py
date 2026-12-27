@@ -557,6 +557,7 @@ class _Loader:
             self.bridge.stall_r,
             self.controller.stall_aw,
             self.controller.stall_w,
+            self.controller.write_response,
         ):
             pin.value = 0
         self.controller.early_strobe.value = int(early)
@@ -758,6 +759,31 @@ async def test_jtag_read_preserves_image_hold(dut: Any, held: bool) -> None:
     assert load.writes == writes
     if held:
         await load.finish()
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(early=(False, True), response=(1, 2, 3))
+async def test_failed_release_keeps_hold(dut: Any, early: bool, response: int) -> None:
+    """An EXOKAY, SLVERR, or DECERR response to a valid key must leave the CPU held."""
+    load = _Loader(dut)
+    await load.boot(early)
+    await load.offer("AD", 0x40, 1)
+    await load.advance(2 * DRAIN)
+    responses = int(load.bridge.responses.value)
+    load.bridge.stall_b.value = 1
+    load.controller.write_response.value = response
+    await load.offer("AD", COMMAND, RELEASE)
+    await load.advance(8)
+    assert load.bridge.m_axi_bvalid.value
+    assert int(load.bridge.m_axi_bresp.value) == response
+    load.bridge.stall_b.value = 0
+    await load.advance(2 * DRAIN)
+    assert int(load.bridge.responses.value) == responses + 1
+    assert not load.p.o_image_load_rst_n.value, "failed key released the CPU"
+    load.assert_held()
+    load.controller.write_response.value = 0
+    await load.finish()
+    assert load.writes == [(0x40, 1)]
 
 
 @cocotb.test(timeout_time=60, timeout_unit="us")

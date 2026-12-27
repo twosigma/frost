@@ -645,10 +645,10 @@
     "x3_ddr_init_two_beats": 24,
     "x3_ecc_consumer": 14,
     "x3_ecc_reader": 14,
-    "x3_frost_reset": 39,
-    "x3_frost_reset_div2": 54,
-    "x3_frost_reset_div3": 53,
-    "x3_frost_reset_div4": 37,
+    "x3_frost_reset": 128,
+    "x3_frost_reset_div2": 95,
+    "x3_frost_reset_div3": 120,
+    "x3_frost_reset_div4": 99,
     "x3_nic_gty": 78,
     "x3_nic_gty_mac": 112,
     "x3_nic_gty_supervisor": 13,
@@ -3544,6 +3544,25 @@
       "additional_simulation_seconds": {
         "tomasulo_wrapper_wbuf": 0.26
       }
+    },
+    {
+      "base_commit": "8f0310b86d2b8f08e13ae027d61c6515ed61886a",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds and complete X3 reset suites with line and toggle coverage and seeded startup. Wall time includes compilation and simulation. The reported peak is the largest child-process RSS.",
+      "test_source_sha256": "2f6046b71dceef4c16e8e5ec28c20f6ab254fb08d88deb16df6892d903844b90",
+      "measured_seconds": {
+        "x3_frost_reset": 57.738,
+        "x3_frost_reset_div2": 43.106,
+        "x3_frost_reset_div3": 54.496,
+        "x3_frost_reset_div4": 44.573
+      },
+      "child_peak_rss_bytes": {
+        "x3_frost_reset": 188088320,
+        "x3_frost_reset_div2": 187695104,
+        "x3_frost_reset_div3": 189063168,
+        "x3_frost_reset_div4": 190103552
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -3648,7 +3667,7 @@
     "Unit Tests D": 2367,
     "Unit Tests E": 3369,
     "Unit Tests F": 6660,
-    "Unit Tests G": 2379,
+    "Unit Tests G": 2410,
     "Unit Tests H": 2467,
     "Unit Tests I": 2925,
     "Unit Tests J": 4491

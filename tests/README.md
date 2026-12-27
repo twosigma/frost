@@ -7535,10 +7535,12 @@ zero on reads.
 Three more loader cases run with both orders of the BRAM controller: strobes
 after it accepts a write, and strobes before that, as in the generated core. A
 write without byte enables directly behind the release command must keep the
-CPU held until a new command. A release command whose response stays waiting
-must hold the CPU until that response is accepted. A write above the image must
+CPU held until a new command. A release command holds the CPU until its OKAY
+response is accepted. A write above the image must
 not reach the BRAM, and the release key at an address that differs from the
-command's in any upper bit must not end the hold.
+command's in any upper bit must not end the hold. A fourth case runs with
+both strobe orders and checks that EXOKAY, SLVERR and DECERR leave the hold
+in place until another release command succeeds.
 Two more cases (`test_reset_during_write_after_key_keeps_hold` and
 `test_reset_during_half_write_after_key_keeps_hold`) model skewed asynchronous
 reset arrival during a full or single-channel write directly behind the release
@@ -7547,7 +7549,7 @@ key and verify that the CPU remains held until a fresh release key. In addition,
 (`test_hold_survives_reset_skew_proof`) across every skewed reset arrival order
 within one CPU/4 clock. It proves that the hold survives, and that an
 uninterrupted key with no new write offered ends it exactly two CPU/4 edges
-after the key's response. Only a write offer can restore the hold after
+after the key's OKAY response. Only a write offer can restore the hold after
 release. The proof rejects design logic outside the reset synchronizer
 and startup timer that reads an unskewed reset at any of its three stages.
 Planted-fault negative controls
@@ -8674,7 +8676,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests D | 4 | 68 | 2,367 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
 | Unit Tests E | 4 | 45 | 3,369 | Includes `dmmu_pa56`, tile and matrix tests |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
-| Unit Tests G | 4 | 93 | 2,379 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
+| Unit Tests G | 4 | 93 | 2,410 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
 | Unit Tests H | 4 | 128 | 2,467 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
 | Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
@@ -8693,6 +8695,10 @@ VLEN to each previous allowance, rounded up. The
 `vec_unit_memorder_subtests` record in `ci_unit_budgets.json` lists
 the local measurements by width. The historical measurements stay
 unchanged.
+
+The four X3 reset configurations use clean covered builds with seeded
+startup. The per-case allowances round up 2.2 times the recorded wall time
+and keep at least the earlier allowance.
 
 The estimate benches in F and H share a 2 GB reservation for
 `vec_fp_estimate_multi`. This conservative estimate allows for the wider
@@ -8926,8 +8932,8 @@ uses 120 seconds based on the other home variants. The initial allowances
 for `fetch_parcel_queue`, `cpu_debug_slice_cross_page` and `nic_mac_cdc` are
 60, 45 and 60 seconds, respectively, pending hosted measurements.
 `debug_conformance` allows 600 seconds, based on the other `platform_top`
-builds. The four X3 reset
-benches allow 40 seconds each and the expanded VCU118 reset bench allows
+builds. The four X3 reset benches use the coverage measurements above.
+The expanded VCU118 reset bench allows
 36 seconds pending hosted measurements. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The shared-link wrapper uses the 144-second
