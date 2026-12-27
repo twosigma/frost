@@ -9936,7 +9936,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.test_x3_frost_reset",
             hdl_toplevel_module="x3_frost",
             description=f"X3 divider {div} clock restart, repeated UI reset, stalled AXI, "
-            "BRAM loader writes, calibration and ECC polling",
+            "BRAM loader writes, interrupted fabric release, calibration and ECC polling",
             verilator_extra_args=(
                 "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
                 "--assert",
@@ -9951,7 +9951,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vcu118_frost",
         description=(
             "VCU118 split writes at reset, ECC rescrub, calibration bounce at the release threshold "
-            "and core and JTAG release with running or stopped clocks"
+            "and core and JTAG release with running or stopped clocks, plus all four LEDs"
         ),
         verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=31", "--assert"),
     ),

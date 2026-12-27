@@ -7104,11 +7104,13 @@ STATUS clear. The board peer permits only ECC_ON_OFF before core release.
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
 and lock loss and sweeps calibration bounces around the release threshold
-at all four CPU/4 phases.
+at all four CPU/4 phases. It checks all four LED outputs across heartbeat
+transitions, button presses and lock loss.
 `x3_frost_reset` and `x3_frost_reset_div2` exercise the GTY clock path.
 `x3_frost_reset_div3` and `x3_frost_reset_div4` select the MMCM. They stop
 and restart clocks with pending writes and ECC reads, check the resets
-and AXI offers at the interconnect, and test recalibration. The X3 peer
+and AXI offers at the interconnect, and test recalibration. A second UI reset
+interrupts both the last divided hold edge and the release sequence. The X3 peer
 shortens the poll interval to 16 cycles. It binds the production BRAM
 loader, with models of its two generated AXI cores and a quiet time of 16 CPU
 clocks. The bench checks the first uninterrupted reset interval, offers
