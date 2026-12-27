@@ -25,7 +25,8 @@ flags and a full flush after retirement.
 Integer streams check uninterrupted feed, retired writes across a flush,
 source hazards, widening accumulator halves and memory ordering. Mixed
 integer programs check each instruction's enabled bytes and saturation,
-configuration changes and synchronous reset with live work.
+configuration changes and synchronous reset with live work. Restart
+cases sweep active positions, empty bodies and off-head scalar results.
 Crypto streams check the head bounds service, dependent bypasses, key
 broadcast, empty issues and draining reservations across a speculative flush.
 Masked reductions and viota.m race individual source overwrites and stores of
@@ -3766,3 +3767,38 @@ async def test_integer_reset(dut: Any) -> None:
         IntegerOp("vsha2ms", 8, 16, 24, sew=64, log_lm=2, vl=n // 2),
     ):
         await interrupt(dut, op)
+
+
+@cocotb.test()
+async def test_integer_restarts(dut: Any) -> None:
+    """Check every active start index at the supported whole-move and arithmetic sizes."""
+    from .integer_stream import Stream, restarts, scalar_edges
+    from .test_vec_engine import start_clock_in_reset
+
+    start_clock_in_reset(dut, 10)
+    h = Stream(dut, 0xB0D1)
+    await h.bench.reset()
+    masks_and_scalars = (
+        1 << (h.vlen - 1),
+        0x8123_4567_89AB_CDEF,
+        (1 << h.vlen) - 1,
+        3 << 63,
+        1 << 64,
+        0x0123_4567_0123_4567,
+    )
+    for r, value in enumerate(masks_and_scalars):
+        for i, byte in enumerate(
+            value.to_bytes(h.vlen // 8, "little"), BASE + r * h.vlen // 8
+        ):
+            h.mem[i] = h.ref.mem[i] = byte
+    await h.transfer(True)
+    for ops in restarts(h.vlen):
+        await h.program(ops)
+    await h.transfer(False)
+    scalar_cases = await scalar_edges(h)
+    dut._log.info(
+        "Checked %d restart cases, %d writes and %d scalar results",
+        len(h.issues),
+        h.writes,
+        scalar_cases,
+    )
