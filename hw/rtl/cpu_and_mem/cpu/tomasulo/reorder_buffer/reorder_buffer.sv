@@ -453,8 +453,8 @@ module reorder_buffer #(
     csr_is_uhpm_zero = (addr[11:5] == 7'b1100_000) && (addr[4:0] >= 5'd11);
   endfunction
 
-  // CSR existence map. An access to an address outside this set raises
-  // illegal-instruction at every privilege, as the privileged spec requires.
+  // Privileged ISA 1.13 reserves accesses outside the CSR map. FROST
+  // raises illegal-instruction at every privilege for those accesses.
   // OpenSBI probes optional CSRs by catching that trap, so reading
   // unimplemented CSRs as zero would advertise missing features.
   // senvcfg implements FIOM, CBIE, CBCFE, CBZE and PMM, and the
@@ -518,11 +518,11 @@ module reorder_buffer #(
     endcase
   endfunction
 
-  // The privileged spec requires unimplemented CSRs to trap in every mode,
-  // including RV32-only counter high halves (0xC80-0xC82, 0xB80, 0xB82).
-  // Zicsr also forbids write-intending accesses to read-only CSRs
-  // (addr[11:10] == 2'b11).
-  // Vector CSRs, present only with the vector unit.
+  // The vector unit supplies all seven vector CSRs when enabled.
+  // Without it, they trap like the RV32-only counter high halves.
+  // Each of vl, vtype and vlenb also has a read-only address.
+  // csr_static_illegal checks the read-only encoding for every CSR
+  // on any access with write intent, even for a zero operand.
   function automatic logic csr_is_vector(input logic [11:0] addr);
     csr_is_vector = VECTOR && ((addr == riscv_pkg::CsrVstart) || (addr == riscv_pkg::CsrVxsat) ||
         (addr == riscv_pkg::CsrVxrm) || (addr == riscv_pkg::CsrVcsr) ||

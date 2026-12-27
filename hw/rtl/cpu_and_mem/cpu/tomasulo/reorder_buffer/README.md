@@ -102,7 +102,14 @@ slot 2 only with slot 1 and never while `full_for_2` is set.
 Scalar legality and the dispatch vector fault are reduced separately and joined
 at the allocation edge. The exception bit and cause still update together, with
 the existing CDB and replay priorities. `rob_alloc_legality` compares both slots
-against the original combined predicate with arbitrary allocation and CSR inputs.
+with a combined reference that enumerates the RV64 CSR map independently
+of the RTL decoder and package addresses. It checks all 4,096 addresses
+with and without the vector unit and accepts arbitrary allocation inputs
+and resolved CSR gates. The CSR file determines the gate values.
+
+Privileged ISA 1.13 reserves accesses to nonexistent CSRs. FROST takes
+an illegal-instruction exception in every mode, including for RV32
+counter high halves and the unused machine counter address `0xB01`.
 
 The ROB decides at allocation whether an instruction is illegal and records
 it as an exception with cause `ExcIllegalInstr`. The check covers privilege
