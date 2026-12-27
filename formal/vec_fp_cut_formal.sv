@@ -80,7 +80,8 @@ module vec_fp_cut_formal #(
   wire available = dut.state == 0 || (enqueue && dut.broadcast_last_q);
   wire serial = dut.state == 13 && dut.write_q;
   wire launch = dut.state == 15 && !dut.redminmax_q && (|dut.stream_active_q) &&
-      (&(dut.lane_ready_q | ~dut.stream_active_q)) && dut.tag_count_q < 32 && dut.order_ok_q;
+      (&(dut.lane_ready_q | ~dut.stream_active_q)) && dut.tag_count_q < 32 && dut.order_ok_q &&
+      !dut.iter_flight_q && (dut.lane_kind_q != 3'd2 || dut.tag_count_q == 6'd0);
   wire capture = (dut.state == 3 && dut.first_snapshot_q) ||
       dut.state == 7 || (dut.state == 0 && dut.prepare_forward_q);
   // Independent recurrence for the original registered reader. In the

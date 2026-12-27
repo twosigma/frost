@@ -16,8 +16,9 @@
 
 // The exclusive iterative owner reserves only its own projected ready bit.
 // A different width may be probed while this owner is in flight.
-// Unified fixed-latency radix-4 FDIV and FSQRT: 13/20/34 unit cycles
-// (15/22/36 lane cycles) across FP16/FP32/FP64 for all operands.
+// Decoupled radix-4 FDIV and FSQRT with special-case (3 cycles),
+// power-of-2/power-of-4 (7 cycles), and exact-remainder early-out
+// (max 13/20/34 unit cycles across FP16/FP32/FP64).
 module vec_fdivsqrt_multi (
     input logic i_clk,
     i_rst,
@@ -111,63 +112,90 @@ module vec_fdivsqrt_multi (
   logic [5:0] lz_a, lz_b;
 
   // --------------------------------------------------------------------------
-  // Radix-4 Recurrence (shared 58-bit signed subtractors + incremental 3Q+1)
+  // Radix-4 Recurrence (decoupled FDIV and FSQRT 58-bit subtractors)
   // --------------------------------------------------------------------------
   logic [RemW-1:0] rem;
   logic [P:0] q;  // quotient or root, up to 54 bits (FP32 uses 26 bits)
   logic [P-1:0] divisor;
   logic [P:0] rad;  // remaining radicand bits, shifted 4 per step
   logic [P+1:0] q3p1;  // FDIV: 3*divisor (55b); FSQRT: 3*Q + 1 (54b in [53:0])
+  logic early_exact_q;
   logic signed [XW-1:0] exp_r;
   logic signed [XW-1:0] exp_even;  // the square root's exponent made even
   assign exp_even = exp_a[0] ? exp_a - XW'(1) : exp_a;
 
-  // FDIV tests 4*rem against {2D, 4D, 6D} (D = divisor) so Q_k = floor(N0*4^k/(2D)).
-  // FSQRT tests 16*rem + rad[53:50] against {8Q+1, 16Q+4, 8*(3Q+1)+1}.
-  // 58-bit signed diffs prevent wrap on FSQRT step 27 (c3_max = 0x17ffffffffffff1).
-  logic [RemW-1:0] trial, cand1, cand2, cand3, rem_next;
-  logic [RemW:0] diff1, diff2, diff3;
-  logic ge1, ge2, ge3;
-  logic [1:0] digit;
+  wire b_is_pow2 = !op_sqrt && (sig_b[51:0] == 52'd0);
+  wire a_is_pow4 = op_sqrt && (sig_a[51:0] == 52'd0) && !exp_a[0];
+  wire setup_fast_hit = b_is_pow2 || a_is_pow4;
+  wire iter_early_exit = (rem == '0) && (!op_sqrt || rad == '0);
+
+  // Dedicated FDIV trial path: tests 4*rem against {2D, 4D, 6D} (D = divisor)
+  // so Q_k = floor(N0*4^k/(2D)), keeping op_sqrt out of the subtractor cone.
+  logic [RemW-1:0] div_trial, div_c1, div_c2, div_c3, div_rem_next;
+  logic [RemW:0] div_d1, div_d2, div_d3;
+  logic [1:0] div_digit;
+  assign div_trial = {rem[54:0], 2'b00};
+  assign div_c1    = {3'b0, divisor, 1'b0};
+  assign div_c2    = {2'b0, divisor, 2'b00};
+  assign div_c3    = {1'b0, q3p1, 1'b0};
+  assign div_d1    = {1'b0, div_trial} - {1'b0, div_c1};
+  assign div_d2    = {1'b0, div_trial} - {1'b0, div_c2};
+  assign div_d3    = {1'b0, div_trial} - {1'b0, div_c3};
   always_comb begin
-    if (op_sqrt) begin
-      trial = {rem[52:0], rad[53:50]};
-      cand1 = {2'b0, q[51:0], 3'b001};
-      cand2 = {1'b0, q[51:0], 4'b0100};
-      cand3 = {q3p1[53:0], 3'b001};
+    if (!div_d3[RemW]) begin
+      div_digit    = 2'd3;
+      div_rem_next = div_d3[RemW-1:0];
+    end else if (!div_d2[RemW]) begin
+      div_digit    = 2'd2;
+      div_rem_next = div_d2[RemW-1:0];
+    end else if (!div_d1[RemW]) begin
+      div_digit    = 2'd1;
+      div_rem_next = div_d1[RemW-1:0];
     end else begin
-      trial = {rem[54:0], 2'b00};
-      cand1 = {3'b0, divisor, 1'b0};
-      cand2 = {2'b0, divisor, 2'b00};
-      cand3 = {1'b0, q3p1, 1'b0};
-    end
-    diff1 = {1'b0, trial} - {1'b0, cand1};
-    diff2 = {1'b0, trial} - {1'b0, cand2};
-    diff3 = {1'b0, trial} - {1'b0, cand3};
-    ge1   = !diff1[RemW];
-    ge2   = !diff2[RemW];
-    ge3   = !diff3[RemW];
-    if (ge3) begin
-      digit    = 2'd3;
-      rem_next = diff3[RemW-1:0];
-    end else if (ge2) begin
-      digit    = 2'd2;
-      rem_next = diff2[RemW-1:0];
-    end else if (ge1) begin
-      digit    = 2'd1;
-      rem_next = diff1[RemW-1:0];
-    end else begin
-      digit    = 2'd0;
-      rem_next = trial;
+      div_digit    = 2'd0;
+      div_rem_next = div_trial;
     end
   end
 
-  // Parallel update of 3Q + 1 -> 3(4Q + d) + 1 for d in 0..3.
+  // Dedicated FSQRT trial path: tests 16*rem + rad[53:50] against
+  // {8Q+1, 16Q+4, 8*(3Q+1)+1} with 58-bit signed diffs (c3_max = 0x17ffffffffffff1).
+  logic [RemW-1:0] sq_trial, sq_c1, sq_c2, sq_c3, sq_rem_next;
+  logic [RemW:0] sq_d1, sq_d2, sq_d3;
+  logic [1:0] sq_digit;
+  assign sq_trial = {rem[52:0], rad[53:50]};
+  assign sq_c1    = {2'b0, q[51:0], 3'b001};
+  assign sq_c2    = {1'b0, q[51:0], 4'b0100};
+  assign sq_c3    = {q3p1[53:0], 3'b001};
+  assign sq_d1    = {1'b0, sq_trial} - {1'b0, sq_c1};
+  assign sq_d2    = {1'b0, sq_trial} - {1'b0, sq_c2};
+  assign sq_d3    = {1'b0, sq_trial} - {1'b0, sq_c3};
+  always_comb begin
+    if (!sq_d3[RemW]) begin
+      sq_digit    = 2'd3;
+      sq_rem_next = sq_d3[RemW-1:0];
+    end else if (!sq_d2[RemW]) begin
+      sq_digit    = 2'd2;
+      sq_rem_next = sq_d2[RemW-1:0];
+    end else if (!sq_d1[RemW]) begin
+      sq_digit    = 2'd1;
+      sq_rem_next = sq_d1[RemW-1:0];
+    end else begin
+      sq_digit    = 2'd0;
+      sq_rem_next = sq_trial;
+    end
+  end
+
+  logic [1:0] digit;
+  logic [RemW-1:0] rem_next;
+  assign digit    = op_sqrt ? sq_digit : div_digit;
+  assign rem_next = op_sqrt ? sq_rem_next : div_rem_next;
+
+  // Parallel update of 3Q + 1 -> 3(4Q + d) + 1 for d in 0..3 (FSQRT only).
   logic [53:0] q3p1_m1, q3p1_p1, q3p1_next;
   assign q3p1_m1 = q3p1[53:0] - 54'd1;
   assign q3p1_p1 = q3p1[53:0] + 54'd1;
   always_comb begin
-    unique case (digit)
+    unique case (sq_digit)
       2'd0:    q3p1_next = {q3p1_m1[51:0], 2'b01};
       2'd1:    q3p1_next = {q3p1[51:0], 2'b00};
       2'd2:    q3p1_next = {q3p1[51:0], 2'b11};
@@ -178,15 +206,18 @@ module vec_fdivsqrt_multi (
   // --------------------------------------------------------------------------
   // Rounding (folded POST -> ROUND -> OUT)
   // --------------------------------------------------------------------------
-  logic [P:0] q_aligned;
+  logic [5:0] early_shift;
+  logic [P:0] q_shifted, q_aligned;
   logic rem_nz, all_ones_d, carry_full_d, tiny_d;
   logic [RW-1:0] rsh_d;
   logic [WN-1:0] win_in, win_shifted, rmask_d;
   logic signed [XW-1:0] exp_diff_min, exp_n_d;
+  assign early_shift = {cnt + 5'd1, 1'b0};
+  assign q_shifted   = early_exact_q ? (q << early_shift) : q;
   always_comb begin
-    // FP32 produces 26 bits (13 radix-4 steps): align q[25:1] and fold q[0] into sticky.
-    q_aligned = (fmt_q == 2'd2) ? {29'b0, q[25:1]} : q;
-    rem_nz = (rem != '0) || (fmt_q == 2'd2 && q[0]);
+    // FP32 produces 26 bits (13 radix-4 steps): align q_shifted[25:1] and fold bit 0 into sticky.
+    q_aligned = (fmt_q == 2'd2) ? {29'b0, q_shifted[25:1]} : q_shifted;
+    rem_nz = (rem != '0) || (fmt_q == 2'd2 && q_shifted[0]);
     win_in = {q_aligned, 1'b0};
     exp_diff_min = min_exp - exp_r;
     if (exp_r >= min_exp) rsh_d = '0;
@@ -195,9 +226,9 @@ module vec_fdivsqrt_multi (
     for (int j = 0; j < WN; j++) rmask_d[j] = (32'(rsh_d) > $unsigned(j));
     win_shifted = win_in >> rsh_d;
     case (fmt_q)
-      1:       all_ones_d = &q[11:1];
-      2:       all_ones_d = &q[25:2];
-      default: all_ones_d = &q[53:1];
+      1:       all_ones_d = &q_shifted[11:1];
+      2:       all_ones_d = &q_shifted[25:2];
+      default: all_ones_d = &q_shifted[53:1];
     endcase
     carry_full_d = all_ones_d &&
         vec_fp_format_pkg::increment(rm, sign_q, q_aligned[1], q_aligned[0], rem_nz);
@@ -228,7 +259,8 @@ module vec_fdivsqrt_multi (
   always_ff @(posedge i_clk) begin
     o_valid <= 1'b0;
     if (i_rst) begin
-      state <= IDLE;
+      state         <= IDLE;
+      early_exact_q <= 1'b0;
     end else begin
       unique case (state)
         IDLE:
@@ -251,7 +283,7 @@ module vec_fdivsqrt_multi (
           exp_b        <= vec_fp_format_pkg::exponent(b, fmt_q);
           lz_a         <= vec_fp_format_pkg::lz_total(vec_fp_format_pkg::lz_blocks({a.sig, 11'b0}));
           lz_b         <= vec_fp_format_pkg::lz_total(vec_fp_format_pkg::lz_blocks({b.sig, 11'b0}));
-          state        <= NORM;
+          state        <= spec_hit ? OUT : NORM;
         end
         NORM: begin
           sig_a <= sig_a << lz_a;
@@ -263,36 +295,61 @@ module vec_fdivsqrt_multi (
         SETUP: begin
           // Division: quotient in [1, 2) with D1 = 2*sig_b and rem_0 in [D1/2, D1).
           // Square root: even exponent, radicand in [1, 4), Q_0 = 0, q3p1 = 1.
-          q       <= '0;
-          cnt     <= (fmt_q == 2'd1) ? 5'd5 : (fmt_q == 2'd2) ? 5'd12 : 5'd26;
-          divisor <= sig_b;
-          if (op_sqrt) begin
+          // Exact power-of-2 divisor / power-of-4 radicand skips ITER and routes
+          // through POST -> ROUND -> OUT for subnormal/overflow/rounding fidelity.
+          early_exact_q <= 1'b0;
+          divisor       <= sig_b;
+          if (setup_fast_hit) begin
             rem   <= '0;
-            rad   <= exp_a[0] ? {sig_a, 1'b0} : {1'b0, sig_a};
-            q3p1  <= 55'd1;
-            exp_r <= exp_even >>> 1;
-          end else begin
-            rad  <= '0;
-            q3p1 <= {2'b0, sig_b} + {1'b0, sig_b, 1'b0};
-            if (sig_a < sig_b) begin
-              rem   <= RemW'({sig_a, 1'b0});
-              exp_r <= exp_a - exp_b - 15'sd1;
+            rad   <= '0;
+            cnt   <= 5'd0;
+            exp_r <= op_sqrt ? (exp_a >>> 1) : (exp_a - exp_b);
+            if (op_sqrt) begin
+              q <= (fmt_q == 2'd1) ? {42'd0, 1'b1, 10'd0, 1'b0} :
+                   (fmt_q == 2'd2) ? {28'd0, 1'b1, 23'd0, 2'b0} :
+                   {1'b1, 52'd0, 1'b0};
             end else begin
-              rem   <= RemW'(sig_a);
-              exp_r <= exp_a - exp_b;
+              q <= (fmt_q == 2'd1) ? {42'd0, sig_a[52:42], 1'b0} :
+                   (fmt_q == 2'd2) ? {28'd0, sig_a[52:29], 2'b0} :
+                   {sig_a, 1'b0};
             end
+            state <= POST;
+          end else begin
+            q   <= '0;
+            cnt <= (fmt_q == 2'd1) ? 5'd5 : (fmt_q == 2'd2) ? 5'd12 : 5'd26;
+            if (op_sqrt) begin
+              rem   <= '0;
+              rad   <= exp_a[0] ? {sig_a, 1'b0} : {1'b0, sig_a};
+              q3p1  <= 55'd1;
+              exp_r <= exp_even >>> 1;
+            end else begin
+              rad  <= '0;
+              q3p1 <= {2'b0, sig_b} + {1'b0, sig_b, 1'b0};
+              if (sig_a < sig_b) begin
+                rem   <= RemW'({sig_a, 1'b0});
+                exp_r <= exp_a - exp_b - 15'sd1;
+              end else begin
+                rem   <= RemW'(sig_a);
+                exp_r <= exp_a - exp_b;
+              end
+            end
+            state <= ITER;
           end
-          state <= ITER;
         end
         ITER: begin
-          q   <= {q[P-2:0], digit};
-          rem <= rem_next;
-          if (op_sqrt) begin
-            rad  <= {rad[P-4:0], 4'b0};
-            q3p1 <= {1'b0, q3p1_next};
+          if (iter_early_exit) begin
+            early_exact_q <= 1'b1;
+            state         <= POST;
+          end else begin
+            q   <= {q[P-2:0], digit};
+            rem <= rem_next;
+            if (op_sqrt) begin
+              rad  <= {rad[P-4:0], 4'b0};
+              q3p1 <= {1'b0, q3p1_next};
+            end
+            if (cnt == 5'd0) state <= POST;
+            else cnt <= cnt - 5'd1;
           end
-          if (cnt == 5'd0) state <= POST;
-          else cnt <= cnt - 5'd1;
         end
         POST: begin
           win     <= win_shifted;
@@ -311,8 +368,9 @@ module vec_fdivsqrt_multi (
           state   <= OUT;
         end
         OUT: begin
-          o_valid <= 1'b1;
-          o_flags <= '0;
+          o_valid       <= 1'b1;
+          o_flags       <= '0;
+          early_exact_q <= 1'b0;
           if (spec_q) begin
             o_result <= spec_val_q;
             o_flags  <= spec_flags_q;

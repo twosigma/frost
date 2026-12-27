@@ -210,7 +210,7 @@ class Mutation:
             # radix-4 recurrence while triggering each intended fault.
             sqrt, rm, lhs, rhs = {
                 "sqrt-pair": (1, 0, "16'h4000", "16'h0000"),
-                "div-count": (0, 0, "16'h3c00", "16'h3c00"),
+                "div-count": (0, 0, "16'h3c00", "16'h4200"),
                 "div-sticky": (0, 0, "16'h3c00", "16'h4200"),
                 "div-carry": (1, 3, "16'h43ff", "16'h0000"),
                 "last-busy": (0, 0, "16'h3c00", "16'h3c00"),
@@ -609,14 +609,14 @@ MUTATIONS = (
         "vec_fdivsqrt_multi",
         "if (cnt == 5'd0) state <= POST;",
         "if (cnt == 5'd1) state <= POST;",
-        "assert (remaining == 6'd3);",
+        "assert (dut.state == g_state);",
     ),
     Mutation(
         "div-sticky",
         "vec_fdivsqrt_multi_equiv",
         "half_prove",
         "vec_fdivsqrt_multi",
-        "rem_nz = (rem != '0) || (fmt_q == 2'd2 && q[0]);",
+        "rem_nz = (rem != '0) || (fmt_q == 2'd2 && q_shifted[0]);",
         "rem_nz = 1'b0;",
         "assert ((dut.win[0] || dut.xsticky)",
     ),

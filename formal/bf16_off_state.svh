@@ -58,7 +58,7 @@
 
 // vec_fdivsqrt_multi
 `define DIV_CLEARED(p) \
-  {p.state, p.o_valid}
+  {p.state, p.o_valid, p.early_exact_q}
 `define DIV_HELD(p) \
   {p.a_q, p.b_q, p.cnt, p.divisor, p.ef0, p.ef1, p.exp_a, p.exp_b, p.exp_n, p.exp_r, p.fmt_q, \
    p.inexact, p.lz_a, p.lz_b, p.o_flags, p.o_result, p.op_sqrt, p.ovf_eq, p.ovf_gt, p.q, p.q3p1, \

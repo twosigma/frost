@@ -355,6 +355,12 @@ always_comb begin
   has0 = 1'b0;
   has1 = 1'b0;
   h = 1'b0;
+  // Divide and square root are excluded in every caller mode. Neither
+  // executor can start an iterative beat or retain a partial return.
+  if (seen) begin
+    assert (!gold.iter_flight_q && gold.iter_done_q == '0);
+    assert (!dut.iter_flight_q && dut.iter_done_q == '0);
+  end
   if (lock_en) begin
     // State bounds and always-live control registers.
     assert (gst <= 17 && gst != 16);

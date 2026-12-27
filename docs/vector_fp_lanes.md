@@ -28,11 +28,12 @@ narrowing-low-part aliases.
 
 Launch the active slots together when their lanes and the destination-tag FIFO
 can accept them. All lanes see one instruction's fixed operation and widths.
-The existing arithmetic, conversion, divide and estimate implementations have
-operand-independent completion latency for a fixed operation and width, so
-active slots of a beat return together. Assert that the returning valid mask
-equals the oldest tag's active mask. The tag contains the aligned element index
-and active slots; empty beats do not allocate tags.
+Fixed-latency operations return all active slots together. For divide and
+square root, only one iterative beat may be outstanding. Each full lane can
+finish early. Save its result and flags until the last active slot returns.
+The union of saved and current returns then equals the oldest tag's active
+mask. The tag also holds the aligned element index. Empty beats do not
+allocate tags.
 
 Register returning data, flags and the destination tag. Pack each lane into a
 disjoint part of a 128-bit result and byte-enable beat, then register its shift

@@ -305,7 +305,19 @@ module vec_fp_exec #(
   logic order_ok_q, idx_done_q, take_b_q;
   logic [LANES-1:0][63:0] stream_a_q, stream_b_q, stream_c_q;
   logic [LANES-1:0][63:0] lane_results;
-  logic [LANES-1:0][4:0] lane_exceptions;
+  logic [LANES-1:0][ 4:0] lane_exceptions;
+  // Variable-latency iterative divide/sqrt (kind == 2) only executes on the
+  // full lanes (0..IterLanes-1) with at most one beat in flight; hold any
+  // early-completing lane result/flags until all active lanes of the beat return.
+  localparam int unsigned IterLanes = (LANES >= 2) ? 2 : 1;
+  logic [2:0] lane_kind, lane_rm, lane_kind_q, lane_rm_q;
+  logic iter_flight_q;
+  logic [IterLanes-1:0] iter_done_q;
+  logic [IterLanes-1:0][63:0] iter_res_q;
+  logic [IterLanes-1:0][4:0] iter_flags_q;
+  logic [LANES-1:0] joined_returns;
+  logic [LANES-1:0][63:0] joined_results;
+  logic [LANES-1:0][4:0] joined_exceptions;
   logic stream_result;
   logic [15:0] beat_idx;
   logic [4:0] beat_flags;
@@ -386,7 +398,8 @@ module vec_fp_exec #(
   wire drop_token = 1'b0;
 `endif
   assign stream_launch = issue_q && !redminmax_q && !stall_beat && (|stream_active_q) &&
-      lane_ready && tag_count_q < 6'(TagDepth) && order_ok_q;
+      lane_ready && tag_count_q < 6'(TagDepth) && order_ok_q &&
+      !iter_flight_q && (lane_kind_q != 3'd2 || tag_count_q == 6'd0);
   assign stream_step = (issue_q && !redminmax_q && !stall_beat &&
       (!(|stream_active_q) || stream_launch)) || sum_step || mm_step;
   // A launch sets return_remaining_q to lane_latency; otherwise it counts down.
@@ -396,8 +409,21 @@ module vec_fp_exec #(
     lane_ready_q <= lane_readies_next;
     order_ok_q   <= i_rst || stream_launch || lane_latency == 0 || lane_latency >= remaining_next;
   end
+  always_comb begin
+    joined_returns    = lane_returns;
+    joined_results    = lane_results;
+    joined_exceptions = lane_exceptions;
+    for (int l = 0; l < IterLanes; l++) begin
+      joined_returns[l] = iter_done_q[l] | lane_returns[l];
+      if (iter_done_q[l]) begin
+        joined_results[l]    = iter_res_q[l];
+        joined_exceptions[l] = iter_flags_q[l];
+      end
+    end
+  end
   assign tag_head_next = tag_head_q + 5'd1;
-  assign stream_result = tag_count_q != 0 && (|lane_returns);
+  assign stream_result = tag_count_q != 0 && (|lane_returns) &&
+      (!iter_flight_q || joined_returns == head_active_q);
   assign o_waddr = dot_pair_q ? pair_waddr_q : stream_we_q ? stream_waddr_q : serial_waddr_q;
   assign o_wdata = dot_pair_q ? pair_q_data : stream_we_q ? stream_wdata_q : serial_wdata_q;
   assign o_wbe = dot_pair_q ? '1 : stream_we_q ? stream_wbe_q : serial_wbe_q;
@@ -453,7 +479,6 @@ module vec_fp_exec #(
     endcase
   endfunction
 
-  logic [2:0] lane_kind, lane_rm, lane_kind_q, lane_rm_q;
   logic [3:0] lane_op, lane_op_q;
   logic lane_signed, lane_neg_prod, lane_neg_add;
   logic lane_signed_q, lane_neg_prod_q, lane_neg_add_q;
@@ -1535,22 +1560,22 @@ module vec_fp_exec #(
     packed_result = '0;
     packed_enable = '0;
     for (int l = 0; l < LANES; l++) begin
-      if (lane_returns[l]) beat_flags |= lane_exceptions[l];
+      if (joined_returns[l]) beat_flags |= joined_exceptions[l];
       case (head_dw_q)
         0: begin
-          packed_result |= PackedBits'(lane_results[l][7:0]) << (8 * l);
+          packed_result |= PackedBits'(joined_results[l][7:0]) << (8 * l);
           if (head_active_q[l]) packed_enable |= PackedBytes'(8'h01) << l;
         end
         1: begin
-          packed_result |= PackedBits'(lane_results[l][15:0]) << (16 * l);
+          packed_result |= PackedBits'(joined_results[l][15:0]) << (16 * l);
           if (head_active_q[l]) packed_enable |= PackedBytes'(8'h03) << (2 * l);
         end
         2: begin
-          packed_result |= PackedBits'(lane_results[l][31:0]) << (32 * l);
+          packed_result |= PackedBits'(joined_results[l][31:0]) << (32 * l);
           if (head_active_q[l]) packed_enable |= PackedBytes'(8'h0f) << (4 * l);
         end
         default: begin
-          packed_result |= PackedBits'(lane_results[l]) << (64 * l);
+          packed_result |= PackedBits'(joined_results[l]) << (64 * l);
           if (head_active_q[l]) packed_enable |= PackedBytes'(8'hff) << (8 * l);
         end
       endcase
@@ -2024,6 +2049,8 @@ module vec_fp_exec #(
       tag_head_q <= '0;
       tag_tail_q <= '0;
       tag_count_q <= '0;
+      iter_flight_q <= 1'b0;
+      iter_done_q <= '0;
       stream_we_q <= 1'b0;
       broadcast_pending_q <= 1'b0;
       return_remaining_q <= '0;
@@ -2043,8 +2070,19 @@ module vec_fp_exec #(
         2'b01:   tag_count_q <= tag_count_q - 1'b1;
         default: ;
       endcase
-      if (stream_launch) tag_tail_q <= tag_tail_q + 1'b1;
-      if (stream_result) tag_head_q <= tag_head_next;
+      if (stream_launch) begin
+        tag_tail_q <= tag_tail_q + 1'b1;
+        if (lane_kind_q == 3'd2) iter_flight_q <= 1'b1;
+      end
+      if (stream_result) begin
+        tag_head_q    <= tag_head_next;
+        iter_flight_q <= 1'b0;
+        iter_done_q   <= '0;
+      end else if (iter_flight_q) begin
+        for (int l = 0; l < IterLanes; l++) begin
+          if (lane_returns[l]) iter_done_q[l] <= 1'b1;
+        end
+      end
       if (accept_instruction) begin
         cmp_q <= incoming_cmp;
         cmp_reserved_q <= 1'b0;
@@ -2060,6 +2098,14 @@ module vec_fp_exec #(
           else cmp_q <= 1'b0;
         end else if (state == ADDRESS && idx_done_q) begin
           cmp_q <= 1'b0;
+        end
+      end
+    end
+    if (iter_flight_q && !stream_result) begin
+      for (int l = 0; l < IterLanes; l++) begin
+        if (lane_returns[l]) begin
+          iter_res_q[l]   <= lane_results[l];
+          iter_flags_q[l] <= lane_exceptions[l];
         end
       end
     end
@@ -2581,13 +2627,23 @@ module vec_fp_exec #(
         assert (head_dw_q == tag_dw_q[tag_head_q]);
       end
       if (stream_result) begin
-        assert (lane_returns == tag_active_q[tag_head_q]);
+        assert (joined_returns == tag_active_q[tag_head_q]);
         assert (tag_count_q != 0);
       end
+      if (iter_flight_q) begin
+        assert (tag_count_q == 6'd1);
+        if (|lane_returns) begin
+          assert ((lane_returns & ~tag_active_q[tag_head_q]) == '0);
+          assert ((lane_returns[IterLanes-1:0] & iter_done_q) == '0);
+        end
+      end else begin
+        assert (iter_done_q == '0);
+      end
       if (o_idle)
-        assert (tag_count_q == 0 && !stream_we_q && !broadcast_pending_q &&
-                !pair_q_valid && !cmp_q && !cmp_reserved_q && !cmp_prod_done_q &&
-                !redminmax_q && !mm_active_q && !mm_prod_done_q && mm_flt_q == 0);
+        assert (tag_count_q == 0 && !iter_flight_q && iter_done_q == '0 && !stream_we_q &&
+                !broadcast_pending_q && !pair_q_valid && !cmp_q && !cmp_reserved_q &&
+                !cmp_prod_done_q && !redminmax_q && !mm_active_q && !mm_prod_done_q &&
+                mm_flt_q == 0);
       if (cmp_q || redminmax_q) assert (!dot_pair_q && !roll_q && !bf_roll_q && !sum_q);
       assert (!(cmp_q && redminmax_q));
       if (cmp_q) begin
@@ -2636,6 +2692,7 @@ module vec_fp_exec #(
       if ($past(i_rst)) begin
         assert (!roll_q && !swapped_q && !force_addr_q && !context_busy && !o_we);
         assert (!cmp_q && !cmp_reserved_q && !cmp_prod_done_q && !redminmax_q && !mm_active_q);
+        assert (!iter_flight_q && iter_done_q == '0);
         assert (!addr_tag_q.valid && !rf_tag_q.valid && !data_tag_q.valid);
         assert (!o_flags_valid && !context_done && !stream_result);
       end

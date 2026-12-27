@@ -2636,3 +2636,532 @@ async def test_lanes4_2plus2_regressions(dut: Any) -> None:
         lanes,
         roll_single_hits,
     )
+
+
+@cocotb.test()
+async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
+    """Verify variable-latency FDIV/FSQRT beat-join, early-out paths, PMU and reset."""
+    start_clock_in_reset(dut, 10)
+    vlen = len(dut.o_wdata)
+    lanes = int(dut.LANES.value)
+    reg_data = int(dut.VRF_REG_DATA.value)
+    for pin, val in (
+        ("i_valid", 0),
+        ("i_prepare", 0),
+        ("i_rw_mask", 0xFFFFFFFF),
+        ("i_wr_mask", 0xFFFFFFFF),
+        ("i_insn", 0),
+        ("i_sew", 1),
+        ("i_vl", 0),
+        ("i_vstart", 0),
+        ("i_scalar", 0),
+        ("i_frm", 0),
+        ("i_rdata", 0),
+    ):
+        getattr(dut, pin).value = val
+    if hasattr(dut, "i_block_next"):
+        dut.i_block_next.value = 0
+        dut.i_refill_fault.value = 0
+    for _ in range(3):
+        await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    await FallingEdge(dut.i_clk)
+
+    # Format constants: spec, pow2/pow4, exact-remainder, general, subnormal, ovf/uf/tie.
+    consts = {
+        16: dict(
+            p0=0x0000,
+            m0=0x8000,
+            pinf=0x7C00,
+            snan=0x7C01,
+            one=0x3C00,
+            two=0x4000,
+            four=0x4400,
+            half=0x3800,
+            one_half=0x3E00,
+            three=0x4200,
+            two_qtr=0x4080,  # 2.25 = 1.5^2
+            six_qtr=0x4640,  # 6.25 = 2.5^2
+            neg_one=0xBC00,
+            gen_a=0x4249,  # ~3.14
+            gen_b=0x416A,  # ~2.71
+            min_sub=0x0001,
+            min_norm=0x0400,
+            min_norm_m1=0x03FF,
+            min_norm_p1=0x0401,
+            max_fin=0x7BFF,
+            tiny_pow2=0x0004,
+            big_pow2=0x7800,
+        ),
+        32: dict(
+            p0=0x00000000,
+            m0=0x80000000,
+            pinf=0x7F800000,
+            snan=0x7F800001,
+            one=0x3F800000,
+            two=0x40000000,
+            four=0x40800000,
+            half=0x3F000000,
+            one_half=0x3FC00000,
+            three=0x40400000,
+            two_qtr=0x40100000,  # 2.25 = 1.5^2
+            six_qtr=0x40C80000,  # 6.25 = 2.5^2
+            neg_one=0xBF800000,
+            gen_a=0x40490FDB,  # pi
+            gen_b=0x402DF854,  # e
+            min_sub=0x00000001,
+            min_norm=0x00800000,
+            min_norm_m1=0x007FFFFF,
+            min_norm_p1=0x00800001,
+            max_fin=0x7F7FFFFF,
+            tiny_pow2=0x00000010,
+            big_pow2=0x7F000000,
+        ),
+        64: dict(
+            p0=0x0000000000000000,
+            m0=0x8000000000000000,
+            pinf=0x7FF0000000000000,
+            snan=0x7FF0000000000001,
+            one=0x3FF0000000000000,
+            two=0x4000000000000000,
+            four=0x4010000000000000,
+            half=0x3FE0000000000000,
+            one_half=0x3FF8000000000000,
+            three=0x4008000000000000,
+            two_qtr=0x4002000000000000,  # 2.25 = 1.5^2
+            six_qtr=0x4019000000000000,  # 6.25 = 2.5^2
+            neg_one=0xBFF0000000000000,
+            gen_a=0x400921FB54442D18,  # pi
+            gen_b=0x4005BF0A8B145769,  # e
+            min_sub=0x0000000000000001,
+            min_norm=0x0010000000000000,
+            min_norm_m1=0x000FFFFFFFFFFFFF,
+            min_norm_p1=0x0010000000000001,
+            max_fin=0x7FEFFFFFFFFFFFFF,
+            tiny_pow2=0x0000000000000010,
+            big_pow2=0x7FE0000000000000,
+        ),
+    }
+
+    async def run_case(
+        name: str,
+        f6: int,
+        f3: int,
+        sew: int,
+        a_elems: list[int],
+        b_elems: list[int],
+        vm: int = 1,
+        v0: int = -1,
+        rm: int = 0,
+        scalar: int = 0,
+        start: int = 0,
+        prepare_after: bool = False,
+        tag: str = "",
+    ) -> tuple[int, int, int]:
+        vl = len(a_elems)
+        model = Model(vlen)
+        memory = [0] * 32
+        for r in range(32):
+            memory[r] = 0xA5A5A5A5A5A5A5A5 & ((1 << vlen) - 1)
+        if v0 >= 0:
+            memory[0] = v0 & ((1 << vlen) - 1)
+        model.regs = memory.copy()
+        vd, vs2, vs1 = 16, 8, (0 if name == "sqrt" else 24)
+        for i, val in enumerate(a_elems):
+            model.set_elem(vs2, i, sew, val)
+        if f3 == 1 and name != "sqrt":
+            for i, val in enumerate(b_elems):
+                model.set_elem(vs1, i, sew, val)
+        memory[:] = model.regs
+        expected_flags = execute(
+            model, name, sew, vl, vm, vd, vs2, vs1, scalar, f3 == 5, rm, start
+        )
+        insn = (
+            (f6 << 26)
+            | (vm << 25)
+            | (vs2 << 20)
+            | (vs1 << 15)
+            | (f3 << 12)
+            | (vd << 7)
+            | 0x57
+        )
+        # Prepare a two-element vfadd.vv to v6 at a different width. The final
+        # reverse-divide beat holds DZ while its other lane finishes 1.5/1.5.
+        prep_sew = 3 if sew == 32 else 2
+        require_partial = name == "rdiv" and lanes >= 2
+        prepared = refreshed = False
+        prep_insn = (
+            (0x00 << 26)
+            | (1 << 25)
+            | (4 << 20)
+            | (5 << 15)
+            | (1 << 12)
+            | (6 << 7)
+            | 0x57
+        )
+        dut.i_valid.value = 1
+        dut.i_prepare.value = 0
+        dut.i_insn.value = insn
+        dut.i_sew.value = {16: 1, 32: 2, 64: 3}[sew]
+        dut.i_vl.value = vl
+        dut.i_vstart.value = start
+        dut.i_scalar.value = scalar
+        dut.i_frm.value = rm
+        dut.i_rw_mask.value = 0xFFFFFFFF
+        dut.i_wr_mask.value = 0xFFFFFFFF
+        read_pipe = [0] * (reg_data + 1)
+        got_flags = 0
+        pmu_beats = 0
+        saw_partial_join = 0
+        for cyc in range(1200):
+            await RisingEdge(dut.i_clk)
+            await Timer(1, unit="ns")
+            raddrs = [(int(dut.o_raddr.value) >> (5 * p)) & 0x1F for p in range(4)]
+            sampled = sum(memory[a] << (vlen * p) for p, a in enumerate(raddrs))
+            partial = int(dut.iter_done_q.value)
+            if partial:
+                saw_partial_join += 1
+            draining = int(dut.iter_flight_q.value) and int(dut.idle_port_q.value)
+            if prepared and draining and int(dut.lane_kind_q.value) == 0:
+                assert int(dut.dw.value) == prep_sew
+                assert int(dut.head_dw_q.value) == {16: 1, 32: 2, 64: 3}[sew]
+                if require_partial:
+                    assert partial == 0b10
+                refreshed = True
+            if int(dut.o_pmu_fp.value):
+                pmu_beats += 1
+            if int(dut.o_we.value):
+                waddr = int(dut.o_waddr.value)
+                wdata = int(dut.o_wdata.value)
+                wbe = int(dut.o_wbe.value)
+                cur = memory[waddr]
+                for b in range(vlen // 8):
+                    if (wbe >> b) & 1:
+                        cur = (cur & ~(0xFF << (8 * b))) | (wdata & (0xFF << (8 * b)))
+                memory[waddr] = cur
+            if int(dut.o_flags_valid.value):
+                got_flags |= int(dut.o_flags.value)
+            done = cyc > 0 and int(dut.o_idle.value)
+            await FallingEdge(dut.i_clk)
+            dut.i_valid.value = 0
+            if (
+                prepare_after
+                and draining
+                and not prepared
+                and (not require_partial or partial)
+            ):
+                assert int(dut.lane_kind_q.value) == 2
+                prepared = True
+                dut.i_prepare.value = 1
+                dut.i_insn.value = prep_insn
+                dut.i_sew.value = prep_sew
+                dut.i_vl.value = 2
+                dut.i_vstart.value = 0
+                dut.i_rw_mask.value = (1 << 4) | (1 << 5) | (1 << 6)
+                dut.i_wr_mask.value = 1 << 6
+            else:
+                dut.i_prepare.value = 0
+            read_pipe.append(sampled)
+            dut.i_rdata.value = read_pipe.pop(0)
+            if done:
+                break
+        else:
+            raise AssertionError(f"timeout on {tag or name} sew={sew} vl={vl}")
+        dut.i_prepare.value = 0
+        if prepare_after:
+            assert refreshed, f"{tag} sew={sew}: no decode refresh during drain"
+        if require_partial:
+            dut._log.info("vfrdiv e%d: prepared add during partial return", sew)
+        assert got_flags == expected_flags, (
+            f"{tag or name} sew={sew} rm={rm}: flags {got_flags:#x} != {expected_flags:#x}"
+        )
+        if tag == "div_masked_snan_finite":
+            assert not (got_flags & 0x10)
+            dut._log.info("masked sNaNs, active 1/2 e%d: flags=%#x", sew, got_flags)
+        for r in range(32):
+            assert memory[r] == model.regs[r], (
+                f"{tag or name} sew={sew} rm={rm}: v{r} {memory[r]:#x} != {model.regs[r]:#x}"
+            )
+        # Expected active beats at beat_width = min(lanes, 2).
+        bw = min(lanes, 2)
+        exp_beats = 0
+        for base in range(start & ~(bw - 1), vl, bw):
+            active = any(
+                (base + lane) >= start
+                and (base + lane) < vl
+                and (vm == 1 or ((v0 >> (base + lane)) & 1))
+                for lane in range(bw)
+            )
+            exp_beats += int(active)
+        assert pmu_beats == exp_beats, (
+            f"{tag or name}: o_pmu_fp {pmu_beats} != expected {exp_beats}"
+        )
+        return cyc, pmu_beats, saw_partial_join
+
+    checked = 0
+    partial_joins = 0
+    for sew in (16, 32, 64):
+        c = consts[sew]
+        box = ((1 << 64) - 1) ^ ((1 << sew) - 1) if sew < 64 else 0
+        # 1. Odd vl=3,5 with asymmetric lane finishes in BOTH orders:
+        #    beat 0: lane 0 spec_hit (3c) vs lane 1 general (13/20/34c)
+        #    beat 1: lane 0 general vs lane 1 pow2 (7c)
+        #    beat 2 (vl=5): single active lane 0 exact-rem (1.5 / 1.5)
+        a_asym = [c["p0"], c["gen_a"], c["gen_a"], c["gen_a"], c["one_half"]]
+        b_asym = [c["p0"], c["gen_b"], c["gen_b"], c["two"], c["one_half"]]
+        for vl in (3, 5):
+            _, _, pj = await run_case(
+                "div",
+                0x20,
+                1,
+                sew,
+                a_asym[:vl],
+                b_asym[:vl],
+                prepare_after=True,
+                tag=f"div_asym_vl{vl}",
+            )
+            partial_joins += pj
+            checked += 1
+        # Reverse order on beat 0 (lane 0 general, lane 1 spec) + masked beat with sNaN in inactive slot.
+        a_mask = [
+            c["gen_a"],
+            c["pinf"],
+            c["snan"],
+            c["one_half"],
+            c["three"],
+            c["snan"],
+        ]
+        b_mask = [c["gen_b"], c["pinf"], c["p0"], c["one_half"], c["one_half"], c["p0"]]
+        _, _, pj = await run_case(
+            "div",
+            0x20,
+            1,
+            sew,
+            a_mask,
+            b_mask,
+            vm=0,
+            v0=0b011011,
+            prepare_after=True,
+            tag="div_masked_snan",
+        )
+        partial_joins += pj
+        checked += 1
+
+        # With 1/2 in place of infinity/infinity, only the masked signaling
+        # NaNs could raise NV. Keep the invalid case above for held flags.
+        a_mask[1], b_mask[1] = c["one"], c["two"]
+        _, _, pj = await run_case(
+            "div",
+            0x20,
+            1,
+            sew,
+            a_mask,
+            b_mask,
+            vm=0,
+            v0=0b011011,
+            prepare_after=True,
+            tag="div_masked_snan_finite",
+        )
+        partial_joins += pj
+        checked += 1
+
+        # Only the early lane contributes flags. Six ulps above 3, divided
+        # by 3, gives an exact quotient four ulps above 1. The late set
+        # bit keeps the other lane busy after the power-of-two shortcut.
+        for num, den, tag in (
+            (c["min_norm_p1"], c["two"], "underflow"),
+            (c["max_fin"], c["half"], "overflow"),
+        ):
+            for early in (0, 1):
+                numerators = [c["three"] + 6] * 2
+                denominators = [c["three"]] * 2
+                numerators[early], denominators[early] = num, den
+                for mask in (0b11, 0b01, 0b10):
+                    _, _, pj = await run_case(
+                        "div",
+                        0x20,
+                        1,
+                        sew,
+                        numerators,
+                        denominators,
+                        vm=int(mask == 0b11),
+                        v0=mask,
+                        tag=f"held_{tag}_lane{early}_mask{mask}",
+                    )
+                    if mask == 0b11:
+                        assert pj, f"e{sew} lane {early} did not wait for its peer"
+                    partial_joins += pj
+                    checked += 1
+
+        # 2. Both lanes pow2 (fast) vs both lanes general (slow): verify fast beats slow.
+        fast_cyc, _, _ = await run_case(
+            "div",
+            0x20,
+            1,
+            sew,
+            [c["gen_a"], c["one_half"], c["three"], c["gen_b"]],
+            [c["two"], c["four"], c["half"], c["one"]],
+            tag="div_all_pow2",
+        )
+        slow_cyc, _, _ = await run_case(
+            "div",
+            0x20,
+            1,
+            sew,
+            [c["gen_a"], c["gen_a"], c["gen_a"], c["gen_a"]],
+            [c["gen_b"], c["gen_b"], c["gen_b"], c["gen_b"]],
+            tag="div_all_gen",
+        )
+        assert fast_cyc < slow_cyc, (
+            f"sew={sew}: pow2 {fast_cyc} not faster than gen {slow_cyc}"
+        )
+        checked += 2
+
+        # 3. FSQRT: asymmetric spec/pow4/exact-square/general + odd vl=3,5.
+        sq_asym = [c["neg_one"], c["gen_a"], c["two_qtr"], c["four"], c["six_qtr"]]
+        for vl in (3, 5):
+            _, _, pj = await run_case(
+                "sqrt",
+                0x13,
+                1,
+                sew,
+                sq_asym[:vl],
+                [],
+                prepare_after=True,
+                tag=f"sqrt_asym_vl{vl}",
+            )
+            partial_joins += pj
+            checked += 1
+
+        # 4. vfdiv.vf (pow2 scalar & general scalar) and vfrdiv.vf (mixed elements).
+        await run_case(
+            "div",
+            0x20,
+            5,
+            sew,
+            [c["p0"], c["gen_a"], c["one_half"], c["min_norm_m1"]],
+            [],
+            scalar=box | c["two"],
+            tag="vfdiv_vf_pow2",
+        )
+        await run_case(
+            "rdiv",
+            0x21,
+            5,
+            sew,
+            [c["two"], c["gen_b"], c["one_half"], c["p0"]],
+            [],
+            scalar=box | c["one_half"],
+            prepare_after=True,
+            tag="vfrdiv_vf_mix",
+        )
+        checked += 2
+
+        # 5. Subnormal pow2 divisors, overflow, underflow, tininess-after-rounding across all 5 RMs.
+        a_edge = [
+            c["one_half"],
+            c["max_fin"],
+            c["min_norm_m1"],
+            c["min_norm_p1"],
+            c["min_sub"],
+            c["gen_a"],
+        ]
+        b_edge = [
+            c["tiny_pow2"],
+            c["half"],
+            c["two"],
+            c["two"],
+            c["big_pow2"],
+            c["min_sub"],
+        ]
+        for rm in range(5):
+            await run_case(
+                "div", 0x20, 1, sew, a_edge, b_edge, rm=rm, tag=f"div_edges_rm{rm}"
+            )
+            await run_case(
+                "sqrt",
+                0x13,
+                1,
+                sew,
+                [c["min_sub"], c["four"], c["two_qtr"], c["max_fin"]],
+                [],
+                rm=rm,
+                tag=f"sqrt_edges_rm{rm}",
+            )
+            checked += 2
+
+    if lanes >= 2:
+        assert partial_joins > 0, "expected asymmetric beat-join latches to engage"
+
+    # 6. Mid-beat reset while iter_done_q != 0 (lane 0 finished spec_hit, lane 1 still computing).
+    if lanes >= 2:
+        c = consts[64]
+        model = Model(vlen)
+        memory = [0] * 32
+        model.regs = memory.copy()
+        model.set_elem(8, 0, 64, c["p0"])
+        model.set_elem(8, 1, 64, c["gen_a"])
+        model.set_elem(24, 0, 64, c["p0"])
+        model.set_elem(24, 1, 64, c["gen_b"])
+        memory[:] = model.regs
+        insn = (
+            (0x20 << 26)
+            | (1 << 25)
+            | (8 << 20)
+            | (24 << 15)
+            | (1 << 12)
+            | (16 << 7)
+            | 0x57
+        )
+        dut.i_valid.value = 1
+        dut.i_insn.value = insn
+        dut.i_sew.value = 3
+        dut.i_vl.value = 2
+        dut.i_vstart.value = 0
+        dut.i_frm.value = 0
+        read_pipe = [0] * (reg_data + 1)
+        saw_latched = False
+        for _ in range(40):
+            await RisingEdge(dut.i_clk)
+            await Timer(1, unit="ns")
+            raddrs = [(int(dut.o_raddr.value) >> (5 * p)) & 0x1F for p in range(4)]
+            sampled = sum(memory[a] << (vlen * p) for p, a in enumerate(raddrs))
+            if int(dut.iter_done_q.value) == 1:
+                saw_latched = True
+                await FallingEdge(dut.i_clk)
+                dut.i_valid.value = 0
+                dut.i_rst.value = 1
+                break
+            await FallingEdge(dut.i_clk)
+            dut.i_valid.value = 0
+            read_pipe.append(sampled)
+            dut.i_rdata.value = read_pipe.pop(0)
+        assert saw_latched, "expected iter_done_q == 1 before mid-beat reset"
+        for _ in range(2):
+            await RisingEdge(dut.i_clk)
+            await FallingEdge(dut.i_clk)
+        dut.i_rst.value = 0
+        await RisingEdge(dut.i_clk)
+        await Timer(1, unit="ns")
+        assert int(dut.iter_done_q.value) == 0 and int(dut.iter_flight_q.value) == 0
+        assert int(dut.o_idle.value) == 1
+        await FallingEdge(dut.i_clk)
+        # Follow immediately with a normal vfdiv to confirm clean recovery.
+        await run_case(
+            "div",
+            0x20,
+            1,
+            32,
+            [consts[32]["one_half"], consts[32]["gen_a"]],
+            [consts[32]["one_half"], consts[32]["two"]],
+            tag="post_reset_recovery",
+        )
+        checked += 1
+
+    dut._log.info(
+        "%d variable-latency FDIV/FSQRT beat-join cases passed (VLEN=%d LANES=%d partial_joins=%d)",
+        checked,
+        vlen,
+        lanes,
+        partial_joins,
+    )

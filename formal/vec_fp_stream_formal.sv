@@ -16,8 +16,8 @@
 
 // Arithmetic contracts. Each lane and the ordered-sum adder return accepted
 // elements in order with arbitrary latency, data and flags; the harness below
-// states the ordering contract, including that both lanes of a beat return
-// together and that a sum result returns no earlier than the second clock
+// allows split returns for divide and simultaneous returns for fixed-latency
+// beats. A sum result returns no earlier than the second clock
 // after its launch (the adder has four to fourteen registers, and the
 // executor registers its next-step decision in between). Readiness, its
 // prediction for the next clock and the reported lane latency are arbitrary.
@@ -244,13 +244,16 @@ module vec_fp_stream_formal #(
   );
 
   // Streaming work counts beats (one tag each); serial work counts lane 0 or
-  // ordered-adder elements.
+  // ordered-adder elements. Variable-latency divide/sqrt beats complete once
+  // all active lanes have returned (joined via iter_done_q).
   wire serial_launch = dut.serial_start || dut.ordered_launch;
   wire launch = dut.stream_launch || serial_launch;
-  wire returned = dut.stream_q ? (|dut.lane_returns) : dut.lane_valid;
   wire ordered_active_return = dut.ordered_valid && dut.active_q;
   logic [6:0] pending_q;
   logic [1:0] ordered_pending_q;
+  logic [1:0] g_iter_done_q;
+  logic [1:0][63:0] g_iter_res_q;
+  logic [1:0][4:0] g_iter_flags_q;
   logic [4:0] flags_q, beat_flags;
   logic instruction_q, sent_q;
   logic tracked_q, expect_write_q;
@@ -263,20 +266,30 @@ module vec_fp_stream_formal #(
   logic [15:0] expected_be_q, beat_be;
   logic acc_seen_q, ordered_launch_q;
   logic [63:0] acc_ref_q;
+  // Count an in-order beat only when the shadow mask and live pulses cover
+  // its FIFO tag. A premature pop must fail even if no later lane responds.
+  wire [1:0] head_mask = dut.tag_active_q[dut.tag_head_q];
+  wire beat_complete = pending_q != 0 && (|dut.lane_returns) &&
+      (g_iter_done_q | dut.lane_returns) == head_mask;
+  wire returned = dut.stream_q ? beat_complete : dut.lane_valid;
   wire pick = choose && dut.stream_launch && !dut.cmp_q && !tracked_q && !expect_write_q;
   wire selected_return = tracked_q && returned && ahead_q == 0;
   wire [15:0] selected_byte = index_q << dut.dw;
 
-  // The arithmetic contract: a return follows an accepted element, both lanes
-  // of a beat return together in launch order, and serial results use lane 0
-  // or, for FP32/FP64 sums, the ordered adder.
+  // Only active elements of the oldest beat may return, each at most once.
+  // Fixed-latency lanes return together. Serial results use lane 0 or the adder.
   always_comb begin
     if (!rst) begin
 `ifdef VEC_FP_REAL
       if (pending_q == 0) assert (dut.lane_returns == 0);
       if (ordered_pending_q == 0 || ordered_launch_q) assert (!dut.ordered_valid);
       if (pending_q != 0 && dut.stream_q) begin
-        assert (!(|dut.lane_returns) || dut.lane_returns == dut.tag_active_q[dut.tag_head_q]);
+        if (dut.iter_flight_q) begin
+          assert ((dut.lane_returns & ~head_mask) == 2'b00);
+          assert ((dut.lane_returns & g_iter_done_q) == 2'b00);
+        end else begin
+          assert (!(|dut.lane_returns) || dut.lane_returns == head_mask);
+        end
         assert (!dut.ordered_valid);
       end
       if (pending_q != 0 && !dut.stream_q) begin
@@ -288,7 +301,12 @@ module vec_fp_stream_formal #(
       if (pending_q == 0) assume (dut.lane_returns == 0);
       if (ordered_pending_q == 0 || ordered_launch_q) assume (!dut.ordered_valid);
       if (pending_q != 0 && dut.stream_q) begin
-        assume (!(|dut.lane_returns) || dut.lane_returns == dut.tag_active_q[dut.tag_head_q]);
+        if (dut.iter_flight_q) begin
+          assume ((dut.lane_returns & ~head_mask) == 2'b00);
+          assume ((dut.lane_returns & g_iter_done_q) == 2'b00);
+        end else begin
+          assume (!(|dut.lane_returns) || dut.lane_returns == head_mask);
+        end
         assume (!dut.ordered_valid);
       end
       if (pending_q != 0 && !dut.stream_q) begin
@@ -329,7 +347,22 @@ module vec_fp_stream_formal #(
         dut.extract_q == (dut.state == 8);
     // None of the families in this harness are vfredmin/vfredmax.
     single_instruction &= !dut.redminmax_q && !dut.mm_active_q && !dut.mm_prod_done_q &&
-        dut.mm_flt_q == 0;
+        dut.mm_flt_q == 0 && dut.iter_done_q == g_iter_done_q &&
+        dut.iter_flight_q == (dut.u_contexts.valid_q != 0 && dut.stream_q &&
+                              dut.tag_count_q != 0 && dut.lane_kind_q == 3'd2);
+    if (!dut.iter_flight_q) begin
+      single_instruction &= g_iter_done_q == 2'b00;
+    end else begin
+      single_instruction &= dut.tag_count_q == 6'd1 &&
+          (g_iter_done_q & ~dut.head_active_q) == 2'b00 &&
+          g_iter_done_q != dut.head_active_q;
+      for (int l = 0; l < 2; l++) begin
+        if (g_iter_done_q[l]) begin
+          single_instruction &= dut.iter_res_q[l] == g_iter_res_q[l] &&
+              dut.iter_flags_q[l] == g_iter_flags_q[l];
+        end
+      end
+    end
     if (!instruction_q) single_instruction &= dut.u_contexts.valid_q == 0 && !flags_valid;
     if (dut.u_contexts.valid_q == 0) begin
       single_instruction &= dut.state == 0 && dut.tag_count_q == 0 &&
@@ -435,6 +468,8 @@ module vec_fp_stream_formal #(
             dut.mask_dest == dut.mask_dest_d && dut.scalar_move == dut.scalar_move_d &&
             dut.merge_op == dut.merge_op_d && dut.slide_op == dut.slide_op_d &&
             dut.aw == dut.aw_d && dut.bw == dut.bw_d && dut.dw == dut.dw_d &&
+            dut.lane_kind_q == dut.lane_kind &&
+            (dut.lane_kind_q != 3'd2 || dut.tag_count_q <= 6'd1) &&
             dut.group_width == (dut.aw_d > dut.dw_d ? dut.aw_d : dut.dw_d) &&
             (dut.state == 0 || dut.mask_skip_q == dut.mask_skip_d) &&
             dut.ordered_sum_q == (dut.reduce_op_d && dut.dw_d >= 1 &&
@@ -472,7 +507,8 @@ module vec_fp_stream_formal #(
   // previous active element's rounded result (14-16).
   logic [19:0] ownership;
   always_comb begin
-    ownership[0] = !dut.stream_q || pending_q == {1'b0, dut.tag_count_q};
+    ownership[0] = !dut.stream_q || (pending_q == {1'b0, dut.tag_count_q} &&
+                                     dut.stream_result == beat_complete);
     ownership[1] = !tracked_q || (dut.stream_q && !dut.cmp_q && instruction_q);
     ownership[2] = !tracked_q || ahead_q < pending_q;
     ownership[3] = !tracked_q || ahead_q == {2'b0, 5'(selected_slot_q - dut.tag_head_q)};
@@ -510,22 +546,26 @@ module vec_fp_stream_formal #(
     beat_data  = '0;
     beat_be    = '0;
     for (int l = 0; l < 2; l++) begin
-      if (dut.lane_returns[l]) beat_flags |= dut.lane_exceptions[l];
+      logic [63:0] lane_res;
+      logic [ 4:0] lane_fl;
+      lane_res = g_iter_done_q[l] ? g_iter_res_q[l] : dut.lane_results[l];
+      lane_fl  = g_iter_done_q[l] ? g_iter_flags_q[l] : dut.lane_exceptions[l];
+      if (g_iter_done_q[l] || dut.lane_returns[l]) beat_flags |= lane_fl;
       case (dut.dw)
         0: begin
-          beat_data |= 128'(dut.lane_results[l][7:0]) << (8 * l);
+          beat_data |= 128'(lane_res[7:0]) << (8 * l);
           if (active_lanes_q[l]) beat_be |= 16'h1 << l;
         end
         1: begin
-          beat_data |= 128'(dut.lane_results[l][15:0]) << (16 * l);
+          beat_data |= 128'(lane_res[15:0]) << (16 * l);
           if (active_lanes_q[l]) beat_be |= 16'h3 << (2 * l);
         end
         2: begin
-          beat_data |= 128'(dut.lane_results[l][31:0]) << (32 * l);
+          beat_data |= 128'(lane_res[31:0]) << (32 * l);
           if (active_lanes_q[l]) beat_be |= 16'hf << (4 * l);
         end
         default: begin
-          beat_data |= 128'(dut.lane_results[l]) << (64 * l);
+          beat_data |= 128'(lane_res) << (64 * l);
           if (active_lanes_q[l]) beat_be |= 16'hff << (8 * l);
         end
       endcase
@@ -536,6 +576,7 @@ module vec_fp_stream_formal #(
     if (rst) begin
       pending_q <= 0;
       ordered_pending_q <= 0;
+      g_iter_done_q <= 2'b00;
       flags_q <= 0;
       instruction_q <= 0;
       sent_q <= 0;
@@ -544,6 +585,16 @@ module vec_fp_stream_formal #(
       acc_seen_q <= 0;
       ordered_launch_q <= 0;
     end else begin
+      if (beat_complete) g_iter_done_q <= 2'b00;
+      else if (dut.iter_flight_q) begin
+        for (int l = 0; l < 2; l++) begin
+          if (dut.lane_returns[l]) begin
+            g_iter_done_q[l]  <= 1'b1;
+            g_iter_res_q[l]   <= dut.lane_results[l];
+            g_iter_flags_q[l] <= dut.lane_exceptions[l];
+          end
+        end
+      end
       case ({
         launch, returned
       })

@@ -110,7 +110,8 @@ always_ff @(posedge clk)
               dut.prepare_match_q == 0 && !dut.dot_pair_q && dut.return_remaining_q <= 9);
     assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q && !dut.mask_skip_q &&
               !dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
-              !dut.redminmax_q && !dut.mm_active_q && !dut.mm_prod_done_q);
+              !dut.redminmax_q && !dut.mm_active_q && !dut.mm_prod_done_q &&
+              !dut.iter_flight_q && dut.iter_done_q == '0);
     // Each 32-bit slice has a separate registered enable for general FP
     // read-ahead. A BF16 snapshot must be loaded only by its own capture.
     assert (dut.slice_due_q == '0);

@@ -2388,10 +2388,12 @@ Each full lane has one `vec_fp_misc_multi`, `vec_fdivsqrt_multi`,
 pipeline accepts a new format every cycle and returns its registered format.
 `vec_fp_estimate_multi` runs as a four-stage fixed-latency pipeline (unit depth
 4, lane latency 6) across FP16, FP32 and FP64 with `o_pmu_normalize` tied low.
-`vec_fdivsqrt_multi` runs exclusively with 6, 13 or 27 radix-4 steps for FP16,
-FP32 or FP64 (13, 20 or 34 unit cycles; 15, 22 or 36 lane cycles), and probes
-for other formats retain their independent ready bits. Two `vec_f2f_widen`
-units near the end of the operand line do exact widening of either operand, and
+`vec_fdivsqrt_multi` uses separate radix-4 divide and square-root subtractors.
+Special cases take three unit clocks. Power-of-two divisors and power-of-four
+radicands take seven. An exact residual can also end iteration early. Maximum
+latencies are 13, 20 and 34 unit clocks for FP16, FP32 and FP64 respectively,
+plus two lane clocks. Probes for other formats retain independent ready bits.
+Two `vec_f2f_widen` units do exact widening of either operand, and
 the `vec_f2f` pairs do rounded narrowing.
 A widening operation carries conversion invalid through the seven F/D stages.
 Only the executor specialization can omit the already-wide B bypass. Widening

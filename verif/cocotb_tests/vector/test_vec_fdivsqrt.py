@@ -21,9 +21,8 @@ softfloat_exceptionFlags read afterwards. Operands mix random values with
 zeros, infinities, quiet and signaling NaNs, subnormals, negative square root
 operands, extreme FP64 Q_max / c3_max boundaries, FP32 26-to-25 sticky fold
 cases, and quotients near the overflow and underflow thresholds. The bench
-also checks that every operation (including special cases) takes the exact
-fixed number of cycles and that o_ready / o_ready_next track busy and return
-edges accurately.
+checks each operation's exact latency, including early exits of the shared
+unit, and checks o_ready / o_ready_next on busy and return edges.
 """
 
 import ctypes
@@ -39,10 +38,93 @@ ROUNDING = ctypes.c_uint8.in_dll(LIB, "softfloat_roundingMode")
 FLAGS = ctypes.c_uint8.in_dll(LIB, "softfloat_exceptionFlags")
 TININESS = ctypes.c_uint8.in_dll(LIB, "softfloat_detectTininess")
 
-# Edges after accept edge until o_valid rises (unit cycles inclusive = 13/20/34).
+# Max edges after accept edge until o_valid rises (unit cycles inclusive = 13/20/34).
 MULTI_LATENCY = {1: 12, 2: 19, 3: 33}
 FMT_WIDTH = {1: 16, 2: 32, 3: 64}
 FMT_FRAC = {1: 10, 2: 23, 3: 52}
+
+
+def expected_multi_latency(fmt: int, sqrt: bool, a: int, b: int) -> int:
+    """Exact edges after accept until o_valid rises for vec_fdivsqrt_multi."""
+    width = FMT_WIDTH[fmt]
+    frac = FMT_FRAC[fmt]
+    exp_bits = width - 1 - frac
+    emax = (1 << exp_bits) - 1
+    bias = emax // 2
+    mask_w = (1 << width) - 1
+    a &= mask_w
+    b &= mask_w
+    sa = (a >> (width - 1)) & 1
+    ea_f = (a >> frac) & emax
+    fa = a & ((1 << frac) - 1)
+    az = ea_f == 0 and fa == 0
+    ai = ea_f == emax and fa == 0
+    an = ea_f == emax and fa != 0
+
+    eb_f = (b >> frac) & emax
+    fb = b & ((1 << frac) - 1)
+    bz = eb_f == 0 and fb == 0
+    bi = eb_f == emax and fb == 0
+    bn = eb_f == emax and fb != 0
+
+    spec = (an or az or bool(sa) or ai) if sqrt else (an or bn or ai or bi or az or bz)
+    if spec:
+        return 2  # UNPACK -> OUT -> IDLE (3 unit cycles inclusive)
+
+    raw_a = ((1 if ea_f else 0) << 52) | (fa << (52 - frac))
+    raw_b = ((1 if eb_f else 0) << 52) | (fb << (52 - frac))
+    lza = 53 - raw_a.bit_length()
+    lzb = 53 - raw_b.bit_length()
+    sig_a = raw_a << lza
+    sig_b = raw_b << lzb
+    exp_a = (1 if ea_f == 0 else ea_f) - bias - lza
+
+    if (not sqrt and (sig_b & ((1 << 52) - 1)) == 0) or (
+        sqrt and (sig_a & ((1 << 52) - 1)) == 0 and (exp_a & 1) == 0
+    ):
+        return 6  # SETUP -> POST -> ROUND -> OUT -> IDLE (7 unit cycles inclusive)
+
+    steps = {1: 6, 2: 13, 3: 27}[fmt]
+    if sqrt:
+        rem = 0
+        rad = (sig_a << 1) if (exp_a & 1) else sig_a
+        q = 0
+        for s in range(steps):
+            if rem == 0 and rad == 0:
+                return 6 + s + 1
+            trial = (rem << 4) | ((rad >> 50) & 0xF)
+            c1 = (q << 3) | 1
+            c2 = (q << 4) | 4
+            c3 = ((3 * q + 1) << 3) | 1
+            if trial >= c3:
+                d, rem = 3, trial - c3
+            elif trial >= c2:
+                d, rem = 2, trial - c2
+            elif trial >= c1:
+                d, rem = 1, trial - c1
+            else:
+                d, rem = 0, trial
+            q = (q << 2) | d
+            rad = (rad << 4) & ((1 << 54) - 1)
+        return 6 + steps
+
+    rem = (sig_a << 1) if sig_a < sig_b else sig_a
+    d1 = sig_b << 1
+    d2 = sig_b << 2
+    d3 = d1 + d2
+    for s in range(steps):
+        if rem == 0:
+            return 6 + s + 1
+        trial = rem << 2
+        if trial >= d3:
+            rem = trial - d3
+        elif trial >= d2:
+            rem = trial - d2
+        elif trial >= d1:
+            rem = trial - d1
+        else:
+            rem = trial
+    return 6 + steps
 
 
 def _softfloat_op(width: int, sqrt: bool, mode: int, a: int, b: int) -> tuple[int, int]:
@@ -61,7 +143,7 @@ def _softfloat_op(width: int, sqrt: bool, mode: int, a: int, b: int) -> tuple[in
 
 
 def _directed_cases(width: int) -> list[tuple[bool, int, int, int]]:
-    """Extreme Q_max, subnormal, tie-to-even, tininess-after-rounding and spec_hit lockstep."""
+    """Extreme Q_max, subnormal, tie-to-even, tininess-after-rounding and special-case returns."""
     frac = {16: 10, 32: 23, 64: 52}[width]
     exp = width - 1 - frac
     emax = (1 << exp) - 1
@@ -79,7 +161,12 @@ def _directed_cases(width: int) -> list[tuple[bool, int, int, int]]:
     # 4 - ulp hits Q_max = 2^52 - 1 and c3_max = 0x17ffffffffffff1 on FP64 FSQRT.
     four_minus_ulp = ((bias + 2) << frac) - 1
     two_minus_ulp = ((bias + 1) << frac) - 1
-    exact_2p25 = ((bias + 1) << frac) | (1 << (frac - 3))
+    one_half = one | (1 << (frac - 1))
+    three = two | (1 << (frac - 1))
+    exact_2p25 = two | (1 << (frac - 3))
+    exact_6p25 = four | (1 << (frac - 1)) | (1 << (frac - 4))
+    sub_min_pow2 = 1
+    sub_1p5 = (1 << frac) | (1 << (frac - 1))
     cases: list[tuple[bool, int, int, int]] = []
     sqrt_vals = [
         0,
@@ -87,11 +174,13 @@ def _directed_cases(width: int) -> list[tuple[bool, int, int, int]]:
         1,
         2,
         3,
+        4,
         max_sub,
         min_norm,
         one,
         two,
         exact_2p25,
+        exact_6p25,
         two_minus_ulp,
         four_minus_ulp,
         four,
@@ -117,13 +206,17 @@ def _directed_cases(width: int) -> list[tuple[bool, int, int, int]]:
         (2 * min_norm - 1, two),
         (sign | (2 * min_norm - 1), two),
         (max_sub, one),
-        (max_fin, 1),
+        (max_fin, sub_min_pow2),
         (1, max_fin),
         (max_fin, max_fin),
+        (one_half, one_half),
+        (three, one_half),
+        (one_half, three),
+        (sub_1p5, three),
         (four_minus_ulp, two_minus_ulp),
-        (one, one + (1 << (frac - 1))),
-        (one + (1 << (frac - 1)), one),
-        (min_norm, (bias + 1) << frac | 1),
+        (one, one_half),
+        (one_half, one),
+        (min_norm, ((bias + 1) << frac) | 1),
         (max_sub, two),
     ]
     for mode in range(5):
@@ -143,10 +236,7 @@ async def check_busy_then_reset(
     first_result: tuple[int, int],
     fresh_result: tuple[int, int],
 ) -> None:
-    """Exercise the iterative divide handshake.
-
-    The estimate bench uses its own four-stage pipeline driver.
-    """
+    """Exercise the iterative divide handshake."""
 
     def drive(inputs: dict[str, int]) -> None:
         for pin, value in inputs.items():
@@ -209,7 +299,7 @@ async def check_busy_then_reset(
 
 
 async def _check_multi_busy_then_reset(dut: Any) -> None:
-    """Verify 13/20/34 cycle latency, per-format ready/ready_next and reset on vec_fdivsqrt_multi."""
+    """Verify variable-latency early-out schedules, per-format ready/ready_next and reset."""
     Clock(dut.i_clk, 10, unit="ns").start()
     for sig in ("i_valid", "i_sqrt", "i_fmt", "i_rm", "i_a", "i_b"):
         getattr(dut, sig).value = 0
@@ -224,7 +314,9 @@ async def _check_multi_busy_then_reset(dut: Any) -> None:
         frac = FMT_FRAC[fmt]
         bias = (1 << (width - frac - 2)) - 1
         one, two, four = (bias << frac), ((bias + 1) << frac), ((bias + 2) << frac)
-        latency = MULTI_LATENCY[fmt]
+        one_half = one | (1 << (frac - 1))
+        three = two | (1 << (frac - 1))
+        exact_2p25 = two | (1 << (frac - 3))
         all_ready = 0b1110
         busy_ready = all_ready & ~(1 << fmt)
 
@@ -233,6 +325,7 @@ async def _check_multi_busy_then_reset(dut: Any) -> None:
             op: dict[str, int],
             other: dict[str, int],
             expected: tuple[int, int] | None,
+            latency: int,
         ) -> None:
             assert int(dut.o_ready.value) == all_ready, f"{phase}: not idle"
             for pin, val in op.items():
@@ -282,12 +375,35 @@ async def _check_multi_busy_then_reset(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
             dut.i_rst.value = 0
 
-        first = {"i_a": 1, "i_b": two, "i_rm": 3, "i_sqrt": 0}
-        second = {"i_a": four, "i_b": 0, "i_rm": 1, "i_sqrt": 1}
-        fresh = {"i_a": four, "i_b": four, "i_rm": 0, "i_sqrt": 0}
-        await run_req(f"fmt{fmt}_first", first, second, (1, 0x03))
-        await run_req(f"fmt{fmt}_reset", second, first, None)
-        await run_req(f"fmt{fmt}_fresh", fresh, second, (one, 0))
+        # Exercise all 4 latency classes + mid-op reset:
+        # 1. spec_hit (2 edges = 3 cyc), 2. pow2/pow4 (6 edges = 7 cyc),
+        # 3. exact-rem ITER early-out (8 edges = 9 cyc), 4. full ITER (12/19/33 edges).
+        spec_op = {"i_a": 0, "i_b": 0, "i_rm": 0, "i_sqrt": 0}
+        pow2_op = {"i_a": 1, "i_b": two, "i_rm": 3, "i_sqrt": 0}
+        pow4_op = {"i_a": four, "i_b": 0, "i_rm": 1, "i_sqrt": 1}
+        exact_div = {"i_a": one_half, "i_b": one_half, "i_rm": 0, "i_sqrt": 0}
+        exact_sq = {"i_a": exact_2p25, "i_b": 0, "i_rm": 0, "i_sqrt": 1}
+        gen_div = {"i_a": one, "i_b": three, "i_rm": 0, "i_sqrt": 0}
+        gen_sq = {"i_a": two, "i_b": 0, "i_rm": 0, "i_sqrt": 1}
+
+        await run_req(
+            f"fmt{fmt}_spec", spec_op, gen_div, _softfloat_op(width, False, 0, 0, 0), 2
+        )
+        await run_req(f"fmt{fmt}_pow2", pow2_op, pow4_op, (1, 0x03), 6)
+        await run_req(f"fmt{fmt}_pow4_reset", pow4_op, pow2_op, None, 6)
+        await run_req(f"fmt{fmt}_exact_div", exact_div, gen_sq, (one, 0), 8)
+        await run_req(f"fmt{fmt}_exact_sq", exact_sq, gen_div, (one_half, 0), 8)
+        await run_req(
+            f"fmt{fmt}_gen_div",
+            gen_div,
+            gen_sq,
+            _softfloat_op(width, False, 0, one, three),
+            MULTI_LATENCY[fmt],
+        )
+        await run_req(
+            f"fmt{fmt}_gen_sq_reset", gen_sq, gen_div, None, MULTI_LATENCY[fmt]
+        )
+        await run_req(f"fmt{fmt}_fresh", pow4_op, gen_div, (two, 0), 6)
 
 
 @cocotb.test()
@@ -367,9 +483,18 @@ async def _run_multi_softfloat(dut: Any) -> None:
     rng.shuffle(work)
 
     mismatches = []
+    latency_hits: dict[str, int] = {"spec": 0, "pow24": 0, "exact_iter": 0, "full": 0}
     for fmt, sqrt, mode, a, b in work:
         width = FMT_WIDTH[fmt]
-        latency = MULTI_LATENCY[fmt]
+        latency = expected_multi_latency(fmt, sqrt, a, b)
+        if latency == 2:
+            latency_hits["spec"] += 1
+        elif latency == 6:
+            latency_hits["pow24"] += 1
+        elif latency < MULTI_LATENCY[fmt]:
+            latency_hits["exact_iter"] += 1
+        else:
+            latency_hits["full"] += 1
         want, want_flags = _softfloat_op(width, sqrt, mode, a, b)
         assert int(dut.o_ready.value) == 0b1110
         dut.i_valid.value = 1
@@ -392,7 +517,9 @@ async def _run_multi_softfloat(dut: Any) -> None:
             )
             cycles += 1
             assert cycles <= latency, f"fmt={fmt}: no result after {cycles}"
-        assert cycles == latency, f"fmt={fmt} latency {cycles}, expected {latency}"
+        assert cycles == latency, (
+            f"fmt={fmt} sqrt={sqrt} a={a:#x} b={b:#x} latency {cycles}, expected {latency}"
+        )
         assert int(dut.o_fmt.value) == fmt, (
             f"o_fmt mismatch {int(dut.o_fmt.value)} != {fmt}"
         )
@@ -410,9 +537,10 @@ async def _run_multi_softfloat(dut: Any) -> None:
     assert not mismatches, (
         f"{len(mismatches)} of {len(work)} multi-format operations disagreed with SoftFloat"
     )
+    assert all(v > 0 for v in latency_hits.values()), f"missing path: {latency_hits}"
     dut._log.info(
-        f"{len(work)} mixed FP16/FP32/FP64 radix-4 operations matched SoftFloat "
-        f"(13/20/34 unit cycles)"
+        f"{len(work)} mixed FP16/FP32/FP64 decoupled radix-4 operations matched SoftFloat "
+        f"(latency hits: {latency_hits})"
     )
 
 
