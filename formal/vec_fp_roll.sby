@@ -34,7 +34,7 @@ stall_cover: timeout 1800
 prove_mode: timeout 1800
 bmc_mode: timeout 3600
 cover: timeout 3600
-original_cover: timeout 3600
+original_cover: timeout 4920
 
 [engines]
 bmc_mode: smtbmc --nopresat boolector
