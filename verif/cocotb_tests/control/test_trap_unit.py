@@ -12,8 +12,9 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Trap arbitration, local counter overflow and committed-store drain checks."""
+"""Trap arbitration, delegation, counter overflow and committed-store drain checks."""
 
+from itertools import combinations, product
 from typing import Any
 
 import cocotb
@@ -57,6 +58,10 @@ def _drive_defaults(dut: Any) -> None:
     dut.i_exception_valid.value = 0
     dut.i_exception_cause.value = 0
     dut.i_exception_tval.value = 0
+    dut.i_exception_tval_pm_mode.value = 0
+    dut.i_exception_tval_virt.value = 0
+    dut.i_exception_assist.value = 0
+    dut.i_exception_next_pc.value = 0
     dut.i_exception_pc.value = 0x3000
     dut.i_interrupt_pc.value = 0x4000
     dut.i_mret_start.value = 0
@@ -1239,3 +1244,136 @@ async def test_csr_refresh_does_not_stall_other_control_takes(dut: Any) -> None:
             break
     else:
         raise AssertionError("CSR refresh blocked debug entry")
+
+
+@cocotb.test()
+async def test_synchronous_delegation_by_cause(dut: Any) -> None:
+    """Check each cause against its own delegation bit and all other bits.
+
+    Stall entry until after the exception inputs have changed. Neither
+    privilege nor delegation changes while a committed store drains.
+    The ROB supplies the fault PC and value, including the second half
+    of a straddling fetch and the instruction bits of an illegal opcode.
+    """
+    Clock(dut.i_clk, 10, unit="ns").start()
+    pc = 0xFFFF_FFFF_8000_0FFE
+    operand = 0xFFFF_FFFA_0123_4567
+    causes = {
+        1: pc + 2,
+        2: 0xFEDC_BA8B,
+        3: pc,
+        4: operand,
+        5: operand,
+        6: operand,
+        7: operand,
+        8: 0,
+        9: 0,
+        11: 0,
+        12: pc + 2,
+        13: operand,
+        15: operand,
+    }
+    m_base, s_base = 0xFFFF_FFFC, 0xFFFF_FFFF_F000_003C
+    for mode in (PRIV_U, PRIV_S, PRIV_M):
+        for cause, value in causes.items():
+            if cause in (8, 9, 11) and cause != 8 + mode:
+                continue
+            if mode == PRIV_M and cause == 12:
+                continue
+            bit = 1 << cause
+            for delegated in (0xB3FF & bit, 0xB3FF & ~bit):
+                for vectored in (0, 1):
+                    await _reset(dut)
+                    dut.i_priv.value = mode
+                    dut.i_mtvec.value = m_base | vectored
+                    dut.i_stvec.value = s_base | vectored
+                    dut.i_medeleg.value = delegated
+                    dut.i_sq_committed_empty.value = 0
+                    dut.i_exception_valid.value = 1
+                    dut.i_exception_cause.value = cause
+                    dut.i_exception_pc.value = pc
+                    dut.i_exception_tval.value = value
+                    await RisingEdge(dut.i_clk)
+                    dut.i_exception_valid.value = 0
+                    dut.i_exception_cause.value = 15 - cause
+                    dut.i_exception_pc.value = 0
+                    dut.i_exception_tval.value = value ^ ((1 << 64) - 1)
+                    await FallingEdge(dut.i_clk)
+                    case = (mode, cause, hex(delegated), vectored)
+                    assert dut.o_trap_drain_wait.value, case
+                    assert not dut.o_trap_taken.value, case
+                    assert not dut.o_trap_save_m.value and not dut.o_trap_save_s.value
+                    await RisingEdge(dut.i_clk)
+                    dut.i_sq_committed_empty.value = 1
+                    await FallingEdge(dut.i_clk)
+                    supervisor = mode != PRIV_M and bool(delegated & bit)
+                    assert dut.o_trap_taken.value, case
+                    assert not dut.o_trap_no_csr.value and not dut.o_trap_to_d.value
+                    assert bool(dut.o_trap_save_m.value) != supervisor, case
+                    assert bool(dut.o_trap_save_s.value) == supervisor, case
+                    assert bool(dut.o_trap_to_s.value) == supervisor, case
+                    assert int(dut.o_trap_cause.value) == cause, case
+                    assert int(dut.o_trap_pc.value) == pc, case
+                    assert int(dut.o_trap_value.value) == value, case
+                    target = s_base if supervisor else m_base
+                    assert int(dut.o_trap_entry_target.value) == target, case
+                    assert int(dut.o_trap_target.value) == target, case
+                    await RisingEdge(dut.i_clk)
+
+
+@cocotb.test()
+async def test_interrupt_priority_by_destination(dut: Any) -> None:
+    """Check all pairs with each possible delegation of the live sources.
+
+    U-mode with global enables clear makes both destinations eligible.
+    Any M target wins over every S target. Within a destination the
+    privileged architecture orders MEI, MSI, MTI, SEI, SSI, STI and LCOFI.
+    """
+
+    def packed(mask: int, causes: tuple[int, ...]) -> int:
+        return sum(((mask >> code) & 1) << i for i, code in enumerate(causes))
+
+    Clock(dut.i_clk, 10, unit="ns").start()
+    priority = (11, 3, 7, 9, 1, 5, 13)
+    supervisor_lines = (1, 5, 9)
+    delegatable = (*supervisor_lines, 13)
+    m_base, s_base = 0xFFFF_FFFC, 0xFFFF_FFFF_FFFF_FFFC
+    for high, low in combinations(priority, 2):
+        choices = [
+            (False, True) if source in delegatable else (False,)
+            for source in (high, low)
+        ]
+        for high_s, low_s in product(*choices):
+            await _reset(dut)
+            dut.i_priv.value = PRIV_U
+            dut.i_mtvec.value = m_base | 1
+            dut.i_stvec.value = s_base | 1
+            dut.i_sq_committed_empty.value = 0
+            bits = (1 << high) | (1 << low)
+            delegated = (int(high_s) << high) | (int(low_s) << low)
+            dut.i_mie.value = bits
+            dut.i_interrupts.value = packed(bits, (3, 7, 11))
+            dut.i_s_pending.value = packed(bits, supervisor_lines)
+            dut.i_lcof_pending.value = bits >> 13
+            dut.i_mideleg_s.value = packed(delegated, supervisor_lines)
+            dut.i_mideleg_lcof.value = delegated >> 13
+            for _ in range(4):
+                await FallingEdge(dut.i_clk)
+                assert not dut.o_trap_taken.value
+            dut.i_sq_committed_empty.value = 1
+            await Timer(1, unit="ns")
+            cause = low if high_s and not low_s else high
+            supervisor = high_s and low_s
+            base = s_base if supervisor else m_base
+            case = (high, low, hex(delegated))
+            assert dut.o_trap_taken.value, case
+            assert bool(dut.o_trap_to_s.value) == supervisor, case
+            assert bool(dut.o_trap_save_m.value) != supervisor, case
+            assert bool(dut.o_trap_save_s.value) == supervisor, case
+            assert int(dut.o_trap_cause.value) == (1 << 63) | cause, case
+            assert int(dut.o_trap_pc.value) == 0x4000, case
+            assert int(dut.o_trap_value.value) == 0, case
+            target = (base + 4 * cause) & ((1 << 64) - 1)
+            assert int(dut.o_trap_entry_target.value) == target, case
+            assert int(dut.o_trap_target.value) == target, case
+            await RisingEdge(dut.i_clk)

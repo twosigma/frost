@@ -6812,7 +6812,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.control.test_trap_unit",
         hdl_toplevel_module="trap_unit",
         description=(
-            "Traps, interrupt progress and priority when MEIP or SEIP changes, "
+            "Synchronous cause delegation through store drain, interrupt progress "
+            "and pairwise priority across M and S targets, "
             "counter overflow, return arbitration and store draining"
         ),
     ),
