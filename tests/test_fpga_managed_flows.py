@@ -4756,7 +4756,7 @@ def test_upper_vcu118_ddr_needs_an_image() -> None:
     elf = minimal_debug_elf(writable_ddr=True, ddr_address=0xC0000000)
     with pytest.raises(ValueError, match="sw_ddr.txt is empty"):
         loader.inspect_debug_elf(
-            elf, True, empty_ddr=True, ddr_bytes=loader.board_ddr_bytes("vcu118")
+            elf, True, ddr_image_bytes=0, ddr_bytes=loader.board_ddr_bytes("vcu118")
         )
 
 
@@ -4813,3 +4813,56 @@ def test_loader_matrix_profiles(tmp_path: Path) -> None:
         flags({"FROST_VECTOR_ZVVM_INT": "1"}, 512)
     with pytest.raises(ValueError, match="conflicts"):
         flags({"EXTRA_CFLAGS": "-DFROST_VECTOR_ZVVM_TILE=0"})
+
+
+@pytest.mark.parametrize("segment", [False, True], ids=["section", "segment"])
+@pytest.mark.parametrize("offset", [1, 4], ids=["short-byte", "short-word"])
+def test_prebuilt_ddr_extent(tmp_path: Path, segment: bool, offset: int) -> None:
+    """A nonempty DDR image must extend through the last initialized byte."""
+    address = 0x80000000 + offset
+    elf = bytearray(minimal_debug_elf(writable_ddr=not segment, ddr_address=address))
+    if segment:
+        # PT_LOAD with four bytes in the file, followed by zero-fill memory.
+        struct.pack_into("<Q", elf, 32, len(elf))
+        struct.pack_into("<HH", elf, 54, 56, 1)
+        elf.extend(struct.pack("<IIQQQQQQ", 1, 6, 64, address, address, 4, 4096, 1))
+    app = tmp_path / "hello_world"
+    write_prebuilt(app, bytes(elf), FPGA_CPU_CLK_FREQ="1")
+    with pytest.raises(ValueError, match=f"covers 4 .*at least {offset + 4}"):
+        loader.validate_prebuilt_app(app, 1, "bram", True)
+    (app / "sw_ddr.txt").write_bytes(b"00000000\r\n12345678")
+    result = loader.validate_prebuilt_app(app, 1, "bram", True)
+    assert result["startStrategy"] == "attach"
+
+
+@pytest.mark.parametrize("board", ["x3", "vcu118"])
+def test_prebuilt_ddr_boundary(board: str) -> None:
+    """Place a word at the top of DDR, then move it one byte and one word."""
+    capacity = loader.board_ddr_bytes(board)
+    last = 0x80000000 + capacity - 4
+    loader.inspect_debug_elf(
+        minimal_debug_elf(writable_ddr=True, ddr_address=last),
+        True,
+        ddr_bytes=capacity,
+        ddr_image_bytes=capacity,
+    )
+    for offset in (1, 4):
+        with pytest.raises(ValueError, match="outside the board DDR window"):
+            loader.inspect_debug_elf(
+                minimal_debug_elf(writable_ddr=True, ddr_address=last + offset),
+                True,
+                ddr_bytes=capacity,
+            )
+
+
+def test_prebuilt_image_limit(tmp_path: Path) -> None:
+    """A full low BRAM fits. Reject the first word beyond it."""
+    app = tmp_path / "hello_world"
+    write_prebuilt(app, minimal_debug_elf(), FPGA_CPU_CLK_FREQ="1")
+    image = app / "sw.txt"
+    image.write_bytes(b"00000013\n" * 65536)
+    loader.validate_prebuilt_app(app, 1, "bram", True)
+    with image.open("a") as stream:
+        stream.write("00000013\n")
+    with pytest.raises(ValueError, match="sw.txt exceeds"):
+        loader.validate_prebuilt_app(app, 1, "bram", True)
