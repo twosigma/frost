@@ -14,16 +14,18 @@
 
 """Register and memory ordering of vec_unit's arithmetic and memory overlap.
 
-Programs of e32 loads, stores and arithmetic run through the production
-unit at LMUL 1 and 2 with a simulated reorder buffer, vector memory table
-and line client. The client stalls requests and returns responses after
-random delays in random order. An in-order reference checks every accepted
+Programs of loads, stores and arithmetic run through the production
+unit with a simulated reorder buffer, vector memory table and line client.
+The client stalls requests and returns responses after random delays in
+random order. An in-order reference checks every accepted
 sector and VRF writeback, including stores later overwritten. Programs copy
 selected registers to memory for a final byte-image check. Overlap counters
 check concurrency. A directed FP case holds both memory contexts through
 flags and a full flush after retirement.
 Integer streams check uninterrupted feed, retired writes across a flush,
-source hazards, widening accumulator halves and memory ordering.
+source hazards, widening accumulator halves and memory ordering. Mixed
+integer programs check each instruction's enabled bytes and saturation,
+configuration changes and synchronous reset with live work.
 Crypto streams check the head bounds service, dependent bypasses, key
 broadcast, empty issues and draining reservations across a speculative flush.
 Masked reductions and viota.m race individual source overwrites and stores of
@@ -143,13 +145,19 @@ def enc_vmacc_vv(vd: int, vs1: int, vs2: int) -> int:
     )
 
 
-# Masked forms, with vs1 selecting the seed (or the viota.m subopcode).
 # Reference operation, funct6 and optional fixed vs1 field.
 CRYPTO = {
     "vaesem.vs": ("EM", 0x29, 2),
     "vaesem.vv": ("EM", 0x28, 2),
+    "vaesef.vs": ("EF", 0x29, 3),
     "vaesef.vv": ("EF", 0x28, 3),
+    "vaesdm.vs": ("DM", 0x29, 0),
+    "vaesdm.vv": ("DM", 0x28, 0),
+    "vaesdf.vs": ("DF", 0x29, 1),
+    "vaesdf.vv": ("DF", 0x28, 1),
+    "vaesz.vs": ("Z", 0x29, 7),
     "vaeskf1": ("KF1", 0x22, 1),
+    "vaeskf2": ("KF2", 0x2A, 2),
     "vghsh": ("GHSH", 0x2C, None),
     "vgmul": ("GMUL", 0x28, 17),
     "vsha2cl": ("CL", 0x2F, None),
@@ -157,6 +165,7 @@ CRYPTO = {
     "vsha2ms": ("MS", 0x2D, None),
 }
 MATRICES = ("vqmmacc.vv", "vfwmmacc.vv")
+# Masked forms, with vs1 selecting the seed (or the viota.m subopcode).
 MASKED = {
     "vredsum": (0, 2),
     "vwredsum": (0x31, 0),
@@ -3688,3 +3697,72 @@ async def test_zvvm_tile_memorder(dut: Any) -> None:
     assert quiet["idle"] and not quiet["comp"]["valid"]
     value = await b.run_vtox_expect(enc_vmv_xs(1), sew=32, vl=1)
     assert value == 0x1122_3344
+
+
+@cocotb.test()
+async def test_integer_write_order(dut: Any) -> None:
+    """Compare each intermediate integer result through the production issue queue."""
+    from .integer_stream import (
+        Stream,
+        check_accumulator_spacing,
+        check_carry_masks,
+        check_reduction_spacing,
+        crypto_chain,
+        dependencies,
+        dot_chain,
+        geometries,
+        mask_chain,
+        top_register_chain,
+    )
+    from .test_vec_engine import start_clock_in_reset
+
+    start_clock_in_reset(dut, 10)
+    h = Stream(dut, 0x51DE)
+    await h.bench.reset()
+    await h.transfer(True)
+    await h.program(dependencies(h.vlen))
+    assert h.peak == 7 and h.events.get("hold"), (h.peak, h.events)
+    assert h.events.get("replace") and h.events.get("red_stall"), h.events
+    assert h.events.get("partial_lane"), h.events
+    assert h.events.get("iota_handoff"), h.events
+    await check_reduction_spacing(h)
+    await h.program(mask_chain(h.vlen))
+    await h.program(crypto_chain(h.vlen))
+    await h.program(geometries(h.vlen))
+    assert h.events.get("sat"), h.events
+    await check_accumulator_spacing(h)
+    await h.program(dot_chain(h.vlen))
+    await h.program(top_register_chain(h.vlen))
+    await check_carry_masks(h)
+    await h.transfer(False)
+    dut._log.info(
+        "Checked %d arithmetic instructions, %d writes, VIQ peak %d, events %s",
+        len(h.issues),
+        h.writes,
+        h.peak,
+        h.events,
+    )
+
+
+@cocotb.test()
+async def test_integer_reset(dut: Any) -> None:
+    """Discard live integer, prefix, permutation and crypto work on synchronous reset."""
+    from .integer_stream import IntegerOp, interrupt
+    from .test_vec_engine import start_clock_in_reset
+
+    start_clock_in_reset(dut, 10)
+    n = len(dut.u_engine.o_xr_data) // 8
+    for op in (
+        IntegerOp("divu", 8, vs2=16, sew=64, log_lm=3, vl=n, vx=True, scalar=3),
+        IntegerOp("remu", 8, vs2=16, vl=4, vx=True, scalar=3),
+        IntegerOp("msltu", 0, 24, 16, sew=8, log_lm=3, vl=8 * n),
+        IntegerOp("madc", 0, 16, 8, sew=8, log_lm=3, vl=8 * n, vm=0),
+        IntegerOp("smul", 8, 16, 16, sew=8, log_lm=1, vl=2 * n),
+        IntegerOp("dotss", 8, 16, 24, log_lm=2, vl=n),
+        IntegerOp("redsum", 8, 16, 24, log_lm=2, vl=n),
+        IntegerOp("rgather", 8, 16, 24, log_lm=2, vl=n),
+        IntegerOp("compress", 8, 16, 24, sew=8, vl=n - 1),
+        IntegerOp("iota", 8, vs2=16, log_lm=2, vl=n),
+        IntegerOp("vsha2ms", 8, 16, 24, sew=64, log_lm=2, vl=n // 2),
+    ):
+        await interrupt(dut, op)
