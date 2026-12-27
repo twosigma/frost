@@ -1355,7 +1355,7 @@ def main() -> None:
         action="store_const",
         const="performance",
         help=(
-            "CoreMark-PRO performance/score run: disable validation and use "
+            "CoreMark-PRO performance sample with validation disabled and "
             "hardware-sized iteration presets"
         ),
     )
@@ -1368,6 +1368,12 @@ def main() -> None:
             "CoreMark-PRO validation run: enable official result checking "
             "(iterations collapse to one validation pass)"
         ),
+    )
+    parser.add_argument(
+        "--coremark-pro-submission-iters",
+        type=int,
+        metavar="N",
+        help="build one full DDR sample with N iterations for sweep_coremark_pro.py --official",
     )
     coremark_pro_diagnostic = parser.add_mutually_exclusive_group()
     coremark_pro_diagnostic.add_argument(
@@ -1537,12 +1543,12 @@ def main() -> None:
     if is_coremark_pro and args.coremark_pro_mode is None:
         parser.error(
             "CoreMark-PRO workloads require either -v0 or -v1. Use -v0 for "
-            "performance/score runs with hardware-sized iterations; use -v1 "
+            "performance samples with hardware-sized iterations and -v1 "
             "for validation runs that check workload correctness."
         )
     if not is_coremark_pro and args.coremark_pro_mode is not None:
         parser.error("-v0 and -v1 are only valid for CoreMark-PRO workloads")
-    if not is_coremark_pro and (
+    diagnostics = (
         args.coremark_pro_disable_free
         or args.coremark_pro_guard_free
         or args.coremark_pro_evict_free
@@ -1550,7 +1556,18 @@ def main() -> None:
         or args.coremark_pro_trace
         or args.coremark_pro_parser_gen_ref
         or args.coremark_pro_parser_size is not None
+    )
+    if args.coremark_pro_submission_iters is not None and (
+        not is_coremark_pro
+        or not args.ddr
+        or diagnostics
+        or args.debug
+        or not 1 <= args.coremark_pro_submission_iters < 2**31
     ):
+        parser.error(
+            "submission samples require CoreMark-PRO, --ddr, a positive iteration count and no diagnostics"
+        )
+    if not is_coremark_pro and diagnostics:
         parser.error(
             "CoreMark-PRO diagnostic flags are only valid for CoreMark-PRO workloads"
         )
@@ -1830,6 +1847,12 @@ def main() -> None:
     except ValueError as error:
         parser.error(str(error))
 
+    if args.coremark_pro_submission_iters is not None:
+        mode = "-v1" if args.coremark_pro_mode == "validation" else "-v0"
+        make_vars["COREMARK_PRO_SUBMISSION"] = "1"
+        make_vars["COREMARK_PRO_RUN_ARGS"] = (
+            f"-c1 -w1 {mode} -i{args.coremark_pro_submission_iters}"
+        )
     if args.coremark_pro_parser_gen_ref or args.coremark_pro_parser_size is not None:
         if args.coremark_pro_parser_size is None:
             parser_dataset_args = "-g1"
@@ -1871,9 +1894,9 @@ def main() -> None:
                     f"reference for {args.coremark_pro_parser_size} byte XML"
                 )
         if make_vars.get("COREMARK_PRO_OFFICIAL") == "1":
-            print("  CoreMark-PRO mode: official hardware")
+            print("  CoreMark-PRO mode: full hardware workload")
         if args.coremark_pro_mode == "performance":
-            print("  CoreMark-PRO run type: performance/score (-v0)")
+            print("  CoreMark-PRO run type: performance sample (-v0)")
         elif args.coremark_pro_mode == "validation":
             print("  CoreMark-PRO run type: validation (-v1)")
     if vector_config is not None:

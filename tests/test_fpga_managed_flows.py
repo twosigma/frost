@@ -2504,6 +2504,32 @@ def test_coremark_pro_modes_build_for_each_board(
     assert options["ddr_bytes"] == (1 << 30 if board == "x3" else 1 << 31)
 
 
+def test_coremark_pro_submission_sample_reaches_the_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The submission option selects the MITH entry and explicit run arguments."""
+    command = ["load_software.py", "x3", "coremark_pro_sha", "-v0", "--build-only"]
+    sample = ["--ddr", "--coremark-pro-submission-iters"]
+    builds: list[Any] = []
+
+    def compile_app(*args: Any, **_kwargs: Any) -> bool:
+        builds.append(args)
+        return True
+
+    monkeypatch.setattr(loader, "compile_app_for_board", compile_app)
+    monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: None)
+    monkeypatch.setattr(sys, "argv", [*command, *sample, "5"])
+    loader.main()
+    assert builds[0][4]["COREMARK_PRO_SUBMISSION"] == "1"
+    assert builds[0][4]["COREMARK_PRO_RUN_ARGS"] == "-c1 -w1 -v0 -i5"
+    for refused in ([sample[1], "5"], [*sample, "0"], [*sample, "5", "--debug"]):
+        monkeypatch.setattr(sys, "argv", [*command, *refused])
+        with pytest.raises(SystemExit) as rejected:
+            loader.main()
+        assert rejected.value.code == 2
+    assert len(builds) == 1
+
+
 @pytest.mark.parametrize("capacity", (1 << 30, 1 << 31))
 @pytest.mark.parametrize(
     "value",
