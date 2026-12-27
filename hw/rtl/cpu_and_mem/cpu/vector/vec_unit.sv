@@ -902,7 +902,6 @@ module vec_unit #(
 
   typedef struct packed {
     logic valid, carry, wide, key, nodest;
-    logic [1:0] s_mode;
     logic [2:0] lmul;
   } crypto_t;
   crypto_t crypto_push, crypto_next, crypto_owner_q;
@@ -996,17 +995,14 @@ module vec_unit #(
   always_comb begin
     logic [31:0] insn;
     logic [15:0] vl, start;
-    logic [8:0] vtype;
+    logic [ 8:0] vtype;
     logic [63:0] unused_scalar;
-    logic [4:0] unused_rounding;
-    logic sha;
+    logic [ 4:0] unused_rounding;
     {insn, unused_scalar, vl, vtype, start, unused_rounding} = cpush_entry_q;
     crypto_push.carry = insn[6:0] == riscv_pkg::OPC_OP_V;
     crypto_push.wide = vtype[4:3] == 3;
     crypto_push.key = insn[31:26] == 6'h29;
     crypto_push.nodest = crypto_push.carry || (insn[31:26] == 6'h22);
-    sha = !crypto_push.carry && (insn[31:26] >= 6'h2d);
-    crypto_push.s_mode = (sha && crypto_push.wide && (VLEN == 128)) ? 2'd2 : sha ? 2'd1 : 2'd0;
     crypto_push.lmul = vtype[2:0];
     crypto_push.valid = push_class[2] && start == 0 && vl != 0 && insn[25];
   end
@@ -1016,17 +1012,14 @@ module vec_unit #(
   // clocks after their read. VLEN=128 split SHA-512 writes its low and high
   // halves eight and ten clocks after the high read, respectively.
   // The executor's bypass taps cover:
-  // - read distances 4..8 for AES, GHASH, and Zvbc producers (ar/gr/cr,
+  // - read distances 4..8 for all non-split producers (ar/gr/cr/sr,
   //   s4_align_q, o_wdata, prev_q, older_q);
-  // - read distances 5..8 for non-split SHA-2 producers (sr, o_wdata,
-  //   prev_q, older_q);
   // - read distances 8..10 for VLEN=128 split SHA-512 (o_wdata, prev_q, older_q).
   // Non-destructive forms (vclmul/vclmulh and vaeskf1.vi) do not read their
   // old destination, so only explicit sources conflict. The registered verdict
-  // is for the following edge, so block left >= 6 (S=4 for AES, GHASH/GMUL,
-  // and Zvbc producers, mode 2'd0, across all VLENs including 256-bit dual
-  // GHASH/GMUL feeding dual AES or SHA-256), left >= 5 (S=5 non-split SHA-2,
-  // mode 2'd1), and left >= 2 (S=8 VLEN=128 split SHA-512, mode 2'd2).
+  // is for the following edge, so block left >= 6 (S=4) or >= 2 (S=8).
+  // Only matching transfer sizes can stream, so the owner determines the
+  // distance for all live producers. An incompatible owner drains first.
   // This history gates only crypto RAWs. tail_wr independently protects
   // every draining destination against all other clients.
   // Aligned groups of equal LMUL either share their base or are
@@ -1041,16 +1034,11 @@ module vec_unit #(
   logic [1:0] crypto_slot_q;
   logic [4:0] crypto_vd_q[4];
   logic [2:0] crypto_left_q[4];
-  logic [1:0] crypto_s_mode_q[4];
   logic [3:0] crypto_conflict;
   always_comb begin
     for (int i = 0; i < 4; i++) begin
       logic [2:0] min_left;
-      case (crypto_s_mode_q[i])
-        2'd0:    min_left = 3'd6;
-        2'd1:    min_left = 3'd5;
-        default: min_left = 3'd2;
-      endcase
+      min_left = crypto_owner_split ? 3'd2 : 3'd6;
       crypto_conflict[i] =
           (crypto_next.nodest ? head_src_mask_q[crypto_vd_q[i]] : e_rw_mask[crypto_vd_q[i]]) &&
           (crypto_left_q[i] >= min_left);
@@ -1061,10 +1049,7 @@ module vec_unit #(
     if (i_rst) begin
       crypto_owner_q <= '0;
       crypto_slot_q  <= '0;
-      for (int i = 0; i < 4; i++) begin
-        crypto_left_q[i]   <= '0;
-        crypto_s_mode_q[i] <= '0;
-      end
+      for (int i = 0; i < 4; i++) crypto_left_q[i] <= '0;
     end else begin
       if (pop_crypto_exec) begin
         crypto_owner_q <= crypto_next;
@@ -1072,8 +1057,7 @@ module vec_unit #(
       end else if (Pair ? crypto_idle : eng_idle) crypto_owner_q <= '0;
       for (int i = 0; i < 4; i++) begin
         if (pop_crypto_exec && crypto_slot_q == 2'(i)) begin
-          crypto_vd_q[i] <= e_insn[11:7];
-          crypto_s_mode_q[i] <= crypto_next.s_mode;
+          crypto_vd_q[i]   <= e_insn[11:7];
           crypto_left_q[i] <= crypto_next.valid ? 3'd7 : 3'd0;
         end else if (crypto_left_q[i] != 0) crypto_left_q[i] <= crypto_left_q[i] - 1'b1;
       end

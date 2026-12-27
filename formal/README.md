@@ -5182,16 +5182,13 @@ cycle. The crypto shadow samples the VRF seed during reset only.
 
 The three two-op crypto bypass safety tasks retain their historical `_bmc`
 identifiers and prove every assertion by unbounded one-frame induction across
-e32 groups (including stage-three `ar`/`gr`/`cr` bypass at distance four and
-shared stage-four `s4_align_q` at distance five for dual-128b AES, dual-128b
-GHASH, and 4-lane carry-less producers at VLEN 256 and 512), `vaeskf1.vi`,
-dual-128b packed AES (`u_aes` + `g_aes_hi.u_aes_hi`), dual-128b GHASH
-(`u_ghash` + `g_ghash_hi.u_ghash_hi`), dual-128b packed SHA-256 and 256-bit
-SHA-512 at distance five via stage-four `sr` (VLEN 256 and 512), streaming
-split SHA-512 at distances eight through ten (VLEN 128), and 2/4-lane
-`vclmul`/`vclmulh` (with independent per-64-bit-lane bypass via `bypass`,
-`bypass_l1`, `bypass_hi`, and `bypass_l3`)
-with symbolic data, seed, register choice and issue schedule. In safety mode,
+AES, GHASH, SHA-2 and carry-less multiply. Non-split results forward at
+distance four from stage three (`ar`, `gr`, `sr` or `cr`), at distance five
+from `s4_align_q` and at distances six through eight from the write taps.
+The VLEN 128 split SHA-512 path uses only the write taps at distances eight
+through ten. The 2/4-lane `vclmul` and `vclmulh` operations select each
+64-bit lane independently. The data, seed, register choice and issue schedule are
+symbolic. In safety mode,
 the VRF tracks one universally quantified constant register alongside the
 concrete `v0` mask register, leaving reads of other registers unconstrained;
 any mismatch on any architectural register is preserved when the watched
@@ -5200,6 +5197,11 @@ registers stay concrete while completed payloads are shared only after exact
 launch pin checks, and non-crypto VIQ sub-units are proved never issued. The
 shadow merges byte strobes within the selected register and checks the second
 register of a split SHA write separately.
+The two-op checks use equal lengths, zero start, integer LMUL and the
+same instruction kind on both sides. The SHA case uses `vsha2ms`.
+Simulation also checks compression rounds and direct four-clock
+SHA-256 to AES or GHASH handoffs.
+
 The 35-frame `v256_waw_bmc` task checks three committed m1 instructions
 through the production VIQ and executor at VLEN 256. In the two-writer
 families the last instruction reads the youngest matching value on each
@@ -5216,11 +5218,12 @@ checks assertions in BMC mode.
 
 For the 100-frame covers a 5-bit reset-time selector chooses dependent GHASH,
 AES, `vaeskf1.vi`, broadcast-key, SHA and carry-less operations with zero initial data.
-The GHASH examples exercise all three source ports at separations of four
-through nine clocks. AES pairs exercise distances four, five and ten,
-SHA-512 pairs five through eight (VLEN 256 and 512) or eight through ten
-(VLEN 128 split drain streaming), and carry-less pairs four through eight
-plus a non-destructive overwrite at separation two. Mapping the memories keeps replay from
+The GHASH examples exercise all three source ports at issue separations
+of four through nine cycles. AES pairs exercise distances four, five and
+ten. SHA-256 pairs exercise four and five. SHA-512 pairs exercise four
+through eight (VLEN 256 and 512) and eight through ten (VLEN 128).
+Carry-less pairs exercise four through eight and non-destructive WAW
+at separation two. Mapping the memories keeps replay from
 indexing unused addresses in short queues. The runner limits concurrent
 witness replays to two. At VLEN 128, 256 and 512 the recorded cover costs
 are 1,328.352, 5,242.310 and 1,633.957 seconds. The VLEN 256 cost combines

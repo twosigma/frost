@@ -1384,7 +1384,7 @@ async def test_crypto_empty_issue(dut: Any) -> None:
 
     # Broadcast vaesem.vs RAW on vd (disjoint vs2) streams at S=4; AES->GHASH,
     # GHASH/GMUL->GHASH, and GHASH/GMUL->AES/SHA-256 all stream at S=4 across
-    # all VLENs; SHA-256 chains and SHA-256->AES/GHASH stream at S=5.
+    # all VLENs, as do SHA-256 chains and SHA-256->AES/GHASH.
     vlen_crypto = len(dut.u_engine.u_crypto_exec.o_wdata)
     feed_vs_vd, _ = await run_queued_opve([enc_vaesem_vs(8, 16), enc_vaesem_vs(8, 20)])
     assert feed_vs_vd == [0, 4], feed_vs_vd
@@ -1405,11 +1405,29 @@ async def test_crypto_empty_issue(dut: Any) -> None:
     feed_sha_sha, _ = await run_queued_opve(
         [enc_vsha2cl_vv(8, 16, 20), enc_vsha2ch_vv(12, 8, 24)]
     )
-    assert feed_sha_sha == [0, 5], feed_sha_sha
+    assert feed_sha_sha == [0, 4], feed_sha_sha
     feed_sha_aes, _ = await run_queued_opve(
         [enc_vsha2cl_vv(8, 16, 20), enc_vaesem_vv(12, 8)]
     )
-    assert feed_sha_aes == [0, 5], feed_sha_aes
+    assert feed_sha_aes == [0, 4], feed_sha_aes
+    # Both handoffs use the earliest tap. The SHA result must reach GHASH
+    # through vs1 before AES reads the GHASH destination through vs2.
+    feed_mixed, sha_hit = await run_queued_opve(
+        [enc_vsha2ch_vv(8, 16, 20), enc_vghsh_vv(12, 16, 8), enc_vaesem_vv(24, 12)],
+        expect_byp=(1, 0b10000),
+    )
+    assert feed_mixed == [0, 4, 8] and sha_hit, feed_mixed
+    feed_rounds, saw_rounds = await run_queued_opve(
+        [
+            enc_vsha2cl_vv(8, 16, 20),
+            enc_vsha2ch_vv(16, 8, 20),
+            enc_vsha2cl_vv(8, 16, 24),
+        ],
+        vl_val=min(8, vlen_crypto // 32),
+        expect_byp=(2, 0b00001),
+        expect_byp_hi=(0, 0b10000) if vlen_crypto >= 256 else None,
+    )
+    assert feed_rounds == [0, 4, 8] and saw_rounds, feed_rounds
     if vlen_crypto >= 256:
         feed_aes_aes_dual, _ = await run_queued_opve(
             [enc_vaesem_vv(8, 16), enc_vaesem_vv(12, 8)], vl_val=8

@@ -17,8 +17,8 @@
 // Committed crypto stream. One address per group (per aligned 256-bit quad
 // for VLEN>=256 Zvbc or 128-bit pair at VLEN=128, per aligned 256-bit dual
 // group for VLEN>=256 AES, SHA-256 and GHASH), direct extract-stage launch
-// for AES/GHASH/Zvbc (stage-3 S=4 bypass), stage-4 S=5 bypass for non-split
-// SHA-2, and one common ordered write port. The VIQ qualifies replacement on
+// for all families, stage-3 S=4 bypass for non-split groups and one
+// common ordered write port. The VIQ qualifies replacement on
 // the last address or during drain. See vec_unit for the matching layout and
 // minimum RAW separation checks.
 module vec_crypto_exec #(
@@ -197,7 +197,7 @@ module vec_crypto_exec #(
     else byp_enc5 = 3'd0;
   endfunction
 
-  request_t request, read0_q, read1_q, extract, op_q;
+  request_t request, read0_q, read1_q, extract;
   logic [ReadStages-1:0] read_valid_q;
   logic [63:0] scalar_pipe_q[ReadStages];
   logic [4:0] valid_q;
@@ -213,26 +213,20 @@ module vec_crypto_exec #(
   logic [3:0] write_active_q;
   logic [4:0][3:0] active_q;
   logic [2:0] aes_pipe_q, ghash_pipe_q, carry_pipe_q, sha_pipe_q;
-  logic aes_valid_q, gv_q, cv4_q;
+  logic aes_valid_q, gv_q, cv4_q, sv_q;
   logic av, sv, gv, cv;
   logic [BypW-1:0] ar, gr, cr, s4_data, s4_align_q;
   logic [255:0] sr;
-  logic [255:0] s5_eg_data, result;
-  logic [1:0] split_q;
+  logic [127:0] split_align_q;
+  logic [  1:0] split_q;
   logic [4:0] split_addr_q, split_delay_addr_q;
-  logic [255:0] a_q, b_q, d_q;
+  logic [2:0][255:0] sha_input;
   logic [127:0] key_q;
   logic [VLEN/8-1:0] mask_q, cur_mask;
   logic launch, aes_launch, ghash_launch, carry_launch, sha_launch;
   logic [3:0] active;
   assign split_high = VLEN == 128 && split_q[1];
-  assign s4_data = av ? ar : gv ? gr : cr;
-  if (VLEN == 128) begin : g_s4_128
-    assign s5_eg_data = sv ? sr : {s4_align_q, s4_align_q};
-  end else begin : g_s4_wide
-    assign s5_eg_data = sv ? sr : s4_align_q;
-  end
-  assign result = s5_eg_data;
+  assign s4_data = sv ? BypW'(sr) : av ? ar : gv ? gr : cr;
 
   always_comb begin
     request.dest.addr = raddr_q[2];
@@ -305,8 +299,8 @@ module vec_crypto_exec #(
   // read edge against pending writes and stage-3/4 outputs:
   // - taps 0..2 cover distances 6..8 for non-split streams and 8..10 for
   //   VLEN=128 split SHA-512 (older_q, prev_q, o_wdata);
-  // - tap 3 covers distance 5 for all non-split producers (s4_align_q or sr);
-  // - tap 4 covers distance 4 for stage-3 producers (ar, gr, cr).
+  // - tap 3 covers distance 5 for non-split producers (s4_align_q);
+  // - tap 4 covers distance 4 for non-split producers (ar, gr, cr, sr).
   // For VLEN>=256 non-split streams, every operation is 256-bit aligned:
   // bypass/bypass_hi match independent low/high 128-bit halves for dual
   // AES/SHA-256/GHASH and SHA-512, while Zvbc carry-less multiply matches
@@ -369,7 +363,8 @@ module vec_crypto_exec #(
         hit[3] = valid_q[2] &&
             (aes_pipe_q[2] || ghash_pipe_q[2] || (sha_pipe_q[2] && !s5_tag.split)) &&
             s5_tag.addr == raddr_q[p] && s5_tag.lane == lane;
-        hit[4] = valid_q[1] && (aes_pipe_q[1] || ghash_pipe_q[1]) &&
+        hit[4] = valid_q[1] &&
+            (aes_pipe_q[1] || ghash_pipe_q[1] || (sha_pipe_q[1] && !s4_tag.split)) &&
             s4_tag.addr == raddr_q[p] && s4_tag.lane == lane;
         bypass[p] = hit & {
           active_q[1][0], active_q[2][0], active_q[3][0], active_q[4][0], write_active_q[0]
@@ -394,7 +389,7 @@ module vec_crypto_exec #(
           3'd1:    byp_data[p][63:0] = older_q[63:0];
           3'd2:    byp_data[p][63:0] = prev_q[63:0];
           3'd3:    byp_data[p][63:0] = o_wdata[63:0];
-          3'd4:    byp_data[p][63:0] = s5_eg_data[63:0];
+          3'd4:    byp_data[p][63:0] = s4_align_q[63:0];
           3'd5:    byp_data[p][63:0] = s4_data[63:0];
           default: byp_data[p][63:0] = i_rdata[p][63:0];
         endcase
@@ -402,7 +397,7 @@ module vec_crypto_exec #(
           3'd1:    byp_data[p][127:64] = older_q[127:64];
           3'd2:    byp_data[p][127:64] = prev_q[127:64];
           3'd3:    byp_data[p][127:64] = o_wdata[127:64];
-          3'd4:    byp_data[p][127:64] = s5_eg_data[127:64];
+          3'd4:    byp_data[p][127:64] = s4_align_q[127:64];
           3'd5:    byp_data[p][127:64] = s4_data[127:64];
           default: byp_data[p][127:64] = i_rdata[p][127:64];
         endcase
@@ -426,7 +421,7 @@ module vec_crypto_exec #(
             3'd1:    byp_data[p][64*w+:64] = older_q[64*w+:64];
             3'd2:    byp_data[p][64*w+:64] = prev_q[64*w+:64];
             3'd3:    byp_data[p][64*w+:64] = o_wdata[64*w+:64];
-            3'd4:    byp_data[p][64*w+:64] = s5_eg_data[64*w+:64];
+            3'd4:    byp_data[p][64*w+:64] = s4_align_q[64*w+:64];
             3'd5:    byp_data[p][64*w+:64] = s4_data[64*w+:64];
             default: byp_data[p][64*w+:64] = vrf_word[64*w+:64];
           endcase
@@ -462,24 +457,16 @@ module vec_crypto_exec #(
     if (read_valid_q[ReadStages-1] && !extract.high_half) begin
       for (int i = 0; i < 3; i++) low_q[i] <= group_data[i];
     end
-    op_q <= extract;
-    if (VLEN == 128 && extract.dest.wide) begin
-      a_q <= {group_data[0], low_q[0]};
-      b_q <= {group_data[1], low_q[1]};
-      d_q <= {group_data[2], low_q[2]};
-    end else begin
-      a_q <= 256'(byp_data[0]);
-      b_q <= 256'(byp_data[1]);
-      d_q <= 256'(byp_data[2]);
-    end
     tag_q[0] <= extract.dest;
     for (int i = 1; i <= 4; i++) tag_q[i] <= tag_q[i-1];
   end
-  // AES and shared GHASH/Zvbc carry their own s0 input registers, so launch
-  // directly from extraction to obtain stage-3 results (av/ar, gv/gr, cv/cr)
-  // at valid_q[3] for S=4 bypass and realign to stage 4 (valid_q[4]) via
-  // s4_align_q alongside SHA-2 (sv/sr, S=5 bypass). At VLEN>=256 second
-  // AES and shared GHASH/Zvbc blocks retire the upper 128-bit half in parallel.
+  // At VLEN 128 the second read of a split SHA-512 group launches both
+  // halves together. Every other group launches on its own read response.
+  for (genvar p = 0; p < 3; p++) begin : g_sha_input
+    assign sha_input[p] = (VLEN == 128 && extract.dest.split) ?
+        {group_data[p], low_q[p]} : 256'(byp_data[p]);
+  end
+
   vec_aes_group u_aes (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -511,12 +498,12 @@ module vec_crypto_exec #(
   ) u_sha (
       .i_clk(i_clk),
       .i_rst(i_rst),
-      .i_valid(valid_q[0] && op_q.sha),
-      .i_op(op_q.sha_op),
-      .i_sew64(op_q.dest.wide),
-      .i_vd(d_q),
-      .i_vs2(a_q),
-      .i_vs1(b_q),
+      .i_valid(sha_launch),
+      .i_op(extract.sha_op),
+      .i_sew64(extract.dest.wide),
+      .i_vd(sha_input[2]),
+      .i_vs2(sha_input[0]),
+      .i_vs1(sha_input[1]),
       .o_valid(sv),
       .o_result(sr)
   );
@@ -567,8 +554,8 @@ module vec_crypto_exec #(
     );
   end
 
-  // SHA completes at stage 4 (sv/sr); AES, GHASH and carry complete at stage 3
-  // (av/ar, gv/gr, cv/cr) and realign to stage 4 for S=5 and the write port.
+  // All results arrive at stage 3. Stage 4 supplies the distance-five tap
+  // and the ordered write port. Preserve the split high half separately.
   logic [127:0] split_data_q, split_delay_q;
   assign o_pmu_crypto = valid_q[0] && (|active_q[0]);
   assign o_we = write_valid_q;
@@ -578,6 +565,7 @@ module vec_crypto_exec #(
       aes_valid_q <= 1'b0;
       gv_q <= 1'b0;
       cv4_q <= 1'b0;
+      sv_q <= 1'b0;
       split_q <= '0;
       write_valid_q <= 1'b0;
       write_active_q <= 4'b0000;
@@ -585,6 +573,7 @@ module vec_crypto_exec #(
       aes_valid_q <= av;
       gv_q <= gv;
       cv4_q <= cv;
+      sv_q <= sv;
       split_q <= {split_q[0], valid_q[4] && retiring.split};
       write_valid_q <= (valid_q[4] && (|active_q[4])) || split_high;
       write_active_q <= ({4{valid_q[4]}} & active_q[4]) | {2'b00, {2{split_high}}};
@@ -593,7 +582,8 @@ module vec_crypto_exec #(
   always_ff @(posedge i_clk) begin
     s4_align_q <= s4_data;
     active_q <= {active_q[3:0], active};
-    split_data_q <= sr[255:128];
+    split_align_q <= sr[255:128];
+    split_data_q <= split_align_q;
     split_delay_q <= split_data_q;
     split_addr_q <= retiring.addr;
     split_delay_addr_q <= split_addr_q;
@@ -609,10 +599,10 @@ module vec_crypto_exec #(
         o_wdata[64*k+:64] <= split_delay_q[64*(k%2)+:64];
         o_wbe[8*k+:8] <= '1;
       end else if (VLEN == 128) begin
-        o_wdata[64*k+:64] <= result[64*(k%2)+:64];
+        o_wdata[64*k+:64] <= s4_align_q[64*(k%2)+:64];
         o_wbe[8*k+:8] <= {8{active_q[4][k%2]}};
       end else begin
-        o_wdata[64*k+:64] <= result[64*(k%4)+:64];
+        o_wdata[64*k+:64] <= s4_align_q[64*(k%4)+:64];
         o_wbe[8*k+:8] <= {8{((int'(retiring.lane) >> 2) == k / 4) && active_q[4][k%4]}};
       end
     end
@@ -657,10 +647,10 @@ module vec_crypto_exec #(
       check_valid_q   <= {check_valid_q[Drain-2:0], read_fire && !split_group};
       addr_check_q[0] <= raddr_q[2];
       for (int i = 1; i < Drain; i++) addr_check_q[i] <= addr_check_q[i-1];
-      assert ($onehot0({aes_valid_q, gv_q, sv, cv4_q}));
-      assert ((aes_valid_q || gv_q || sv || cv4_q) == valid_q[4]);
-      assert ($onehot0({av, gv, cv}));
-      assert (!(av || gv || cv) || valid_q[3]);
+      assert ($onehot0({aes_valid_q, gv_q, sv_q, cv4_q}));
+      assert ((aes_valid_q || gv_q || sv_q || cv4_q) == valid_q[4]);
+      assert ($onehot0({av, gv, sv, cv}));
+      assert ((av || gv || sv || cv) == valid_q[3]);
       assert (!(split_high && valid_q[4]));
       assert (!o_we || !o_idle);
       if (o_we && !split_group) begin

@@ -278,37 +278,31 @@ captured operands, then completes the empty operation without a write.
 
 In each copy the proof also shows that exactly one of the AES, SHA-2, GHASH
 and carry-less units holds each launched slot, from the unit's input through
-core return and the separate write register. SHA-2 returns at age four (`sv`/`sr`,
-supporting five-cycle RAW bypass), while `vec_aes_group` (paired with a second
-upper-half `vec_aes_group` at VLEN 256 and 512) and `vec_ghash_shared`
-(paired with a second upper-half `vec_ghash_shared` at VLEN 256 and 512,
-serving both GHASH and 2/4-lane carry-less multiplies) launch directly from
-extraction, return at age three (`av`/`ar`, `gv`/`gr`, `cv`/`cr`) for direct
-four-cycle bypass, and realign at age four through the shared `s4_align_q`
-register (128 bits at VLEN 128, 256 bits at VLEN 256 and 512;
-`aes_valid_q`/`gv_q`/`cv4_q`) before the write register commits (checked
-alongside owner invariants at ages zero through three across the induction
-window). A check at the write port alone would admit unreachable start states in
-which a unit returns a result for an empty slot.
+core return and the separate write register. All four units launch from
+extraction and return at age three. Each non-split producer supports a
+four-cycle bypass. Age four realigns the result in `s4_align_q` and tracks
+its owner with `aes_valid_q`, `sv_q`, `gv_q` and `cv4_q`. At VLEN 128,
+`split_align_q` holds the upper half of a split SHA-512 result.
+The proof checks the owner at each age so induction excludes returns
+for empty slots.
 
 At VLEN 128, 256 and 512, streaming witnesses issue a legal producer first
-after reset and accept a legal same-width consumer on stream-ready across
-SEW32 groups (including distance-four direct stage-three bypass via `ar`/`gr`/`cr`
-and dual-128b AES and GHASH at VLEN 256 and 512),
-64-bit carry-less multiplies (`vclmul`/`vclmulh`, 2-lane at VLEN 128 and 4-lane
-at VLEN 256 and 512), dual-128b SHA-256 and wide
-SEW64 SHA-512 groups at VLEN 256 and 512 (distance-five bypass via `sr`), and
-split SEW64 SHA-512 drain streaming at VLEN 128.
+after reset and accept a legal same-width consumer on stream-ready.
+The witnesses exercise AES, GHASH, SHA-2 and carry-less multiply.
+`stream_bypass_ghash_s4` selects a differing GHASH or GMUL result for an
+AES or SHA-256 consumer. `stream_bypass_sha_s4` exercises a non-split SHA
+producer with differing first-source data and a SHA consumer.
+Both covers select the distance-four VS2 tap and require the upper half
+to be active and forwarded at VLEN 256 and 512. The split SHA-512 witness
+at VLEN 128 selects the distance-eight write tap.
 Both start at zero with the same LMUL, and the consumer's vector VS2 names
 the producer's destination. Each witness follows the consumer's first response
 through the registered VRF read pipeline, verifies the active VS2 bypass tap
 on the extraction edge, and launches that active group.
 
-The `stream_bypass_ghash_s4` cover selects a GHASH or GMUL producer and an AES or
-SHA-256 consumer at distance four. A common nonzero multiplier and different
-destination operands imply different products. At VLEN 256 and 512 both
-instructions have an active upper group and the consumer selects that
-group's forwarding tap. One witness establishes reachability for one opcode pair at each width.
+For the GHASH witness, a common nonzero multiplier, equal VS1 values
+and different destination operands imply different products. Each
+witness establishes reachability for one opcode pair per width.
 
 Crypto covers distinguish all AES round subencodings in both .VV and .VS,
 VAESZ.VS, VGMUL.VV, and each SHA-2 opcode at both SEW32 and SEW64. The VLEN128

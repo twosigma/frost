@@ -5396,7 +5396,11 @@ elements and tails must receive no write enables. The
 `vec_crypto_exec_reg_v*` variants repeat these checks with the engine's extra
 VRF output register. Every case checks the exact latency for its active
 group count, including empty bodies, masked elements and split SHA-512
-transfers. Single SHA-256 groups exercise reset and reuse at each active
+transfers. `stream_bypass_hazards` checks non-split SHA producers from
+distance four through nine and split SHA-512 from eight through eleven.
+An alternating `vsha2cl`, `vsha2ch`, `vsha2cl` chain reads the preceding
+result at distance four and the other state register at distance eight.
+Single SHA-256 groups exercise reset and reuse at each active
 cycle. The split-engine tests put dependent crypto and ALU operations
 immediately after those writes. `stream_bypass_hazards` compares overlapping
 AES, GHASH, carry-less multiply and SHA operations with an independent model.

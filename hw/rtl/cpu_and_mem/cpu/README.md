@@ -2190,21 +2190,16 @@ VLEN 128. Each carry-less multiply beat reads two 64-bit elements at VLEN 128
 or four at VLEN 256 or 512, with independent lane enables for range and mask.
 The executor captures the scalar AES key group from the instruction's first
 read response, including after a restart.
-Each read carries its destination and slice through operand extraction, the
-arithmetic pipeline and byte-enabled writeback. SHA-2 takes registered launch
-operands from the executor. AES and GHASH/carry-less multiply capture operands
-directly from extraction in their first pipeline registers. The standalone
-SHA-2 and GHASH modules default to an extra input stage, which the executor
-omits. AES, GHASH and carry-less multiply results can feed a dependent read
-four clocks later. A shared register aligns these results with SHA-2 for
-five-clock forwarding and writeback. Pending writes extend forwarding through
-eight clocks, or through eight to ten clocks for split SHA-512 at VLEN 128.
-Forwarding selects the most recent matching group, 128-bit half of a split
-SHA-512 group, or carry-less multiply lane. This includes forwarding from GHASH
-to a dual-group AES or SHA-256 instruction after four clocks. Split SHA-512
-captures both source halves before either result half writes. Adjacent
-instructions can share the [crypto pipeline](vector/README.md#crypto-groups)
-when the issue queue checks their layout and dependencies.
+Each read carries its destination and slice through extraction, arithmetic
+and byte-enabled writeback. AES, GHASH, carry-less multiply and SHA-2
+capture operands at extraction and forward results after four clocks.
+A shared register aligns their results for writeback. Pending writes
+extend forwarding through eight clocks. Split SHA-512 at VLEN 128
+forwards after eight to ten clocks and captures both source halves
+before either result half writes. Each lane takes the youngest matching
+value. Adjacent instructions can share the
+[crypto pipeline](vector/README.md#crypto-groups) when the issue queue
+checks their layout and dependencies.
 `vec_vrf` is the vector register file: its depth, width and numbers of read and
 write ports are parameters, so it serves an architectural file or a larger
 physical one. Every write port has its own storage copy for every read port,

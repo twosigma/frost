@@ -20,7 +20,7 @@
   words occupies bits [255:0] (element k at 64*k). At SEW 32, two independent
   128-bit element groups occupy [127:0] (group 0) and [255:128] (group 1) and
   are packed into the low [31:0] and high [63:32] halves of each 64-bit word
-  using carry-cut adders and split rotations.
+  using carry-select final adders and split rotations.
 
   vsha2ms takes W[0..3] in i_vd, {W[4], W[9], W[10], W[11]} in i_vs2 and
   W[12..15] in i_vs1 and returns W[16..19]. vsha2cl and vsha2ch take the state
@@ -33,7 +33,7 @@
   its new a and e, and two more cycles do the second round, as the message
   schedule's two dependent pairs of words do. With REG_INPUT=1 an input
   register precedes stage 1 (five cycles total); with REG_INPUT=0 the caller
-  supplies registered inputs directly into stage 1 (four cycles total), for
+  supplies inputs directly into stage 1 (four cycles total), for
   any data (Zvkt).
 */
 module vec_sha2_group #(
@@ -86,17 +86,21 @@ module vec_sha2_group #(
         (ror32x2(x, 17) ^ ror32x2(x, 19) ^ shr32x2(x, 10));
   endfunction
 
-  // Carry-cut 64-bit adder: propagates bit 31->32 carry when w64=1 and absorbs
-  // it at the inserted guard bit when w64=0 (two independent 32-bit sums).
+  // Carry-select adder. The two high sums run alongside the low sum.
+  // A 64-bit word uses the low carry to select its upper half. Two 32-bit
+  // words always use the high sum without a carry from the lower word.
   function automatic logic [63:0] add_split(input logic [63:0] p, input logic [63:0] q,
                                             input logic w64);
-    logic [64:0] wide_sum;
-    wide_sum  = {p[63:32], w64, p[31:0]} + {q[63:32], 1'b0, q[31:0]};
-    add_split = {wide_sum[64:33], wide_sum[31:0]};
+    logic [32:0] lo;
+    logic [31:0] hi, hi_inc;
+    lo = {1'b0, p[31:0]} + {1'b0, q[31:0]};
+    hi = p[63:32] + q[63:32];
+    hi_inc = p[63:32] + q[63:32] + 32'd1;
+    add_split = {w64 && lo[32] ? hi_inc : hi, lo[31:0]};
   endfunction
 
   // Sum of five words: three carry-save levels (with bit-32 carry masked off
-  // when w64=0) and one carry-cut carry adder.
+  // when w64=0) and one carry-select adder.
   function automatic logic [63:0] sum5_split(input logic [63:0] p, input logic [63:0] q,
                                              input logic [63:0] r, input logic [63:0] s,
                                              input logic [63:0] t, input logic w64);

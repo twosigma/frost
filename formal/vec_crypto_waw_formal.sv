@@ -497,14 +497,14 @@ module vec_crypto_waw_formal #(
          ((!w_a_lo[1] || dut.g_ghash_hi.u_ghash_hi.i_a1 == sa[1][255:192]) &&
           (!w_b_lo[1] || dut.g_ghash_hi.u_ghash_hi.i_b1 == sb[1][255:192])));
     wire match_sha = dut.u_sha.i_valid && !dut.u_sha.i_sew64 &&
-        dut.u_sha.i_op == ((op_pipe[2] == 3'd6) ? vec_pkg::VS_CH : vec_pkg::VS_CL) &&
-        (!w_d_lo[2] || dut.u_sha.i_vd[127:0] == sd[2][127:0]) &&
-        (!w_a_lo[2] || dut.u_sha.i_vs2[127:0] == sa[2][127:0]) &&
-        (!w_b_lo[2] || dut.u_sha.i_vs1[127:0] == sb[2][127:0]) &&
-        (!token_ir[2][2] ||
-         ((!w_d_lo[2] || dut.u_sha.i_vd[255:128] == sd[2][255:128]) &&
-          (!w_a_lo[2] || dut.u_sha.i_vs2[255:128] == sa[2][255:128]) &&
-          (!w_b_lo[2] || dut.u_sha.i_vs1[255:128] == sb[2][255:128])));
+        dut.u_sha.i_op == ((op_pipe[1] == 3'd6) ? vec_pkg::VS_CH : vec_pkg::VS_CL) &&
+        (!w_d_lo[1] || dut.u_sha.i_vd[127:0] == sd[1][127:0]) &&
+        (!w_a_lo[1] || dut.u_sha.i_vs2[127:0] == sa[1][127:0]) &&
+        (!w_b_lo[1] || dut.u_sha.i_vs1[127:0] == sb[1][127:0]) &&
+        (!token_ir[1][2] ||
+         ((!w_d_lo[1] || dut.u_sha.i_vd[255:128] == sd[1][255:128]) &&
+          (!w_a_lo[1] || dut.u_sha.i_vs2[255:128] == sa[1][255:128]) &&
+          (!w_b_lo[1] || dut.u_sha.i_vs1[255:128] == sb[1][255:128])));
     logic [3:0] aligned;
     logic [2:0] al_op[4];
     logic [255:0] gr_delay[3];
@@ -529,16 +529,19 @@ module vec_crypto_waw_formal #(
         if (is_cl1)
           assert (match_cl);
           else assert (!dut.u_ghash.i_carry && !dut.g_ghash_hi.u_ghash_hi.i_carry);
+        if (op_pipe[1] >= 3'd5)
+          assert (match_sha);
+          else assert (!dut.u_sha.i_valid);
       end
       if (!rst && token[2]) begin
-        assert (is_cl2 ? dut.u_ghash.c_valid_q[0] : is_sha2 ? match_sha :
+        assert (is_cl2 ? dut.u_ghash.c_valid_q[0] : is_sha2 ? dut.u_sha.s1_valid :
                 is_gh2 ? dut.u_ghash.g_valid_q[0] : dut.u_aes.s0_valid);
         assert ($onehot(
             {
               dut.u_aes.s0_valid,
               dut.u_ghash.g_valid_q[0],
               dut.u_ghash.c_valid_q[0],
-              dut.u_sha.i_valid
+              dut.u_sha.s1_valid
             }
         ));
       end
@@ -556,7 +559,7 @@ module vec_crypto_waw_formal #(
     (* keep *) wire [63:0] zero64 = 64'd0;
     (* keep *) wire [255:0] ar = aligned[2] && (al_op[2] <= 3'd1) ? ar_delay[1] : other_aes;
     (* keep *) wire [255:0] gr = aligned[2] && (al_op[2] == 3'd2) ? gr_delay[1] : other_gh;
-    (* keep *) wire [255:0] sr = aligned[3] && (al_op[3] >= 3'd5) ? sr_delay[2] : other_sha;
+    (* keep *) wire [255:0] sr = aligned[2] && (al_op[2] >= 3'd5) ? sr_delay[1] : other_sha;
     (* keep *)
     wire [255:0] cr = aligned[2] && (al_op[2] == 3'd3 || al_op[2] == 3'd4) ? cr_delay[2] : other_cl;
   end
@@ -648,34 +651,35 @@ module vec_crypto_waw_formal #(
       end
 
       assert (dut.valid_q[0] == token[2]);
-      if (token[2]) begin
-        assert (dut.active_q[0] == token_ir[2]);
+      if (token[2]) assert (dut.active_q[0] == token_ir[2]);
+      if (token[1]) begin
         if (carry) begin
           for (int k = 0; k < 4; k++) begin
-            if (token_ir[2][k]) begin
-              if (w_a_lo[2]) assert (dut.a_q[64*k+:64] == sa[2][64*k+:64]);
-              if (!vx_pipe[2] && w_b_lo[2]) assert (dut.b_q[64*k+:64] == sb[2][64*k+:64]);
+            if (token_ir[1][k]) begin
+              if (w_a_lo[1]) assert (dut.sha_input[0][64*k+:64] == sa[1][64*k+:64]);
+              if (!vx_pipe[1] && w_b_lo[1]) assert (dut.sha_input[1][64*k+:64] == sb[1][64*k+:64]);
             end
           end
-        end else if (op_pipe[2] >= 3'd5) begin
-          if (w_a_lo[2]) assert (dut.a_q[127:0] == sa[2][127:0]);
-          if (w_b_lo[2]) assert (dut.b_q[127:0] == sb[2][127:0]);
-          if (w_d_lo[2]) assert (dut.d_q[127:0] == sd[2][127:0]);
-          if (token_ir[2][2]) begin
-            if (w_a_lo[2]) assert (dut.a_q[255:128] == sa[2][255:128]);
-            if (w_b_lo[2]) assert (dut.b_q[255:128] == sb[2][255:128]);
-            if (w_d_lo[2]) assert (dut.d_q[255:128] == sd[2][255:128]);
+        end else if (op_pipe[1] >= 3'd5) begin
+          if (w_a_lo[1]) assert (dut.sha_input[0][127:0] == sa[1][127:0]);
+          if (w_b_lo[1]) assert (dut.sha_input[1][127:0] == sb[1][127:0]);
+          if (w_d_lo[1]) assert (dut.sha_input[2][127:0] == sd[1][127:0]);
+          if (token_ir[1][2]) begin
+            if (w_a_lo[1]) assert (dut.sha_input[0][255:128] == sa[1][255:128]);
+            if (w_b_lo[1]) assert (dut.sha_input[1][255:128] == sb[1][255:128]);
+            if (w_d_lo[1]) assert (dut.sha_input[2][255:128] == sd[1][255:128]);
           end
         end else begin
-          if (w_a_lo[2]) assert (dut.a_q[127:0] == sa[2][127:0]);
-          if (op_pipe[2] != 3'd1 && w_d_lo[2]) assert (dut.d_q[127:0] == sd[2][127:0]);
-          if (op_pipe[2] == 3'd2 && !gmul_pipe[2] && w_b_lo[2])
-            assert (dut.b_q[127:0] == sb[2][127:0]);
-          if (token_ir[2][2]) begin
-            if (w_a_lo[2]) assert (dut.a_q[255:128] == sa[2][255:128]);
-            if (op_pipe[2] != 3'd1 && w_d_lo[2]) assert (dut.d_q[255:128] == sd[2][255:128]);
-            if (op_pipe[2] == 3'd2 && !gmul_pipe[2] && w_b_lo[2])
-              assert (dut.b_q[255:128] == sb[2][255:128]);
+          if (w_a_lo[1]) assert (dut.sha_input[0][127:0] == sa[1][127:0]);
+          if (op_pipe[1] != 3'd1 && w_d_lo[1]) assert (dut.sha_input[2][127:0] == sd[1][127:0]);
+          if (op_pipe[1] == 3'd2 && !gmul_pipe[1] && w_b_lo[1])
+            assert (dut.sha_input[1][127:0] == sb[1][127:0]);
+          if (token_ir[1][2]) begin
+            if (w_a_lo[1]) assert (dut.sha_input[0][255:128] == sa[1][255:128]);
+            if (op_pipe[1] != 3'd1 && w_d_lo[1])
+              assert (dut.sha_input[2][255:128] == sd[1][255:128]);
+            if (op_pipe[1] == 3'd2 && !gmul_pipe[1] && w_b_lo[1])
+              assert (dut.sha_input[1][255:128] == sb[1][255:128]);
           end
         end
       end
