@@ -1779,7 +1779,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Svnapot: a 64 KiB NAPOT range in S and U (loads, stores, AMOs, fetch), the "
             "second-level TLB residency, reserved N encodings, per-page remap, Svade, "
-            "split accesses and upper-page fault values, and NC/IO aliases"
+            "RSW preservation, splits across 4 KiB and 64 KiB boundaries, upper-page "
+            "fault values and NC/IO aliases"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "4000000"),),
     ),
