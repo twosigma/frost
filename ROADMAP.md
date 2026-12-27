@@ -86,13 +86,11 @@ vector registers.
 ### ISA alignment
 
 - Extend the conformance tests for `Zvdot4a8i` (draft 0.7).
-- Add the Integrated Matrix Extension (IME),
+- Complete the Integrated Matrix Extension (IME),
   [`Zvvm` 0.9.0](https://github.com/riscv/integrated-matrix-extension/tree/v0.9.0):
   the `Zvvi4i32mm`, `Zvvi8i32mm`, `Zvvi16i32mm` and `Zvvbf16fp32mm` matrix
-  multiply-accumulates, the `Zvvmtls` tile loads and stores and the
-  `Zvvmttls` transposing tile loads and stores. Tiles stay in the vector
-  register file and move through the vector load/store path, so that RVY
-  capability checks apply to them.
+  multiply-accumulates. The `Zvvmtls` and `Zvvmttls` tile transfers use the vector
+  register file and load/store path. Include tiles in RVY capability checks.
 
 ### RVY (CHERI) integration
 
@@ -247,9 +245,8 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
    a second hart for AI workloads. VCU118 can use 512-bit registers.
    Evaluate wider execution paths at that width and the [IME](#isa-alignment)
    tile loads, stores and multiply-accumulates. The optional Zvvm `vtype`
-   state accepts VLEN 128 and 256 today. Develop the tile loads and stores on
-   the existing vector load/store path. That work can proceed before RVY
-   integration if the path stays unchanged. Wait until RVY is integrated to
+   state and tile transfers support VLEN 128 and 256. Tile loads and stores
+   use the vector load/store path. Wait until RVY is integrated to
    evaluate wider memory transfers in hardware. Keep tiles in the architectural
    vector register file and reuse the vector multipliers and memory path.
    Compare inference throughput per unit area to balance scalar,

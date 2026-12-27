@@ -311,6 +311,7 @@
     "frost_reset_release_vcu118": 292,
     "frost_reset_release_x3": 232,
     "fu_cdb_adapter": 20,
+    "fu_cdb_adapter_2e": 20,
     "fu_cdb_adapter_payload_no_refill": 23,
     "generic_regfile": 14,
     "generic_regfile_fp": 17,
@@ -584,6 +585,8 @@
     "vec_fp_overlap_v128": 27,
     "vec_fp_overlap_v256": 21,
     "vec_fp_overlap_v512": 24,
+    "vec_fp_vmu_two_v256": 110,
+    "vec_fp_vmu_two_v512": 128,
     "vec_fp_vmu_v128": 10,
     "vec_fp_vmu_v256": 13,
     "vec_fp_vmu_v512": 18,
@@ -594,6 +597,8 @@
     "vec_head_mmu_v128": 27,
     "vec_head_mmu_v256": 70,
     "vec_head_mmu_v512": 84,
+    "vec_head_mmu_zvvm_tile_v128": 149,
+    "vec_head_mmu_zvvm_tile_v256": 184,
     "vec_hold_rows": 28,
     "vec_hold_rows_direct": 19,
     "vec_i2f_i16_f32": 33,
@@ -647,10 +652,7 @@
     "x3_nic_gty": 78,
     "x3_nic_gty_mac": 112,
     "x3_nic_gty_supervisor": 13,
-    "x3_wave1_combo": 344,
-    "fu_cdb_adapter_2e": 20,
-    "vec_fp_vmu_two_v256": 110,
-    "vec_fp_vmu_two_v512": 128
+    "x3_wave1_combo": 344
   },
   "hosted_parallel_measurements": {
     "run": 51719284497,
@@ -3427,7 +3429,7 @@
     "Unit Tests B": 7017,
     "Unit Tests C": 2408,
     "Unit Tests D": 2366,
-    "Unit Tests E": 2462,
+    "Unit Tests E": 2579,
     "Unit Tests F": 6660,
     "Unit Tests G": 2377,
     "Unit Tests H": 2446,
@@ -6344,6 +6346,19 @@
     "memory_peak_bytes": {
       "vec_fp_vmu_two_v256": 763457536,
       "vec_fp_vmu_two_v512": 925605888
+    }
+  },
+  "zvvm_measurements": {
+    "description": "Full tile head tests including compilation, both page translations and precise faults for split elements. Peak RSS includes the build processes.",
+    "cases": {
+      "vec_head_mmu_zvvm_tile_v128": {
+        "seconds": 148.27,
+        "peak_rss_bytes": 398929920
+      },
+      "vec_head_mmu_zvvm_tile_v256": {
+        "seconds": 183.79,
+        "peak_rss_bytes": 411930624
+      }
     }
   }
 }

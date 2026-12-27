@@ -142,7 +142,7 @@ static void verify(unsigned type, unsigned vl, unsigned frm, unsigned flags)
     // Take every state sample before dumping a single register.
     VT_EQ(VT_CSR_READ(vstart), 0, "cleared by success or trap handler");
     VT_EQ(VT_CSR_READ(vl), vl, "no vl change");
-    VT_EQ(VT_CSR_READ(vtype), type, "no vtype change");
+    VT_EQ(VT_CSR_READ(vtype), vt_expected_vtype(type), "no vtype change");
     VT_EQ(VT_CSR_READ(vcsr), 5, "no saturation or fixed rounding change");
     VT_EQ(VT_CSR_READ(fcsr), (frm << 5) | 8 | flags, "ordered sticky flags");
     uint64_t fs;

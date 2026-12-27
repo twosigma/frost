@@ -15,6 +15,7 @@
  */
 
 /* CSR observations immediately after retired, queued vector work. */
+#include "../vec_common/vec_vtype.h"
 #include "uart.h"
 #include <stdint.h>
 
@@ -214,7 +215,7 @@ int main(void)
                      : "t0", "memory");
     check("vl after configuration behind queued divide", got, 5);
     __asm__ volatile(LONG_DIV CFG(16) "csrr %0, vtype" : "=r"(got) : : "t0", "memory");
-    check("vtype after configuration behind queued divide", got, 16);
+    check("vtype after configuration behind queued divide", got, vt_expected_vtype(16));
 
     operands(255);
     __asm__ volatile("csrw vxsat, zero\n" LONG_DIV SAT "csrwi vxrm, 1\ncsrr %0, vxrm"

@@ -24,6 +24,7 @@ that drops, repeats or reorders a vector effect fails whichever instruction it
 lands on.
 """
 
+import os
 import struct
 from collections.abc import Callable
 from typing import Any
@@ -112,6 +113,17 @@ def li(rd: int, value: int) -> list[int]:
     if value >= 1 << 31:
         words += [slli(rd, rd, 32), srli(rd, rd, 32)]
     return words
+
+
+def csr_type(low: int) -> int:
+    """Include the read-only Zvvm lambda field in legal vtype values."""
+    if any(
+        os.environ.get(f"FROST_VECTOR_ZVVM_{key}") == "1"
+        for key in ("STATE", "TILE", "INT", "BF16")
+    ):
+        sew = (low >> 3) & 7
+        return low | ((3 if sew == 0 else 2 if sew == 1 else 1) << 60)
+    return low
 
 
 def vsetvli(rd: int, rs1: int, vtype: int) -> int:
@@ -485,7 +497,7 @@ async def halt_in_shield(dut: Any, age: int, strided: bool) -> dict[str, int]:
     )
     (mstatus,) = await bench.read_csrs(CSR_MSTATUS)
     assert (dcsr >> 6) & 7 == CAUSE_HALTREQ, hex(dcsr)
-    assert (vl, vtype) == (64, VT_E32_M8)
+    assert (vl, vtype) == (64, csr_type(VT_E32_M8))
     # csr_file writes the interrupted element index two cycles after the
     # entry, so vstart is only compared once the program buffer has run.
     settled = bench.state()
@@ -934,7 +946,7 @@ async def progbuf_vector_exec_and_csr_rw(dut: Any) -> None:
     vl, vtype, vlenb, vstart = await bench.read_csrs(
         CSR_VL, CSR_VTYPE, CSR_VLENB, CSR_VSTART
     )
-    assert (vl, vtype, vlenb, vstart) == (8, VT_E32_M1, 32, 0)
+    assert (vl, vtype, vlenb, vstart) == (8, csr_type(VT_E32_M1), 32, 0)
     vxsat, vxrm, vcsr = await bench.read_csrs(CSR_VXSAT, CSR_VXRM, CSR_VCSR)
     (mstatus,) = await bench.read_csrs(CSR_MSTATUS)
     assert (mstatus >> VS_SHIFT) & 3 == 1, "CSR reads dirtied mstatus.VS"
@@ -968,7 +980,7 @@ async def progbuf_vector_exec_and_csr_rw(dut: Any) -> None:
     )
     want_byte = ((PA_WORDS[0] & 0xFF) + (PB_WORDS[0] & 0xFF)) & 0xFF
     want_sig = want_byte | (0xFFFFFFFFFFFFFF00 if want_byte >> 7 else 0)
-    assert sig == [32, want_sig, 0x00], [hex(x) for x in sig]
+    assert sig == [32, want_sig, csr_type(0x00)], [hex(x) for x in sig]
     # 4. Restore x5, vtype, vl and vstart, then check every vector CSR.
     await bench.progbuf(li(5, X5_SENTINEL))
     await bench.progbuf(
@@ -984,7 +996,7 @@ async def progbuf_vector_exec_and_csr_rw(dut: Any) -> None:
     await bench.s.until_write(DONE)
     await bench.step(400)
     values = {addr: value for _, addr, value in bench.s.effects}
-    for index, want in enumerate((8, VT_E32_M1, 0, 1, 2)):
+    for index, want in enumerate((8, csr_type(VT_E32_M1), 0, 1, 2)):
         assert values[MMIO + 0x50 + 8 * index] == want, (index, values)
     assert values[MMIO + 0x78] == X5_SENTINEL, hex(values[MMIO + 0x78])
     got = words32(bytes(bench.s.memory.get(PR + i, 0) for i in range(32)))

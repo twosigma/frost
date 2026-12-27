@@ -43,7 +43,7 @@ EXTENSIONS = (
     "zvvbf16fp32mm",
 )
 # Implemented datapath mask matching riscv_pkg::ZvvmLanded ({bf16, int, tile}).
-LANDED_MASK = 0b000
+LANDED_MASK = 0b001
 # No Zvvm extension is published for software discovery before qualification.
 QUALIFIED: frozenset[tuple[bool, bool, bool, bool]] = frozenset()
 

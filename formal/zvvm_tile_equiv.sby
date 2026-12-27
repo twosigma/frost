@@ -1,0 +1,68 @@
+[tasks]
+tile_decode_v128_prove decode_prove dec_v128_s1
+tile_decode_v256_prove decode_prove dec_v256_s0
+tile_decode_v256_stride_prove decode_prove dec_v256_s1
+tile_walk_v128_prove walk_prove walk_v128_s1
+tile_walk_v256_prove walk_prove walk_v256_s1
+tile_cover_redirects cover_redir cov_v256_m0
+tile_cover_run cover_run cov_v256_m1
+
+[options]
+decode_prove: mode prove
+decode_prove: depth 2
+walk_prove: mode prove
+walk_prove: depth 2
+cover_redir: mode cover
+cover_redir: depth 28
+cover_run: mode cover
+cover_run: depth 60
+cover_run: vcd_sim on
+decode_prove: timeout 600
+walk_v128_s1: timeout 1020
+walk_v256_s1: timeout 2760
+cover_redir: timeout 1200
+cover_run: timeout 2220
+
+[engines]
+decode_prove: smtbmc boolector
+walk_prove: smtbmc z3
+cover_redir: smtbmc boolector
+cover_run: btor btormc
+
+[script]
+walk_prove: read_verilog -formal initial_state.v
+dec_v128_s1: read_slang --single-unit --top zvvm_tile_decode_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_TILE=1 -GVLEN=128 -GSTRIDE_SPAN=1 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
+dec_v256_s0: read_slang --single-unit --top zvvm_tile_decode_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_TILE=1 -GVLEN=256 -GSTRIDE_SPAN=0 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
+dec_v256_s1: read_slang --single-unit --top zvvm_tile_decode_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_TILE=1 -GVLEN=256 -GSTRIDE_SPAN=1 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
+walk_v128_s1: read_slang --single-unit --top zvvm_tile_walk_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_TILE=1 -GVLEN=128 -GSTRIDE_SPAN=1 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
+walk_v256_s1: read_slang --single-unit --top zvvm_tile_walk_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_TILE=1 -GVLEN=256 -GSTRIDE_SPAN=1 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
+cov_v256_m0: read_slang --single-unit --top zvvm_tile_cover -DSYNTHESIS -DFROST_VECTOR_ZVVM_TILE=1 -GVLEN=256 -GSTRIDE_SPAN=1 -GMODE=0 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
+cov_v256_m1: read_slang --single-unit --top zvvm_tile_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_TILE=1 -GVLEN=256 -GSTRIDE_SPAN=1 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
+decode_prove: hierarchy -top zvvm_tile_decode_equiv
+walk_prove: hierarchy -top zvvm_tile_walk_equiv
+cover_redir: hierarchy -top zvvm_tile_cover
+cover_run: hierarchy -top zvvm_tile_equiv
+script free_undefined.ys
+decode_prove: prep -top zvvm_tile_decode_equiv -flatten
+walk_prove: prep -top zvvm_tile_walk_equiv -flatten
+cover_redir: prep -top zvvm_tile_cover -flatten
+cover_run: prep -top zvvm_tile_equiv -flatten
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-min 1 t:$check r:FLAVOR=cover %i
+walk_prove: memory_map -keepdc
+walk_prove: opt -fast -keepdc
+walk_prove: opt_clean
+cover_redir: memory_map -keepdc
+cover_redir: opt -fast -keepdc
+cover_redir: opt_clean
+cover_run: memory_map -keepdc
+cover_run: opt -fast -keepdc
+cover_run: opt_clean
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/misaligned/ma_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv
+zvvm_tile_equiv.sv
+initial_state.v
+free_undefined.ys

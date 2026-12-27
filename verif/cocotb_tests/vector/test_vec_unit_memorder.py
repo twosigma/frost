@@ -35,9 +35,12 @@ allocation, including reuse of both the ROB tag and the VMT index.
 
 import ctypes
 import math
+import os
 import random
 import struct
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import cocotb
@@ -54,11 +57,21 @@ from cocotb_tests.vector.test_vec_unit_offhead import (
     enc_vadd_vx,
     enc_vle32,
     enc_vmv_vx,
+    enc_vmv_xs,
     enc_vse32,
     make_vtype,
     unpack_fu_complete,
 )
 from cocotb_tests.vector.vector_options import vector_option
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[3])
+_VERIF_ROOT = str(Path(__file__).resolve().parents[2])
+for _p in (_REPO_ROOT, _VERIF_ROOT):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from fpga.common.zvvm import Profile as ZvvmProfile  # noqa: E402
+from models.zvvm_ref import TileWalk, tile_word  # noqa: E402
 
 BASE = 0x8000_4000
 _LIBM = ctypes.CDLL("libm.so.6")
@@ -569,6 +582,8 @@ class Harness:
             "cmd_accept": int(dut.vmu_accept.value),
             "cmd_sector": int(dut.vmem_desc_run_sector_q.value),
             "cmd_free_vmt": int(dut.vmem_desc_free_vmt_q.value),
+            "head_desc_run_sector": int(dut.u_head_mmu.o_desc_run_sector.value),
+            "head_desc_stride2": int(dut.u_head_mmu.o_desc_stride2.value),
             "sector_busy": int(dut.u_vmu.sector_busy.value),
             "req": None,
         }
@@ -3210,3 +3225,404 @@ async def test_retired_span_after_sector_cancel(dut: Any) -> None:
             }
             span_requests = (address + h.vlen // 8 - 1) // 32 - address // 32 + 1
             assert h.events["read_requests"] == 1 + span_requests
+
+
+def _zvvm_tile_enabled(vlen: int) -> bool:
+    """Return True when FROST_VECTOR_ZVVM_TILE=1 is active in this build."""
+    if vlen not in (128, 256):
+        return False
+    return ZvvmProfile.from_runner(
+        os.environ,
+        os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""),
+        vector=True,
+        vlen=vlen,
+    ).tile
+
+
+@cocotb.test()
+async def test_zvvm_tile_memorder(dut: Any) -> None:
+    """Verify linear and element-run tile ops beside vector arithmetic, VMU, and uncached fallback."""
+    vlen = len(dut.u_engine.o_xr_data)
+    if not _zvvm_tile_enabled(vlen):
+        return
+
+    Clock(dut.i_clk, 10, unit="ns").start()
+    rng = random.Random(20260401)
+    vlen_bytes = vlen // 8
+    epr32 = vlen // 32
+
+    # Populate cached DDR [BASE..BASE+0x1000) and uncached BRAM [0x10000..0x10200).
+    init_mem: dict[int, int] = {}
+    for off in range(0x1000):
+        init_mem[BASE + off] = (off * 37 + 0x13) & 0xFF
+    unc_mem: dict[int, int] = {
+        0x0001_0000 + off: (off * 53 + 0x91) & 0xFF for off in range(0x200)
+    }
+
+    h = Harness(dut, rng, init_mem)
+    h.checking = False
+    b = h.bench
+    b.scalar_regs[11] = 8  # stride-8 trap check for STRIDE_SPAN=1!
+    b.scalar_regs[12] = 5  # non-natural LD=5
+    b.scalar_regs[13] = 1 << 62  # zero-test before shift -> ld_bytes = 0
+    b.state["i_unc_port_ready"] = 1
+    b.pulse_defaults.update(
+        i_unc_resp_valid=0,
+        i_unc_resp_data=0,
+        i_unc_resp_error=0,
+    )
+
+    # Reset the unit.
+    await b.tick(i_rst=1)
+    await b.tick(i_rst=1)
+    await b.tick(i_rst=0)
+
+    # Architectural model: 32 registers of VLEN bits + cached/uncached byte images.
+    arch_regs = [0] * 32
+    arch_mem = dict(init_mem)
+    arch_unc = dict(unc_mem)
+
+    def read_elem(reg_base: int, flat_idx: int) -> int:
+        r = reg_base + (flat_idx // epr32)
+        lane = flat_idx % epr32
+        return (arch_regs[r] >> (32 * lane)) & 0xFFFF_FFFF
+
+    def write_elem(reg_base: int, flat_idx: int, val: int) -> None:
+        r = reg_base + (flat_idx // epr32)
+        lane = flat_idx % epr32
+        mask = ~(0xFFFF_FFFF << (32 * lane))
+        arch_regs[r] = (arch_regs[r] & mask) | ((val & 0xFFFF_FFFF) << (32 * lane))
+
+    def apply_tile_ref(
+        store: bool,
+        trans: bool,
+        lmul: int,
+        vl: int,
+        vd: int,
+        base: int,
+        rs2_val: int,
+        vm: int = 1,
+    ) -> None:
+        walk = TileWalk(vlen, 32, lmul, not trans, base, rs2_val)
+        for i in range(vl):
+            if vm or ((arch_regs[0] >> i) & 1):
+                pa = walk.addr
+                re = walk.reg_elem()
+                target = arch_unc if pa < 0x40000 else arch_mem
+                if store:
+                    val = read_elem(vd, re)
+                    for k in range(4):
+                        target[pa + k] = (val >> (8 * k)) & 0xFF
+                else:
+                    val = sum((target.get(pa + k, 0) << (8 * k)) for k in range(4))
+                    write_elem(vd, re, val)
+            walk.advance()
+
+    async def exec_stream(
+        ops: list[dict[str, Any]], *, lmul: int, vl: int
+    ) -> tuple[list[int], int, int]:
+        """Run a mixed stream of vector arith, vmv.x.s, and tile loads/stores."""
+        lmul_code = {1: 0, 2: 1, 4: 2, 8: 3}[lmul]
+        vtype = make_vtype(32, lmul_code=lmul_code)
+        b.set_state(i_vl=vl, i_vtype=vtype, i_grant=1, i_vstart=0)
+        rob: list[dict[str, Any]] = []
+        next_op = 0
+        next_tag = 0
+        commit: dict[str, int] = {}
+        cdb_at: dict[int, int] = {}
+        freed: list[int] = []
+        vtox_results: list[int] = []
+        unc_due: tuple[int, int] | None = None
+        linear_tile_spans = 0
+        elem_run_tiles = 0
+
+        for _ in range(12000):
+            h.free_vmt += freed
+            freed = []
+            pulses: dict[str, int] = dict(commit)
+            commit = {}
+            if unc_due is not None and h.cycle == unc_due[0]:
+                pulses.update(i_unc_resp_valid=1, i_unc_resp_data=unc_due[1])
+                unc_due = None
+            if next_op < len(ops) and len(rob) < 8:
+                op = ops[next_op]
+                is_vmem = op["kind"] == "vmem"
+                is_vtox = op["kind"] == "vtox"
+                if not is_vmem or h.free_vmt:
+                    vmt = h.free_vmt.pop(0) if is_vmem else 0
+                    pulses.update(
+                        i_alloc=1,
+                        i_alloc_tag=next_tag,
+                        i_alloc_is_varith=int(not is_vmem),
+                        i_alloc_is_vtox=int(is_vtox),
+                        i_alloc_is_vmem=int(is_vmem),
+                        i_alloc_is_vload=int(is_vmem and not op["store"]),
+                        i_alloc_vtype=vtype,
+                        i_alloc_vmt_idx=vmt,
+                        i_alloc_insn=op["insn"],
+                    )
+                    rob.append(
+                        {"tag": next_tag, "op": op, "alloc": h.cycle, "vmt": vmt}
+                    )
+                    next_tag = (next_tag + 1) % ROB_DEPTH
+                    next_op += 1
+            if rob:
+                head_op = rob[0]["op"]
+                b.set_state(
+                    i_rob_empty=0,
+                    i_head_tag=rob[0]["tag"],
+                    i_rf_read_data=head_op.get("addr", BASE),
+                )
+            else:
+                b.set_state(i_rob_empty=1, i_head_tag=next_tag)
+            pulses.update(h.respond())
+            pulses["i_lc_req_ready"] = int(rng.random() < 0.75)
+            s = await h.step(pulses)
+            h.accept(s["req"])
+
+            # Track descriptor types: tiles must NEVER launch checked sectors
+            # or stride2 gathers (note: vec_unit ORs run_element into
+            # vmem_desc_run_sector_q, so check u_head_mmu.o_desc_run_sector
+            # directly on descriptor launch).
+            if s["desc_launch"]:
+                assert not s["head_desc_run_sector"], (
+                    "tile must never launch checked sector"
+                )
+                assert not s["head_desc_stride2"], "tile must never set stride2"
+            if s["cmd_accept"]:
+                assert not int(dut.vmem_desc_stride2_q.value), (
+                    "tile must never set stride2"
+                )
+                if s["cmd_free_vmt"]:
+                    linear_tile_spans += 1
+                else:
+                    elem_run_tiles += 1
+
+            # Handle uncached BRAM beats for HM_TILE_RESTART fallback.
+            if int(dut.o_unc_req_valid.value):
+                ua = int(dut.o_unc_req_addr.value)
+                uw = int(dut.o_unc_req_write.value)
+                if uw:
+                    wd = int(dut.o_unc_req_wdata.value)
+                    ws = int(dut.o_unc_req_wstrb.value)
+                    base8 = ua & ~7
+                    for lane in range(8):
+                        if (ws >> lane) & 1:
+                            unc_mem[base8 + lane] = (wd >> (8 * lane)) & 0xFF
+                    unc_due = (h.cycle + 2, 0)
+                else:
+                    base8 = ua & ~7
+                    rd = sum(
+                        unc_mem.get(base8 + lane, 0) << (8 * lane) for lane in range(8)
+                    )
+                    unc_due = (h.cycle + 2, rd)
+
+            if s["comp"]["valid"]:
+                assert not s["comp"]["exception"], s["comp"]
+                tag = s["comp"]["tag"]
+                cdb_at[tag] = h.cycle
+                if any(r["tag"] == tag and r["op"]["kind"] == "vtox" for r in rob):
+                    vtox_results.append(s["comp"]["value"] & 0xFFFF_FFFF)
+            if s["done_mask"]:
+                freed.extend(i for i in range(4) if (s["done_mask"] >> i) & 1)
+            if rob:
+                head = rob[0]
+                if head["op"]["kind"] in ("vmem", "vtox"):
+                    ok = (
+                        head["tag"] in cdb_at
+                        and h.cycle - cdb_at[head["tag"]] >= 1
+                        and not s["commit_hold"]
+                    )
+                else:
+                    ok = h.cycle - head["alloc"] >= 2 and not s["commit_hold"]
+                if ok:
+                    rob.pop(0)
+                    cdb_at.pop(head["tag"], None)
+                    commit = {
+                        "i_commit_valid": 1,
+                        "i_commit_tag": head["tag"],
+                        "i_commit_value": head["op"].get("scalar", 0) & MASK64,
+                        "i_head_tag": (head["tag"] + 1) % ROB_DEPTH,
+                    }
+            if (
+                next_op == len(ops)
+                and not rob
+                and not commit
+                and not h.pending
+                and unc_due is None
+                and s["idle"]
+                and len(h.free_vmt) + len(freed) == 4
+            ):
+                break
+        else:
+            raise AssertionError("tile memorder stream timed out")
+
+        return vtox_results, linear_tile_spans, elem_run_tiles
+
+    # Stream 1 (m1, VL=epr32): linear-span tiles overlapping arithmetic, tile-to-tile
+    # RAW/WAW, STRIDE_SPAN=1 rs2=8 check, uncached HM_TILE_RESTART fallback, and vmv.x.s!
+    s1_ops: list[dict[str, Any]] = [
+        # Linear vmtl.v v4, (BASE+0x000), x0
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, False, 0, 1, 0, 10, 4),
+            "addr": BASE + 0x000,
+        },
+        # Dependent vadd.vx v8, v4, scalar=0x11112222
+        {"kind": "arith", "insn": enc_vadd_vx(8, 4), "scalar": 0x1111_2222},
+        # Independent linear vmttl.v v12, (BASE+0x080), x11 (rs2=8: must stay linear!)
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, True, 0, 1, 11, 10, 12),
+            "addr": BASE + 0x080,
+        },
+        # Linear vmts.v v8, (BASE+0x200), x0
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, False, 0, 1, 0, 10, 8),
+            "addr": BASE + 0x200,
+        },
+        # Linear vmtts.v v12, (BASE+0x240), x11 (rs2=8)
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, True, 0, 1, 11, 10, 12),
+            "addr": BASE + 0x240,
+        },
+        # RAW load back from BASE+0x200 into v16 + off-head vmv.x.s consumer
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, False, 0, 1, 0, 10, 16),
+            "addr": BASE + 0x200,
+        },
+        {"kind": "vtox", "insn": enc_vmv_xs(16)},
+        # Linear-shaped tile pointing at uncached BRAM -> HM_TILE_RESTART -> uncached beats!
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, False, 0, 1, 0, 10, 20),
+            "addr": 0x0001_0000,
+        },
+        # Store v20 to cached DDR BASE+0x280 so we check every byte!
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, False, 0, 1, 0, 10, 20),
+            "addr": BASE + 0x280,
+        },
+    ]
+    vtox, s1_lin, s1_run = await exec_stream(s1_ops, lmul=1, vl=epr32)
+    assert s1_lin >= 6 and s1_run == 0, (s1_lin, s1_run)
+
+    # Apply exact architectural reference for Stream 1.
+    apply_tile_ref(False, False, 1, epr32, 4, BASE + 0x000, 0)
+    for i in range(epr32):
+        write_elem(8, i, (read_elem(4, i) + 0x1111_2222) & 0xFFFF_FFFF)
+    apply_tile_ref(False, True, 1, epr32, 12, BASE + 0x080, 8)
+    apply_tile_ref(True, False, 1, epr32, 8, BASE + 0x200, 0)
+    apply_tile_ref(True, True, 1, epr32, 12, BASE + 0x240, 8)
+    apply_tile_ref(False, False, 1, epr32, 16, BASE + 0x200, 0)
+    assert vtox == [read_elem(16, 0)], (vtox, hex(read_elem(16, 0)))
+    apply_tile_ref(False, False, 1, epr32, 20, 0x0001_0000, 0)
+    apply_tile_ref(True, False, 1, epr32, 20, BASE + 0x280, 0)
+
+    for off in range(0x300):
+        assert h.mem[BASE + off] == arch_mem[BASE + off], (
+            f"Stream 1 mem mismatch at +{off:#x}: {h.mem[BASE + off]:#x} != {arch_mem[BASE + off]:#x}"
+        )
+
+    # Stream 2 (m2, VL=2*epr32): non-linear element-run tiles (LD=5, LD=2^62,
+    # transposed & non-transposed, masked v0 store 0x10b57027) behind busy arith!
+    vl_m2 = 2 * epr32
+    s2_ops: list[dict[str, Any]] = [
+        # Seed v0 mask = 0x55555555 via vmv.v.x v0
+        {"kind": "arith", "insn": enc_vmv_vx(0), "scalar": 0x5555_5555},
+        # Older linear vle32.v v2, (BASE+0x300) + vadd.vx v2, v2, 7 to keep VIQ/VMU busy
+        {"kind": "vmem", "store": False, "insn": enc_vle32(2), "addr": BASE + 0x300},
+        {"kind": "arith", "insn": enc_vadd_vx(2, 2), "scalar": 0x0000_0007},
+        # Non-linear vmtl.v v4, (BASE+0x400), x12 (LD=5)
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, False, 0, 1, 12, 10, 4),
+            "addr": BASE + 0x400,
+        },
+        # Dependent arithmetic consuming non-linear tile load v4..v5
+        {"kind": "arith", "insn": enc_vadd_vx(6, 4), "scalar": 0x0102_0304},
+        # Non-linear vmts.v v6, (BASE+0x600), x12 (LD=5)
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, False, 0, 1, 12, 10, 6),
+            "addr": BASE + 0x600,
+        },
+        # Non-linear vmttl.v v8, (BASE+0x400), x12 (LD=5)
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, True, 0, 1, 12, 10, 8),
+            "addr": BASE + 0x400,
+        },
+        # Non-linear vmtts.v v8, (BASE+0x800), x12 (LD=5)
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, True, 0, 1, 12, 10, 8),
+            "addr": BASE + 0x800,
+        },
+        # LD = 2^62 (x13): zero-test before shift -> ld_bytes = 0 -> reads base repeatedly
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, False, 0, 1, 13, 10, 10),
+            "addr": BASE + 0x400,
+        },
+        # Dump v10..v11 linearly via vse32.v to BASE+0xA00
+        {"kind": "vmem", "store": True, "insn": enc_vse32(10), "addr": BASE + 0xA00},
+        # The 0x55 mask skips the last word of each transposed line.
+        # The first active word on the next line must use the new address.
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, True, 0, 0, 12, 10, 6),
+            "addr": BASE + 0xC00,
+        },
+        # Masked v0 store vmts.v v0, (BASE+0xB00), x12, v0.t (legal!)
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, False, 0, 0, 12, 10, 0),
+            "addr": BASE + 0xB00,
+        },
+    ]
+    _, s2_lin, s2_run = await exec_stream(s2_ops, lmul=2, vl=vl_m2)
+    assert s2_lin >= 2 and s2_run >= 5, (s2_lin, s2_run)
+
+    # Apply exact architectural reference for Stream 2.
+    for i in range(vl_m2):
+        write_elem(0, i, 0x5555_5555)
+    for i in range(vl_m2):
+        val = sum(arch_mem[BASE + 0x300 + 4 * i + k] << (8 * k) for k in range(4))
+        write_elem(2, i, (val + 7) & 0xFFFF_FFFF)
+    apply_tile_ref(False, False, 2, vl_m2, 4, BASE + 0x400, 5)
+    for i in range(vl_m2):
+        write_elem(6, i, (read_elem(4, i) + 0x0102_0304) & 0xFFFF_FFFF)
+    apply_tile_ref(True, False, 2, vl_m2, 6, BASE + 0x600, 5)
+    apply_tile_ref(False, True, 2, vl_m2, 8, BASE + 0x400, 5)
+    apply_tile_ref(True, True, 2, vl_m2, 8, BASE + 0x800, 5)
+    apply_tile_ref(False, False, 2, vl_m2, 10, BASE + 0x400, 1 << 62)
+    for g in range(2):
+        data = arch_regs[10 + g].to_bytes(vlen_bytes, "little")
+        for bi in range(vlen_bytes):
+            arch_mem[BASE + 0xA00 + g * vlen_bytes + bi] = data[bi]
+    apply_tile_ref(True, True, 2, vl_m2, 6, BASE + 0xC00, 5, vm=0)
+    apply_tile_ref(True, False, 2, vl_m2, 0, BASE + 0xB00, 5, vm=0)
+
+    for off in range(0x1000):
+        assert h.mem[BASE + off] == arch_mem[BASE + off], (
+            f"Stream 2 mem mismatch at +{off:#x}: {h.mem[BASE + off]:#x} != {arch_mem[BASE + off]:#x}"
+        )

@@ -25,9 +25,9 @@
 
   A VLOAD or VSTORE dispatches with RS_NONE and waits for the ROB head. Once at
   the head with older CSR work settled, this unit prepares ordinary unmasked
-  unit-stride spans while older vector work drains. With STRIDE_SPAN = 1 it
-  prepares unmasked strided word loads too; one that turns out not to be a
-  span waits for the backend before its run. Other forms wait for the
+  unit-stride spans and enabled unmasked tiles with zero vstart while older
+  vector work drains. With STRIDE_SPAN = 1 it prepares unmasked strided
+  word loads too. Element runs wait for the backend. Other forms wait for the
   backend before preparation. A prepared span that translates to cached DDR
   without a fault may also arm, complete and retire while older vector work
   still executes, once vec_unit reports that its retirement handoff has a
@@ -169,8 +169,8 @@ module vec_head_mmu #(
 
     // Ordering & quiescence inputs
     input  logic i_vec_idle,
-    // Only ordinary unmasked spans, and unmasked strided word loads with
-    // STRIDE_SPAN, may prepare while older work drains.
+    // Unmasked ordinary spans, tiles and (with STRIDE_SPAN) strided
+    // word loads can prepare while older work drains.
     input  logic i_prepare_enable = 1'b0,
     // A prepared cached span may arm beside older vector work (registered)
     input  logic i_span_admit = 1'b0,
@@ -359,7 +359,10 @@ module vec_head_mmu #(
     // Registered PMA evaluation of non-cached Sv39 leaves
     HM_WALK_EVAL_P0,
     HM_WALK_EVAL_P1,
-    HM_PREPARED
+    HM_PREPARED,
+    // Zvvm tile load/store leading-dimension step and element-path restart
+    HM_TILE_STEP,
+    HM_TILE_RESTART
   } hm_state_e;
 
   hm_state_e state_q, prepared_resume_q, service_state;
@@ -476,34 +479,39 @@ module vec_head_mmu #(
   // Instruction field extraction & HM_DECODE legality/mask calculation
   // --------------------------------------------------------------------------
   logic dec_is_store, dec_vm, dec_is_whole, dec_is_mask, dec_strided, dec_indexed;
-  logic dec_seg, dec_unit_seg, dec_ff;
+  logic dec_seg, dec_unit_seg, dec_ff, dec_tile;
+  logic tile_mode, tile_trans, tile_span_ok;
+  logic dec_tile_q;
+  logic [7:0] tile_desc_elem;
+  logic [XLEN-1:0] tile_next_addr;
   logic dec_needs_mask, vrf_read_d1_q;
   logic [4:0] dec_vd_vs3, dec_rs1, dec_umop;
   logic [2:0] dec_width, dec_nf;
   // The width field's EEW (an indexed form's index EEW) and the data EEW
   logic [1:0] dec_weew_log2, dec_eew_log2, dec_mop;
 
+  assign dec_tile     = riscv_pkg::ZvvmTileEnabled && dec_tile_q;
   assign dec_is_store = insn_q[5];
   assign dec_vd_vs3   = insn_q[11:7];
   assign dec_width    = insn_q[14:12];
   assign dec_rs1      = insn_q[19:15];
-  // lumop/sumop for unit-stride addressing, rs2 (the stride) for strided,
-  // vs2 (the index group) for indexed
+  // lumop/sumop for unit-stride addressing, rs2 (the stride or tile leading
+  // dimension) for strided/tile, vs2 (the index group) for indexed
   assign dec_umop     = insn_q[24:20];
   assign dec_vm       = insn_q[25];
   assign dec_mop      = insn_q[27:26];
   assign dec_nf       = insn_q[31:29];
-  assign dec_strided  = (dec_mop == 2'b10);
-  assign dec_indexed  = dec_mop[0];
+  assign dec_strided  = !dec_tile && (dec_mop == 2'b10);
+  assign dec_indexed  = !dec_tile && dec_mop[0];
   // A segment form: nf > 0 on any addressing but whole-register (nf counts
-  // registers there); mask forms have nf = 0.
-  assign dec_seg      = (dec_nf != 3'd0) && !dec_is_whole;
+  // registers there); mask and tile forms have no segment fields.
+  assign dec_seg      = !dec_tile && (dec_nf != 3'd0) && !dec_is_whole;
   // Fault-only-first (lumop 10000) runs as a unit-stride segment form,
   // with one field when nf = 0.
-  assign dec_ff       = (dec_mop == 2'b00) && (dec_umop == 5'b10000);
+  assign dec_ff       = !dec_tile && (dec_mop == 2'b00) && (dec_umop == 5'b10000);
   assign dec_unit_seg = (dec_seg || dec_ff) && (dec_mop == 2'b00);
-  assign dec_is_whole = (dec_mop == 2'b00) && (dec_umop == 5'b01000);
-  assign dec_is_mask  = (dec_mop == 2'b00) && (dec_umop == 5'b01011);
+  assign dec_is_whole = !dec_tile && (dec_mop == 2'b00) && (dec_umop == 5'b01000);
+  assign dec_is_mask  = !dec_tile && (dec_mop == 2'b00) && (dec_umop == 5'b01011);
 
   function automatic logic [1:0] memory_width_log2(input logic [2:0] width);
     case (width)
@@ -534,7 +542,7 @@ module vec_head_mmu #(
   logic [15:0] dec_evl;
   logic dec_ordinary_span;
   logic [15:0] dec_span_last;
-  assign dec_ordinary_span = dec_vm && (dec_mop == 2'b00) &&
+  assign dec_ordinary_span = !dec_tile && dec_vm && (dec_mop == 2'b00) &&
       (dec_nf == 3'd0) && (dec_umop == 5'd0) && (vstart_q == 16'd0);
   // Ordinary spans are unmasked, non-segmented and unit stride. Only the
   // configuration, EMUL and group alignment can reject one. Keep indexed
@@ -609,9 +617,9 @@ module vec_head_mmu #(
       3'b110:  dec_lmul_log2 = -5'sd2;
       default: dec_lmul_log2 = -5'sd1;
     endcase
-    // Data EEW: SEW for an indexed form, else the width field's. EMUL from
-    // the width field's EEW: the data EMUL, or an indexed form's index EMUL.
-    dec_eew_log2 = dec_indexed ? dec_vsew[1:0] : dec_weew_log2;
+    // Data EEW: SEW for an indexed or tile form, else the width field's. EMUL
+    // from the width field's EEW: the data EMUL, or an indexed form's index EMUL.
+    dec_eew_log2 = (dec_indexed || dec_tile) ? dec_vsew[1:0] : dec_weew_log2;
     dec_emul_log2 = dec_lmul_log2 + $signed({3'b000, dec_weew_log2}) -
         $signed({3'b000, dec_vsew[1:0]});
     unique case (dec_emul_log2)
@@ -633,7 +641,7 @@ module vec_head_mmu #(
     dec_d_hi = {1'b0, dec_vd_vs3} + {1'b0, dec_lmul_align_mask};
     dec_i_hi = {1'b0, dec_umop} + {1'b0, dec_align_mask};
     dec_idx_overlap = ({1'b0, dec_vd_vs3} <= dec_i_hi) && ({1'b0, dec_umop} <= dec_d_hi);
-    dec_data_emul_log2 = dec_indexed ? dec_lmul_log2 : dec_emul_log2;
+    dec_data_emul_log2 = (dec_indexed || dec_tile) ? dec_lmul_log2 : dec_emul_log2;
     dec_emul_regs_log2 = (dec_data_emul_log2 > 5'sd0) ? dec_data_emul_log2[1:0] : 2'd0;
     dec_seg_regs = 7'({1'b0, dec_nf} + 4'd1) << dec_emul_regs_log2;
     // A segment's bytes: NF * EEW (EEW when nf = 0), at most 64.
@@ -648,7 +656,10 @@ module vec_head_mmu #(
   end
 
   always_comb begin
-    if (dec_is_whole) begin
+    if (dec_tile) begin
+      dec_illegal = riscv_pkg::vector_tile_illegal(vtype_q, insn_q, VLEN, vl_q);
+      dec_evl     = vl_q;
+    end else if (dec_is_whole) begin
       dec_illegal = ((dec_vd_vs3 & {2'b00, dec_nf}) != 5'd0);
       dec_evl     = (({12'd0, dec_nf} + 16'd1) * 16'(VlenBytes)) >> dec_eew_log2;
     end else if (dec_is_mask) begin
@@ -755,7 +766,21 @@ module vec_head_mmu #(
   assign operand_byte_mask = {
     61'd0, (span_eew_q == 2'd3), (span_eew_q >= 2'd2), (span_eew_q >= 2'd1)
   };
-  assign operand_last_end = operand_base + ((64'(dec_span_last) << span_step) | operand_byte_mask);
+  // VL and both widths are available in HM_WAIT. Capture the last
+  // byte offset before the scalar operand arrives to keep the shift
+  // and subtraction off the address adder feeding the page check.
+  logic [18:0] span_offset;
+  if (riscv_pkg::ZvvmTileEnabled) begin : gen_span_offset
+    logic [15:0] bounded_last;
+    assign bounded_last = ((i_vl < 16'(VLEN)) ? i_vl : 16'(VLEN)) - 16'd1;
+    always_ff @(posedge i_clk) begin
+      if (state_q == HM_WAIT)
+        span_offset <= (19'(bounded_last) << span_step) | 19'(operand_byte_mask);
+    end
+  end else begin : gen_no_span_offset
+    assign span_offset = (19'(dec_span_last) << span_step) | 19'(operand_byte_mask);
+  end
+  assign operand_last_end = operand_base + 64'(span_offset);
   assign operand_page_bytes = 13'd4096 - {1'b0, operand_base[11:0]};
   assign span_has_p1 = (va_first_q[XLEN-1:12] != va_last_end_q[XLEN-1:12]);
   // The first element on page 1, taken in HM_SPAN1_ADD from the
@@ -779,14 +804,18 @@ module vec_head_mmu #(
   // those of the effective address.
   localparam int unsigned ElemIdxW = $clog2(VLEN);
   logic [XLEN-1:0] run_va_d, run_va_last_d;
+  // Reuse the same step on a masked skip and at HM_RUN_ADDR.
+  logic [XLEN-1:0] next_element_addr;
+  assign next_element_addr = tile_mode ? tile_next_addr : (run_addr_q + stride_q);
   assign run_va_d = riscv_pkg::pm_tval(run_addr_q, pm_mode_q, translate_q);
   assign run_va_last_d = riscv_pkg::pm_tval(run_addr_q + seg_last_q, pm_mode_q, translate_q);
 
   // Form only naturally aligned loads wholly inside the current sector.
   // The page verdict is still taken for the first active element before
   // HM_RUN_ARM selects this candidate. Masked bytes retain their VRF values.
-  assign sector_stride2 = (insn_q[27:26] == 2'b10) && (eew_log2_q == 2'd2) && (stride_q == 64'd8);
-  assign sector_candidate = !is_store_q && !idx_q && (nf_q == 3'd0) &&
+  assign sector_stride2 = !tile_mode && (insn_q[27:26] == 2'b10) &&
+      (eew_log2_q == 2'd2) && (stride_q == 64'd8);
+  assign sector_candidate = !tile_mode && !is_store_q && !idx_q && (nf_q == 3'd0) &&
       (ff_q || sector_stride2) && ((run_addr_q & eew_last_byte_mask) == 64'd0);
   assign sector_limit = run_elem_q + (sector_stride2 ?
       ({11'd0, ~run_addr_q[4:0]} >> 3) :
@@ -809,8 +838,12 @@ module vec_head_mmu #(
   logic [ 4:0] idx_reg;
   logic [63:0] idx_word, idx_shifted;
   logic [XLEN-1:0] idx_value;
+  // The same mask decision drives the 64-bit step and all of the
+  // TileWalk counters. Share it outside the address mux.
+  logic run_active;
+  assign run_active = active_mask_q[run_elem_q[ElemIdxW-1:0]];
   assign idx_byte = run_elem_q << ieew_log2_q;
-  assign idx_reg  = vs2_q + {2'b00, idx_byte[Log2VlenBytes+:3]};
+  assign idx_reg = vs2_q + {2'b00, idx_byte[Log2VlenBytes+:3]};
   always_comb begin
     idx_word = '0;
     for (int w = 0; w < VLEN / 64; w++) begin
@@ -841,7 +874,7 @@ module vec_head_mmu #(
   logic [VLEN-1:0] unc_load_wdata;
   logic [VlenBytes-1:0] unc_load_wbe;
 
-  assign elem_byte = run_elem_q << eew_log2_q;
+  assign elem_byte = (tile_mode ? {8'd0, tile_desc_elem} : run_elem_q) << eew_log2_q;
   assign elem_vrf_reg = field_vd_q + {2'b00, elem_byte[Log2VlenBytes+:3]};
   assign elem_vrf_byte = elem_byte[Log2VlenBytes-1:0];
   assign unc_field_pa = {field_off[12] ? ppn1_q : ppn0_q, field_off[11:0]};
@@ -1104,16 +1137,20 @@ module vec_head_mmu #(
 
   // Eligibility only enables head preparation; the existing decode still
   // checks the full instruction and register groups. No v0 or indexed source
-  // is read by these ordinary, fully active unit-stride forms.
-  assign prepare_unit = i_prepare_enable && head_insn_q[25] &&
+  // is read by these ordinary, fully active unit-stride, strided or tile forms.
+  logic head_is_tile, prepare_tile;
+  assign head_is_tile = riscv_pkg::vector_tile_ok(head_insn_q, riscv_pkg::ZvvmTileEnabled);
+  assign prepare_unit = !head_is_tile && i_prepare_enable && head_insn_q[25] &&
       (head_insn_q[27:26] == 2'b00) && (head_insn_q[31:29] == 3'd0) &&
       (head_insn_q[24:20] == 5'd0) && (i_vstart == 16'd0) && (i_vl != 16'd0);
   // A strided load reads no v0 or index register either. Its stride is not
   // known here, so with STRIDE_SPAN every unmasked strided word load prepares.
-  assign prepare_stride = STRIDE_SPAN && i_prepare_enable && head_insn_q[25] &&
+  assign prepare_stride = !head_is_tile && STRIDE_SPAN && i_prepare_enable && head_insn_q[25] &&
       !head_insn_q[5] && (head_insn_q[31:26] == 6'b000010) &&
       (head_insn_q[14:12] == 3'b110) && (i_vstart == 16'd0) && (i_vl != 16'd0);
-  assign prepare_eligible = prepare_unit || prepare_stride;
+  assign prepare_tile = riscv_pkg::ZvvmTileEnabled && i_prepare_enable && head_is_tile &&
+      head_insn_q[25] && (i_vstart == 16'd0) && (i_vl != 16'd0);
+  assign prepare_eligible = prepare_unit || prepare_stride || prepare_tile;
 
   if (STRIDE_SPAN) begin : gen_stride_span
     logic [1:0] span_step_q;
@@ -1127,16 +1164,18 @@ module vec_head_mmu #(
         HM_DECODE: stride_span_q <= 1'b0;
         // Every condition but the stride, which is registered on this edge
         HM_STRIDE_CAP: begin
-          stride_span_q <= !is_store_q && vm_q && (nf_q == 3'd0) && (eew_log2_q == 2'd2) &&
-              (vstart_q == 16'd0) && !zero_active_q && (rs1_q[1:0] == 2'b00) && !span_has_p1;
+          stride_span_q <= !tile_mode && !is_store_q && vm_q && (nf_q == 3'd0) &&
+              (eew_log2_q == 2'd2) && (vstart_q == 16'd0) && !zero_active_q &&
+              (rs1_q[1:0] == 2'b00) && !span_has_p1;
         end
-        HM_SPAN0:  stride_span_q <= stride_span_take;
-        default:   ;
+        HM_SPAN0: stride_span_q <= stride_span_take;
+        HM_TILE_RESTART: if (riscv_pkg::ZvvmTileEnabled) stride_span_q <= 1'b0;
+        default: ;
       endcase
     end
     assign span_step = span_step_q;
     assign stride_span = stride_span_q;
-    assign stride_span_take = stride_span_q && (stride_q == 64'd8);
+    assign stride_span_take = !tile_mode && stride_span_q && (stride_q == 64'd8);
   end else begin : gen_no_stride_span
     assign span_step = span_eew_q;
     assign stride_span = 1'b0;
@@ -1231,7 +1270,8 @@ module vec_head_mmu #(
   assign reuse_context_changed = (i_translate != translate_q) ||
       (i_eff_priv_u != eff_priv_u_q) || (i_sum != sum_q) || (i_mxr != mxr_q) ||
       (i_pm_mode != pm_mode_q);
-  assign reuse_clear = (state_q == HM_IDLE) || flush_q || fatal_q || reuse_context_changed;
+  assign reuse_clear = (state_q == HM_IDLE) || flush_q || fatal_q || reuse_context_changed ||
+      (riscv_pkg::ZvvmTileEnabled && (state_q == HM_TILE_RESTART));
   assign reuse_fill = translate_q && run_q && !preparing_q && !walk_reissue_q &&
                       !i_tlb_invalidate && walk_resp_match &&
                       (((state_q == HM_WALK_WAIT_P0) && walk_cached_fast[0]) ||
@@ -1395,6 +1435,7 @@ module vec_head_mmu #(
               prepare_epoch_q <= prepare_epoch_q + 2'd1;
               tag_q           <= head_tag_q;
               insn_q          <= head_insn_q;
+              dec_tile_q      <= head_is_tile;
               vmt_idx_q       <= head_vmt_idx_q;
               wait_q          <= cached_head;
               cached_decode_q <= cached_head;
@@ -1473,6 +1514,10 @@ module vec_head_mmu #(
                 va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);
                 run_addr_q    <= operand_base;
               end
+              // Only an ordinary captured span consumes this value. A
+              // strided span stays in one page, and HM_SPAN1_ADD supplies
+              // its own index on every path that needs the general split.
+              if (riscv_pkg::ZvvmTileEnabled) cand_p1_q <= 16'(operand_page_bytes >> span_eew_q);
               if (!use_cached_decode && dec_illegal) begin
                 fault_vstart_en_q <= 1'b0;
                 state_q           <= HM_FAULT_ARM;
@@ -1480,27 +1525,56 @@ module vec_head_mmu #(
                 if (vl_q == 16'd0) begin
                   state_q <= HM_COMMIT_ARM;
                 end else if (capture_span) begin
-                  va_first_q <= riscv_pkg::pm_tval(operand_base, pm_mode_q, translate_q);
-                  va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);
-                  run_addr_q <= operand_base;
-                  cand_p1_q <= 16'(operand_page_bytes >> span_eew_q);
+                  // STRIDE_SPAN has already captured the same bounds.
+                  if (!STRIDE_SPAN) begin
+                    va_first_q <= riscv_pkg::pm_tval(operand_base, pm_mode_q, translate_q);
+                    va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);
+                    run_addr_q <= operand_base;
+                  end
+                  if (!riscv_pkg::ZvvmTileEnabled)
+                    cand_p1_q <= 16'(operand_page_bytes >> span_eew_q);
                   state_q <= HM_SPAN2;
                 end else begin
                   state_q <= HM_SPAN1_ADD;
                 end
               end else begin
-                state_q <= dec_strided ? HM_STRIDE_RD : HM_SPAN0;
+                state_q <= (dec_strided || dec_tile) ? HM_STRIDE_RD : HM_SPAN0;
               end
             end
           end
 
           // The extra read port presents rs2 (o_rf_read_addr) in both
-          // states; the stride is taken at the end of the second.
+          // states; the stride or tile leading dimension is taken on the second.
           HM_STRIDE_RD: state_q <= HM_STRIDE_CAP;
 
           HM_STRIDE_CAP: begin
             stride_q <= (dec_umop == 5'd0) ? '0 : i_rf_read_data;
-            state_q  <= HM_SPAN0;
+            state_q  <= tile_mode ? HM_TILE_STEP : HM_SPAN0;
+          end
+
+          HM_TILE_STEP: state_q <= HM_SPAN0;
+
+          HM_TILE_RESTART: begin
+            run_q               <= 1'b1;
+            run_started_q       <= 1'b0;
+            run_elem_q          <= 16'd0;
+            run_addr_q          <= rs1_q;
+            fault_vstart_en_q   <= 1'b0;
+            fault_pending_q     <= 1'b0;
+            sector_candidate_q  <= 1'b0;
+            run_sector_q        <= 1'b0;
+            run_stride2_q       <= 1'b0;
+            trim_q              <= 1'b0;
+            idx_q               <= 1'b0;
+            idx_vrf_cap_q       <= 1'b0;
+            ff_q                <= 1'b0;
+            nf_q                <= 3'd0;
+            has_p1_q            <= 1'b0;
+            has_p0_only_elems_q <= 1'b0;
+            unc_bus_hold_q      <= 1'b0;
+            walk_reissue_q      <= 1'b0;
+            xlate_stale_q       <= 1'b0;
+            state_q             <= HM_RUN_SEEK;
           end
 
           HM_SPAN0: begin
@@ -1521,14 +1595,15 @@ module vec_head_mmu #(
               zero_active_q <= 1'b1;
               state_q       <= HM_COMMIT_ARM;
             end else begin
-              zero_active_q      <= 1'b0;
-              first_p0_elem_q    <= 16'(red_lo_elem);
+              zero_active_q <= 1'b0;
+              first_p0_elem_q <= 16'(red_lo_elem);
               last_active_elem_q <= 16'(red_hi_elem);
               // Indexed runs and span fallbacks start at the first active
               // element; strided and unit-stride segment runs step from rs1.
-              run_elem_q         <= (idx_q || !run_q) ? 16'(red_lo_elem) : 16'd0;
-              run_addr_q         <= rs1_q;
-              state_q            <= run_q ? HM_RUN_SEEK : HM_SPAN1_ADD;
+              run_elem_q <= (idx_q || !run_q) ? 16'(red_lo_elem) : 16'd0;
+              run_addr_q <= rs1_q;
+              state_q            <= tile_mode ? (tile_span_ok ? HM_SPAN1_ADD : HM_TILE_RESTART) :
+                                    (run_q ? HM_RUN_SEEK : HM_SPAN1_ADD);
             end
           end
 
@@ -1860,9 +1935,15 @@ module vec_head_mmu #(
             end
           end
 
+          // A failed linear tile reaches PARTIAL_ARM, FAULT_ARM or
+          // RUN_SEEK through the ordinary span exits. Check the saved
+          // span bit here, before publishing a fault or starting any
+          // transfer. Restart then clears it for the element walk.
           // Case C: Page 0 valid with Page-0-only elements, Page 1 faults.
           HM_PARTIAL_ARM: begin
-            if (prepare_hold) begin
+            if (tile_span_ok) begin
+              state_q <= HM_TILE_RESTART;
+            end else if (prepare_hold) begin
               if (state_q != HM_PREPARED) prepared_resume_q <= state_q;
               state_q         <= HM_PREPARED;
               shield_q        <= 1'b0;
@@ -1897,7 +1978,9 @@ module vec_head_mmu #(
           // unshielded while an interrupt or debug halt is armed so it takes
           // with vstart = run_elem_q, or raise the shield to report the fault.
           HM_FAULT_ARM: begin
-            if (prepare_hold) begin
+            if (tile_span_ok) begin
+              state_q <= HM_TILE_RESTART;
+            end else if (prepare_hold) begin
               if (state_q != HM_PREPARED) prepared_resume_q <= state_q;
               state_q         <= HM_PREPARED;
               shield_q        <= 1'b0;
@@ -1985,7 +2068,9 @@ module vec_head_mmu #(
           // Element run. Skip elements that are not active; an indexed
           // element reads its index first.
           HM_RUN_SEEK: begin
-            if (prepare_hold) begin
+            if (tile_span_ok) begin
+              state_q <= HM_TILE_RESTART;
+            end else if (prepare_hold) begin
               if (state_q != HM_PREPARED) prepared_resume_q <= state_q;
               state_q         <= HM_PREPARED;
               shield_q        <= 1'b0;
@@ -1993,11 +2078,11 @@ module vec_head_mmu #(
             end else begin
               preparing_q <= 1'b0;
               if (!midrun_mismatch_hold) begin
-                if (active_mask_q[run_elem_q[ElemIdxW-1:0]]) begin
+                if (run_active) begin
                   state_q <= idx_q ? HM_RUN_IDX : HM_RUN_ADDR;
                 end else begin
                   run_elem_q <= run_elem_q + 16'd1;
-                  run_addr_q <= run_addr_q + stride_q;
+                  if (!riscv_pkg::ZvvmTileEnabled) run_addr_q <= next_element_addr;
                 end
               end
             end
@@ -2012,7 +2097,7 @@ module vec_head_mmu #(
               sector_last_q      <= (sector_limit < last_active_elem_q) ?
                                      sector_limit : last_active_elem_q;
               run_last_q <= run_elem_q;
-              run_next_addr_q <= run_addr_q + stride_q;
+              run_next_addr_q <= next_element_addr;
               run_sector_q <= 1'b0;
               run_stride2_q <= 1'b0;
               field_q <= '0;
@@ -2253,15 +2338,18 @@ module vec_head_mmu #(
                 unc_bus_hold_q <= 1'b0;
                 state_q        <= HM_CDB_OK;
               end else begin
-                shield_q       <= 1'b0;
+                shield_q <= 1'b0;
                 unc_bus_hold_q <= 1'b0;
-                run_elem_q     <= run_elem_q + 16'd1;
-                run_addr_q     <= run_addr_q + stride_q;
-                state_q        <= HM_RUN_SEEK;
+                run_elem_q <= run_elem_q + 16'd1;
+                if (riscv_pkg::ZvvmTileEnabled) run_addr_q <= run_next_addr_q;
+                else run_addr_q <= run_addr_q + stride_q;
+                state_q <= HM_RUN_SEEK;
               end
             end
           end
 
+          // HM_RUN_ADDR already captured the next address for both
+          // uncached cases. Only fully cached sector runs replace it.
           // Commit the uncached load element to the VRF and advance.
           HM_RUN_UNC_WB: begin
             if (field_q != nf_q) begin
@@ -2274,16 +2362,22 @@ module vec_head_mmu #(
               unc_bus_hold_q <= 1'b0;
               state_q        <= HM_CDB_OK;
             end else begin
-              shield_q       <= 1'b0;
+              shield_q <= 1'b0;
               unc_bus_hold_q <= 1'b0;
-              run_elem_q     <= run_elem_q + 16'd1;
-              run_addr_q     <= run_addr_q + stride_q;
-              state_q        <= HM_RUN_SEEK;
+              run_elem_q <= run_elem_q + 16'd1;
+              if (riscv_pkg::ZvvmTileEnabled) run_addr_q <= run_next_addr_q;
+              else run_addr_q <= run_addr_q + stride_q;
+              state_q <= HM_RUN_SEEK;
             end
           end
 
           default: ;  // HM_FATAL holds until reset
         endcase
+        // A masked skip uses the sum immediately. Put its select after
+        // the shared span, indexed and completed-run address choices.
+        if (riscv_pkg::ZvvmTileEnabled && service_state == HM_RUN_SEEK &&
+            !prepare_hold && !midrun_mismatch_hold && !run_active)
+          run_addr_q <= next_element_addr;
       end
 
       // Cancelled preparation returns to HM_IDLE. Only control state is
@@ -2314,6 +2408,198 @@ module vec_head_mmu #(
   // so holding HM_RUN_IDX_CAP on a mid-run head mismatch retains the response.
   always_ff @(posedge i_clk) begin
     if ((state_q == HM_RUN_IDX_CAP) && !idx_vrf_cap_q) idx_vrf_q <= i_vrf_read_data;
+  end
+
+  // Zvvm 0.9.0 tile load/store state, single-adder walk recurrence, and
+  // register-flat coordinate permutation. All tile registers live inside this
+  // generate block so ZvvmTileEnabled = 0 adds zero state or logic.
+  if (riscv_pkg::ZvvmTileEnabled) begin : gen_zvvm_tile
+    logic            tile_q;
+    logic            tile_trans_q;
+    logic            tile_span_ok_q;
+    logic [     4:0] tile_e_q;
+    logic [     2:0] tile_line_q;
+    logic [XLEN-1:0] tile_line_addr_q;
+    logic [XLEN-1:0] tile_elem_step_q;
+    logic [XLEN-1:0] tile_line_step_q;
+    logic [     4:0] run_next_e_q;
+    logic [     2:0] run_next_line_q;
+    logic [XLEN-1:0] run_next_line_addr_q;
+    logic [     7:0] desc_elem_q;
+
+    // Derived tile geometry from registered eew_log2_q, emul_regs_log2_q, tile_trans_q
+    logic [     1:0] tile_lam_log2;
+    logic [2:0] tile_lam, tile_ls_log2;
+    logic [5:0] tile_linesize, tile_nat_ld;
+    logic [4:0] tile_ls_m1;
+    logic [3:0] tile_m;
+    logic [8:0] tile_epr, tile_vlmax, tile_span_bytes;
+    logic [12:0] tile_span_page_end;
+
+    assign tile_lam_log2 = (eew_log2_q == 2'd0) ? 2'd2 : (eew_log2_q == 2'd1) ? 2'd1 : 2'd0;
+    assign tile_lam = 3'd1 << tile_lam_log2;
+    assign tile_ls_log2 = {1'b0, tile_lam_log2} + {1'b0, emul_regs_log2_q};
+    assign tile_linesize = 6'd1 << tile_ls_log2;
+    assign tile_ls_m1 = 5'(tile_linesize - 6'd1);
+    assign tile_m        = (VLEN == 128) ? ((eew_log2_q == 2'd3) ? 4'd2 : 4'd4) :
+                                           ((eew_log2_q == 2'd3) ? 4'd4 : 4'd8);
+    assign tile_epr = 9'(VlenBytes >> eew_log2_q);
+    assign tile_vlmax = tile_epr << emul_regs_log2_q;
+    assign tile_nat_ld = tile_trans_q ? {2'b00, tile_m} : tile_linesize;
+
+    // Test raw unsigned 64-bit rs2 value for zero before scaling to bytes.
+    logic tile_ld_is_zero;
+    logic [XLEN-1:0] tile_ld_eff, tile_ld_bytes, tile_eew_bytes;
+    logic [XLEN-1:0] tile_elem_step_d, tile_line_step_d;
+
+    assign tile_ld_is_zero  = (stride_q == 64'd0);
+    assign tile_ld_eff      = tile_ld_is_zero ? XLEN'(tile_nat_ld) : stride_q;
+    assign tile_ld_bytes    = tile_ld_eff << eew_log2_q;
+    assign tile_eew_bytes   = XLEN'(1) << eew_log2_q;
+    assign tile_elem_step_d = tile_trans_q ? tile_ld_bytes : tile_eew_bytes;
+    assign tile_line_step_d = tile_trans_q ? tile_eew_bytes : tile_ld_bytes;
+
+    // Linear-span eligibility & wrap guard (catches 64-bit wrap and Ssnpm PMM7/PMM16 tag carry).
+    logic tile_span_wraps, tile_ld_is_lam, tile_ld_is_m, tile_shape_linear, tile_span_ok_d;
+
+    assign tile_span_bytes = vl_q[8:0] << eew_log2_q;
+    assign tile_span_page_end = {1'b0, rs1_q[11:0]} + {4'b0, tile_span_bytes};
+    assign tile_span_wraps = (&rs1_q[47:12]) && tile_span_page_end[12];
+    assign tile_ld_is_lam = (tile_ld_eff == XLEN'(tile_lam));
+    assign tile_ld_is_m = (tile_ld_eff == XLEN'(tile_m));
+    assign tile_shape_linear  = tile_trans_q
+        ? ((tile_lam_log2 == 2'd0) &&
+           ((emul_regs_log2_q == 2'd0) || (tile_ld_is_m && (vl_q == {7'd0, tile_vlmax}))))
+        : ((emul_regs_log2_q == 2'd0) && tile_ld_is_lam);
+    assign tile_span_ok_d     = preparing_q && vm_q && (vstart_q == 16'd0) && (vl_q != 16'd0) &&
+                                !tile_span_wraps && tile_shape_linear;
+
+    // Single-adder TileWalk recurrence
+    logic            tile_end_of_line;
+    logic [     4:0] tile_next_e;
+    logic [     2:0] tile_next_line;
+    logic [XLEN-1:0] tile_next_line_addr;
+
+    assign tile_end_of_line = (tile_e_q == tile_ls_m1);
+    assign tile_next_e = tile_end_of_line ? 5'd0 : (tile_e_q + 5'd1);
+    assign tile_next_line = tile_end_of_line ? (tile_line_q + 3'd1) : tile_line_q;
+    assign tile_next_addr      = (tile_end_of_line ? tile_line_addr_q : run_addr_q) +
+                                 (tile_end_of_line ? tile_line_step_q : tile_elem_step_q);
+    assign tile_next_line_addr = tile_end_of_line ? tile_next_addr : tile_line_addr_q;
+
+    // Register-flat element coordinate {e_hi, line, e_lo}
+    logic [7:0] tile_reg_elem_d;
+    always_comb begin
+      if (VLEN == 128) begin
+        unique case (eew_log2_q)
+          2'd0:    tile_reg_elem_d = {1'b0, tile_e_q[4:2], tile_line_q[1:0], tile_e_q[1:0]};
+          2'd1:    tile_reg_elem_d = {2'b0, tile_e_q[3:1], tile_line_q[1:0], tile_e_q[0]};
+          2'd2:    tile_reg_elem_d = {3'b0, tile_e_q[2:0], tile_line_q[1:0]};
+          default: tile_reg_elem_d = {4'b0, tile_e_q[2:0], tile_line_q[0]};
+        endcase
+      end else begin
+        unique case (eew_log2_q)
+          2'd0:    tile_reg_elem_d = {tile_e_q[4:2], tile_line_q[2:0], tile_e_q[1:0]};
+          2'd1:    tile_reg_elem_d = {1'b0, tile_e_q[3:1], tile_line_q[2:0], tile_e_q[0]};
+          2'd2:    tile_reg_elem_d = {2'b0, tile_e_q[2:0], tile_line_q[2:0]};
+          default: tile_reg_elem_d = {3'b0, tile_e_q[2:0], tile_line_q[1:0]};
+        endcase
+      end
+    end
+
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        tile_q         <= 1'b0;
+        tile_span_ok_q <= 1'b0;
+      end else begin
+        if (fatal_q || flush_q) begin
+          tile_q         <= 1'b0;
+          tile_span_ok_q <= 1'b0;
+        end else begin
+          unique case (service_state)
+            HM_IDLE: begin
+              tile_q         <= 1'b0;
+              tile_span_ok_q <= 1'b0;
+            end
+            HM_DECODE: begin
+              if (head_matches_q && !i_int_take_armed) begin
+                tile_q         <= dec_tile;
+                tile_trans_q   <= insn_q[26];
+                tile_span_ok_q <= 1'b0;
+              end else begin
+                tile_q         <= 1'b0;
+                tile_span_ok_q <= 1'b0;
+              end
+            end
+            HM_TILE_STEP: begin
+              tile_elem_step_q <= tile_elem_step_d;
+              tile_line_step_q <= tile_line_step_d;
+              tile_span_ok_q   <= tile_span_ok_d;
+            end
+            HM_TILE_RESTART: begin
+              tile_e_q         <= 5'd0;
+              tile_line_q      <= 3'd0;
+              tile_line_addr_q <= rs1_q;
+              tile_span_ok_q   <= 1'b0;
+            end
+            HM_RUN_SEEK: begin
+              if (!prepare_hold && !midrun_mismatch_hold && !run_active) begin
+                tile_e_q         <= tile_next_e;
+                tile_line_q      <= tile_next_line;
+                tile_line_addr_q <= tile_next_line_addr;
+              end
+            end
+            HM_RUN_ADDR: begin
+              if (!midrun_mismatch_hold) begin
+                run_next_e_q         <= tile_next_e;
+                run_next_line_q      <= tile_next_line;
+                run_next_line_addr_q <= tile_next_line_addr;
+                desc_elem_q          <= tile_reg_elem_d;
+              end
+            end
+            HM_RUN_WAIT: begin
+              if (i_vmu_done && !i_vmu_run_error && (field_q == nf_q) &&
+                  (run_last_q != last_active_elem_q)) begin
+                tile_e_q         <= run_next_e_q;
+                tile_line_q      <= run_next_line_q;
+                tile_line_addr_q <= run_next_line_addr_q;
+              end
+            end
+            HM_RUN_UNC_WAIT: begin
+              if (!unc_req_q && i_unc_resp_valid && !i_unc_resp_error && is_store_q &&
+                  (field_q == nf_q) && (run_elem_q != last_active_elem_q)) begin
+                tile_e_q         <= run_next_e_q;
+                tile_line_q      <= run_next_line_q;
+                tile_line_addr_q <= run_next_line_addr_q;
+              end
+            end
+            HM_RUN_UNC_WB: begin
+              if ((field_q == nf_q) && (run_elem_q != last_active_elem_q)) begin
+                tile_e_q         <= run_next_e_q;
+                tile_line_q      <= run_next_line_q;
+                tile_line_addr_q <= run_next_line_addr_q;
+              end
+            end
+            default: ;
+          endcase
+        end
+        if (prepare_cancel && !fatal_q && !flush_q) begin
+          tile_q         <= 1'b0;
+          tile_span_ok_q <= 1'b0;
+        end
+      end
+    end
+
+    assign tile_mode      = tile_q;
+    assign tile_trans     = tile_trans_q;
+    assign tile_span_ok   = tile_span_ok_q;
+    assign tile_desc_elem = desc_elem_q;
+  end else begin : gen_no_zvvm_tile
+    assign tile_mode      = 1'b0;
+    assign tile_trans     = 1'b0;
+    assign tile_span_ok   = 1'b0;
+    assign tile_desc_elem = 8'd0;
+    assign tile_next_addr = '0;
   end
 
   // --------------------------------------------------------------------------
@@ -2347,7 +2633,7 @@ module vec_head_mmu #(
     if (state_q == HM_IDLE) begin
       rf_read_addr_q <= head_insn_q[19:15];
       span_eew_q <= memory_width_log2(head_insn_q[14:12]);
-    end else if (state_q == HM_DECODE && dec_strided) rf_read_addr_q <= dec_umop;
+    end else if (state_q == HM_DECODE && (dec_strided || dec_tile)) rf_read_addr_q <= dec_umop;
   end
 
   logic read_stride_now;
@@ -2452,18 +2738,18 @@ module vec_head_mmu #(
   assign o_desc_ppn0 = (run_q && field_off[12]) ? ppn1_q : ppn0_q;
   assign o_desc_ppn1 = ppn1_q;
   assign o_desc_page_offset = run_q ? field_off[11:0] : va_first_q[11:0];
-  assign o_desc_first_elem = first_p0_elem_q;
+  assign o_desc_first_elem = (tile_mode && run_q) ? {8'd0, tile_desc_elem} : first_p0_elem_q;
   // Selected by state alone: a descriptor is valid in HM_PARTIAL_SETTLE only
   // for the partial launch, so the field needs none of the launch terms.
-  assign o_desc_last_elem = run_q ? run_last_q :
+  assign o_desc_last_elem = run_q ? (tile_mode ? {8'd0, tile_desc_elem} : run_last_q) :
                             (state_q == HM_PARTIAL_SETTLE) ? last_p0_only_elem_q :
                             last_active_elem_q;
   assign o_desc_eew_log2 = eew_log2_q;
   assign o_desc_run_element = run_q && !run_sector_q;
   assign o_desc_run_sector = run_q && run_sector_q;
   // A span that falls back to an element run takes the run's own layout.
-  assign o_desc_stride2 = run_q ? run_stride2_q : stride_span;
-  assign o_desc_active_mask = active_mask_q;
+  assign o_desc_stride2 = run_q ? run_stride2_q : (stride_span && !tile_mode);
+  assign o_desc_active_mask = (tile_mode && run_q) ? {VLEN{1'b1}} : active_mask_q;
   assign o_desc_is_store = is_store_q;
   assign o_desc_vd_vs3 = run_q ? field_vd_q : vd_vs3_q;
   assign o_desc_vmt_idx = vmt_idx_q;
@@ -2507,6 +2793,9 @@ module vec_head_mmu #(
       assert (!(o_vmt_range_valid && run_q && !zero_active_q));
       // Between elements of a started run, the reported vstart names an
       // element strictly past the starting vstart and within the active span.
+      if (riscv_pkg::ZvvmTileEnabled && state_q == HM_DECODE)
+        p_span_offset_capture :
+        assert (64'(span_offset) == ((64'(dec_span_last) << span_step) | operand_byte_mask));
       assert (!(run_async_vstart_valid && ((state_q == HM_IDLE) || (state_q == HM_WAIT_RETIRE))));
       assert (!run_async_vstart_valid ||
               ((run_elem_q > vstart_q) && (run_elem_q <= last_active_elem_q)));
@@ -5000,9 +5289,9 @@ module vec_head_mmu #(
     eew = (insn[14:12] == 0) ? 2'd0 : (insn[14:12] == 5) ? 2'd1 : (insn[14:12] == 6) ? 2'd2 : 2'd3;
     emul = 5'($signed(vtype[2:0])) + $signed({3'd0, eew}) - $signed({3'd0, vtype[4:3]});
     alignment = (emul > 0) ? (5'd1 << emul) - 5'd1 : 5'd0;
-    legal = insn[25] && insn[27:26] == 0 && insn[31:29] == 0 &&
-        insn[24:20] == 0 && !vtype[8] && !vtype[5] && vtype[2:0] != 4 &&
-        emul >= -3 && emul <= 3 && (insn[11:7] & alignment) == 0;
+    legal = !riscv_pkg::vector_tile_ok(insn, riscv_pkg::ZvvmTileEnabled) && insn[25] &&
+        insn[27:26] == 0 && insn[31:29] == 0 && insn[24:20] == 0 && !vtype[8] && !vtype[5] &&
+        vtype[2:0] != 4 && emul >= -3 && emul <= 3 && (insn[11:7] & alignment) == 0;
     f_decode_reference = {legal, eew, (emul > 0) ? emul[1:0] : 2'd0};
   endfunction
   logic f_decode_past = 1'b0;
@@ -5024,6 +5313,11 @@ module vec_head_mmu #(
       p_scalar_stride_address :
       assert (!((state_q == HM_STRIDE_RD) || (state_q == HM_STRIDE_CAP)) ||
           o_rf_read_addr == dec_umop);
+      p_operand_tile_key :
+      assert (!(state_q == HM_WAIT || state_q == HM_DECODE) ||
+          dec_tile == riscv_pkg::vector_tile_ok(
+          insn_q, riscv_pkg::ZvvmTileEnabled
+      ));
       p_operand_width_key :
       assert (!(state_q == HM_WAIT || state_q == HM_DECODE) || (span_eew_q == memory_width_log2(
           insn_q[14:12]

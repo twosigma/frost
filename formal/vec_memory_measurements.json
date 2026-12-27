@@ -1095,6 +1095,36 @@
       "task": "pair_last_cover",
       "seconds": 386.4,
       "source": "local-bf16-read-ahead"
+    },
+    {
+      "target": "zvvm_tile_equiv",
+      "task": "tile_decode_v128_prove",
+      "seconds": 11.265,
+      "source": "local-zvvm-tile"
+    },
+    {
+      "target": "zvvm_tile_equiv",
+      "task": "tile_decode_v256_prove",
+      "seconds": 14.858,
+      "source": "local-zvvm-tile"
+    },
+    {
+      "target": "zvvm_tile_equiv",
+      "task": "tile_decode_v256_stride_prove",
+      "seconds": 13.5,
+      "source": "local-zvvm-tile"
+    },
+    {
+      "target": "zvvm_tile_equiv",
+      "task": "tile_walk_v128_prove",
+      "seconds": 342.358,
+      "source": "local-zvvm-tile"
+    },
+    {
+      "target": "zvvm_tile_equiv",
+      "task": "tile_walk_v256_prove",
+      "seconds": 876.17,
+      "source": "local-zvvm-tile"
     }
   ],
   "mutations": [

@@ -17,8 +17,10 @@
 // Combinational decode predicate and legality proof for Zvvm 0.9.0.
 // Proves riscv_pkg::{vector_matrix_ok, vector_tile_ok, matrix_head_illegal,
 // vector_matrix_illegal, vector_tile_illegal} against independent reference
-// oracles across VLEN 128, 256, and 512, and verifies that instr_decoder traps
-// every matrix and tile instruction word while ZvvmLanded is zero.
+// oracles across VLEN 128, 256, and 512, verifies that instr_decoder traps
+// every unlanded matrix word and traps tile words when TILE=0 or VECTOR=0,
+// and proves that TILE=1 with VECTOR=1 decodes exact vector_tile_ok words to
+// VLOAD/VSTORE while keeping all reserved mew=1 words illegal.
 module zvvm_decode_equiv (
     input logic [31:0] i_insn,
     input logic        i_int_en,
@@ -133,15 +135,16 @@ module zvvm_decode_equiv (
   endfunction
 
   // -------------------------------------------------------------------------
-  // Decoder instances: every matrix/tile word traps while ZvvmLanded is zero
+  // Decoder instances: verify TILE=0 trap and TILE=1 exact VLOAD/VSTORE decode
   // -------------------------------------------------------------------------
+  instr_op_e dec_vec_op, dec_novec_op;
   logic dec_vec_illegal, dec_novec_illegal;
   instr_decoder #(
       .VECTOR(1'b1)
   ) u_dec_vec (
       .i_instr          (instr_t'(i_insn)),
       .i_cbo_inval_flush(i_cbo_inval_flush),
-      .o_instr_op       (),
+      .o_instr_op       (dec_vec_op),
       .o_illegal        (dec_vec_illegal)
   );
   instr_decoder #(
@@ -149,7 +152,7 @@ module zvvm_decode_equiv (
   ) u_dec_novec (
       .i_instr          (instr_t'(i_insn)),
       .i_cbo_inval_flush(i_cbo_inval_flush),
-      .o_instr_op       (),
+      .o_instr_op       (dec_novec_op),
       .o_illegal        (dec_novec_illegal)
   );
 
@@ -171,12 +174,38 @@ module zvvm_decode_equiv (
     assert (!vector_matrix_ok(i_insn, 1'b0, 1'b0));
     assert (!vector_tile_ok(i_insn, 1'b0));
 
-    // Core decoder still traps every matrix and tile word while ZvvmLanded == 0.
-    assert (ZvvmLanded == 3'b000);
-    assert (!ZvvmTileEnabled && !ZvvmIntEnabled && !ZvvmBf16Enabled);
-    if (vector_matrix_ok(i_insn, 1'b1, 1'b1) || vector_tile_ok(i_insn, 1'b1)) begin
+    // Tile datapath is landed (bit 0); INT and BF16 remain unlanded.
+    assert (ZvvmLanded == 3'b001);
+    assert (!ZvvmIntEnabled && !ZvvmBf16Enabled);
+    // Matrix compute words always trap while INT and BF16 remain unlanded.
+    if (vector_matrix_ok(i_insn, 1'b1, 1'b1)) begin
       assert (dec_vec_illegal);
       assert (dec_novec_illegal);
+    end
+    // VECTOR=0 always traps tile words regardless of ZvvmTileEnabled.
+    if (vector_tile_ok(i_insn, 1'b1)) begin
+      assert (dec_novec_illegal);
+    end
+    if (!ZvvmTileEnabled) begin
+      if (vector_tile_ok(i_insn, 1'b1)) begin
+        assert (dec_vec_illegal);
+      end
+    end else begin
+      // With TILE=1 and VECTOR=1, exact tile words decode to VLOAD/VSTORE.
+      if (vector_tile_ok(i_insn, 1'b1)) begin
+        assert (!dec_vec_illegal);
+        assert (dec_vec_op == (i_insn[5] ? VSTORE : VLOAD));
+      end
+      // Every non-tile mew=1 vector-memory word (bit 27 == 1 or width != 111)
+      // remains illegal.
+      if (is_vector_mem(
+              i_insn[6:0], i_insn[14:12]
+          ) && i_insn[28] && !vector_tile_ok(
+              i_insn, 1'b1
+          )) begin
+        assert (dec_vec_illegal);
+        assert (dec_novec_illegal);
+      end
     end
 
     // Matrix dispatch legality matches register-set overlap oracle across VLEN 128/256/512.
@@ -266,6 +295,27 @@ module zvvm_decode_equiv (
            (i_insn[14:12] == 3'b000) && !vector_matrix_ok(
         i_insn, 1'b1, 1'b1
     ));
+    // Tile decode acceptance when TILE=1 (all 4 forms) and reserved mew=1 traps.
+    if (ZvvmTileEnabled) begin
+      cover (!dec_vec_illegal && (dec_vec_op == VLOAD) && vector_tile_ok(
+          i_insn, 1'b1
+      ) && !i_insn[26]);
+      cover (!dec_vec_illegal && (dec_vec_op == VSTORE) && vector_tile_ok(
+          i_insn, 1'b1
+      ) && !i_insn[26]);
+      cover (!dec_vec_illegal && (dec_vec_op == VLOAD) && vector_tile_ok(
+          i_insn, 1'b1
+      ) && i_insn[26]);
+      cover (!dec_vec_illegal && (dec_vec_op == VSTORE) && vector_tile_ok(
+          i_insn, 1'b1
+      ) && i_insn[26]);
+      cover (is_vector_mem(
+          i_insn[6:0], i_insn[14:12]
+      ) && i_insn[28] && i_insn[27] && dec_vec_illegal);
+      cover (is_vector_mem(
+          i_insn[6:0], i_insn[14:12]
+      ) && i_insn[28] && !i_insn[27] && (i_insn[14:12] != 3'b111) && dec_vec_illegal);
+    end
   end
 endmodule
 
@@ -581,9 +631,9 @@ module zvvm_state_equiv #(
   always_comb begin
     if (!past_valid) assume (i_rst);
 
-    // ZvvmState is enabled here, while datapaths remain unlanded.
+    // ZvvmState is enabled here, while tile datapath is landed (bit 0).
     assert (ZvvmState);
-    assert (ZvvmLanded == 3'b000);
+    assert (ZvvmLanded == 3'b001);
 
     // vec_cfg_unit combinational checks.
     if ((i_op == VSETVLI) || (i_op == VSETIVLI) || (i_op == VSETVL)) begin

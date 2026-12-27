@@ -578,6 +578,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_unit_prepare", "admit_queue_prove"): 900,
     ("vec_unit_prepare", "admit_owner_prove"): 180,
     ("vec_unit_prepare", "admit_cover"): 5400,
+    ("zvvm_tile_equiv", "tile_walk_v256_prove"): 2760,
     ("vec_vmu_ctx", "ctx_grant_bmc"): 3900,
     ("vec_vmu_ctx", "ctx_cover"): 600,
     ("vec_vmu_ctx", "route_bmc"): 4200,
@@ -6139,10 +6140,10 @@ FORMAL_TARGETS = [
         tasks=("pair_first_cover", "pair_last_cover"),
         local_tasks=("pair_first_bmc", "pair_last_bmc"),
     ),
-    # Local Zvvm 0.9.0 vtype-state and decode-predicate checks.
+    # Zvvm 0.9.0 state, decode and tile load/store checks.
     FormalTarget(
         "zvvm_off_equiv.sby",
-        "Option-off equivalence of vector config, tracker, shim, CSR and decode across VLEN 128/256/512",
+        "Option-off equivalence of vector config, tracker, shim, CSR, decode and head MMU across VLEN 128/256/512",
         tasks=(),
         local_tasks=(
             "zvvm_off_v128_bmc",
@@ -6156,6 +6157,19 @@ FORMAL_TARGETS = [
             "zvvm_off_v512_cover",
             "zvvm_zero_v256_prove",
             "zvvm_zero_v512_prove",
+            "zvvm_vhead_off_v128_bmc",
+            "zvvm_vhead_off_v128_prove",
+            "zvvm_vhead_off_v256_bmc",
+            "zvvm_vhead_off_v256_prove",
+            "zvvm_vhead_off_v256_cover",
+            "zvvm_vhead_on_v128_stride_prove",
+            "zvvm_vhead_on_v256_stride_prove",
+            "zvvm_vhead_off_v128_stride_prove",
+            "zvvm_vhead_off_v256_stride_prove",
+            "zvvm_vhead_off_v512_stride_prove",
+            "zvvm_vhead_off_v512_prove",
+            "zvvm_vhead_zero_v256_prove",
+            "zvvm_vhead_zero_v512_prove",
         ),
     ),
     FormalTarget(
@@ -6167,10 +6181,27 @@ FORMAL_TARGETS = [
             "zvvm_decode_off_cover",
             "zvvm_decode_on_prove",
             "zvvm_decode_on_cover",
+            "zvvm_decode_tile_prove",
+            "zvvm_decode_tile_cover",
             "zvvm_state_v128_prove",
             "zvvm_state_v128_cover",
             "zvvm_state_v256_prove",
             "zvvm_state_v256_cover",
+        ),
+    ),
+    FormalTarget(
+        "zvvm_tile_equiv.sby",
+        "Zvvm 0.9.0 tile load/store decode priority, walk recurrence, restart freshness and span bijection",
+        tasks=(
+            "tile_decode_v128_prove",
+            "tile_decode_v256_prove",
+            "tile_decode_v256_stride_prove",
+            "tile_walk_v128_prove",
+            "tile_walk_v256_prove",
+        ),
+        local_tasks=(
+            "tile_cover_redirects",
+            "tile_cover_run",
         ),
     ),
 ]
@@ -11677,14 +11708,90 @@ SBY_TASKS = [
     ("zvvm_off_v512_cover", "Zvvm off VLEN 512 reachability"),
     ("zvvm_zero_v256_prove", "Zvvm explicit-zero VLEN 256 induction equivalence"),
     ("zvvm_zero_v512_prove", "Zvvm explicit-zero VLEN 512 induction equivalence"),
+    ("zvvm_vhead_off_v128_bmc", "Zvvm off vec_head_mmu VLEN 128 bounded equivalence"),
+    (
+        "zvvm_vhead_off_v128_prove",
+        "Zvvm off vec_head_mmu VLEN 128 induction equivalence",
+    ),
+    ("zvvm_vhead_off_v256_bmc", "Zvvm off vec_head_mmu VLEN 256 bounded equivalence"),
+    (
+        "zvvm_vhead_off_v256_prove",
+        "Zvvm off vec_head_mmu VLEN 256 induction equivalence",
+    ),
+    ("zvvm_vhead_off_v256_cover", "Zvvm off vec_head_mmu VLEN 256 reachability"),
+    (
+        "zvvm_vhead_on_v128_stride_prove",
+        "Ordinary vec_head_mmu operations with tiles enabled at VLEN 128",
+    ),
+    (
+        "zvvm_vhead_on_v256_stride_prove",
+        "Ordinary vec_head_mmu operations with tiles enabled at VLEN 256",
+    ),
+    (
+        "zvvm_vhead_off_v128_stride_prove",
+        "Zvvm off vec_head_mmu VLEN 128 STRIDE_SPAN=1 induction equivalence",
+    ),
+    (
+        "zvvm_vhead_off_v256_stride_prove",
+        "Zvvm off vec_head_mmu VLEN 256 STRIDE_SPAN=1 induction equivalence",
+    ),
+    (
+        "zvvm_vhead_off_v512_stride_prove",
+        "Zvvm off vec_head_mmu VLEN 512 STRIDE_SPAN=1 induction equivalence",
+    ),
+    (
+        "zvvm_vhead_off_v512_prove",
+        "Zvvm off vec_head_mmu VLEN 512 induction equivalence",
+    ),
+    (
+        "zvvm_vhead_zero_v256_prove",
+        "Zvvm explicit-zero vec_head_mmu VLEN 256 induction equivalence",
+    ),
+    (
+        "zvvm_vhead_zero_v512_prove",
+        "Zvvm explicit-zero vec_head_mmu VLEN 512 induction equivalence",
+    ),
     ("zvvm_decode_off_prove", "Zvvm decode predicates and legality with switches off"),
     ("zvvm_decode_off_cover", "Zvvm decode predicates and legality reachability (off)"),
     ("zvvm_decode_on_prove", "Zvvm decode predicates and trap guarantee with STATE=1"),
     ("zvvm_decode_on_cover", "Zvvm decode predicates reachability with STATE=1"),
+    (
+        "zvvm_decode_tile_prove",
+        "Zvvm decode predicates and tile acceptance with TILE=1",
+    ),
+    ("zvvm_decode_tile_cover", "Zvvm decode predicates reachability with TILE=1"),
     ("zvvm_state_v128_prove", "Zvvm vtype state induction at VLEN 128"),
     ("zvvm_state_v128_cover", "Zvvm vtype state reachability at VLEN 128"),
     ("zvvm_state_v256_prove", "Zvvm vtype state induction at VLEN 256"),
     ("zvvm_state_v256_cover", "Zvvm vtype state reachability at VLEN 256"),
+    (
+        "tile_decode_v128_prove",
+        "Zvvm tile decode priority over legacy terms at VLEN 128",
+    ),
+    (
+        "tile_decode_v256_prove",
+        "Zvvm tile decode priority over legacy terms at VLEN 256",
+    ),
+    (
+        "tile_decode_v256_stride_prove",
+        "Zvvm tile decode priority with STRIDE_SPAN=1 at VLEN 256",
+    ),
+    (
+        "tile_walk_v128_prove",
+        "Zvvm tile walk recurrence, restart and span bijection induction at VLEN 128",
+    ),
+    (
+        "tile_walk_v256_prove",
+        "Zvvm tile walk recurrence, restart and span bijection induction at VLEN 256",
+    ),
+    (
+        "tile_cover_redirects",
+        "Zvvm tile 11 default-map span-exit redirects, linear spans, masked v0 and LD=2^62 covers",
+    ),
+    (
+        "tile_cover_run",
+        "Zvvm tile 5 advance sites, split-page fault and IRQ vstart resume covers",
+    ),
 ]
 
 # The BF16 profile matrix is local until its bounds and run budgets are established.
@@ -16921,7 +17028,7 @@ TWIN_COMPARISONS = {
         gate_inputs=(ID_KILL_READ, "chparam -set VECTOR 0 id_stage"),
         registers=2,
         clock="i_clk",
-        paired_free=1128,
+        paired_free=1136,
         gold_only_free=210,
         gate_only_free=210,
         name_free=True,
@@ -16939,7 +17046,7 @@ TWIN_COMPARISONS = {
         gate_inputs=(ID_KILL_READ, "chparam -set VECTOR 1 id_stage"),
         registers=2,
         clock="i_clk",
-        paired_free=1212,
+        paired_free=1220,
         gold_only_free=256,
         gate_only_free=256,
         name_free=True,
@@ -32034,6 +32141,29 @@ def test_vector_memory_measured_allowances() -> None:
         for task in target.tasks
     }
     connected |= {("vec_pair_bf16", f"pair_{order}_bmc") for order in ("first", "last")}
+    # Only the head comparisons in zvvm_off_equiv elaborate the MMU.
+    connected |= {
+        ("zvvm_off_equiv", f"zvvm_vhead_{task}")
+        for task in (
+            "off_v128_bmc",
+            "off_v128_prove",
+            "off_v128_stride_prove",
+            "off_v256_bmc",
+            "off_v256_cover",
+            "off_v256_prove",
+            "off_v256_stride_prove",
+            "off_v512_prove",
+            "off_v512_stride_prove",
+            "on_v128_stride_prove",
+            "on_v256_stride_prove",
+            "zero_v256_prove",
+            "zero_v512_prove",
+        )
+    }
+    connected |= {
+        ("zvvm_tile_equiv", "tile_cover_redirects"),
+        ("zvvm_tile_equiv", "tile_cover_run"),
+    }
     # The source release proof reads them in the two tasks beside memory.
     connected |= {("vec_fp_release", f"memory_{mode}") for mode in ("bmc", "cover")}
     # Both local crypto covers drive the bypass through vec_unit.

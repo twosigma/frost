@@ -45,6 +45,7 @@
 #ifndef VEC_TEST_H
 #define VEC_TEST_H
 
+#include "vec_vtype.h"
 #include <stddef.h>
 #include <stdint.h>
 

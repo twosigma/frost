@@ -464,8 +464,23 @@ def _dot_fp_isolated_args(pair: int) -> tuple[str, ...]:
     )
 
 
-# Software tests whose C expectations adapt to FROST_VECTOR_ZVVM_STATE.
-ZVVM_STATE_APPS = frozenset({"vec_vsetvl_test", "vec_cfg_recovery_test"})
+# Software tests whose C expectations adapt to FROST_VECTOR_ZVVM_*.
+ZVVM_STATE_APPS = frozenset(
+    {
+        "vec_vsetvl_test",
+        "vec_cfg_recovery_test",
+        "vec_alloc_fault_test",
+        "vec_bf16_test",
+        "vec_crypto_irq_test",
+        "vec_csr_order_test",
+        "vec_smoke",
+        "vec_state_test",
+        "vec_vstart_reload_test",
+        "vec_vtype_handoff_test",
+        "vec_mem_reserved_forms_test",
+        "vec_tile_lsu_test",
+    }
+)
 
 # Single source of truth for every runnable test, keyed by test name.
 TEST_REGISTRY: dict[str, CocotbRunConfig] = {
@@ -2224,7 +2239,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="vec_vsetvl_test",
             nic_mac_clocks=False,
             description=(
-                f"vsetvl* with FROST_VECTOR_ZVVM_STATE=1 (vtype fields and trapped matrix/tile words) at VLEN {vlen}; CLI-only"
+                f"vsetvl* with FROST_VECTOR_ZVVM_STATE=1 (vtype fields and traps for disabled matrix/tile groups) at VLEN {vlen}; CLI-only"
             ),
             verilator_extra_args=(
                 "-GVECTOR=1",
@@ -3073,6 +3088,53 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         include_in_pytest=False,
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=512"),),
     ),
+    "vec_mem_reserved_forms_test_zvvm_tile_v256": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="vec_mem_reserved_forms_test",
+        nic_mac_clocks=False,
+        description=(
+            "Unit-stride and whole-register legality with FROST_VECTOR_ZVVM_TILE=1 "
+            "(256 legal tile encodings execute, illegal overrides and other mew=1 trap) at VLEN 256; CLI-only"
+        ),
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-DFROST_VECTOR_ZVVM_TILE=1",
+        ),
+        extra_env=(
+            (
+                "EXTRA_CFLAGS",
+                "-DVEC_VLEN=256 -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1",
+            ),
+        ),
+        include_in_pytest=False,
+    ),
+    **{
+        f"vec_tile_lsu_test_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_tile_lsu_test",
+            nic_mac_clocks=False,
+            description=(
+                f"Zvvm 0.9.0 tile load/store (vmtl/vmts/vmttl/vmtts) geometries, linear spans, "
+                f"uncached BRAM, Sv39/Svpbmt, faults and timer IRQ resume at VLEN {vlen}; CLI-only"
+            ),
+            verilator_extra_args=(
+                "-GVECTOR=1",
+                f"-GVLEN={vlen}",
+                "-DFROST_VECTOR_ZVVM_TILE=1",
+            ),
+            extra_env=(
+                (
+                    "EXTRA_CFLAGS",
+                    f"-DVEC_VLEN={vlen} -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1",
+                ),
+            ),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256)
+    },
     "vec_mem_source_eew_test_v128": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -6027,6 +6089,39 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=("--assert", "-GVLEN=512"),
     ),
+    **{
+        f"vec_head_mmu_zvvm_tile_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_head_mmu",
+            hdl_toplevel_module="vec_head_mmu",
+            description=(
+                f"Zvvm 0.9.0 tile load/store legality, linear spans, span-exit redirects, "
+                f"TileWalk oracle, split-page faults, Ssnpm, reuse, IRQ resume and bus errors at VLEN {vlen}"
+            ),
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                f"-GSTRIDE_SPAN={int(vlen == 128)}",
+                "-DFROST_VECTOR_ZVVM_TILE=1",
+            ),
+            unit_shard="e",
+        )
+        for vlen in (128, 256)
+    },
+    "vec_head_mmu_zvvm_tile_stride_span_v256": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_head_mmu",
+        hdl_toplevel_module="vec_head_mmu",
+        description=(
+            "Zvvm 0.9.0 tile load/store with STRIDE_SPAN=1 at VLEN 256 "
+            "(tiles never take stride-8 span or sector shortcuts); CLI-only"
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GVLEN=256",
+            "-GSTRIDE_SPAN=1",
+            "-DFROST_VECTOR_ZVVM_TILE=1",
+        ),
+        include_in_pytest=False,
+    ),
     "vec_page_reuse": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_page_reuse",
         hdl_toplevel_module="vec_page_reuse",
@@ -6214,6 +6309,43 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
         for vlen in (128, 256, 512)
+    },
+    **{
+        f"vec_unit_memorder_zvvm_tile_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_unit_memorder",
+            hdl_toplevel_module="vec_unit",
+            description=(
+                f"Zvvm 0.9.0 tile load/store memory ordering beside vector arithmetic, "
+                f"VMU and uncached fallback at VLEN {vlen}; CLI-only"
+            ),
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-DFROST_VECTOR_ZVVM_TILE=1",
+            ),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256)
+    },
+    **{
+        f"vec_unit_memorder_zvvm_tile_legacy_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_unit_memorder",
+            hdl_toplevel_module="vec_unit",
+            description=(
+                f"Zvvm 0.9.0 tile load/store memory ordering beside vector arithmetic, "
+                f"VMU and uncached fallback with early load, stride span and fast turn disabled at VLEN {vlen}; CLI-only"
+            ),
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-GEARLY_LOAD=0",
+                "-GSTRIDE_SPAN=0",
+                "-GFAST_TURN=0",
+                "-DFROST_VECTOR_ZVVM_TILE=1",
+            ),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256)
     },
     "divider": CocotbRunConfig(
         python_test_module="cocotb_tests.ex_stage.test_divider",
@@ -9171,6 +9303,31 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_PREFETCH=0",
         ),
     ),
+    **{
+        f"cpu_top_debug_zvvm_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.debug.test_debug_zvvm",
+            hdl_toplevel_module="cpu_top",
+            description=f"Zvvm interrupts, debug halts and vector context restore at VLEN {vlen} with the available datapaths enabled; CLI-only",
+            required_cases=("zvvm_redirects",),
+            include_in_pytest=False,
+            extra_env=(("ZVVM_DEBUG_VLEN", str(vlen)),),
+            verilator_extra_args=(
+                "--assert",
+                "-GVECTOR=1",
+                f"-GVLEN={vlen}",
+                "-DFROST_VECTOR_ZVVM_TILE=1",
+                "-GENABLE_COHERENCE=1",
+                "-GENABLE_CACHED_TIER=1",
+                "-GCACHE_NORMAL_MEMORY=1",
+                "-GSIM_FAST_MAINT=1",
+                "-GL1_CACHE_BYTES=2048",
+                "-GL1I_CACHE_BYTES=2048",
+                "-GL2_CACHE_BYTES=4096",
+                "-GL2_PREFETCH=0",
+            ),
+        )
+        for vlen in (128, 256)
+    },
     "cpu_top_debug_vector": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_vector",
         hdl_toplevel_module="cpu_top",

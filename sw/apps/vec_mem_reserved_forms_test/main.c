@@ -21,7 +21,8 @@
  *   1. Cross-product over opcode (LOAD-FP, STORE-FP), lumop/sumop (all 32
  *      values), nf (all 8), mew (0, 1), vector width (000, 101, 110, 111), and
  *      vm (0, 1): 8,192 encodings compared against the RISC-V V 1.0 table of
- *      214 defined combinations (7,978 reserved).
+ *      214 defined combinations (7,978 reserved). Enabling tile transfers adds
+ *      256 encodings for a total of 470 defined and 7,722 reserved.
  *   2. Whole-register loads and stores across all 32 vd/vs3 register numbers
  *      and all four defined nf values (0, 1, 3, 7) under vill = 1: 256
  *      encodings (120 aligned execute, 136 misaligned trap).
@@ -231,8 +232,13 @@ static void set_vtype(unsigned vtype)
 static int unit_stride_defined(
     unsigned is_store, unsigned nf, unsigned mew, unsigned vm, unsigned umop, unsigned width)
 {
-    if (mew != 0u)
+    if (mew != 0u) {
+#if defined(FROST_VECTOR_ZVVM_TILE) && FROST_VECTOR_ZVVM_TILE
+        return (width == 7u) && (nf == 0u || nf == 1u);
+#else
         return 0;
+#endif
+    }
     switch (umop) {
         case UMOP_UNIT:
             return 1;
@@ -338,10 +344,17 @@ static void verify_tables_against_oracle(void)
             }
         }
     }
+#if defined(FROST_VECTOR_ZVVM_TILE) && FROST_VECTOR_ZVVM_TILE
+#define EXPECTED_RES_MOP00 7722u
+#define EXPECTED_DEF_MOP00 470u
+#else
+#define EXPECTED_RES_MOP00 7978u
+#define EXPECTED_DEF_MOP00 214u
+#endif
     VT_EQ(res_n, res_idx, "reserved mop=00 table length");
     VT_EQ(def_n, def_idx, "defined mop=00 table length");
-    VT_EQ(res_idx, 7978u, "mop=00 reserved table count");
-    VT_EQ(def_idx, 214u, "mop=00 defined table count");
+    VT_EQ(res_idx, EXPECTED_RES_MOP00, "mop=00 reserved table count");
+    VT_EQ(def_idx, EXPECTED_DEF_MOP00, "mop=00 defined table count");
     VT_EQ(res_idx + def_idx, 8192u, "mop=00 total encodings");
     VT_EQ(bad, 0u, "mop=00 table matches C oracle");
 
@@ -377,7 +390,7 @@ static void verify_tables_against_oracle(void)
 }
 
 #define CASE_BASE_RES_MOP00 1u
-#define CASE_BASE_DEF_MOP00 7979u
+#define CASE_BASE_DEF_MOP00 (EXPECTED_RES_MOP00 + 1u)
 #define CASE_BASE_RES_WHOLE 8193u
 #define CASE_BASE_DEF_WHOLE 8329u
 #define CASE_BASE_STATE 8449u
@@ -433,7 +446,7 @@ static void sweep_unit_stride_space(void)
     sweep_table("reserved mop00",
                 (uintptr_t) res_mop00_dispatch,
                 res_mop00_table,
-                7978,
+                EXPECTED_RES_MOP00,
                 CASE_BASE_RES_MOP00,
                 0);
     if (vt_failures == 0) {
@@ -441,7 +454,7 @@ static void sweep_unit_stride_space(void)
         sweep_table("defined mop00",
                     (uintptr_t) def_mop00_exec,
                     def_mop00_table,
-                    214,
+                    EXPECTED_DEF_MOP00,
                     CASE_BASE_DEF_MOP00,
                     1);
     }
@@ -625,6 +638,16 @@ static void check_state_preservation_and_data(void)
     check_reserved_state(E32M1, VMEM(0u, 1u, UMOP_MASK, 6u, 8u, ST), "vsm width=e32", 0);
     check_reserved_state(E8M1, VMEM_RAW(0u, 1u, 0u, 1u, UMOP_MASK, 0u, 8u, ST), "vsm mew=1", 0);
     check_reserved_state(VTYPE_ILL, VMEM(0u, 1u, UMOP_MASK, 0u, 8u, ST), "vsm vill=1", 0);
+
+#if defined(FROST_VECTOR_ZVVM_TILE) && FROST_VECTOR_ZVVM_TILE
+    /* Illegal tile overrides and bit27=1 encodings preserve state on trap. */
+    check_reserved_state(E32M1, VMEM_RAW(2u, 1u, 0u, 1u, 11u, 7u, 8u, LD), "vmtl bad override", 1);
+    check_reserved_state(E32M1, VMEM_RAW(7u, 1u, 1u, 1u, 11u, 7u, 8u, ST), "vmtts bad override", 0);
+    check_reserved_state(E32M1, VMEM_RAW(0u, 1u, 2u, 1u, 11u, 7u, 8u, LD), "mew=1 mop=10 load", 1);
+    check_reserved_state(E32M1, VMEM_RAW(0u, 1u, 3u, 1u, 11u, 7u, 8u, ST), "mew=1 mop=11 store", 0);
+    check_reserved_state(E32M1, VMEM_RAW(0u, 1u, 0u, 0u, 11u, 7u, 0u, LD), "vmtl masked v0", 1);
+    check_reserved_state(VTYPE_ILL, VMEM_RAW(0u, 1u, 0u, 1u, 11u, 7u, 8u, LD), "vmtl vill=1", 1);
+#endif
 
     /* Keep both legal whole-register transfers under vill. */
     unsigned n = vlenb_val();
