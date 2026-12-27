@@ -21,10 +21,13 @@ the RTL decoder and dispatch legality module (vec_arith_legality). It does not
 copy the reference's formulas.
 The sweep requests four elements for OP-VE and one otherwise, with vstart zero.
 The crypto forms are also swept over other lengths and nonzero vstart values,
-with the ROB head's element-group bounds check on the RTL side.
+with the ROB head's element-group bounds check on the RTL side. Check the
+OP-V and OP-VE control spaces against reference match masks and the
+instruction tables. Also check all vector load and store control fields.
 Spike omits the general source/source EEW reservation, so the comparator
 checks that specification rule separately and reports its cases separately.
-All other accepted/rejected results come from Spike's instruction functions.
+An independent integer sweep checks five register layouts at vl=0 across
+every register triple and mask setting. Its counts are separate from Spike.
 """
 
 import argparse
@@ -58,11 +61,25 @@ def build(build_dir: Path, form_set: str = "integer", vlen: int = 256) -> Path:
         "#include <riscv/encoding.h>",
         f'static const char isa_extensions[] = "{extensions}";',
     ]
+    # OP-V decode spans all three form sets. The table uses match and mask
+    # constants only, so a binary still links the selected execution set.
+    # The greater-than vector/vector spellings are aliases for less-than
+    # with exchanged sources, with no distinct instruction bits.
+    aliases = {"vmsgt.vv": "vmslt.vv", "vmsgtu.vv": "vmsltu.vv"}
+    names: set[str] = set()
+    for filename, _ in FORM_SETS.values():
+        names.update(json.loads((SOURCE / filename).read_text()))
+    names.difference_update(aliases)
+    fixed = [name.upper().replace(".", "_") for name in sorted(names)]
+    masks = [f"{{MATCH_{name}, MASK_{name}}}" for name in fixed]
+    declarations.append(
+        "static const struct { uint32_t match, mask; } op_v[] = {\n"
+        + ",\n".join(masks)
+        + "\n};"
+    )
     entries = []
     for form in forms:
-        # The two greater-than vector/vector spellings are assembler aliases
-        # of less-than with exchanged sources, not distinct instruction bits.
-        canonical = {"vmsgt.vv": "vmslt.vv", "vmsgtu.vv": "vmsltu.vv"}.get(form, form)
+        canonical = aliases.get(form, form)
         name = canonical.replace(".", "_")
         symbol = "fast_rv64i_" + name
         declarations.append(f"extern reg_t {symbol}(processor_t *, insn_t, reg_t);")
@@ -131,7 +148,9 @@ def compare(binary: Path, vlen: int, output: Path, *, negative: bool = False) ->
 def test_integer_legality_reference(tmp_path: Path, vlen: int) -> None:
     """Compare each integer form at matching RTL and reference lengths."""
     binary = build(tmp_path / f"v{vlen}", "integer", vlen)
-    compare(binary, vlen, tmp_path / f"legality_integer_{vlen}.log")
+    log = tmp_path / f"legality_integer_{vlen}.log"
+    compare(binary, vlen, log)
+    assert log.read_text().count("EMPTY op=") == 5
     if vlen == 128:
         compare(binary, vlen, tmp_path / "negative_integer.log", negative=True)
         mismatch = subprocess.run(
@@ -167,7 +186,12 @@ def test_fp_legality_reference(tmp_path: Path, vlen: int) -> None:
 def test_crypto_legality_reference(tmp_path: Path, vlen: int) -> None:
     """Compare the crypto forms with the reference configured for the same group capacity."""
     binary = build(tmp_path, "crypto", vlen)
-    compare(binary, vlen, tmp_path / f"legality_crypto_{vlen}.log")
+    log = tmp_path / f"legality_crypto_{vlen}.log"
+    compare(binary, vlen, log)
+    text = log.read_text()
+    assert "OP-V accepted=663746 checked=1048576 errors=0" in text
+    assert "VMEM accepted=12502 checked=32768" in text
+    assert "OP-VE accepted=202 checked=36606" in text
     if vlen == 128:
         compare(binary, vlen, tmp_path / "negative_crypto.log", negative=True)
 
