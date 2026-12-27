@@ -1527,6 +1527,8 @@ to `0x7ff`, `mcountinhibit` to zero and `stimecmp` to all ones.
 | `mepc`, `sepc`, `dpc` | Keep bit 1, clear bit 0 |
 | `medeleg` | Writable mask `0xb3ff`. Bit 0 is writable even though IALIGN=16 precludes instruction-address-misaligned traps |
 | `mideleg` | Writable mask `0x2222` for supervisor interrupts and counter overflow |
+| `sip` | Only delegated bits are visible. SSIP and LCOFIP are writable when delegated. STIP and SEIP are read-only |
+| `mip.SEIP` | Reads include the external signal. Set and clear instructions modify the software bit alone |
 | `mcause`, `scause` | Keep all 64 bits on a software write, even for codes the hart never raises |
 | `mtval`, `stval` | Keep all 64 bits on a software write, including noncanonical addresses |
 | `satp` | Bare and Sv39 keep the low nine ASID bits and all 44 PPN bits. Software must write zero for Bare. Other MODE values leave the entire CSR unchanged |
@@ -1534,6 +1536,7 @@ to `0x7ff`, `mcountinhibit` to zero and `stimecmp` to all ones.
 | `menvcfg.CBIE`, `senvcfg.CBIE` | Writing `10` stores `00`. Builds with `CBO_INVAL_AS_FLUSH` also map `11` to `01` |
 | `senvcfg.PMM` | `00` disables masking, `10` masks seven bits and `11` masks sixteen. Writing `01` keeps the previous field value |
 | `mhpmevent3` through `mhpmevent10` | An unsupported event code reads back as zero. OF and the M, S and U inhibit bits remain writable |
+| `vtype` | Bit 63 and bits 7:0 hold the base vector fields. With [matrix state](vector/README.md#integrated-matrix-extension-switches-and-vtype-state) enabled, bits 62:60 depend on SEW and bits 59:57 hold the format controls. Setting `vill` clears all other bits |
 
 ## CSR writes
 
