@@ -8997,7 +8997,8 @@ for them. These files stay:
   name;
 - the Python files that its workflow steps, Makefiles and benches import or
   name (including a heuristic for chained `pathlib` `/` literal expressions
-  such as `ROOT / "fpga" / "debug" / "openocd_sim.cfg"`), and those that these
+  such as `ROOT / "fpga" / "debug" / "openocd_sim.cfg"` or
+  `Path("fpga/debug") / "openocd_sim.cfg"`), and those that these
   files import or name in turn;
 - all non-Markdown files of a directory in `OTHER_TREES`, expanded in `files()`
   after `closure()` if one of those selected Python files is in it. `fpga/` is

@@ -427,6 +427,45 @@ def test_file_of_another_tree_brings_that_tree(repository: Path) -> None:
     assert key(repository) == before
 
 
+@pytest.mark.parametrize(
+    "expression",
+    (
+        'Path("fpga/debug") / "openocd_sim.cfg"',
+        'pathlib.Path("fpga", "debug") / "openocd_sim.cfg"',
+    ),
+)
+def test_joined_path_constructor_in_pruned_job(
+    repository: Path, expression: str
+) -> None:
+    """Path constructor components participate in the same key as slash operands."""
+    edit(repository, "fpga/debug/openocd_sim.cfg", "adapter speed 1000\n")
+    edit(repository, "fpga/debug/other.py", "VALUE = 1\n")
+    edit(
+        repository,
+        "verif/cocotb_tests/test_cpu.py",
+        f"import pathlib\nfrom pathlib import Path\nCFG = {expression}\n",
+    )
+    files = seen(repository)
+    assert "fpga/debug/openocd_sim.cfg" in files
+    assert "fpga/debug/other.py" not in files
+    before = key(repository)
+    edit(repository, "fpga/debug/openocd_sim.cfg", "adapter speed 2000\n")
+    assert key(repository) != before
+
+
+def test_absolute_joined_operand_does_not_invent_relative_dependency(
+    repository: Path,
+) -> None:
+    """A slash operand rooted at / replaces all earlier path components."""
+    edit(repository, "fpga/debug/openocd_sim.cfg", "adapter speed 1000\n")
+    edit(
+        repository,
+        "verif/cocotb_tests/test_cpu.py",
+        'from pathlib import Path\nCFG = Path("fpga") / "debug" / "/openocd_sim.cfg"\n',
+    )
+    assert "fpga/debug/openocd_sim.cfg" not in seen(repository)
+
+
 def test_joined_path_literals_and_top_level_fpga_scripts(repository: Path) -> None:
     """Chained Path '/' literals keep only the named file; unlisted fpga/ fails safe."""
     edit(repository, "fpga/debug/openocd_sim.cfg", "adapter speed 1000\n")
