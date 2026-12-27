@@ -315,6 +315,12 @@ async def test_two_wide_alloc_order_and_partial_flush(dut: Any) -> None:
     p1 = read_issue2(dut)
     assert p0["valid"] and p0["rob_tag"] == 7 and p0["src2_value"] == 0x77, p0
     assert p1["valid"] and p1["rob_tag"] == 8 and p1["src2_value"] == 0x88, p1
+    assert p0["op"] == OPS["ADD"] and p1["op"] == OPS["XOR"], (p0, p1)
+    assert p0["src1_value"] == p1["src1_value"] == 0x1234, (
+        "surviving packets did not carry the wakeup value",
+        p0,
+        p1,
+    )
     assert iface.empty
 
 
@@ -505,6 +511,9 @@ async def test_stage_admission_empty_refill_and_branch_hint(dut: Any) -> None:
     # neither port emits o_issue.valid on the refill cycle itself.
     dut.i_fu_ready.value = 1
     dut.i_fu_ready_2.value = 1
+    await Timer(1, unit="ps")
+    assert not iface.read_issue()["valid"]
+    assert not read_issue2(dut)["valid"]
     await iface.step()
     assert int(dut.o_issue_staged.value) == 1
     assert int(dut.o_issue_2_staged.value) == 1
@@ -532,6 +541,11 @@ async def test_stage_admission_empty_refill_and_branch_hint(dut: Any) -> None:
     # Hold port 0 (e.g., pending ALU adapter) and release port 1 to consume ADD.
     dut.i_fu_ready.value = 0
     dut.i_fu_ready_2.value = 1
+    await Timer(1, unit="ps")
+    assert not iface.read_issue()["valid"]
+    add = read_issue2(dut)
+    assert add["valid"] and add["rob_tag"] == 2 and add["op"] == OPS["ADD"], add
+    assert (add["src1_value"], add["src2_value"]) == (0x10, 0x20), add
     await iface.step()
     assert int(dut.o_issue_staged.value) == 1
     assert int(dut.o_issue_2_staged.value) == 0
@@ -544,6 +558,12 @@ async def test_stage_admission_empty_refill_and_branch_hint(dut: Any) -> None:
     assert (
         p0_jalr["valid"] and p0_jalr["rob_tag"] == 3 and p0_jalr["op"] == OPS["JALR"]
     ), p0_jalr
+    assert (
+        p0_jalr["src1_value"],
+        p0_jalr["pc"],
+        p0_jalr["link_addr"],
+    ) == (0x8000, 0x4000, 0x4004), p0_jalr
+    assert not read_issue2(dut)["valid"]
     await iface.step()
     assert int(dut.o_issue_staged.value) == 0
     assert int(dut.o_issue_2_staged.value) == 0

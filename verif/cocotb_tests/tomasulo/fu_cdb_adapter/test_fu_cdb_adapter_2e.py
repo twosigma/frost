@@ -258,13 +258,26 @@ async def test_partial_flush_all_two_entry_combinations(dut: Any) -> None:
         await dut_if.reset_dut()
 
         p0 = FuComplete(valid=True, tag=t0, value=0xA000 + t0)
-        p1 = FuComplete(valid=True, tag=t1, value=0xB000 + t1)
+        p1 = FuComplete(
+            valid=True,
+            tag=t1,
+            value=0xB000 + t1,
+            exception=True,
+            exc_cause=2,
+            fp_flags=0x15,
+        )
 
         dut_if.drive_fu_result(tag=p0.tag, value=p0.value)
         model.step(p0, grant=False)
         await dut_if.step()
 
-        dut_if.drive_fu_result(tag=p1.tag, value=p1.value)
+        dut_if.drive_fu_result(
+            tag=p1.tag,
+            value=p1.value,
+            exception=p1.exception,
+            exc_cause=p1.exc_cause,
+            fp_flags=p1.fp_flags,
+        )
         model.step(p1, grant=False)
         await dut_if.step()
         dut_if.clear_fu_result()
@@ -290,9 +303,13 @@ async def test_partial_flush_all_two_entry_combinations(dut: Any) -> None:
         dut_if.clear_partial_flush()
         await Timer(1, unit="ns")
 
-        # Drain and confirm exact surviving FIFO tags.
+        # Check the full packet after compaction, including the surviving
+        # back entry's value, exception and flags.
         observed: list[int] = []
         for _ in range(3):
+            check_state(
+                dut_if, model, FuComplete(), ctx="after partial-flush compaction"
+            )
             pkt = dut_if.read_fu_complete()
             if pkt.valid:
                 observed.append(pkt.tag)
