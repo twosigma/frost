@@ -21,7 +21,13 @@ hierarchy -top vec_int_slot_formal
 script free_undefined.ys
 # The dot never starts the other lanes, so their outputs are left free.
 cutpoint -blackbox
+# Only the product write is legal. Leave payloads of competing
+# operations arbitrary, including a spurious fixed-point return.
+prove: cutpoint w:dut.fx_result w:dut.fx_sat w:dut.perm_wdata_d w:dut.perm_wbe_d w:dut.ml_merged w:dut.fixed_result w:dut.div_result
+prove: setattr -unset keep
+prove: opt_clean -purge
 prep -top vec_int_slot_formal -flatten
+prove: opt -fast -keepdc -purge
 # The induction step would leave the contents of a decode table free.
 memory_map -keepdc
 opt_clean

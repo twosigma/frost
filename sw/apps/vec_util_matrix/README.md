@@ -120,7 +120,9 @@ available separately for studying overhead. Active cycles are a diagnostic.
 The divisor is one for full beats. It is two for alternating e8 lanes,
 32 useful prefix bits in a 64-bit mask beat at VLEN 256, or 16 useful bytes
 of a 32-byte memory beat. One e32 element per memory beat uses a divisor
-of eight. Serial
+of eight. Saturating add, narrowing clip and fractional multiply count one
+packed destination beat at VLEN 256 and two at VLEN 512 for LMUL 1.
+Narrowing reads two source registers per destination register. Serial
 integer and FP operations count an enabled element launch. Their low
 percentages reflect the interval between launches. These ratios do not
 measure the fraction of cycles spent inside an iterative unit. Masks,

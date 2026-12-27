@@ -366,7 +366,7 @@ module zvkt_exec_formal #(
   // Preserve the layout of long hierarchical assertion expressions.
   // verilog_format: off
   if (KIND == 0) begin : gen_relation_0
-    always_ff @(posedge i_clk) begin
+    always_comb begin
       if (started && !rst) begin
         assert (gen_copy[0].gen_int.dut.state == gen_copy[1].gen_int.dut.state);
         if (!issued)
@@ -375,10 +375,10 @@ module zvkt_exec_formal #(
         assert (gen_copy[0].gen_int.dut.mask_valid == gen_copy[1].gen_int.dut.mask_valid);
         assert (gen_copy[0].gen_int.dut.fixed_valid == gen_copy[1].gen_int.dut.fixed_valid);
         assert (gen_copy[0].gen_int.dut.div_valid == gen_copy[1].gen_int.dut.div_valid);
-        assert (gen_copy[0].gen_int.dut.u_fixed.v0 == gen_copy[1].gen_int.dut.u_fixed.v0);
-        assert (gen_copy[0].gen_int.dut.u_fixed.v1 == gen_copy[1].gen_int.dut.u_fixed.v1);
-        assert (gen_copy[0].gen_int.dut.u_fixed.v2 == gen_copy[1].gen_int.dut.u_fixed.v2);
-        assert (gen_copy[0].gen_int.dut.u_fixed.v3 == gen_copy[1].gen_int.dut.u_fixed.v3);
+        assert (gen_copy[0].gen_int.dut.elem_valid_q == gen_copy[1].gen_int.dut.elem_valid_q);
+        assert (!gen_copy[0].gen_int.dut.fx_pipe_q && !gen_copy[1].gen_int.dut.fx_pipe_q);
+        assert (!gen_copy[0].gen_int.dut.fx_valid_q && !gen_copy[1].gen_int.dut.fx_valid_q);
+        assert (!gen_copy[0].gen_int.dut.fx_read && !gen_copy[1].gen_int.dut.fx_read);
         assert (gen_copy[0].gen_int.dut.u_mask.s0_valid == gen_copy[1].gen_int.dut.u_mask.s0_valid);
         assert (gen_copy[0].gen_int.dut.u_mask.s1_valid == gen_copy[1].gen_int.dut.u_mask.s1_valid);
         assert (gen_copy[0].gen_int.dut.u_mul.s0_valid == gen_copy[1].gen_int.dut.u_mul.s0_valid);
@@ -391,6 +391,19 @@ module zvkt_exec_formal #(
         assert (!gen_copy[0].gen_int.dut.u_div.busy_q && !gen_copy[1].gen_int.dut.u_div.busy_q);
         // The read and return tags advance independently of operand data.
         assert (gen_copy[0].gen_int.dut.gm_read_q == gen_copy[1].gen_int.dut.gm_read_q);
+        // Widening uses half the multiplier lanes. The first read
+        // captures the predicate. Pair both controls through the two
+        // read stages so the induction does not need a pipeline fill.
+        if (issued)
+          assert (gen_copy[0].gen_int.dut.rd_first_q == gen_copy[1].gen_int.dut.rd_first_q);
+        if (gen_copy[0].gen_int.dut.gm_read_q[0]) begin
+          assert (gen_copy[0].gen_int.dut.r1_q.wide == gen_copy[1].gen_int.dut.r1_q.wide);
+          assert (gen_copy[0].gen_int.dut.r1_q.first == gen_copy[1].gen_int.dut.r1_q.first);
+        end
+        if (gen_copy[0].gen_int.dut.gm_read_q[1]) begin
+          assert (gen_copy[0].gen_int.dut.ex_q.wide == gen_copy[1].gen_int.dut.ex_q.wide);
+          assert (gen_copy[0].gen_int.dut.ex_q.first == gen_copy[1].gen_int.dut.ex_q.first);
+        end
         assert (gen_copy[0].gen_int.dut.gm_valid_q == gen_copy[1].gen_int.dut.gm_valid_q);
         assert (gen_copy[0].gen_int.dut.final_read_q == gen_copy[1].gen_int.dut.final_read_q);
         assert (!gen_copy[0].gen_int.dut.red_read_q && !gen_copy[1].gen_int.dut.red_read_q);
@@ -413,7 +426,8 @@ module zvkt_exec_formal #(
           assert (gen_copy[0].gen_int.dut.limit_q == gen_copy[1].gen_int.dut.limit_q);
           assert (gen_copy[0].gen_int.dut.insn_q == running_insn);
           assert (
-              !gen_copy[0].gen_int.dut.divide_op
+              !gen_copy[0].gen_int.dut.fx_op
+              && !gen_copy[0].gen_int.dut.divide_op
               && !gen_copy[0].gen_int.dut.compress
               && !gen_copy[0].gen_int.dut.reduce_op
               && !gen_copy[0].gen_int.dut.fractional
@@ -502,6 +516,11 @@ module zvkt_exec_formal #(
                 assert (gen_copy[0].gen_int.dut.mask0_q == gen_copy[1].gen_int.dut.mask0_q);
             end
           end
+          // Acceptance initializes the beat index, one edge before
+          // preparation installs the limit and any restart offset.
+          if (gen_copy[0].gen_int.dut.state == 1)
+            assert (gen_copy[0].gen_int.dut.rd_beat_q == 0 &&
+                    gen_copy[1].gen_int.dut.rd_beat_q == 0);
           if (gen_copy[0].gen_int.dut.state inside {5'd24, 5'd25}) begin
             assert (gen_copy[0].gen_int.dut.rd_beat_q == gen_copy[1].gen_int.dut.rd_beat_q);
             assert (gen_copy[0].gen_int.dut.rd_last_q == gen_copy[1].gen_int.dut.rd_last_q);
@@ -543,7 +562,7 @@ module zvkt_exec_formal #(
       end
     end
     for (genvar l = 1; l < ((VLEN / 64 >= 4) ? 4 : (VLEN / 64)); l++) begin : gen_mul_rel
-      always_ff @(posedge i_clk) begin
+      always_comb begin
         if (started && !rst) begin
           assert (gen_copy[0].gen_int.dut.gen_mul[l].u_mul.s0_valid ==
                   gen_copy[1].gen_int.dut.gen_mul[l].u_mul.s0_valid);
@@ -1027,6 +1046,16 @@ module zvkt_exec_formal #(
     end
   end
   // verilog_format: on
+  // Check the present state directly, like the integer state relation.
+  // Thus the base and a single arbitrary transition suffice for induction.
+  if (KIND == 0) begin : gen_integer_outputs
+    always_comb begin
+      if (started && !rst) begin
+        assert (idle[0] == idle[1]);
+        assert (we[0] == we[1]);
+      end
+    end
+  end
   always_ff @(posedge i_clk) begin
     started <= 1'b1;
     if (rst) begin
@@ -1065,8 +1094,10 @@ module zvkt_exec_formal #(
       end
     end
     if (started && !rst) begin
-      assert (idle[0] == idle[1]);
-      assert (we[0] == we[1]);
+      if (KIND != 0) begin
+        assert (idle[0] == idle[1]);
+        assert (we[0] == we[1]);
+      end
       cover (legal_q && issued && idle[0] && wrote && different);
       // An empty crypto body has no operand capture; first witness a completed
       // nonempty operation with differing consumed operands in that trace.

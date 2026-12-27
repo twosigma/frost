@@ -24,7 +24,9 @@
 // as a tag travels in one of them. The checks before p_quiet relate those tags
 // to the state and to the one-hot position of the last read. The register file,
 // multiplier, reduction and divide units have free outputs.
-module vec_int_idle_formal (
+module vec_int_idle_formal #(
+    parameter int unsigned VLEN = 256
+) (
     input logic i_clk,
     input logic i_rst,
     input logic i_valid,
@@ -36,6 +38,7 @@ module vec_int_idle_formal (
     input logic last_reduction,
     input logic [1:0] sew_q,
     input logic [2:0] red_stages_q,
+    input logic [2:0] red_stages_cur,
     input logic o_finishing,
     input logic o_stream_ready,
     input logic idle,
@@ -44,6 +47,13 @@ module vec_int_idle_formal (
     input logic product_wait,
     input logic reduction_feed,
     input logic reduction_wait,
+    input logic fixed_wait,
+    input logic fixed_feed,
+    input logic [8:0] fixed_tags,
+    input logic [8:0] fixed_last,
+    input logic fixed_valid,
+    input logic fixed_final,
+    input logic fractional,
     input logic starts_stream,
     // Reads advance from bit zero. The arithmetic tags indicate time to write.
     input logic [8:0] product_tags,
@@ -63,9 +73,14 @@ module vec_int_idle_formal (
   // through the selected return slot can represent work in flight.
   assign red_window = (9'd1 << ({1'b0, red_stages_q} + 4'd2)) - 9'd1;
 
-  // Independently schedule the write from the last read. At VLEN 256
-  // there are two read stages, four to six arithmetic stages and a
+  // Independently schedule the write from the last read. There are
+  // two read stages, three to six arithmetic stages and a
   // registered write. An accepted replacement does not cancel that write.
+  // A 128-bit executor reduces two 64-bit lanes, wider ones reduce four.
+  // Count levels from SEW independently of the executor's stage select.
+  wire [2:0] expected_stages = VLEN == 128 ? 3'd6 - {1'b0, sew_q} :
+                               sew_q == 3 ? 3'd4 : sew_q == 2 ? 3'd5 : 3'd6;
+  localparam int unsigned MinStages = VLEN == 128 ? 3 : 4;
   logic [8:0] due_q;
   logic [8:0] single_q;
   always_ff @(posedge i_clk) begin
@@ -76,9 +91,10 @@ module vec_int_idle_formal (
       due_q <= due_q >> 1;
       single_q <= i_valid ? '0 : single_q >> 1;
       if (last_reduction) begin
-        case (sew_q)
-          2'd3: {single_q[6], due_q[6]} <= {prepare, 1'b1};
-          2'd2: {single_q[7], due_q[7]} <= {prepare, 1'b1};
+        case (expected_stages)
+          3'd3: {single_q[5], due_q[5]} <= {prepare, 1'b1};
+          3'd4: {single_q[6], due_q[6]} <= {prepare, 1'b1};
+          3'd5: {single_q[7], due_q[7]} <= {prepare, 1'b1};
           default: {single_q[8], due_q[8]} <= {prepare, 1'b1};
         endcase
       end
@@ -93,14 +109,25 @@ module vec_int_idle_formal (
   assign younger = final_read_q - 9'd1;
   always_comb begin
     if (!past) assume (i_rst);
-    assume (!i_valid || o_idle || o_finishing || (o_stream_ready && streams));
+    assume (i_rst || !i_valid || o_idle || o_finishing || (o_stream_ready && streams));
     if (past) begin
       if (idle)
         p_idle : assert (drained && $onehot0(final_read_q) && (final_read_q & red_window) == '0);
       // Before shifting, a shorter reduction must not claim a slot
       // that an earlier last read will reach on the same edge.
       p_no_red_collide :
-      assert (!(last_reduction && (sew_q == 3 ? due_q[7] : sew_q == 2 ? due_q[8] : 1'b0)));
+      assert (!(last_reduction && (expected_stages == 3 ? due_q[6] :
+          expected_stages == 4 ? due_q[7] : expected_stages == 5 ? due_q[8] : 1'b0)));
+      // No younger beat may survive the final fixed-point write.
+      if (!fixed_feed && !fixed_wait) assert (fixed_tags == 0 && !fixed_valid);
+      if (!fractional) assert (fixed_tags[8:5] == 0);
+      for (int k = 0; k < 9; k++)
+      if (fixed_tags[k] && fixed_last[k])
+        assert (fixed_wait && (fixed_tags & ((9'd1 << k) - 9'd1)) == 0);
+      if (fixed_valid && fixed_final) assert (fixed_wait && fixed_tags == 0);
+      // A wait always has a final read advancing toward writeback.
+      if (fixed_wait)
+        p_progress : assert (|(fixed_tags & fixed_last) || (fixed_valid && fixed_final));
       p_return : assert (reduction_tags[7] == due_q[1]);
       p_write : assert (!due_q[0] || o_we);
       if (single_q[0]) p_single : assert (o_we && o_finishing);
@@ -111,9 +138,9 @@ module vec_int_idle_formal (
       if (product_feed || reduction_feed) p_feed : assert (final_read_q == '0);
       // PRE captures the stage count. It must still describe the
       // instruction when a long feed reaches its last read.
-      if (reduction_feed || reduction_wait)
-        p_stages : assert (red_stages_q == (sew_q == 3 ? 4 : sew_q == 2 ? 5 : 6));
-      if (reduction_feed) p_reduction_feed : assert (!product_tags[0]);
+      if (reduction_feed || reduction_wait) p_stages : assert (red_stages_q == expected_stages);
+      if (reduction_feed)
+        p_reduction_feed : assert (!product_tags[0] && red_stages_q == red_stages_cur);
       if (product_wait || reduction_wait) begin
         p_wait :
         assert (one_read && (product_tags & younger) == '0 &&
@@ -123,7 +150,7 @@ module vec_int_idle_formal (
         // A shorter reduction must leave correspondingly fewer product
         // stages outstanding. Products have seven arithmetic stages.
         p_reduction_wait :
-        assert (red_stages_q inside {[4:6]} && (final_read_q & red_window) != '0 &&
+        assert (red_stages_q inside {[MinStages:6]} && (final_read_q & red_window) != '0 &&
                 (product_tags & ((final_read_q << (7 - red_stages_q)) - 9'd1)) == '0);
       end
       p_quiet : assert (!quiet_q || o_idle);
@@ -134,7 +161,9 @@ module vec_int_idle_formal (
   end
 endmodule
 
-bind vec_int_exec vec_int_idle_formal idle_contract (
+bind vec_int_exec vec_int_idle_formal #(
+    .VLEN(VLEN)
+) idle_contract (
     .i_clk,
     .i_rst,
     .i_valid,
@@ -146,6 +175,7 @@ bind vec_int_exec vec_int_idle_formal idle_contract (
     .last_reduction(rd_red && rd_last),
     .sew_q,
     .red_stages_q,
+    .red_stages_cur,
     .o_finishing,
     .o_stream_ready,
     .idle(state == IDLE),
@@ -154,6 +184,13 @@ bind vec_int_exec vec_int_idle_formal idle_contract (
     .product_wait(state == GM_WAIT),
     .reduction_feed(state == GR_FEED),
     .reduction_wait(state == GR_WAIT),
+    .fixed_wait(state == FX_WAIT),
+    .fixed_feed(state == FX_FEED),
+    .fixed_tags(fx_pipe_q),
+    .fixed_last({fx_last_pipe_q, ex_q.last, r1_q.last}),
+    .fixed_valid(fx_valid_q),
+    .fixed_final(fx_last_q),
+    .fractional,
     .starts_stream(body && !offset_start && (grp_mul_op || reduce_op)),
     .product_tags({gm_valid_q, gm_read_q}),
     // Count down to bit zero in the arithmetic pipe. Reverse these

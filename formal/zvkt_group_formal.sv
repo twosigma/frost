@@ -158,6 +158,8 @@ module zvkt_group_formal #(
   for (genvar c = 0; c < 2; c++) begin : gen_int_empty
     always_ff @(posedge i_clk) begin
       if (started && !rst) begin
+        assert (gen_copy[c].dut.u_int_exec.fx_pipe_q == 0);
+        assert (!gen_copy[c].dut.u_int_exec.fx_valid_q);
         assert (gen_copy[c].dut.u_int_exec.gm_read_q == 0);
         assert (gen_copy[c].dut.u_int_exec.red_read_q == 0);
         assert (gen_copy[c].dut.u_int_exec.gm_valid_q == 0);

@@ -167,22 +167,21 @@ class Mutation:
                 command, command.replace("-DSYNTHESIS", "-GCOVER_MODE=1 -DSYNTHESIS")
             )
         elif self.target == "vec_fixed_mul_div_equiv":
-            # Replay a single opcode on the same transaction checker as the
-            # exhaustive partition. Use actual products and identify the
-            # failing assertion individually for the diagnostic trace.
+            # Restore the concrete datapath for the diagnostic transaction.
             width = self.task.split("_")[0]
             text = text.replace(
-                f"{self.task} {width} split narrow", f"{self.task} {width} replay"
+                f"{self.task} {width} products", f"{self.task} {width} replay"
             )
-            text = text.replace(
-                prefix + "read_slang --single-unit --top vec_fixed_mul_div_cases",
-                prefix
-                + "read_slang --single-unit --top vec_fixed_mul_div_equiv_formal",
+            text = text.replace("-GPRODUCTS=1 ", "")
+            # A bad byte sign now also trips the input-extension check.
+            # Continue until the architectural dot result fails as well.
+            engine = (
+                "smtbmc --keep-going boolector"
+                if self.name == "byte-sign"
+                else "btor btormc"
             )
-            text = text.replace(
-                prefix + "btor btormc --checkall", prefix + "btor btormc"
-            )
-            # Keep the longer window for the concrete divider replay.
+            text = text.replace(prefix + "btor btormc --checkall", prefix + engine)
+            # Keep the full divider response window in the diagnostic replay.
             depth = 96 if self.name == "div-zero" else 24
         elif self.target == "vec_crypto_bypass":
             depth = 20
@@ -406,18 +405,18 @@ MUTATIONS = (
         "tie-even",
         "vec_fixed_mul_div_equiv",
         "w16_bmc",
-        "vec_fixed_lane",
-        "halfway_d && (low_d || shifted_d[0])",
-        "halfway_d",
-        "assert (dut.fixed_result",
+        "vec_int_exec",
+        "guard_bit && (sticky || odd)",
+        "guard_bit",
+        "assert (dut.fx_result",
     ),
     Mutation(
         "masked-sat",
         "vec_fixed_mul_div_equiv",
         "w8_bmc",
         "vec_int_exec",
-        "          sat_q <= fixed_sat && active_q;",
-        "          sat_q <= fixed_sat;",
+        "      o_sat <= fx_valid_q && (|(fx_sat & fx_be_q));",
+        "      o_sat <= fx_valid_q && (|fx_sat);",
         "assert (active && first",
     ),
     Mutation(

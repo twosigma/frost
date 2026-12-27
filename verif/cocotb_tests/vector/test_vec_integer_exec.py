@@ -1051,14 +1051,6 @@ async def integer_families(dut: Any) -> None:
                 await FallingEdge(dut.i_clk)
                 got = int(dut.o_xr_data.value)
                 if got != model.regs[r]:
-                    dut._log.error(
-                        "a=%x b=%x op=%d sum=%x result=%x",
-                        int(dut.u_int_exec.a_q.value),
-                        int(dut.u_int_exec.b_q.value),
-                        int(dut.u_int_exec.fixed_op.value),
-                        int(dut.u_int_exec.u_fixed.rounded3.value),
-                        int(dut.u_int_exec.result_q.value),
-                    )
                     raise AssertionError(f"{ctx} v{r}: {got:#x} != {model.regs[r]:#x}")
             checked += 1
         if last:
@@ -1353,7 +1345,7 @@ def fixed_inputs(name: str, sew: int, count: int) -> list[int]:
 
 
 async def start_integer(dut: Any) -> None:
-    """Reset the serial engine and enable full register initialization."""
+    """Reset the integer engine and enable full register initialization."""
     dut.i_xw_be.value = (1 << (len(dut.i_xw_data) // 8)) - 1
     await reset_engine(dut)
 
@@ -1390,11 +1382,17 @@ async def check_boundary(
         dut.i_xw_data.value = model.regs[reg]
         await FallingEdge(dut.i_clk)
     dut.i_xw_en.value = 0
-    writes = [
-        (vd + i * size // regbytes, ((1 << size) - 1) << (i * size % regbytes))
-        for i in range(start, vl)
-        if vm or (model.regs[0] >> i) & 1
-    ]
+    # A nonempty beat writes once. At VLEN 512 the two halves of a
+    # register have the same address and distinct byte enables.
+    per_beat = min(regbytes, 32) // size
+    writes = []
+    for first in range(0, vl, per_beat):
+        enables = 0
+        for i in range(max(start, first), min(first + per_beat, vl)):
+            if vm or (model.regs[0] >> i) & 1:
+                enables |= ((1 << size) - 1) << (i * size % regbytes)
+        if enables:
+            writes.append((vd + first * size // regbytes, enables))
     sat = execute(model, name, sew, lm, vl, vm, vd, vs1, vs2, count, f3 != 0, rm, start)
     field = count if f3 == 3 else vs1
     dut.i_insn.value = (
@@ -1510,13 +1508,13 @@ async def fixed_point_boundaries(dut: Any) -> None:
 
 @cocotb.test()
 async def mask_alias_boundaries(dut: Any) -> None:
-    """Replay byte masks with vd=vs2 across the 64-bit beat and register ends."""
+    """Check byte masks and source aliasing across lane, beat and register ends."""
     vlen = len(dut.i_xw_data)
     model = Model(vlen)
     row = vlen // 8
     cases = [
         (edge, delta, pattern, vd)
-        for edge in (8, row, 2 * row)
+        for edge in sorted({8, min(row, 32), row, 2 * row})
         for delta in (-1, 0, 1)
         for pattern in masks(edge + delta - 1)
         for vd in (16, 8)
@@ -2277,7 +2275,7 @@ async def mul_4x_edge_cases(dut: Any) -> None:
     #    o_idle and reads all 32 registers between calls; streaming back-to-back
     #    bypass chains are exercised in test_vec_engine_split.py and
     #    test_vec_dot_fp_pair.py): vmul/vmacc/vnmsac/vmadd/vnmsub/vdot4*/vwmacc,
-    #    masked partial-byte updates, interleaved redsum, and serial lane-0 vsmul.
+    #    masked partial-byte updates, interleaved redsum, and beat-parallel vsmul.
     mul_beats_per_reg = max(1, vlen // 256)
     wide_beats_per_src = max(2, vlen // 128)
     checked = 0
@@ -2327,7 +2325,7 @@ async def mul_4x_edge_cases(dut: Any) -> None:
             await run_one("wmacc", 0x3D, 2, 16, lm_code, vl16, 0, 8, 16, 24)
             checked += 1
 
-    # 2. Interleaved reduction -> MAC non-poisoning + serial lane-0 vsmul
+    # 2. Interleaved reduction -> MAC non-poisoning + beat-parallel vsmul
     epr32 = vlen // 32
     await run_one("redsum", 0x00, 2, 32, 0, epr32, 1, 8, 16, 24)
     await run_one("macc", 0x2D, 2, 32, 0, epr32, 1, 8, 16, 24)
@@ -2584,3 +2582,125 @@ async def div_pool_4x(dut: Any) -> None:
         checked += 1
 
     dut._log.info("div_pool_4x VLEN=%d: %d directed cases matched", vlen, checked)
+
+
+@cocotb.test()
+async def fixed_beat_stream(dut: Any) -> None:
+    """Check per-beat saturation, restart, overlap and consecutive issuances."""
+    await start_integer(dut)
+    vlen = len(dut.i_xw_data)
+    rng = random.Random(7205 + vlen)
+    model = Model(vlen)
+    model.regs = [rng.getrandbits(vlen) for _ in range(32)]
+
+    async def load() -> None:
+        dut.i_xw_en.value = 1
+        for r, value in enumerate(model.regs):
+            dut.i_xw_addr.value = r
+            dut.i_xw_data.value = value
+            await FallingEdge(dut.i_clk)
+        dut.i_xw_en.value = 0
+
+    async def issue(
+        name: str,
+        sew: int,
+        code: int,
+        start: int,
+        vl: int,
+        vm: int,
+        rm: int,
+        vd: int = 16,
+    ) -> None:
+        ctx = name, sew, code, start, vl, vm, rm, vd
+        lm = 2 ** (code if code < 4 else code - 8)
+        f6, f3 = next((f, t) for n, f, t, _ in SPECS if n == name and t in (0, 2))
+        per = min(256, vlen) // sew
+        expected = []
+        for first in range(0, vl, per):
+            lo, hi = max(start, first), min(first + per, vl)
+            size = sew // 8
+            be = sum(
+                ((1 << size) - 1) << ((i * size) % (vlen // 8))
+                for i in range(lo, hi)
+                if vm or (model.regs[0] >> i) & 1
+            )
+            if be:
+                pulse = execute(
+                    model, name, sew, lm, hi, vm, vd, 24, 8, 0, False, rm, lo
+                )
+                expected.append((vd + first * sew // vlen, be, pulse))
+        assert dut.o_idle.value, ctx
+        dut.i_insn.value = (
+            f6 << 26 | vm << 25 | 8 << 20 | 24 << 15 | f3 << 12 | vd << 7 | 0x57
+        )
+        dut.i_vsew.value = sew.bit_length() - 4
+        dut.i_vlmul.value = code
+        dut.i_vstart.value = start
+        dut.i_vl.value = vl
+        dut.i_vxrm.value = rm
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+        seen = []
+        for cycle in range(40):
+            assert not dut.o_unsupported.value, ctx
+            if dut.aux_we.value:
+                seen.append(
+                    (
+                        int(dut.aux_waddr.value),
+                        int(dut.aux_wbe.value),
+                        bool(dut.o_sat.value),
+                    )
+                )
+            else:
+                assert not dut.o_sat.value, ctx
+            if dut.o_idle.value:
+                break
+            await FallingEdge(dut.i_clk)
+        else:
+            raise AssertionError(ctx)
+        assert seen == expected, (ctx, seen, expected)
+        assert cycle <= (vl + per - 1) // per + (12 if name == "smul" else 8), ctx
+
+    async def readback() -> None:
+        for r in range(8, 24):
+            dut.i_xr_addr.value = r
+            await FallingEdge(dut.i_clk)
+            assert int(dut.o_xr_data.value) == model.regs[r], r
+
+    await load()
+    for sew in (8, 16, 32, 64):
+        for rm in range(4):
+            for name in (
+                "aadd",
+                "smul",
+                "aaddu",
+                "asub",
+                "asubu",
+                "ssra",
+                "ssrl",
+                "nclip",
+                "nclipu",
+            ):
+                narrow = name.startswith("nclip")
+                if narrow and sew == 64:
+                    continue
+                code = (2 if narrow else 3) if rm != 3 or sew == 64 else 7
+                vl = (vlen * (1 << code) if code < 4 else vlen // 2) // sew
+                start = min(vl - 1, vlen // sew + 1) if rm == 1 else 0
+                await issue(name, sew, code, start, vl, rm % 2, rm, 8 if narrow else 16)
+                await readback()
+
+    # Only element 1 is enabled. The other overflowing products are
+    # prestart, masked, or tail. Follow a short shift directly with vsmul.
+    for i in range(vlen // 8):
+        model.set_elem(8, i, 8, 128)
+        model.set_elem(24, i, 8, 128)
+    model.set_elem(8, 1, 8, 1)
+    model.regs[0] = 0b1011
+    await load()
+    await issue("ssrl", 8, 0, 0, 3, 1, 2)
+    await issue("smul", 8, 0, 1, 3, 0, 0)
+    await issue("smul", 8, 0, 0, 0, 1, 0)
+    await issue("smul", 8, 0, 0, 3, 1, 0)
+    await readback()

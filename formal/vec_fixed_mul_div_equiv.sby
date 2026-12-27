@@ -1,21 +1,17 @@
 [tasks]
-w8_bmc w8 split narrow
+w8_bmc w8 products
 w8_cover w8 replay
-w16_bmc w16 split narrow
+w16_bmc w16 products
 w16_cover w16 replay
-w32_bmc w32 split narrow
+w32_bmc w32 products
 w32_cover w32 replay
-w64_bmc w64 split
+w64_bmc w64
 w64_cover w64 replay
 div_bmc
 div_prove divider
 div_cover divider
 
 [options]
-w8_cover: skip 139
-w16_cover: skip 139
-w32_cover: skip 139
-w64_cover: skip 139
 vcd_sim on
 w8_bmc: mode bmc
 w8_bmc: depth 140
@@ -46,7 +42,6 @@ div_cover: timeout 180
 w16_bmc: timeout 2520
 
 [engines]
-div_bmc: btor btormc --checkall
 div_prove: smtbmc boolector
 div_cover: btor btormc
 w8_bmc: btor btormc --checkall
@@ -56,52 +51,55 @@ w16_cover: btor btormc
 w32_bmc: btor btormc --checkall
 w32_cover: btor btormc
 w64_bmc: btor btormc --checkall
+div_bmc: btor btormc --checkall
 w64_cover: btor btormc
 
 [script]
-w8_bmc: read_slang --single-unit --top vec_fixed_mul_div_cases -GW=8 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
+w8_bmc: read_slang --single-unit --top vec_fixed_mul_div_equiv_formal -GPRODUCTS=1 -GW=8 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
 w8_cover: read_slang --single-unit --top vec_fixed_mul_div_equiv_formal -GW=8 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
-w16_bmc: read_slang --single-unit --top vec_fixed_mul_div_cases -GW=16 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
+w16_bmc: read_slang --single-unit --top vec_fixed_mul_div_equiv_formal -GPRODUCTS=1 -GW=16 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
 w16_cover: read_slang --single-unit --top vec_fixed_mul_div_equiv_formal -GW=16 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
-w32_bmc: read_slang --single-unit --top vec_fixed_mul_div_cases -GW=32 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
+w32_bmc: read_slang --single-unit --top vec_fixed_mul_div_equiv_formal -GPRODUCTS=1 -GW=32 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
 w32_cover: read_slang --single-unit --top vec_fixed_mul_div_equiv_formal -GW=32 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
-w64_bmc: read_slang --single-unit --top vec_fixed_mul_div_cases -GW=64 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
-w64_cover: read_slang --single-unit --top vec_fixed_mul_div_equiv_formal -GW=64 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
 div_bmc: read_slang --single-unit --top vec_fixed_div_txn -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_div_txn.sv
+w64_bmc: read_slang --single-unit --top vec_fixed_64_cases -GW=64 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
+w64_cover: read_slang --single-unit --top vec_fixed_mul_div_equiv_formal -GW=64 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_mul_div_equiv_formal.sv
 divider: read_slang --single-unit --top vec_fixed_div_formal -DSYNTHESIS vec_div_lane.sv vec_fixed_div_formal.sv
 divider: hierarchy -top vec_fixed_div_formal
+w64_bmc: hierarchy -top vec_fixed_64_cases
 div_bmc: hierarchy -top vec_fixed_div_txn
-split: hierarchy -top vec_fixed_mul_div_cases
 replay: hierarchy -top vec_fixed_mul_div_equiv_formal
+products: hierarchy -top vec_fixed_mul_div_equiv_formal
 script free_undefined.ys
-# Only the two raw products per physical multiplier are free. The
-# operand checks and the assembly certificate stay in the model.
-narrow: select -assert-count 8 w:*.dut.*u_mul.m_comb w:*.dut.*u_mul.p8_comb
-narrow: cutpoint w:*.dut.*u_mul.m_comb w:*.dut.*u_mul.p8_comb
+# Free products at the two proved partial-product boundaries. The
+# certificate and all operand selection and assembly remain concrete.
 w64_bmc: connect -nomap -set fixed_case.dut.u_mul.m_comb signed_quad
 w64_bmc: connect -nomap -set fixed_case.dut.u_mul.p8_comb arbitrary_bytes
 w64_bmc: connect -nomap -set fixed_case.dut.gen_mul[1].u_mul.m_comb signed_quad
 w64_bmc: connect -nomap -set fixed_case.dut.gen_mul[1].u_mul.p8_comb arbitrary_bytes
-split: cutpoint w:*.dut.div_result w:*.dut.red_result w:*.dut.perm_wdata_d w:*.dut.mask_result w:*.dut.ml_merged
+products: select -assert-count 4 w:dut.*u_mul.m_comb w:dut.*u_mul.p8_comb
+products: cutpoint w:dut.*u_mul.m_comb w:dut.*u_mul.p8_comb
+products: cutpoint w:dut.fx_result w:dut.fx_sat w:dut.fixed_result w:dut.div_result w:dut.red_result w:dut.perm_wdata_d w:dut.mask_result w:dut.ml_merged
 # The 64-bit lane serves all four element sizes. Drive its output
 # independently of the checked request at every admissible latency.
 div_bmc: connect -nomap -set dut.u_div.o_valid due
 div_bmc: connect -nomap -set dut.u_div.o_result answer
-div_bmc: cutpoint w:dut.fixed_result w:dut.gm_wdata_next w:dut.red_result w:dut.perm_wdata_d w:dut.mask_result w:dut.ml_merged
+div_bmc: cutpoint w:dut.fx_result w:dut.fx_sat w:dut.fixed_result w:dut.gm_wdata_next w:dut.red_result w:dut.perm_wdata_d w:dut.mask_result w:dut.ml_merged
 setattr -unset keep
 opt_clean -purge
+w64_bmc: prep -top vec_fixed_64_cases -flatten
 div_bmc: prep -top vec_fixed_div_txn -flatten
 divider: prep -top vec_fixed_div_formal -flatten
 replay: prep -top vec_fixed_mul_div_equiv_formal -flatten
-split: prep -top vec_fixed_mul_div_cases -flatten
+products: prep -top vec_fixed_mul_div_equiv_formal -flatten
 memory_map -keepdc
 opt -fast -keepdc -purge
 select -assert-min 1 t:$check r:FLAVOR=assert %i
 ~replay: select -assert-count 0 t:$check r:FLAVOR=assume %i
 divider: select -assert-count 1 t:$check r:FLAVOR=cover %i
-w8_cover: select -assert-count 12 t:$check r:FLAVOR=cover %i
-w16_cover: select -assert-count 12 t:$check r:FLAVOR=cover %i
-w32_cover: select -assert-count 17 t:$check r:FLAVOR=cover %i
+w8_cover: select -assert-count 14 t:$check r:FLAVOR=cover %i
+w16_cover: select -assert-count 14 t:$check r:FLAVOR=cover %i
+w32_cover: select -assert-count 19 t:$check r:FLAVOR=cover %i
 w64_cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
 
 [files]

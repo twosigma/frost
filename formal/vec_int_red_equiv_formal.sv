@@ -22,9 +22,10 @@
 // Discharges the u_red.o_acc payload cut in vec_fp_lane_dead_ff_equiv
 // (int_exec{128,256,512}_prove) over the exact same legal integer reduction
 // input domain:
-// - Both SIDE=0 (gold) and SIDE=1 (dut) read from the identical immutable
-//   architectural VRF snapshot contract (vrf_src_q[0..7], vrf_seed_q,
-//   vrf_mask_q) indexed by their own 2-cycle registered o_raddr streams, with
+// - Both schedules check the addresses for the same immutable architectural
+//   VRF snapshot. The VLEN=512 DUT induction proves the stronger property
+//   for arbitrary two-cycle source returns, including that snapshot. The
+//   other tasks read the snapshot indexed by registered o_raddr, with
 //   independent noise driven before age 2, on unused ports, on non-first beats
 //   for seed/mask, and on odd high-half beats at VLEN=512 (proving mask0_q and
 //   VLEN=512 regs_q[0] snapshot integrity).
@@ -33,7 +34,7 @@
 //   concrete and uncut.
 // - Independently tracks the seed, active elements, per-stage tree reductions,
 //   selected early-exit stage, running accumulator, and truncated result
-//   directly from the architectural VRF snapshot without reading intermediate
+//   directly from the architectural returns without reading intermediate
 //   DUT or gold pipeline registers.
 // - Proves:
 //   (1) SIDE=1: Uncut registered dut.u_red.o_acc and dut.o_wdata (plus enabled
@@ -809,6 +810,7 @@ module vec_int_red_equiv_formal #(
   // -------------------------------------------------------------------------
   if (HasDut) begin : g_dut
     logic [3:0][4:0] dut_raddr_d1_q, dut_raddr_d2_q;
+    localparam bit FreeSource = SIDE == 1 && VLEN == 512;
     wire [4:0] d_off = dut_raddr_d2_q[0] - red_vs2_exp_q;
     logic [3:0][VLEN-1:0] dut_rdata;
     always_comb begin
@@ -818,7 +820,8 @@ module vec_int_red_equiv_formal #(
         // proof verifies dut uses its saved regs_q[0] high half rather than i_rdata[0].
         // On non-first beats, force noise on ports 1 and 3 so the proof verifies
         // dut only samples seed/mask on beat 0 and reuses saved mask0_q thereafter.
-        if (d_off < 5'd8 && !(RedRegShift != 0 && dut.red_read_q[1] && dut.ex_q.lane[0]))
+        if (!FreeSource && d_off < 5'd8 &&
+            !(RedRegShift != 0 && dut.red_read_q[1] && dut.ex_q.lane[0]))
           dut_rdata[0] = vrf_src_q[d_off[2:0]];
         if (dut_raddr_d2_q[1] == red_vs1_exp_q && dut.red_read_q[1] && dut.ex_q.first)
           dut_rdata[1] = {dut_noise[1][VLEN-1:64], vrf_seed_q};
@@ -862,6 +865,14 @@ module vec_int_red_equiv_formal #(
     end
 
     logic [6:0] dut_r1_beat_q, dut_ex_beat_q;
+    // The address, ordering, two-cycle delay and half below are assertions.
+    // Let the response vary on every edge. Save the entire even response
+    // in the reference and use its top half on the odd beat. In particular
+    // the data on the live port during that odd beat is independent.
+    logic [VLEN-1:0] ref_source_q;
+    always @(posedge i_clk)
+      if (dut.red_read_q[1] && !dut_ex_beat_q[0])
+        ref_source_q <= dut_noise[0];
     logic ref_d_ingested_q;
     logic [6:0] ref_d_last_beat_q;
     logic [4:0] ref_d_v_q, ref_d_first_q, ref_d_last_q;
@@ -1055,7 +1066,10 @@ module vec_int_red_equiv_formal #(
       for (int l = 0; l < RedLanes; l++) begin
         logic [6:0] b64;
         b64 = (dut_ex_beat_q << RedLaneBits) | 7'(l);
-        w64[l] = ref_lane_word64(b64, vrf_src_q);
+        if (FreeSource)
+          w64[l] =
+              dut_ex_beat_q[0] ? ref_source_q[VLEN-64*RedLanes+64*l+:64] : dut_noise[0][64*l+:64];
+        else w64[l] = ref_lane_word64(b64, vrf_src_q);
         d_in_lane_act8[l] =
             ref_lane_act8(b64, red_sew_q, red_vl_q, red_vstart_q, red_insn_q[25], vrf_mask_q);
       end
@@ -1430,9 +1444,7 @@ module vec_int_red_equiv_formal #(
         dut.u_red.gen_l4.se_valid
       };
     end
-    wire [4:0] d_fix_v = {
-      dut.u_fixed.o_valid, dut.u_fixed.v3, dut.u_fixed.v2, dut.u_fixed.v1, dut.u_fixed.v0
-    };
+    wire [4:0] d_fix_v = {dut.elem_valid_q};
     wire [2:0] d_msk_v = {dut.u_mask.o_valid, dut.u_mask.s1_valid, dut.u_mask.s0_valid};
 
     always_comb begin
@@ -1443,7 +1455,8 @@ module vec_int_red_equiv_formal #(
         assert (d_mul_v == 7'd0 && d_msk_v == 3'd0 && d_fix_v == 5'd0);
         assert (!dut.u_div.busy_q && !dut.u_div.o_valid);
         assert (!dut.mul_lane_valid && !dut.u_mask.i_valid &&
-                !dut.u_fixed.i_valid && !dut.u_div.i_valid && !dut.o_sat);
+                !dut.fixed_start && !dut.u_div.i_valid && !dut.o_sat);
+        assert (!dut.fx_read && !dut.fx_valid_q && !(|dut.fx_pipe_q));
         if (SIDE == 1) begin
           assert (int_age_q <= 2'd2);
           if (dut.state == 6'd1) assert (int_age_q == 2'd0);
@@ -1613,7 +1626,9 @@ module vec_int_red_equiv_formal #(
             assert (!dut.red_read_q[0] || dut.red_read_q[1]);
             assert (ref_d_last_beat_q <= dut.rd_last_q);
             assert (dut.mask0_q == vrf_mask_q);
-            if (RedRegShift != 0)
+            if (FreeSource) begin
+              assert (dut.regs_q[0] == ref_source_q);
+            end else if (RedRegShift != 0)
               assert (dut.regs_q[0] == vrf_src_q[ref_d_last_beat_q[RedRegShift+:3]]);
             if (dut.red_read_q[1])
               assert (dut_ex_beat_q == ref_d_last_beat_q + 7'd1);

@@ -1103,7 +1103,10 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       end
     end else if (KIND == 5) begin : g_int_exec
       logic [1:0] int_age_q;
-      wire [3:0][VLEN-1:0] dut_rdata = (!dut.o_idle && int_age_q == 2'd2) ? data : eng_vrf_other;
+      // Division can read different groups on the same cycle. Keep the two
+      // data buses independent throughout divide transactions.
+      wire [3:0][VLEN-1:0] dut_rdata =
+          (!dut.o_idle && int_age_q == 2'd2 && !dut.divide_op) ? data : eng_vrf_other;
       gold_vec_int_exec #(
           .VLEN(VLEN),
           .STREAM_ISSUE(1'b0)

@@ -1,16 +1,28 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_mul_div_equiv_w16_bmc]": {
-    "seconds": 260.549,
-    "source": "local-vec-fixed-split",
-    "memory_peak_bytes": 3801653248,
-    "memory_source": "local-vec-fixed-split",
+    "seconds": 98.721,
+    "source": "local-vector-packed-fixed",
+    "memory_peak_bytes": 6634599629,
+    "memory_source": "ci-50897768355",
     "observations": [
+      {
+        "seconds": 98.721,
+        "source": "local-vector-packed-fixed",
+        "memory_peak_bytes": 2385551360,
+        "memory_source": "local-vector-packed-fixed"
+      },
       {
         "seconds": 1026.688,
         "source": "local-fp-area-induction",
         "memory_peak_bytes": 6634599629,
-        "memory_source": "ci-50897768355",
-        "superseded": "Measured with division in the width check."
+        "memory_source": "ci-50897768355"
+      },
+      {
+        "seconds": 260.549,
+        "source": "local-vec-fixed-split",
+        "memory_peak_bytes": 3801653248,
+        "memory_source": "local-vec-fixed-split",
+        "superseded": "Measured on the executor before packed fixed-point writeback."
       }
     ]
   }

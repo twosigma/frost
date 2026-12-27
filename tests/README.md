@@ -4972,6 +4972,13 @@ and unsigned clip limits and the saturation contribution to `vxsat` for every
 `vxrm`. A one-bit shift admits only remainders zero and one. Saturating
 addition and subtraction cover both sides of the limit through SEW 64,
 including the width that cannot be a narrowing destination.
+The `fixed_beat_stream` test compares the ordered writes, active bytes,
+per-beat saturation and final register contents for packed operations.
+It includes empty and restarted bodies, source overlap, masked saturation
+and a short shift followed by a fractional multiply. The
+`vec_unit_memorder_v*` programs also check dependencies between packed
+saturation, register gather, loads, stores, floating-point work and
+cryptographic operations.
 For all 46 multiply, MAC, packed dot and reduction forms,
 they check consecutive lane launches, tagged write addresses and byte
 enables, including fractional groups, restart boundaries and legal overlap.
