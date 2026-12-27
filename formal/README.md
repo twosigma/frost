@@ -5005,6 +5005,16 @@ without assuming any of them, using an 80-frame bounded search on the staged
 proof. This guards certification of the facts the control proof consumes;
 it does not expand the fixed scenario above.
 
+### Uncached vector request ownership
+
+`vec_head_uncached_hold` proves that every uncached vector request has bus
+ownership after the first reset. The initial reset is the sole assumption.
+Five assertions check the pre-launch and settle states, the saved preparation
+state, the request register and the request output. The covers reach a request
+from reset at VLEN 128 with stride spans disabled and VLEN 256 with them enabled.
+Run all four local tasks with
+`./scripts/frost.py formal --target vec_head_uncached_hold`.
+
 ### Stride-8 loads as spans
 
 `vec_head_stride_span` checks `vec_head_mmu` at VLEN 128 with `STRIDE_SPAN = 1`,
