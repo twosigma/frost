@@ -35,6 +35,39 @@ def test_nic_pause_gmii_shard_matches_registry_and_readme() -> None:
     assert "Job C runs `nic_pause_gmii`" not in readme
 
 
+def test_unit_toggle_receipts_match_unit_shards() -> None:
+    """Every unit toggle receipt must name cases selected by its unit job."""
+    fixtures = REPO_ROOT / "tests/fixtures"
+    toggle = json.loads((fixtures / "ci_toggle_budgets.json").read_text())
+    local = json.loads((fixtures / "ci_unit_budgets.json").read_text())[
+        "local_measurements"
+    ]
+    for tier in ("bram", "ddr"):
+        for name, row in toggle[tier].items():
+            pointer = row.get("coverage_measurements")
+            if not name.startswith("Unit Tests ") or pointer is None:
+                continue
+            match = re.fullmatch(
+                r"ci_unit_budgets\.json#/local_measurements/([0-9]+)", pointer
+            )
+            assert match, (tier, name, pointer)
+            index = int(match[1])
+            assert index < len(local), (tier, name, pointer)
+            cases = set(local[index]["measured_seconds"])
+            mark = f"cocotb_unit_{name.removeprefix('Unit Tests ').lower()}"
+            members = {
+                param.id
+                for param in cocotb_runner.UNIT_TEST_PARAMS
+                if any(item.name == mark for item in param.marks)
+            }
+            assert cases and cases <= members, (
+                tier,
+                name,
+                pointer,
+                sorted(cases - members),
+            )
+
+
 def test_unit_j_toggle_pointer_resolves_and_preserves_historical_provenance() -> None:
     """ci_toggle_budgets.json Unit Tests J points to local_measurements[41] with both benches."""
     toggle = json.loads(
