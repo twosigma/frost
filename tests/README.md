@@ -3040,7 +3040,11 @@ checks that it sends no request. It repeats the check after resetting
 during a failed or unanswered access and checks the idle hint, address
 width and version in `dtmcs` each time. A successful read returns the
 full seven-bit address alongside its data.
-`debug_module` checks DMI replies, cancellation of a pending write, byte
+`debug_module` checks the complete active DMI address map after
+activation, after writes to implemented words and absent addresses,
+and after reactivation. It also probes every unsupported command type
+in both running and halted states and checks individual error clears.
+Further tests check DMI replies, cancellation of a pending write, byte
 enables across program-buffer words, read and write autoexec for each
 program word, attempts to clear errors while busy,
 halt priority with a prior resume acknowledgement and a full-width `ddata`

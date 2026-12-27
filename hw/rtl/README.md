@@ -434,6 +434,10 @@ to the implementing manufacturer's part ID for other targets. On Xilinx
 FPGAs the transport uses two BSCANE2 USER chains on the FPGA's own TAP.
 See the OpenOCD configurations in `fpga/debug/`.
 
+An active module returns zero for absent DMI registers and ignores
+writes to them. Only Access Register commands (type zero) are
+implemented.
+
 Halt and single-step requests use the trap machinery, which drains stores and
 protects atomic operations and device reads. Debug Mode saves `dpc` and
 `dcsr`, masks interrupts, and runs the module's commands from the reserved
