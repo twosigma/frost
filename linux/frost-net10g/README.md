@@ -175,11 +175,12 @@ kernel updates rebuild the module whenever their headers are installed.
 As root on the board, from a checkout of this repository:
 
 ```bash
-apt install dkms linux-headers-<kernel version>
+kernel_release=$(uname -r)
+apt install dkms "linux-headers-$kernel_release"
 dkms add linux/frost-net10g
 ver=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"$/\1/p' linux/frost-net10g/dkms.conf)
-dkms build frost-net10g/$ver -k <kernel version>
-dkms install frost-net10g/$ver -k <kernel version>
+dkms build "frost-net10g/$ver" -k "$kernel_release"
+dkms install "frost-net10g/$ver" -k "$kernel_release"
 ```
 
 For a riscv64 root tree on another machine, steps 1 and 3 of the
@@ -210,7 +211,7 @@ initramfs-tools' default `MODULES=most` picks network drivers by directory
 
 ```bash
 echo frost_net10g >> /etc/initramfs-tools/modules
-update-initramfs -u -k <kernel version>
+update-initramfs -u -k "$(uname -r)"
 ```
 
 Kernel updates then carry the module into each new initramfs. apt unpacks a

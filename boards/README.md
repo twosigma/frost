@@ -158,9 +158,9 @@ loader uses the recorded VCU118 vector width when available and requires
 an explicit `--vlen` to match it. Use `--vec-advertise` or
 `--no-vec-advertise` to override the advertisement state for this test.
 
-On X3, Linux `reboot` requests SYSRESET and re-enters the retained DDR images;
-they can be stale or hang in OpenSBI, so reload them for a fresh boot.
-`poweroff` halts with power still applied.
+On X3, Linux `reboot` returns to the BRAM boot shim. Reload BRAM and DDR when
+the shim requests both images. The [Linux guide](../linux/README.md#memory-map)
+describes the reset behavior.
 
 ## JTAG-based software loading
 

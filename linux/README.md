@@ -16,8 +16,8 @@
 
 # FROST Linux
 
-FROST boots Debian 13 on the Alveo X3 with Debian's own riscv64 kernel,
-unmodified. OpenSBI starts the kernel in S-mode, where it runs with Sv39
+FROST boots Debian 13 on the Alveo X3 and VCU118 with Debian's unmodified
+riscv64 kernel. OpenSBI starts the kernel in S-mode, where it runs with Sv39
 paging. The kernel's initramfs loads the FROST NIC driver as a module and
 mounts the root filesystem over NFS through that NIC. Without an NFS root,
 the image boots a small Buildroot test initramfs instead, which CI also boots
@@ -320,8 +320,9 @@ are enabled by default. Scalar and VLEN 512 trees omit them.
 | BF16 products | `zvvbf16fp32mm` | 4 |
 
 `frost_boot_image.py --no-zvvm` omits the names. Use
-`FROST_LINUX_ZVVM=0` for the same effect with Make. The hardware
-switches still determine which instructions firmware may use.
+`FROST_LINUX_ZVVM=0` for the same effect with Make. The
+[hardware switches](../fpga/README.md#vector-and-floating-point-switches)
+select the instructions firmware can use.
 `--zvvm` requires all three groups. A supplied DTB may omit supported
 extensions. Each ISA property present must agree on the matrix names,
 must omit unsupported groups and must match an explicit request to list
@@ -777,11 +778,11 @@ QEMU. It does not exercise FROST's RTL, DDR controller, or NIC traffic above
 ### Opt-in RVA23 user state
 
 The separate state bundle uses a scalar launcher with a version 2 manifest.
-Use `tests/rva23_linux.py build --suite rva23_u_state --libc musl --out DIR`
+Use `python3 tests/rva23_linux.py build --suite rva23_u_state --libc musl --out DIR`
 inside the pinned environment. For glibc supply `--libc glibc --prefix PREFIX
 --sysroot ROOT` and a matching private root archive. Run
-`tests/rva23_qemu.py --manifest DIR/build.json --root BASE.cpio --image SHA256_ID
---out PAIR` with Python 3. The musl archive is
+`python3 tests/rva23_qemu.py --manifest DIR/build.json --root BASE.cpio
+--image SHA256_ID --out PAIR`. The musl archive is
 `linux/build-mmu/images/rootfs-frost.cpio`. The firmware comes from the same
 image directory. The host retains both child statuses, signals and independent
 deadline flags before checking either leg. Replay with
@@ -807,8 +808,9 @@ time. The bundle directory needs a file named `pair` holding exactly 32
 lower-case hexadecimal digits with no trailing newline; the launcher exits with
 status 2 on anything else. Run
 `./frost_rva23_launch --suite rva23_u_state --manifest ./build.json` there and
-check the saved output with `verify --suite rva23_u_state --single-boot
---nonce DIGITS`. The checker requires all five stages of each of the eight
+check the saved output with `python3 tests/rva23_linux.py verify
+--suite rva23_u_state --single-boot --nonce DIGITS --manifest DIR/build.json
+--records RECORDS.jsonl`. The checker requires all five stages of each of the eight
 compiler cells, the loader trials and the timebase from the guest's device
 tree. Its V-off control is the policy stage, whose child has V clear in its
 `AT_HWCAP` and traps on its first vector word while `hwprobe` and the
