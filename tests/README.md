@@ -1059,7 +1059,7 @@ Run the scalar floating-point checks with `./scripts/frost.py cocotb <target>`.
 | Target | Checks |
 | --- | --- |
 | [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags at half, single and double precision against Berkeley SoftFloat, including boxed neighbors of exact cancellation, each upper bit of a half box, half ties on both sides of the normal boundary, RV32/RV64 clipping and multiply and divide rounding boundaries. A separate case measures engine latency against per-operation limits, including seven cycles for normal H-to-S, H-to-D and S-to-D conversions. |
-| [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar FDIV and FSQRT routed to the unified radix-16/radix-8 `fp_div_unit`, including root digit transitions and cancellation during subnormal normalization. |
+| [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar FDIV and FSQRT routed to the unified radix-16/radix-8 `fp_div_unit`, including root digit transitions, the early return cycle for exact roots and quotients at later digits, and cancellation during subnormal normalization. |
 | [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Half-, single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench checks result bits, flags and seven-cycle slot order across a bubble and a reset with two operations in flight. |
 | [`fp_shim`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py) | Fast-path latency, issue after completion, result tags, flush handling and the format each unit takes from the instruction bits. |
 | [`fplat_probe`](../sw/apps/fplat_probe) | Dependent chains (including H/S/D square root), independent streams and pointer walks check results, retired instructions and minimum cycles in the full processor. The registered build bounds dependent and independent add, multiply and FMA, dependent fast-pipe sign-injection and min/max, dependent divide at both precisions, and double-precision load-to-use. |
@@ -4988,6 +4988,10 @@ The divide-pool cases drive four consecutive launches with staggered radix-4
 step counts. They require all four lanes to return in the same cycle,
 track each result from its launch lane to the element selected as the
 buffers drain, and compare all registers with the element model.
+`reset_before_arithmetic_write` resets the pool with one to four held
+results, then cancels a saturating product. It checks a masked narrowing
+clip and an in-place fractional multiply. The clip of -257 shifted by one
+returns -128 in every rounding mode. Only RDN and ROD should saturate.
 
 The `vec_vrf` and `vec_vrf_3w` benches start with `unwritten_reads`.
 Every subset of two or more readers addresses the same unwritten entry
@@ -4997,6 +5001,10 @@ on the write edge and the next edge while all other bytes remain unwritten.
 
 The `vec_engine_split_v*` tests overlap the next instruction's setup with
 compare writeback and check both old-destination and mask dependencies.
+`reduction_handoffs` issues a reduction on the last read of an older
+reduction for all 16 pairs of element widths, or of a multiply for
+each new width. It checks the exact write cycles, enabled bytes and
+values with partial and empty masks.
 Before the bench fills the register file, `first_equal_reads` checks
 `vxor`, `vsub` and `vssub` of a register with itself, including the
 saturation output. It checks that `vfsgnjx` clears every sign, `vmflt`
@@ -5187,6 +5195,11 @@ In the four-lane VLEN 256 configuration with registered reads,
 `bf16_narrow_read_ahead` checks launch, write and flag cycles for three
 consecutive conversions at LMUL 1, 2 and 4. It also checks masked tails,
 in-place conversion and a destination ending at v31.
+
+At every VLEN, `bf16_context_reuse` crosses a narrowing conversion
+with a separate scalar-vector widening MAC, then consumes both results.
+It checks lane and instruction flags, both directions of legal register
+overlap, and preservation of masked and tail elements across six operations.
 
 With the default sum unit, dependent same-width ordered additions start
 three, four or five clocks apart at FP16, FP32 or FP64 when operands are
@@ -5435,7 +5448,11 @@ distance four through nine and split SHA-512 from eight through eleven.
 An alternating `vsha2cl`, `vsha2ch`, `vsha2cl` chain reads the preceding
 result at distance four and the other state register at distance eight.
 Single SHA-256 groups exercise reset and reuse at each active
-cycle. The split-engine tests put dependent crypto and ALU operations
+cycle. `reset_group_writes` interrupts SHA-512, GHASH, AES and masked
+carry-less multiply at every edge of a restarted operation. It checks
+the writes visible through the reset edge and immediately reuses the
+destination for a broadcast AES round with a fresh key.
+The split-engine tests put dependent crypto and ALU operations
 immediately after those writes. `stream_bypass_hazards` compares overlapping
 AES, GHASH, carry-less multiply and SHA operations with an independent model.
 It issues two writes to the same register two clocks apart. When the second
