@@ -20,13 +20,23 @@ All RTL reads run directly in FROST's Yosys; missing tools fail. Use
 ``./scripts/frost.py run python3 tests/slang_frontend.py`` for the manual CLI.
 """
 
+from functools import cache
+import importlib
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 import slang_frontend as slang
+from test_sby_modules import _expand, _set_macros
+
+sys.path.insert(0, str(slang.ROOT / "verif"))
+try:
+    sv_parsers = importlib.import_module("rva23").sv_parsers
+finally:
+    sys.path.pop(0)
 
 
 def test_filelist_expansion_lists_each_file_once() -> None:
@@ -162,6 +172,94 @@ def test_formal_read_slang_extracts_top_and_defines(tmp_path: Path) -> None:
     assert "-DSYNTHESIS" in case.units[0].options
     assert "-DEXTRA" in case.units[0].options
     assert case.units[0].options.count("-DSYNTHESIS") == 1
+
+
+def _undeclared_top_parameters(cases: list[slang.SlangCase]) -> list[str]:
+    """Check override spelling against modules supplied by each read set."""
+    parsers = sv_parsers(slang.ROOT)
+
+    @cache
+    def parameters(
+        unit: slang.ReadUnit, staged: tuple[tuple[str, Path], ...], top: str
+    ) -> set[str]:
+        files = {name: str(path) for name, path in staged}
+        files.update((name, name) for name in unit.sources)
+        defines: dict[str, str] = {}
+        _set_macros(unit.options, defines)
+        found = set()
+        # formal_cases passes each proof read set as one Slang compilation
+        # unit. Directives carry across its files until the next read set.
+        for name in unit.sources:
+            active = " ".join(_expand(name, files, defines, {}, []))
+            # Expansion elides string contents, leaving those default values empty.
+            active = re.sub(r"=(?=\s*[,)])", "=0", active)
+            found.update(parsers._parse_sv_module_param_defaults(active, top))
+        return found
+
+    errors = []
+    for case in cases:
+        if not case.parameters:
+            continue
+        declared = set().union(
+            *(parameters(unit, case.staged_files, case.top) for unit in case.units)
+        )
+        for name, _ in case.parameters:
+            if name not in declared:
+                errors.append(f"{case.name}: {case.top} has no parameter {name}")
+    return errors
+
+
+def test_formal_top_overrides_are_declared() -> None:
+    """read_slang may accept a top override whose name does not exist."""
+    errors = _undeclared_top_parameters(slang.formal_cases())
+    assert not errors, "\n".join(errors)
+
+
+def test_formal_top_override_guard_uses_the_top_module(tmp_path: Path) -> None:
+    """A declared name must belong to the selected top and be outside comments."""
+    formal = tmp_path / "formal"
+    formal.mkdir()
+    (formal / "dut.sv").write_text(
+        'module child #(parameter int HEIGHT=7) (); endmodule\n`include "inner.svh"\n'
+    )
+    (formal / "inner.svh").write_text(
+        "`ifdef INACTIVE\nmodule dut #(parameter int HEIGHT=8) ();\n`else\n"
+        "module dut #(parameter int WIDTH=8, COUNT=WIDTH+1, "
+        'ENC=$clog2(COUNT), parameter string TEXT="also // ignored)" '
+        "/* parameter int HEIGHT=8 */) ();\n`endif\nendmodule\n"
+    )
+    (formal / "unread.sv").write_text(
+        "module dut #(parameter int HEIGHT=7) (); endmodule\n"
+    )
+    (formal / "shape.sby").write_text(
+        "[tasks]\nchecked\n[script]\n"
+        "read_slang --single-unit --top dut -GWIDTH=16 -GCOUNT=10 -GENC=5 -GTEXT=0 -GHEIGHT=3 dut.sv\n"
+        "[files]\ndut.sv\ninner.svh\nunread.sv\n"
+    )
+    assert _undeclared_top_parameters(slang.formal_cases(tmp_path)) == [
+        "formal/shape/checked: dut has no parameter HEIGHT"
+    ]
+
+
+def test_formal_top_override_respects_compilation_units(tmp_path: Path) -> None:
+    """A source macro applies throughout its read set but expires at its edge."""
+    formal = tmp_path / "formal"
+    formal.mkdir()
+    (formal / "defs.sv").write_text("`define USE_HEIGHT\nmodule marker; endmodule\n")
+    (formal / "dut.sv").write_text(
+        "`ifdef USE_HEIGHT\nmodule dut #(parameter int HEIGHT=8) ();\n"
+        "`else\nmodule dut #(parameter int WIDTH=8) ();\n`endif\nendmodule\n"
+    )
+    (formal / "shape.sby").write_text(
+        "[tasks]\nshared\nseparate\n[script]\n"
+        "shared: read_slang --single-unit --top dut -GHEIGHT=3 defs.sv dut.sv\n"
+        "separate: read_slang --single-unit --top marker defs.sv\n"
+        "separate: read_slang --single-unit --top dut -GHEIGHT=3 dut.sv\n"
+        "[files]\ndefs.sv\ndut.sv\n"
+    )
+    assert _undeclared_top_parameters(slang.formal_cases(tmp_path)) == [
+        "formal/shape/separate: dut has no parameter HEIGHT"
+    ]
 
 
 def test_missing_tool_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
