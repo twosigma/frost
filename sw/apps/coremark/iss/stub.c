@@ -20,10 +20,11 @@
 
 #include <stddef.h>
 
-int uart_printf(const char *format, ...)
+#include "uart.h"
+
+void uart_printf(const char *format, ...)
 {
     (void) format;
-    return 0;
 }
 
 void *memcpy(void *destination, const void *source, size_t count)

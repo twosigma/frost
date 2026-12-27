@@ -26,6 +26,7 @@ fw_jump, built to pass a1 through. DDR offsets from 0x8000_0000 are:
 
   D = align_up(max(16 MiB, 2 MiB + footprint), 2 MiB)
 
+Each supplied binary must be nonempty. Omit --initrd for a boot without one.
 The footprint is the Image header's image_size (including bss), or the raw
 payload's length unless --payload-footprint specifies a larger runtime span.
 With STRICT_KERNEL_RWX, Linux reserves through the next
@@ -722,7 +723,12 @@ def check_prebuilt_memory(path: Path, dtb: bytes, limit: int) -> int:
     """Check the preloaded words and initrd and return the usable DDR size."""
     size = dtb_memory_size(dtb, limit)
     end = 0
+    # The archive is the last packed region. Track the start of the final
+    # contiguous run of words, allowing holes before the archive.
+    run_start = 0
     for offset, words in _image_lines(path):
+        if offset > end:
+            run_start = offset
         end = offset + 4 * len(words)
         if end > size:
             break
@@ -731,6 +737,8 @@ def check_prebuilt_memory(path: Path, dtb: bytes, limit: int) -> int:
     initrd = fdt_chosen_initrd_range(dtb)
     if initrd and ((initrd[1] - DDR_BASE + 3) & ~3) != end:
         raise ValueError(f"{path}: preloaded image disagrees with the DTB initrd end")
+    if initrd and DDR_BASE + run_start > initrd[0]:
+        raise ValueError(f"{path}: missing preloaded words in the DTB initrd range")
     return size
 
 
@@ -868,8 +876,16 @@ def read_prebuilt_dtb(path: Path, mem_limit: int) -> bytes:
         raise ValueError(f"{path}: shim DTB slot exceeds DDR")
     data = bytearray()
     length = None
+    # The shim jumps to firmware and OpenSBI jumps to the payload. A
+    # sparse image can hold the correct DTB while skipping either entry.
+    end = 0
     for offset, words in _image_lines(path):
-        if offset + 4 * len(words) <= start:
+        if offset > end:
+            for name, entry in (("firmware", FW_OFFSET), ("payload", PAYLOAD_OFFSET)):
+                if end <= entry < offset:
+                    raise ValueError(f"{path}: missing {name} entry word")
+        end = offset + 4 * len(words)
+        if end <= start:
             continue
         if offset > start + len(data):
             break
@@ -890,6 +906,9 @@ def read_prebuilt_dtb(path: Path, mem_limit: int) -> bytes:
                     raise ValueError(
                         f"{path}: shim DTB slot exceeds the DTB memory bank"
                     )
+                initrd = fdt_chosen_initrd_range(dtb)
+                if initrd and initrd[0] != DDR_BASE + start + DTB_SLOT_BYTES:
+                    raise ValueError(f"{path}: initrd must start after the DTB slot")
                 return dtb
     raise ValueError(
         f"{path}: missing or truncated DTB at shim address {DDR_BASE + start:#x}"
@@ -1332,6 +1351,10 @@ def main(argv: list[str] | None = None) -> int:
     firmware = Path(args.firmware).read_bytes()
     payload = Path(args.payload).read_bytes()
     initrd = Path(args.initrd).read_bytes() if args.initrd else None
+    if not firmware or not payload:
+        raise ValueError("firmware and payload must be nonempty")
+    if initrd == b"":
+        raise ValueError("initrd must be nonempty when supplied")
     footprint = payload_footprint(payload)
     if args.payload_footprint is not None:
         if args.payload_footprint < footprint:
