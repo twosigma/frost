@@ -2421,11 +2421,11 @@ flush cycle, and one of the four variants then adds two more ahead of the
 branch, to move the flush past the hits. A coherent DMA write to dword 0 then
 aims its line invalidate from three cycles before the flush to three after,
 correcting each start by the invalidate that the previous trial measured. The
-L0 suppresses a lookup hit in the cycle a line invalidate names its line, so a
-hit, the invalidate and the flush never share a cycle. The case asserts that,
-and counts a hit one cycle before a flush and invalidate that share a cycle,
-and a hit and flush with the invalidate one cycle later. The RTL assertions
-catch a missing flush gate on the L0 fast path. The wrong path must never
+The case identifies the test branch's partial flush from its redirect PC.
+Across DMA trials it requires a hit one cycle before a flush and invalidate
+that share a cycle, and a hit and flush one cycle before the invalidate.
+Every trial checks that a lookup hit never shares a cycle with its line
+invalidate. The RTL assertions catch a missing flush gate on the L0 fast path. The wrong path must never
 retire and every correct-path load must return the DMA data. The case ends
 with the queued variants of the `l1d_lookup_cpu` store and DMA race.
 `l0_store_drain_during_cut_hold` holds a device read ahead of a plain cached
