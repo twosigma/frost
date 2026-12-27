@@ -16,11 +16,11 @@
 
 import re
 import shlex
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 
 _VERILOG_PARAM_LITERAL_RE = re.compile(
-    r"-G[A-Za-z_][A-Za-z0-9_]*=(?:\d+)?'[sS]?[bBoOdDhH][0-9a-fA-F_]+(?=$|\s)"
+    r"--?G[A-Za-z_][A-Za-z0-9_]*=(?:\d+)?'[sS]?[bBoOdDhH][0-9a-fA-F_]+(?=$|\s)"
 )
 
 SWITCHES = (
@@ -89,14 +89,17 @@ def lambda_code(sew: int) -> int:
 def tokenize_verilator_args(verilator_args: str | Iterable[str]) -> list[str]:
     """Tokenize Verilator arguments using POSIX shell quoting rules.
 
-    Preserves unquoted ``-G<PARAM>=<width>'[sS]?[bBoOdDhH]<digits>`` Verilog
-    based literals (which contain an unquoted base apostrophe before the
-    runner normalizes them for Make) while applying POSIX shell quoting to all
-    other arguments and rejecting unclosed quotes.
+    Preserves unquoted based Verilog literals in -G and --G parameters, including
+    the base apostrophe. Other arguments use POSIX shell quoting and reject
+    unclosed quotes.
     """
     if not isinstance(verilator_args, str):
         return list(verilator_args)
-    tokens: list[str] = []
+    return [token for token, _, _ in verilator_argument_spans(verilator_args)]
+
+
+def verilator_argument_spans(verilator_args: str) -> Iterator[tuple[str, int, int]]:
+    """Yield each decoded argument with its start and end in the original text."""
     idx = 0
     length = len(verilator_args)
     while idx < length:
@@ -104,10 +107,11 @@ def tokenize_verilator_args(verilator_args: str | Iterable[str]) -> list[str]:
             idx += 1
         if idx >= length:
             break
+        start = idx
         match = _VERILOG_PARAM_LITERAL_RE.match(verilator_args, idx)
         if match is not None:
-            tokens.append(match.group(0))
             idx = match.end()
+            yield match.group(0), start, idx
             continue
         buf: list[str] = []
         while idx < length and not verilator_args[idx].isspace():
@@ -140,8 +144,17 @@ def tokenize_verilator_args(verilator_args: str | Iterable[str]) -> list[str]:
             else:
                 buf.append(ch)
                 idx += 1
-        tokens.append("".join(buf))
-    return tokens
+        yield "".join(buf), start, idx
+
+
+def verilator_parameter(argument: str) -> tuple[str, str]:
+    """Get a named parameter and its value from an attached -G or --G option."""
+    if argument.startswith("--G"):
+        argument = argument[1:]
+    if not argument.startswith("-G"):
+        return "", ""
+    name, _, value = argument[2:].partition("=")
+    return name, value
 
 
 def uint32_parameter(value: str) -> int:
@@ -176,8 +189,8 @@ def simulator_parameters(
     """Use frost.sv defaults unless the test or model selects another width."""
     parameters = {} if vlen is None else {"VLEN": vlen}
     for token in tokenize_verilator_args(arguments):
-        name, _, text = token.removeprefix("-G").partition("=")
-        if not token.startswith("-G") or name not in {
+        name, text = verilator_parameter(token)
+        if name not in {
             "VECTOR",
             "VLEN",
             "VECTOR_ADVERTISE",
