@@ -15,40 +15,27 @@
  */
 
 /*
- * L1I set coverage: every set of a 32 KiB L1I (four ways of 256 sets of
- * 32-byte lines, set = PA[12:5]) is filled, hit, patched and cleared.
+ * L1I set coverage for four ways of 32-byte lines.
  *
- *   R  Regions 0..2, each 8 KiB of one-line functions { addi a0, x0, imm;
- *      ret; six rets }. Lines i and i+128 of a region differ only in PA[12]
- *      (one set at 16 KiB, two at 32 KiB); line i of each region shares a
- *      set at both sizes (8 KiB apart). Each round patches every line's
- *      immediate, executes fence.i, calls every line cold and then warm
- *      through one out-of-line pass that reads the counter around its calls,
- *      and checks that each call returns the round's value. The cold count
- *      runs from just before fence.i to the end of the cold pass, the warm
- *      count across the warm pass's calls. Cold and warm L1I refills/misses
- *      over the 24 KiB are checked via mhpmevent3 = 19 when supported or
- *      profiling counter 108 (L1I_MISS) when present, and an unfenced D-side
- *      overwrite checks directly that all 768 lines remain resident in a
- *      32 KiB L1I (three lines per set in four ways) while a 16 KiB L1I
- *      evicts and refetches at least a third of them.
- *   W  Set 133 (an upper set, PA[12] = 1): line 133 of regions 0..4, five
- *      lines in four ways, patched and called twice per round.
- *   V  Sv39 from S-mode: VA page 0x400000 (VA[12] = 0) maps to a code page
- *      with PA[12] = 1 and VA page 0x401000 (VA[12] = 1) to one with
- *      PA[12] = 0. Code at VA 0x400FF8 runs across the page boundary to an
- *      ecall; the patched immediates on both pages must arrive. A second
- *      Sv39 check primes VA 0x400540 (VA[12:5] = 42, PA[12:5] = 170),
- *      patches memory without fence.i, flushes the fetch provider with an
- *      unrelated set to confirm L1I residence, then evicts physical set 170
- *      from M-mode and verifies S-mode refetches the patched line rather
- *      than hitting a virtual-set alias at set 42.
+ *   R  Three regions of one-line functions. Each round patches every line,
+ *      runs fence.i and calls the functions cold and warm through the same
+ *      loop. Count refills with event 19 or misses with profiling counter
+ *      108 when available. Also overwrite the warm functions without a
+ *      fence.i and check which values remain resident. The 24 KiB footprint
+ *      fits a 32 KiB cache but overflows a 16 KiB cache. At 64 KiB use 48 KiB
+ *      to exercise all 512 sets and distinguish it from a 32 KiB cache.
+ *   W  Five lines in one upper set. At 64 KiB they are 16 KiB apart in
+ *      set 389 (PA[13:12] = 3). At 32 KiB they are 8 KiB apart in set 133.
+ *   V  Execute across two Sv39 pages, then prime a line at virtual set 42.
+ *      Its physical set is 426 at 64 KiB and 170 at 32 KiB. A second VA
+ *      must hit the same stale copy after an unfenced patch. Drive physical
+ *      conflicts from M-mode, check refetch in S-mode and check sfence.vma.
  *
  * The code regions, page tables and S-mode pages are at fixed DDR
  * addresses, and the stack is in low BRAM. In the BRAM build the rest of
  * the program is also in low BRAM, and the first statement of main calls a
  * .ddr_text function, so the first cached fetch after reset follows the L1I
- * reset sweep (256 sets with SIM_FAST_MAINT=0). In the DDR build the whole
+ * reset sweep (up to 512 sets with SIM_FAST_MAINT=0). In the DDR build the whole
  * program runs from cached DDR behind the low BRAM boot stub: the fetch of
  * _start is the first cached fetch after reset and follows that sweep, and
  * the program's own instruction lines share the L1I with the regions.
@@ -77,19 +64,30 @@
         __asm__ volatile("csrw " #num ", %0" : : "r"(v_) : "memory");                              \
     } while (0)
 
-#define CODE_BASE 0x81200000ul /* seven 8 KiB regions (0..6) below SV_PAGES */
+#if L1I_TEST_BYTES == 65536
+#define REGION_BYTES 0x4000ul
+#elif L1I_TEST_BYTES == 16384 || L1I_TEST_BYTES == 32768
 #define REGION_BYTES 0x2000ul
-#define LINES 256ul
-#define SV_PAGES 0x81210000ul /* three 4 KiB pages: PA[12] = 0, 1, 0 */
-#define PT_ROOT 0x81220000ul
-#define PT_L1 0x81221000ul
-#define PT_L0 0x81222000ul
-#define VA_P0 0x00400000ul /* VA[12] = 0 */
-#define UPPER_LINE 133ul
-#define VA_ALIAS_OFF 0x540ul /* line 42: VA[12:5] = 42, q1 PA[12:5] = 170 */
-#define FLUSH_LINE_A 6ul     /* PA[5] = 0, disjoint from sets 42 and 170 */
-#define FLUSH_LINE_B 8ul     /* PA[5] = 0, disjoint from sets 42 and 170 */
-#define ALIAS_PHYS_LINE 170ul
+#else
+#error "L1I_TEST_BYTES must be 16384, 32768 or 65536"
+#endif
+#define LINES (REGION_BYTES / 32)
+#define CODE_BASE 0x81200000ul /* seven regions below SV_PAGES */
+#define SV_PAGES 0x81220000ul
+#define PT_ROOT 0x81230000ul
+#define PT_L1 0x81231000ul
+#define PT_L0 0x81232000ul
+#define VA_P0 0x00400000ul
+#define VA_SYNONYM (VA_P0 + 0x2000ul)
+#define UPPER_PAGE (REGION_BYTES - 0x1000ul)
+#define UPPER_LINE (UPPER_PAGE / 32 + 5)
+#define VA_ALIAS_OFF 0x540ul
+#define ALIAS_PHYS_LINE ((UPPER_PAGE + VA_ALIAS_OFF) / 32)
+/* Same direct-mapped fetch slot as the alias, different L1I set at all sizes. */
+#define FLUSH_LINE (VA_ALIAS_OFF / 32 + 64)
+
+_Static_assert(CODE_BASE + 7 * REGION_BYTES <= SV_PAGES, "code overlaps Sv39 pages");
+_Static_assert(SV_PAGES + 4 * 4096 <= PT_ROOT, "Sv39 pages overlap page tables");
 
 #define SEL_L1I_REFILL 19ul
 #define L1I_COUNT_NONE 0
@@ -173,7 +171,9 @@ static volatile uint32_t *line_at(unsigned long region, unsigned long line)
 
 static unsigned long value(unsigned long round, unsigned long region, unsigned long line)
 {
-    return ((region * LINES + line) ^ (round * 0x555ul)) & 0x7FF;
+    /* A fifth 512-line region wraps the immediate. Keep its conflict
+     * line distinct from the first region's line in the same set. */
+    return ((region * LINES + line) ^ (region >> 2) ^ (round * 0x555ul)) & 0x7FF;
 }
 
 static void write_line(unsigned long round, unsigned long region, unsigned long line)
@@ -205,7 +205,7 @@ struct l1i_window {
  * returning its value): the cold pass fetches each line of that path after
  * the round's fence.i. Speculative fetches and next-line prefetches can
  * allocate lines the path never executes, such as the reads of an unused
- * counter mode, and the 32 KiB warm bound of 16 leaves room for them. */
+ * counter mode, and the warm bound of 16 leaves room for them. */
 __attribute__((noipa)) static unsigned long
 pass(unsigned long round, const char *name, int mode, struct l1i_window *w)
 {
@@ -230,11 +230,9 @@ pass(unsigned long round, const char *name, int mode, struct l1i_window *w)
     return bad;
 }
 
-/* Overwrite all 768 warm lines in L1D without fence.i and call them again.
- * A 32 KiB L1I keeps all 768 cached (three ways of 256 sets). A 16 KiB L1I
- * holds at most 512 of them, and the 64-line direct fetch store keeps none
- * across the in-order pass (12 of the 768 lines share each entry), so at
- * least 256 are refetched. */
+/* Three lines per set fit in four ways at 32 and 64 KiB. At 16 KiB six
+ * lines share each set. At least 256 of the 768 must be refetched, since
+ * the sequential pass also displaces each direct-mapped fetch slot. */
 static void check_residence(unsigned long round, unsigned long target_bytes)
 {
     unsigned long refetched = 0;
@@ -258,11 +256,16 @@ static void check_residence(unsigned long round, unsigned long target_bytes)
                 bad++;
         }
     expect("R unfenced overwrite unexpected values", bad, 0);
-    uart_printf(
-        "R round %lu: unfenced 24 KiB re-call refetched %lu/768 lines\r\n", round, refetched);
+    uart_printf("R round %lu: unfenced %lu KiB re-call refetched %lu/%lu lines\r\n",
+                round,
+                3 * REGION_BYTES / 1024,
+                refetched,
+                3 * LINES);
     if (target_bytes >= 32768ul) {
         if (refetched > 16) {
-            uart_printf("[FAIL] R unfenced refetched %lu > 16 with a 32 KiB L1I\r\n", refetched);
+            uart_printf("[FAIL] R unfenced refetched %lu > 16 with a %lu KiB L1I\r\n",
+                        refetched,
+                        target_bytes / 1024);
             ok = 0;
         }
     } else if (refetched < 248) {
@@ -271,7 +274,7 @@ static void check_residence(unsigned long round, unsigned long target_bytes)
     }
 }
 
-/* --- V: Sv39 page crossing and PA[12] != VA[12] set indexing ------------ */
+/* --- V: Sv39 page crossing and physical set indexing ------------ */
 
 volatile unsigned long g_v_cause, g_v_a0, g_v_a1;
 
@@ -319,8 +322,8 @@ static void v_case(void)
     volatile unsigned long *root = (volatile unsigned long *) PT_ROOT;
     volatile unsigned long *l1 = (volatile unsigned long *) PT_L1;
     volatile unsigned long *l0 = (volatile unsigned long *) PT_L0;
-    unsigned long q1 = SV_PAGES + 0x1000; /* PA[12] = 1 */
-    unsigned long q2 = SV_PAGES + 0x2000; /* PA[12] = 0 */
+    unsigned long q1 = SV_PAGES + UPPER_PAGE; /* VA[13:12] = 0, PA[13:12] = 3 on X3 */
+    unsigned long q2 = SV_PAGES + 0x2000;     /* PA[12] = 0 */
     volatile uint32_t *pa_alias = (volatile uint32_t *) (q1 + VA_ALIAS_OFF);
 
     for (int i = 0; i < 512; i++) {
@@ -332,6 +335,7 @@ static void v_case(void)
     l1[2] = PTE_PPN(PT_L0) | PTE_V; /* VA 0x400000 .. 0x5FFFFF */
     l0[0] = PTE_PPN(q1) | PTE_V | PTE_X | PTE_A;
     l0[1] = PTE_PPN(q2) | PTE_V | PTE_X | PTE_A;
+    l0[2] = l0[0];
 
     set_trap_handler(&v_trap_handler);
     __asm__ volatile("sfence.vma" ::: "memory");
@@ -356,13 +360,8 @@ static void v_case(void)
         uart_printf("V round %lu: a0=%lu a1=%lu cause=%lu\r\n", round, g_v_a0, g_v_a1, g_v_cause);
     }
 
-    /* Prime VA 0x400540 (VA[12:5] = 42 -> PA[12:5] = 170), patch memory without
-     * fence.i, displace the fetch provider via sets 6 and 8 to prove L1I
-     * residence, then evict physical set 170 from M-mode and confirm refetch. */
-    for (unsigned long r = 0; r < 5; r++) {
-        write_line(0, r, FLUSH_LINE_A);
-        write_line(0, r, FLUSH_LINE_B);
-    }
+    /* Evict the provider copy separately from the physical L1I copy. */
+    write_line(0, 0, FLUSH_LINE);
     for (unsigned long r = 0; r < 7; r++)
         write_line(0, r, ALIAS_PHYS_LINE);
     pa_alias[0] = addi(10, 0x155);
@@ -376,20 +375,27 @@ static void v_case(void)
 
     pa_alias[0] = addi(10, 0x2AA);
     __asm__ volatile("fence rw, rw" ::: "memory");
-    for (unsigned long r = 0; r < 5; r++) {
-        (void) call_line(r, FLUSH_LINE_A);
-        (void) call_line(r, FLUSH_LINE_B);
-    }
+    (void) call_line(0, FLUSH_LINE);
+    run_s(VA_SYNONYM + VA_ALIAS_OFF);
+    expect("V synonym L1I hit cause", g_v_cause, 9);
+    expect("V synonym hits L1I before physical eviction", g_v_a0, 0x155);
+    (void) call_line(0, FLUSH_LINE);
     run_s(VA_P0 + VA_ALIAS_OFF);
     expect("V alias L1I hit cause", g_v_cause, 9);
-    expect("V alias hits L1I before set-170 eviction", g_v_a0, 0x155);
+    expect("V alias hits L1I before physical eviction", g_v_a0, 0x155);
 
     for (int k = 0; k < 2; k++)
         for (unsigned long r = 0; r < 7; r++)
             (void) call_line(r, ALIAS_PHYS_LINE);
     run_s(VA_P0 + VA_ALIAS_OFF);
     expect("V alias post-evict cause", g_v_cause, 9);
-    expect("V alias refetches after PA[12:5] eviction", g_v_a0, 0x2AA);
+    expect("V alias refetches after physical eviction", g_v_a0, 0x2AA);
+
+    pa_alias[0] = addi(10, 0x355);
+    __asm__ volatile("fence rw, rw\nsfence.vma" ::: "memory");
+    run_s(VA_SYNONYM + VA_ALIAS_OFF);
+    expect("V synonym after sfence.vma cause", g_v_cause, 9);
+    expect("V synonym refetches after sfence.vma", g_v_a0, 0x355);
 
     csr_write_num(satp, 0);
     __asm__ volatile("sfence.vma" ::: "memory");
@@ -436,7 +442,9 @@ int main(void)
             }
             if (target_bytes >= 32768ul) {
                 if (warm_misses > 16) {
-                    uart_printf("[FAIL] R warm misses %lu > 16 with a 32 KiB L1I\r\n", warm_misses);
+                    uart_printf("[FAIL] R warm misses %lu > 16 with a %lu KiB L1I\r\n",
+                                warm_misses,
+                                target_bytes / 1024);
                     ok = 0;
                 }
             } else if (warm_misses < 248) {
@@ -451,7 +459,7 @@ int main(void)
         fence_i();
         for (int k = 0; k < 2; k++)
             for (unsigned long r = 0; r < 5; r++)
-                expect("W set-133 line", call_line(r, UPPER_LINE), value(round, r, UPPER_LINE));
+                expect("W upper-set line", call_line(r, UPPER_LINE), value(round, r, UPPER_LINE));
     }
 
     v_case();

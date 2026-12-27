@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cache_flash_valid_cover_hw_l1i64]": {
+    "seconds": 26.51,
+    "source": "local-l1i64",
+    "memory_peak_bytes": 267227136,
+    "memory_source": "local-l1i64"
+  }
+}

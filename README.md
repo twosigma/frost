@@ -455,9 +455,9 @@ none of the strings.
   instruction translation uses the live page offset without a fetch bubble.
   Eligible loads and stores can bypass the lookup stage on a hit in any data
   TLB entry.
-- Separate instruction and data paths into a cache hierarchy. On X3: 16 KiB
-  L1I, 128 KiB L1D, and 2 MiB L2, all four-way, and a 512-entry L0 cache in the
-  load queue. The L1D holds 32-byte sectors in I, S or M states, with eight
+- Separate instruction and data paths into a cache hierarchy. X3 has a
+  64 KiB L1I, a 128 KiB L1D and a 2 MiB L2, all four-way. The load queue
+  has a 512-entry L0 cache. The L1D holds 32-byte sectors in I, S or M states, with eight
   read slots and up to eight requests in flight to the L2, seven of them for
   load misses. A read-hit pipeline serves eligible loads while the controller
   handles misses or stores. Eight ordered store records install Modified-sector
@@ -485,7 +485,7 @@ part works.
 
 | Board | FPGA | Ethernet | Cache hierarchy → main memory |
 |---|---|---|---|
-| Alveo X3522PV | UltraScale+ (xcux35) | 10GBASE-R | 128 KiB L1D + 16 KiB L1I → 2 MiB URAM L2 → 1 GiB DDR4 |
+| Alveo X3522PV | UltraScale+ (xcux35) | 10GBASE-R | 128 KiB L1D + 64 KiB L1I → 2 MiB URAM L2 → 1 GiB DDR4 |
 | VCU118 Evaluation Board | Virtex UltraScale+ (xcvu9p) | 1 Gb/s RJ-45 and 10GBASE-R on QSFP1 lane 0 | 128 KiB L1D + 32 KiB L1I → 4 MiB URAM L2 → 2 GiB DDR4 |
 
 See the [board guide](boards/README.md) for pinouts, clocking, and adding a board.
@@ -498,11 +498,11 @@ See the [board guide](boards/README.md) for pinouts, clocking, and adding a boar
 
 | Resource | Used | Available | Util% |
 |----------|-----:|----------:|------:|
-| CLB LUTs | 459,471 | 1,029,600 | 44.6% |
-|   LUT as Logic | 428,956 | 1,029,600 | 41.7% |
+| CLB LUTs | 461,894 | 1,029,600 | 44.9% |
+|   LUT as Logic | 431,379 | 1,029,600 | 41.9% |
 |   LUT as Distributed RAM | 29,269 | - | - |
 |   LUT as Shift Register | 1,246 | - | - |
-| CLB Registers | 257,534 | 2,059,200 | 12.5% |
+| CLB Registers | 259,005 | 2,059,200 | 12.6% |
 | Block RAM Tile | 290 | 2,112 | 13.7% |
 | URAM | 66 | 352 | 18.8% |
 | DSPs | 120 | 1,320 | 9.1% |

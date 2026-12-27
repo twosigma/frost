@@ -298,13 +298,16 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_filter": "[fpu_assembly_test]",
         },
         {
-            "name": "Real Programs (32 KiB L1I)",
+            "name": "Real Programs (32 and 64 KiB L1I)",
+            # Retain 33 samples per build with the extra hardware sweep.
+            "startup_seeds": {"bram": 33, "ddr": 33},
             "workers": 4,
             "coverage": [],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": (
                 "[smc_fencei_test_l1i32] or [ifread_test_l1i32] or "
-                "[l1i_set_test_l1i32] or [l1i_set_test_l1i32_hw_sweep]"
+                "[l1i_set_test_l1i32] or [l1i_set_test_l1i32_hw_sweep] or "
+                "[smc_fencei_test_l1i64] or [ifread_test_l1i64] or [l1i_set_test_l1i64_hw_sweep]"
             ),
         },
         {
@@ -618,7 +621,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[cached_store_burst_test_link1] or [cbo_zero_test_link1] or "
                 "[cbo_zero_pages_link1] or [full_line_test_link1] or [l1i_set_test] or "
                 "[smc_fencei_test_l1i32] or [ifread_test_l1i32] or "
-                "[l1i_set_test_l1i32] or [l1i_set_test_l1i32_hw_sweep] or [nic_bench] "
+                "[l1i_set_test_l1i32] or [l1i_set_test_l1i32_hw_sweep] or "
+                "[smc_fencei_test_l1i64] or [ifread_test_l1i64] or [l1i_set_test_l1i64_hw_sweep] or [nic_bench] "
                 "or [nic_sg_loopback] or [nic_rate] or [l2_capacity_chase_capacity] or "
                 "[l2_capacity_chase_smoke] or [cbo_mgmt_test] or "
                 "[probe_zero_twin] or "

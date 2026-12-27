@@ -34,10 +34,16 @@ netlist checkpoint is rejected unless its capacity is recorded and matches
 the board; restart at synthesis after changing the DDR map.
 
 The cache hierarchy uses one coherent hart and an S/M home.
-`netlist_config.json` uses schema `x3_netlist_config_v6`. Checkpoint reuse
+`netlist_config.json` uses schema `x3_netlist_config_v7`. Checkpoint reuse
 requires this schema and matching CPU clock divider, DDR capacity, GTY RX
 equalization (`FROST_GTY_RX_EQ` / `--gty-rx-eq`), and
 [vector and floating-point switches](#vector-and-floating-point-switches).
+
+Start again at synthesis after changing a parameter fixed in the board
+RTL, such as the X3 DDR instruction cache size (`L1I_CACHE_BYTES`, 64 KiB).
+The saved configuration omits that parameter, so a matching configuration
+can still reuse a checkpoint with the old cache. The recorded
+`normal_fetch_lines` controls the separate Normal-memory instruction cache.
 
 ## Programming the FPGA
 
@@ -279,7 +285,7 @@ hardware, it can omit an unset rolling or pairing macro so the RTL selects
 the effective default.
 
 The synthesized checkpoint records the resolved values in `netlist_config.json`
-on X3 (`x3_netlist_config_v6`) and `vcu118_netlist_config.json` on VCU118
+on X3 (`x3_netlist_config_v7`) and `vcu118_netlist_config.json` on VCU118
 (`vcu118_netlist_config_v2`). A switch record missing only
 `FROST_VECTOR_DOT4` uses the historical value `1`. Both schemas also record the
 resolved NIC GTY receive equalizer (`gty_rx_eq`). The mode is `LPM` by default,

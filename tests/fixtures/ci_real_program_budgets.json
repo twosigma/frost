@@ -123,6 +123,7 @@
       "ifread_test": 36,
       "ifread_test_equal_lines": 269,
       "ifread_test_l1i32": 37,
+      "ifread_test_l1i64": 716,
       "imsic_aplic_coexist_test": 13,
       "imsic_collision_test": 12,
       "imsic_csr_test": 805,
@@ -139,6 +140,7 @@
       "l1i_set_test": 534,
       "l1i_set_test_l1i32": 564,
       "l1i_set_test_l1i32_hw_sweep": 762,
+      "l1i_set_test_l1i64_hw_sweep": 881,
       "l2_capacity_chase_capacity": 2196,
       "l2_capacity_chase_smoke": 680,
       "l2_prefetch_bus_error_test": 60,
@@ -210,6 +212,7 @@
       "smc_fencei_test": 83,
       "smc_fencei_test_equal_lines": 82,
       "smc_fencei_test_l1i32": 269,
+      "smc_fencei_test_l1i64": 269,
       "smc_predict_test": 24,
       "smc_stale_test": 4661,
       "smc_torture": 387,
@@ -1733,6 +1736,7 @@
       "ifread_test": 26,
       "ifread_test_equal_lines": 384,
       "ifread_test_l1i32": 22,
+      "ifread_test_l1i64": 622,
       "imsic_aplic_coexist_test": 14,
       "imsic_collision_test": 14,
       "imsic_csr_test": 968,
@@ -1747,6 +1751,7 @@
       "l1i_set_test": 309,
       "l1i_set_test_l1i32": 259,
       "l1i_set_test_l1i32_hw_sweep": 473,
+      "l1i_set_test_l1i64_hw_sweep": 473,
       "l2_capacity_chase_capacity": 393,
       "l2_capacity_chase_smoke": 229,
       "l2_prefetch_bus_error_test": 60,
@@ -1808,6 +1813,7 @@
       "smc_fencei_test": 56,
       "smc_fencei_test_equal_lines": 63,
       "smc_fencei_test_l1i32": 268,
+      "smc_fencei_test_l1i64": 268,
       "smc_predict_test": 18,
       "smc_stale_test": 2031,
       "smc_torture": 237,
@@ -1898,7 +1904,7 @@
   },
   "job_overhead_seconds": {
     "bram": {
-      "32 KiB L1I": 253,
+      "32 and 64 KiB L1I": 343,
       "AMO and timer torture": 230,
       "C library and RTOS": 118,
       "CPU and fetch": 119,
@@ -1970,7 +1976,7 @@
       "Vector programs, BF16": 142
     },
     "ddr": {
-      "32 KiB L1I": 198,
+      "32 and 64 KiB L1I": 288,
       "AMO and timer torture": 240,
       "C library and RTOS": 106,
       "CPU and fetch": 171,
@@ -2466,6 +2472,48 @@
         "ddr": 158213
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "84386c40dceb0c62bdddc8d2888d3fdf8db8b8fe",
+      "description": "Total CPU seconds per complete call including the clean build for each tier. Two BRAM boots and one DDR boot with the hardware reset sweep. Retain at least the corresponding 32 KiB allowance.",
+      "program": "ifread_test_l1i64",
+      "measured_seconds": {
+        "bram": 325.12,
+        "ddr": 282.43
+      },
+      "container_memory_peak_bytes": {
+        "bram": 1676058624,
+        "ddr": 1676005376
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "84386c40dceb0c62bdddc8d2888d3fdf8db8b8fe",
+      "description": "Total CPU seconds per complete call using the verified executable built for ifread_test_l1i64. Two BRAM boots and one DDR boot with the hardware reset sweep. Retain at least the corresponding 32 KiB allowance.",
+      "program": "smc_fencei_test_l1i64",
+      "measured_seconds": {
+        "bram": 53.44,
+        "ddr": 30.58
+      },
+      "container_memory_peak_bytes": {
+        "bram": 401584128,
+        "ddr": 386318336
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "84386c40dceb0c62bdddc8d2888d3fdf8db8b8fe",
+      "description": "Total CPU seconds per complete call using the verified executable built for ifread_test_l1i64. Two BRAM boots and one DDR boot with the hardware reset sweep. Retain at least the corresponding 32 KiB allowance.",
+      "program": "l1i_set_test_l1i64_hw_sweep",
+      "measured_seconds": {
+        "bram": 400.42,
+        "ddr": 144.16
+      },
+      "container_memory_peak_bytes": {
+        "bram": 386617344,
+        "ddr": 400957440
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "fetch_bram_call_seconds": {
@@ -2501,7 +2549,8 @@
     "Vector programs": "The BRAM row charges 2.2 times each complete local dot run. The enabled case shares the VLEN 256 model. Reserve another 1226 seconds for the serialized coverage build with dot instructions disabled, half the two-build vector crypto allowance, plus 43 seconds for seven startup seeds and three controls.",
     "Memory and cache benchmarks": "Packs lq_stale_slot_probe, cbo_zero_pages, full_line_test and node_reuse_test onto four workers sharing the default coverage-off frost simulator build, with 600 seconds reserved for setup and 69 startup samples per DDR-timing configuration.",
     "CoreMark-PRO / long": "Packs coremark_pro_core, coremark_pro_loops and coremark_pro_nnet onto three workers sharing the default coverage-off frost simulator build, with 600 seconds reserved for setup and submodule fetch; both tiers fit within the default 240-minute job timeout.",
-    "parallel_execution": "Multi-case real-program shards run up to four workers concurrently via tests/ci_parallel.py. Cases not directly measured under 4-worker load are scaled by 1.15x (calibrated from the 0.864x pure-simulation ratio measured on four concurrent Verilator processes in a 4-CPU/15 GiB container). OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode main() accounts for 97.0% of total simulation time (744.8s of 767.7s; all eight test sections combined take 22.9s)."
+    "parallel_execution": "Multi-case real-program shards run up to four workers concurrently via tests/ci_parallel.py. Cases not directly measured under 4-worker load are scaled by 1.15x (calibrated from the 0.864x pure-simulation ratio measured on four concurrent Verilator processes in a 4-CPU/15 GiB container). OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode main() accounts for 97.0% of total simulation time (744.8s of 767.7s; all eight test sections combined take 22.9s).",
+    "l1i64": "Add 90 seconds for 33 startup samples and three controls at 2.5 seconds each on the additional 64 KiB hardware-sweep build. The three programs share that build."
   },
   "measured_vector_seconds": {
     "vec_perf_bench_v128": 886,
@@ -2542,7 +2591,7 @@
   ],
   "shard_planned_seconds": {
     "bram": {
-      "32 KiB L1I": 1129,
+      "32 and 64 KiB L1I": 1580,
       "AMO and timer torture": 2464,
       "C library and RTOS": 1072,
       "CPU and fetch": 1218,
@@ -2614,7 +2663,7 @@
       "Vector programs, BF16": 6639
     },
     "ddr": {
-      "32 KiB L1I": 741,
+      "32 and 64 KiB L1I": 1204,
       "AMO and timer torture": 2950,
       "C library and RTOS": 1468,
       "CPU and fetch": 1291,

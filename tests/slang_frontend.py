@@ -242,7 +242,7 @@ def vector_cases(root: Path = ROOT) -> list[SlangCase]:
             hardware,
             name="synthesis/xilinx/vector-x3/frost",
             top="frost",
-            parameters=board_parameters,
+            parameters=board_parameters + (("L1I_CACHE_BYTES", "65536"),),
         ),
         replace(
             hardware,

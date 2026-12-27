@@ -1138,7 +1138,7 @@ export FROST_SELECTIVE_VISIBILITY
 # Parameters of the frost toplevel only (the -G overrides below).
 # Low BRAM keeps its 256 KiB hardware size (the frost.sv MEM_SIZE_BYTES default).
 SIM_MEM_SIZE_BYTES ?= 262144
-# Cached memory tier: the high-address region behind the X3 cache hierarchy
+# The high-address region uses the generic cache sizes unless overridden
 # (L1 -> URAM L2 -> DDR model). DDR_MODEL_LATENCY sets the model's access
 # latency in cycles; to sweep it:
 #   DDR_MODEL_LATENCY=80 ./scripts/frost.py cocotb ddr_test

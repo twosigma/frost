@@ -1101,7 +1101,7 @@ def test_real_program_lookups_leave_all_tier_selections_intact(
     lookups = []
     for (builders, rows), counts in zip(
         enabled,
-        [(18, 25, 52, 51, 27), (3, 13, 21, 21, 0), (8, 21, 43, 42, 22)],
+        [(18, 25, 52, 51, 27), (3, 13, 22, 22, 0), (8, 21, 43, 42, 22)],
         strict=True,
     ):
         selected = {}
@@ -1127,6 +1127,17 @@ def test_real_program_lookups_leave_all_tier_selections_intact(
     _, push, sweep = lookups
     shared = {m["key"]: m for b in enabled[2][0] for m in b["models"]}
     assert len(push.keys() & sweep.keys()) == 14
-    assert len(push.keys() & shared.keys()) == 7
+    assert len(push.keys() & shared.keys()) == 8
+    # The DDR-only profile looks up the X3 hardware sweep locally.
+    # The weekly run shares that build between BRAM and DDR.
+    x3_size = "-GL1I_CACHE_BYTES=65536"
+    x3_keys = [
+        key
+        for key, model in push.items()
+        if x3_size in model["config"]["FROST_VERILATOR_EXTRA_ARGS"].split()
+    ]
+    assert len(x3_keys) == 1
+    assert x3_keys[0] in shared
+    assert shared[x3_keys[0]]["config"]["SIM_FAST_MAINT"] == "0"
     for key, model in push.items():
         assert (sweep | shared)[key] == model

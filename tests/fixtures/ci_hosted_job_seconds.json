@@ -7,7 +7,7 @@
     "Unit Tests F": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
     "Unit Tests G": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
     "Unit Tests H": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
-    "Unit Tests I": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
+    "Unit Tests I": "Use the four-worker plan with hosted Clang measurements and the local 64 KiB cache measurement.",
     "Unit Tests J": "Use the unit-shard plan based on local clean builds until a hosted measurement is available.",
     "Vector strings 001-015": "Use each four-worker BRAM plan including setup until hosted runs measure these groups.",
     "Vector programs": "BRAM uses the 3979-second hosted median plus the increase over the 2544-second plan for the selection without the two packed dot programs.",
@@ -16,11 +16,12 @@
     "Unit Tests C": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
     "Unit Tests D": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
     "Unit Tests E": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
-    "Vector programs, BF16": "Use the clean single-worker plan including the build, both covered BRAM boots or one DDR boot, and setup."
+    "Vector programs, BF16": "Use the clean single-worker plan including the build, both covered BRAM boots or one DDR boot, and setup.",
+    "32 and 64 KiB L1I": "Use the four-worker plan for both cache sizes, including setup and the hardware reset sweep."
   },
   "cocotb": {
     "bram": {
-      "32 KiB L1I": 273,
+      "32 and 64 KiB L1I": 1580,
       "AMO and timer torture": 684,
       "C library and RTOS": 1384,
       "CPU and fetch": 526,
@@ -68,7 +69,7 @@
       "Unit Tests F": 6660,
       "Unit Tests G": 2361,
       "Unit Tests H": 2390,
-      "Unit Tests I": 2768,
+      "Unit Tests I": 2925,
       "Unit Tests J": 4491,
       "Vector crypto interrupts": 6129,
       "Vector profile checks": 9475,
@@ -102,7 +103,7 @@
       "Vector programs, BF16": 6639
     },
     "ddr": {
-      "32 KiB L1I": 264,
+      "32 and 64 KiB L1I": 1204,
       "AMO and timer torture": 693,
       "C library and RTOS": 2744,
       "CPU and fetch": 366,
@@ -191,7 +192,7 @@
     "Scheduling and commit 2": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 8260.664 s.",
     "Coherence L1D serial 2": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 8258 s.",
     "Coherence L1D serial 4": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 8543.342 s.",
-    "Other tasks": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 9398.15664034890 s.",
+    "Other tasks": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 9521.92384475040 s.",
     "Coherence L1D serial 6": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 7904.132 s.",
     "Coherence system 4": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 7995.9642 s.",
     "Core and vector serial 3": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 5866.041 s.",
@@ -266,7 +267,7 @@
     "Scheduling and commit 2": 8261,
     "Coherence L1D serial 2": 8258,
     "Coherence L1D serial 4": 8544,
-    "Other tasks": 9399,
+    "Other tasks": 9522,
     "Coherence L1D serial 6": 7905,
     "Coherence system 4": 7996,
     "Core and vector serial 3": 5867,

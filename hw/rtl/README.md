@@ -146,9 +146,11 @@ each local access once and buffers its completion independently of AXI
 backpressure; see the [CPU interface](cpu_top/README.md).
 
 Instruction fetch and data accesses both reach the cached region. The
-hierarchy has a 128 KiB L1D, a 16 KiB L1I, and a shared 2 MiB L2. All three
-are 4-way set-associative; the L1I and L2 use tree pseudo-LRU replacement,
-and the L1D uses 1-bit per-way NRU with 1/128 bimodal insertion. The L1I is
+default hierarchy has a 128 KiB L1D, a 16 KiB L1I and a shared 2 MiB L2.
+X3 selects a 64 KiB L1I. VCU118 selects a 32 KiB L1I and a 4 MiB L2.
+All three caches are 4-way set-associative. The L1I and L2 use tree
+pseudo-LRU replacement, and the L1D uses 1-bit per-way NRU with 1/128
+bimodal insertion. The L1I is
 read-only. The L1D and L2 write back dirty
 data; L1D stores acquire M before changing their sector. The L1s use 32-byte
 lines; the L2 uses 64-byte lines, each holding two of them, and moves whole
@@ -633,7 +635,7 @@ and the fixed-latency pipeline test interface.
 
 Simulation sets parameters with Verilator `-G` overrides. For the `frost`
 top, `tests/Makefile` sets the low BRAM to its 256 KiB hardware size
-(`SIM_MEM_SIZE_BYTES`), enables the cached tier with the X3 hierarchy, sets
+(`SIM_MEM_SIZE_BYTES`), enables the cached tier with its default sizes, sets
 the DDR model's size and latency, and turns on fast coherent-array reset
 and L1I maintenance (`SIM_FAST_MAINT=1`). Individual entries in
 `tests/test_run_cocotb.py` add

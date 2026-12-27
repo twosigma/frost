@@ -24,8 +24,8 @@ The L1I uses four ways, 256 sets and 32-byte lines; it is indexed by the
 translated line address, so its 8 KiB ways create no virtual aliases, and its
 256-deep banks occupy the same block RAMs as the 16 KiB default's 128-deep
 ones. The L2 uses four ways, 16,384 sets and 64-byte lines. The board top
-passes `L1I_CACHE_BYTES` and `L2_CACHE_BYTES` through the shared subsystem;
-their defaults remain 16 KiB and 2 MiB for other boards. The software loader
+passes `L1I_CACHE_BYTES` and `L2_CACHE_BYTES` through the shared subsystem.
+The subsystem defaults are 16 KiB and 2 MiB. The software loader
 defaults to `L1I_TEST_BYTES=32768` and `FROST_L2_CACHE_BYTES=4194304` for
 VCU118 applications. Exported values take precedence. Unset both variables
 to use the board's cache geometry for the tests.

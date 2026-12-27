@@ -308,8 +308,8 @@ def test_loader_builds_with_board_l2_capacity(
     )
 
 
-@pytest.mark.parametrize("board,capacity", (("x3", 16 << 10), ("vcu118", 32 << 10)))
-@pytest.mark.parametrize("override", (None, "8192"))
+@pytest.mark.parametrize("board,capacity", (("x3", 64 << 10), ("vcu118", 32 << 10)))
+@pytest.mark.parametrize("override", (None, "16384"))
 def test_loader_builds_with_board_l1i_capacity(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

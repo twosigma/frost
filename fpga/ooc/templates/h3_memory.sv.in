@@ -383,7 +383,7 @@ module h3_memory #(
       .INT_RS_DEPTH(riscv_pkg::IntRsDepth),
       .DECODED_QUEUE_DEPTH(riscv_pkg::DecodedQueueDepth),
       .L1_CACHE_BYTES(131072),
-      .L1I_CACHE_BYTES(16384),
+      .L1I_CACHE_BYTES(65536),
       .L1D_WAYS(4),
       .L1I_WAYS(4),
       .L1D_NUM_MSHR(8),

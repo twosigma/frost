@@ -239,7 +239,7 @@ BOARD_CONFIG = {
         "clock_freq": X3_CLK_HZ,
         "coremark_iterations": 20000,
         "has_ddr": True,
-        "l1i_cache_bytes": 16 * 1024,
+        "l1i_cache_bytes": 64 * 1024,
         "l2_cache_bytes": 2 * 1024 * 1024,
     },
     "vcu118": {
