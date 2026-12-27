@@ -5558,10 +5558,11 @@ before an inexact divide, then waits while the next beat requests its
 lane. The test checks each flag update against SoftFloat and resets with
 two live tags, including a younger saved result.
 
-In the four-lane VLEN 256 configuration with registered reads,
 `bf16_narrow_read_ahead` checks launch, write and flag cycles for three
-consecutive conversions at LMUL 1, 2 and 4. It also checks masked tails,
-in-place conversion and a destination ending at v31.
+consecutive conversions at LMUL 1, 2 and 4 at each VLEN and with both
+VRF read configurations. At VLEN 256 with registered reads, the bench
+requires the selected ordinary FP read-ahead mode. The cases include
+masked tails, in-place conversion and a destination ending at v31.
 
 At every VLEN, `bf16_context_reuse` crosses a narrowing conversion
 with a separate scalar-vector widening MAC, then consumes both results.
@@ -5682,6 +5683,8 @@ owners, RAW/WAW/WAR stalls, and a half add followed by a widening
 conversion. A signaling NaN in either instruction checks both directions
 of flag isolation. Each case checks the blocked launch, consecutive lane
 results, enabled write bytes and the clock of the single invalid pulse.
+With ordinary read-ahead selected at four-lane VLEN 256, the order-stall
+case requires read-ahead and consecutive launches across the later rows.
 The benches also check masked and widened register groups, mixed return
 latencies, competing broadcast and arithmetic writes, precise flags and
 reset. Both the default

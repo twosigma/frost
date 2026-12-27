@@ -695,9 +695,11 @@ async def read_ahead_after_order_stall(dut: Any) -> None:
     if (
         len(dut.o_wdata) != 256
         or int(dut.LANES.value) != 4
-        or not int(dut.Rolling.value)
+        or not int(dut.VRF_REG_DATA.value)
+        or not int(dut.FP_ROLLING.value)
     ):
         return
+    assert int(dut.Rolling.value), "expected FP read-ahead after an order stall"
     start_clock_in_reset(dut, 10)
     dut.i_rdata.value = 0
     b = OverlapBench(dut)

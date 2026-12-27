@@ -3356,20 +3356,23 @@ async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
 @cocotb.test()
 async def bf16_narrow_read_ahead(dut: Any) -> None:
     """Check every two-element beat across source and destination boundaries."""
-    if (
-        len(dut.o_wdata) != 256
-        or int(dut.LANES.value) != 4
-        or not int(dut.Rolling.value)
-    ):
-        return
     from models.bf16_ref import Image
 
     from .test_bf16_stream import check_stream
 
-    data = random.Random(0xBF16).randbytes(1024)
+    vlen = len(dut.o_wdata)
+    read_ahead = (
+        vlen == 256
+        and int(dut.LANES.value) in (2, 4)
+        and bool(int(dut.VRF_REG_DATA.value))
+        and bool(int(dut.FP_ROLLING.value))
+    )
+    assert bool(int(dut.Rolling.value)) == read_ahead, "unexpected FP read-ahead mode"
+
+    data = random.Random(0xBF16).randbytes(32 * (vlen // 8))
     cases = []
     for lm in (0, 1, 2):
-        vl = 16 << lm
+        vl = (vlen // 16) << lm
         for dst in (8, 28):  # Narrow in place, then end at the VRF boundary.
             word = 0x4A8E9057 | (dst << 7)
             image = Image(data, vt=8 | lm, vl=vl)
