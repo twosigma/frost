@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[l2tlb_filter_prove]": {
+    "seconds": 70.033,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 2395078656
+  }
+}

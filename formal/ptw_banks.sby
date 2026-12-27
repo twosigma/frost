@@ -1,0 +1,40 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 3
+cover: mode cover
+cover: vcd_sim on
+cover: depth 320
+timeout 600
+
+[engines]
+prove: smtbmc boolector
+cover: btor btormc
+
+[script]
+prove: read_slang --top ptw --single-unit -DSYNTHESIS -GPWC_L1_ENTRIES=16 -GPWC_ROOT_ENTRIES=4 riscv_pkg.sv ptw.sv ptw_banks_formal.sv
+cover: read_slang --top ptw_paths_formal --single-unit -DSYNTHESIS -DPWC_SEQUENCE riscv_pkg.sv ptw.sv ptw_banks_formal.sv ptw_paths_formal.sv
+prove: hierarchy -top ptw
+cover: hierarchy -top ptw_paths_formal
+script free_undefined.ys
+delete -output w:*
+opt_clean -purge
+prove: prep -top ptw -flatten
+cover: prep -top ptw_paths_formal -flatten
+# The induction checks both banks and has only the initial reset premise.
+prove: select -assert-count 82 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 1 t:$check r:FLAVOR=assume %i
+cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
+cover: chformal -assert -remove
+cover: memory_map -keepdc
+cover: opt -keepdc
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/ptw.sv
+ptw_banks_formal.sv
+ptw_paths_formal.sv
+free_undefined.ys

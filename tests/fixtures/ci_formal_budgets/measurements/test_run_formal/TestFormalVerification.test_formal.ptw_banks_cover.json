@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[ptw_banks_cover]": {
+    "seconds": 9.116,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 2293354496
+  }
+}

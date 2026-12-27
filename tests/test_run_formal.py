@@ -3708,6 +3708,11 @@ FORMAL_TARGETS = [
         tasks=("bmc",),
     ),
     FormalTarget(
+        "dmmu_transfer.sby",
+        "Skid capture, hold and release, and the complete S1 refill into the DTLB",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "dmmu_capture.sby",
         "Data-MMU registered packets, one-cycle bypass, invalidation and preceding LQ "
         "look-ahead agree across arbitrary issue, flush and TLB answers",
@@ -4353,6 +4358,17 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover", "prove_256m", "cover_256m"),
     ),
     FormalTarget(
+        "tlb_csr.sby",
+        "Check full invalidation and cancellation for committed satp and status writes "
+        "against the stored root, ASID, MPRV and MPP",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "l2tlb_filter.sby",
+        "Selective and overlapping flushes across all 512 sets and the superpage array",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "l2tlb_scan.sby",
         "ASID scan progression and overlap at 512 sets with eight-set witnesses",
         tasks=("prove", "cover"),
@@ -4364,6 +4380,11 @@ FORMAL_TARGETS = [
         "its VPN from registered state and delays an instruction walk one cycle "
         "at most",
         tasks=("bmc", "cover", "walk_select_prove", "walk_select_cover"),
+    ),
+    FormalTarget(
+        "ptw_banks.sby",
+        "Unique walk-cache tags, circular replacement and pointer selection at 16/4 entries",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "ptw_pbmt_alias.sby",
@@ -14652,6 +14673,41 @@ def test_live_service_inputs() -> None:
     replay = reach.commands(directory)
     replay[0].remove("-DFP_SERVICE_SEQUENCE")
     assert replay == bounded.task("service_live_cover").commands(directory)
+
+
+@pytest.mark.parametrize(
+    "name,top,geometry,depth",
+    [
+        ("ptw_banks", "ptw", {"-GPWC_L1_ENTRIES=16", "-GPWC_ROOT_ENTRIES=4"}, 320),
+        ("l2tlb_filter", "l2tlb", {"-GSETS=512", "-GWAYS=4", "-GSP_ENTRIES=32"}, 531),
+        ("dmmu_transfer", "dmmu", set(), 64),
+        ("tlb_csr", "csr_file", {"-GCOMMIT_EXCLUDES_CONTROL_TAKE=1"}, 16),
+    ],
+)
+def test_translation_induction_inputs(
+    name: str, top: str, geometry: set[str], depth: int
+) -> None:
+    """Keep the directed walkers and retry sequences out of induction."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / f"{name}.sby")
+    proof, witness = source.task("prove"), source.task("cover")
+    assert proof.options["mode"] == "prove"
+    assert witness.options["mode"] == "cover"
+    assert int(witness.options["depth"]) == depth and "skip" not in witness.options
+    read, hierarchy, *commands = proof.commands(directory)
+    assert read[:3] == ["read_slang", "--top", top]
+    assert geometry <= set(read) and "-DPWC_SEQUENCE" not in read
+    assert read[-1] == f"{name}_formal.sv"
+    assert hierarchy == ["hierarchy", "-top", top]
+    assert not any(cmd[0] in {"cutpoint", "connect", "chformal"} for cmd in commands)
+    assert [
+        "select",
+        "-assert-count",
+        "1",
+        "t:$check",
+        "r:FLAVOR=assume",
+        "%i",
+    ] in commands
 
 
 def test_scan_witness_geometry() -> None:
