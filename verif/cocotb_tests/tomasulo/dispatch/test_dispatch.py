@@ -1756,8 +1756,9 @@ async def test_csr_write_intent_from_encoding(dut: Any) -> None:
     """CSR set/clear with rs1/uimm=0 is a pure read in either slot.
 
     It clears csr_write_intent and csr_op[1:0], preserving funct3[2].
-    A nonzero rs1 field denotes a write regardless of the register value;
-    CSRRW and CSRRWI always write. These cases preserve funct3.
+    A nonzero rs1 field denotes a write regardless of the register value.
+    CSRRW and CSRRWI always write. Immediate forms pass a zero-extended
+    five-bit operand. Register forms await the value from the CDB.
     """
     dut_if = await _setup(dut)
 
@@ -1771,7 +1772,7 @@ async def test_csr_write_intent_from_encoding(dut: Any) -> None:
     ]
     for slot in (1, 2):
         for op, funct3 in forms:
-            for rs1 in (0, 7):
+            for rs1 in range(32):
                 writes = (funct3 & 0b011) == 0b001 or rs1 != 0
                 want_op = funct3 if writes else funct3 & 0b100
                 csr = {
@@ -1807,6 +1808,10 @@ async def test_csr_write_intent_from_encoding(dut: Any) -> None:
                 )
                 assert req["csr_op"] == want_op, (
                     f"{case}: csr_op={req['csr_op']:03b}, want {want_op:03b}"
+                )
+                expected = rs1 if op == CSR_IMM else 0
+                assert req["csr_write_data"] == expected, (
+                    f"{case}: csr_write_data={req['csr_write_data']:#x}, want {expected:#x}"
                 )
 
 
