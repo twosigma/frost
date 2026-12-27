@@ -33,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from itertools import chain, zip_longest
 from pathlib import Path
@@ -29620,14 +29621,36 @@ class FormalArtifactError(ValueError):
 class FormalRunner:
     """Run SymbiYosys tasks from the repository's formal/ directory."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, keep_failed: Path | None = None) -> None:
         """Initialize runner with paths."""
         self.test_dir = Path(__file__).parent.resolve()
         self.root_dir = self.test_dir.parent
         self.formal_dir = self.root_dir / FORMAL_DIR
+        self.keep_failed = keep_failed
 
         if not self.formal_dir.exists():
             raise FileNotFoundError(f"Formal directory not found: {self.formal_dir}")
+
+    def _retain_run(
+        self, temporary: Path, destination: Path, target: str, task: str
+    ) -> None:
+        """Move a failed attempt outside the temporary directory's cleanup."""
+        try:
+            destination.mkdir(parents=True, exist_ok=True)
+            receipt = Path(
+                tempfile.mkdtemp(prefix=f"{target}-{task}-", dir=destination)
+            )
+            shutil.move(temporary, receipt / "run")
+        except OSError as error:
+            print(
+                f"{target}:{task}: could not retain proof files: {error}",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"{target}:{task}: proof files saved in {receipt / 'run'}",
+                file=sys.stderr,
+            )
 
     def verify_model_artifacts(
         self,
@@ -29803,7 +29826,14 @@ class FormalRunner:
         timeout = formal_task_timeout_s(target.name, task)
         deadline = time.monotonic() + timeout
         check_fatal_frame = (target.name, task) in FATAL_START_FRAME_TASKS
-        with tempfile.TemporaryDirectory(prefix="frost-sby-") as tmp_dir:
+        with (
+            tempfile.TemporaryDirectory(prefix="frost-sby-") as tmp_dir,
+            ExitStack() as failure,
+        ):
+            if self.keep_failed is not None:
+                failure.callback(
+                    self._retain_run, Path(tmp_dir), self.keep_failed, target.name, task
+                )
             workdir = Path(tmp_dir) / f"{target.name}_{task}"
             yosys_wrapper = write_yosys_header_wrapper(
                 Path(tmp_dir) / "yosys_wrapper.py",
@@ -29843,7 +29873,8 @@ class FormalRunner:
                 )
 
             result = run_sby(workdir, timeout)
-            if _yosys_memid_prep_crash(result, workdir):
+            preparation_crashed = _yosys_memid_prep_crash(result, workdir)
+            if preparation_crashed:
                 remaining = deadline - time.monotonic()
                 if remaining > 0:
                     print(
@@ -29889,6 +29920,12 @@ class FormalRunner:
                         result.stdout = (result.stdout or "") + (replay.stdout or "")
                         result.stderr = (result.stderr or "") + (replay.stderr or "")
                     result.returncode = replay.returncode
+            if (
+                self.keep_failed is not None
+                and not preparation_crashed
+                and not self.check_for_errors(result)[0]
+            ):
+                failure.pop_all()
             return result
 
     def check_for_errors(
@@ -29969,6 +30006,60 @@ class FormalRunner:
             else:
                 info["passed"] = True
         return info
+
+
+@pytest.mark.parametrize("outcome", ("pass", "fail", "timeout", "retry"))
+def test_keep_failed_proof_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    """Keep the run directory through errors and successful retries."""
+    original_run = subprocess.run
+    attempts: list[Path] = []
+
+    def simulate_sby(
+        command: list[str], **options: Any
+    ) -> subprocess.CompletedProcess[str]:
+        if command[0] != "sby":
+            return original_run(command, **options)
+        attempt = Path(command[command.index("-d") + 1])
+        attempts.append(attempt)
+        attempt.mkdir()
+        (attempt / "logfile.txt").write_text("engine transcript\n", encoding="utf-8")
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(command, options["timeout"])
+        if outcome == "retry" and len(attempts) == 1:
+            return subprocess.CompletedProcess(command, 16, "", "")
+        if outcome == "fail":
+            return subprocess.CompletedProcess(command, 2, "DONE (FAIL, rc=2)", "")
+        passed = "engine_0 (smtbmc) returned pass\nDONE (PASS, rc=0)"
+        return subprocess.CompletedProcess(command, 0, passed, "")
+
+    monkeypatch.setattr(subprocess, "run", simulate_sby)
+    monkeypatch.setattr(FormalRunner, "verify_model_artifacts", lambda *args: None)
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "_yosys_memid_prep_crash",
+        lambda result, workdir: result.returncode == 16,
+    )
+    destination = tmp_path / "saved proof"
+    runner = FormalRunner(keep_failed=destination)
+    target = next(item for item in FORMAL_TARGETS if item.name == "fp_pipe_lzc")
+
+    if outcome == "timeout":
+        with pytest.raises(subprocess.TimeoutExpired):
+            runner.run_formal(target, "prove")
+    else:
+        result = runner.run_formal(target, "prove")
+        assert result.returncode == (2 if outcome == "fail" else 0)
+
+    saved = sorted(destination.glob("*/run/*/logfile.txt"))
+    if outcome == "pass":
+        assert not saved
+    else:
+        assert [path.parent.name for path in saved] == [
+            attempt.name for attempt in attempts
+        ]
+    assert all(not attempt.exists() for attempt in attempts)
 
 
 @pytest.mark.parametrize(
@@ -32119,6 +32210,12 @@ With pytest:
         help="Show full sby output (default: summaries and failure details)",
     )
     parser.add_argument(
+        "--keep-failed",
+        type=Path,
+        metavar="DIRECTORY",
+        help="Save staged files, models and witnesses for failed or retried runs",
+    )
+    parser.add_argument(
         "--list-targets",
         action="store_true",
         help="List targets and task descriptions, then exit",
@@ -32204,7 +32301,7 @@ With pytest:
         print("Error: sby (SymbiYosys) is not installed or not in PATH")
         return 1
 
-    runner = FormalRunner()
+    runner = FormalRunner(keep_failed=args.keep_failed)
 
     failed = []
     passed = 0

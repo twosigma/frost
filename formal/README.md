@@ -11,6 +11,14 @@ in `FORMAL_TARGETS`. An explicit `--target` also selects an entry's
 `local_tasks` or a target from `LOCAL_FORMAL_TARGETS`. A CI job
 skips a task whose inputs are unchanged since a run in which
 it passed ([reuse in CI](../tests/README.md#reusing-formal-and-synthesis-results)).
+
+To diagnose a local run, pass `--keep-failed DIRECTORY` along with the target
+and task. The runner saves the staged sources, generated models, logs and any
+witness for a failure or timeout. It also saves both attempts when automatic
+retry recovers a preparation error. Each retained run uses a new subdirectory
+and the runner prints its location. Successful first attempts use temporary
+storage.
+
 Most properties live in the RTL module they check, under
 `ifdef FORMAL`. The `.sv` harnesses in this directory hold the proofs that
 connect several modules or compare two instances of one. `read_slang` defines
