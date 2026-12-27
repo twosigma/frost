@@ -118,7 +118,7 @@ hierarchy -check -top coherence_l1d
 script free_undefined.ys
 # Serial retirement directly aliases write_actions. Preserve the named
 # check where prep otherwise merges it before the property selection.
-joint_m8_h32_w0_p1: setattr -set keep 1 c:*p_joint_feed_retire
+serial: setattr -set keep 1 c:*p_joint_feed_retire
 prep -top coherence_l1d -flatten
 # Retain the complete environment. Neither progress assumptions nor the
 # restricted two-load overlap trace are used by these safety jobs.

@@ -6303,9 +6303,8 @@ class AtomicDrain(ReadOrder):
                 if self.decision is None and self.get("read_miss"):
                     self.decision = self.cycles, self.drain_state()
                 if (
-                    self.decision is not None
-                    and self.acquire is None
-                    and self.get("phase_q") == 3  # Acquire
+                    self.acquire is None
+                    and (self.get("direct_get") or self.get("phase_q") == 3)
                     and self.get("operation_q") == 0  # ReadOp
                     and self.get("ep_accept")
                 ):
@@ -6462,7 +6461,10 @@ async def amo_waiting_before_load_acquire(dut: Any) -> None:
             # A miss committed before the registered block takes effect
             # may finish. No further demand may enter behind it.
             assert not decision_state[2]
-            assert acquire_state[0] == t_decision + 1
+            # The free endpoint accepts on the hit-port miss before
+            # the controller's reply, with neither drain nor block set.
+            assert acquire_state[0] == t_decision - 1
+            assert acquire_state[3:] == (0, 0)
             assert u_done_cycle[a_addr] < u_done_cycle[b_addr]
         else:
             assert acquire_state[0] > u_done_cycle[b_addr] and not acquire_state[3]
@@ -6530,13 +6532,9 @@ async def sc_waiting_before_load_acquire(dut: Any) -> None:
             assert state == (1, 1, 1)
             assert capture > first_release and (sc, drain, blocked) == (0, 0, 0)
         else:
-            # The decision commits this load. The registered block may rise
-            # on its capture edge, but the load must drain before the SC issues.
-            assert capture == decision + 1
-            if sc_delay == 4:
-                assert state == (1, 0, 0) and (sc, drain, blocked) == (1, 1, 1)
-            else:
-                assert state == (0, 0, 0) and (sc, drain, blocked) == (1, 0, 0)
+            # The load acquired before SC arrived and must drain first.
+            assert capture == decision - 1 and (sc, drain, blocked) == (0, 0, 0)
+            assert state == (int(sc_delay == 4), 0, 0)
         assert b.cycles - decision <= 512
         assert b.responses == [(0, b.word(a_addr), 0)]
         assert b.sc_results == [(1, 0)]
@@ -6586,9 +6584,12 @@ async def sc_at_load_miss_decision(dut: Any) -> None:
         await b.set(i_sc_valid=1, i_sc_address=base, i_sc_size=3, i_sc_tag=7)
         decision = b.cycles
         assert not b.get("load_block") and not b.get("o_sc_ready")
+        # The endpoint can already own the read when the tag reply arrives.
+        early = b.get("o_d_valid") if b.get("direct_sent_q") else 0
         await b.tick()
         assert b.get("drain_q") and b.get("load_block")
-        capture = b.get("ep_accept")
+        assert not (early and b.get("ep_accept"))
+        capture = early or b.get("ep_accept")
         await b.wait("o_sc_ready")
         await b.tick()
         await b.set(i_sc_valid=0)

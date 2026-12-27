@@ -83,8 +83,11 @@ always_comb begin
       f_go_acquire_owners = 1'b0;
     if (live[ep] && (operation_q == ReadOp || operation_q == LookaheadOp) &&
         (phase_q == LookupWait || phase_q == LocalCheck || phase_q == Acquire) &&
-        same_line_q[ep] != (f_go_sector[ep][ADDR_WIDTH-6:1] == lookup_addr_q[ADDR_WIDTH-1:6] &&
-                            (f_go_sector[ep][0] == lookup_addr_q[5] || f_go_zero[ep])))
+        // The sampled bit describes owners live before the last edge.
+        // A direct GetS also owns its sector on the reply edge.
+        (same_line_q[ep] || (direct_sent_q && acq_ep_q == EpBits'(ep))) !=
+        (f_go_sector[ep][ADDR_WIDTH-6:1] == lookup_addr_q[ADDR_WIDTH-1:6] &&
+         (f_go_sector[ep][0] == lookup_addr_q[5] || f_go_zero[ep])))
       f_go_compared_owners = 1'b0;
     for (int other = ep + 1; other < MISSES; other++)
     if (live[ep] && live[other] && f_go_sector[ep] == f_go_sector[other]) f_go_distinct[ep] = 1'b0;
@@ -97,6 +100,10 @@ always_comb begin
         f_go_modified = f_go_entry[FArrTagBits+:2] == 2'b11 &&
             (f_arr_phase != 4'd0 || set_i < int'(f_arr_init_set));
         f_go_resident = {f_go_entry[FArrTagBits-1:0], FArrSetBits'(set_i)};
+        // Even a clean resident sector must veto an early acquisition.
+        if (direct_get && f_go_entry[FArrTagBits+:2] != 0 &&
+            f_go_resident == acquisition.addr[ADDR_WIDTH-1:5])
+          f_go_acquire_ok[ep] = 1'b0;
         if (f_go_modified) begin
           if (ep == 0 && live[ep] && |f_ep_phase[ep][6:5] && f_go_resident == f_go_sector[ep])
             f_go_release_modified = 1'b1;
@@ -120,6 +127,9 @@ always_comb begin
               f_go_resident == lookup_addr_q[ADDR_WIDTH-1:5])
             f_go_local_absent = 1'b0;
         end
+        if (direct_shadow && lookup_addr_q[5+:FArrSetBits] == FArrSetBits'(set_i) &&
+            f_go_copy_rdata[way*FArrEntryBits+:FArrEntryBits] != f_go_entry)
+          f_go_copies = 1'b0;
         if (hint_port2_q && hint_addr_q[5+:FArrSetBits] == FArrSetBits'(set_i) &&
             f_go_copy_rdata[way*FArrEntryBits+:FArrEntryBits] != f_go_entry)
           f_go_hint_read = 1'b0;
@@ -155,7 +165,10 @@ always_ff @(posedge i_clk)
       assert (f_go_store_acquire_owners &&
           lookup_addr_q[ADDR_WIDTH-1:5] == pending_addr_q[ADDR_WIDTH-1:5]);
     p_go_compared_owners : assert (f_go_compared_owners);
-    p_go_copies : assert (f_go_copies);
+    p_go_copies :
+    assert (f_go_copies &&
+        (!direct_shadow || (f_go_hp2_valid &&
+         f_go_hp2_addr[ADDR_WIDTH-1:5] == lookup_addr_q[ADDR_WIDTH-1:5])));
     p_go_array_init : assert (!f_go_init_done || f_arr_phase != 4'd0);
     p_go_read_kinds : assert (f_go_read_kinds);
     p_go_store_sample : assert (f_go_store_sample);

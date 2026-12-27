@@ -7542,6 +7542,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Three-miss stream confirmation, isolated record pairs, bounded look-ahead and cancellation at page replacement",
     ),
     "coherence_l1d_overlap_races": CocotbRunConfig(
+        # Also checks the four-cycle load miss and same-sector exclusion.
         verilator_extra_args=(
             "--assert",
             "-GCACHE_BYTES=512",

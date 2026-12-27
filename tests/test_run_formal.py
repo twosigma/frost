@@ -17118,7 +17118,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=238,
-        all_points=35504,
+        all_points=35991,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -17128,7 +17128,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=696,
+        registers=697,
         clock="i_clk",
         paired_free=576,
         gold_only_free=57,
@@ -17141,8 +17141,8 @@ TWIN_COMPARISONS = {
         initialized_nets=4,
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
-        primitive_points=242,
-        all_points=45788,
+        primitive_points=243,
+        all_points=46342,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -17152,9 +17152,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=752,
+        registers=755,
         clock="i_clk",
-        paired_free=592,
+        paired_free=593,
         gold_only_free=55,
         gate_only_free=160,
         equiv_free=48,
@@ -17165,8 +17165,8 @@ TWIN_COMPARISONS = {
         initialized_nets=4,
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
-        primitive_points=244,
-        all_points=70382,
+        primitive_points=245,
+        all_points=71005,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -17176,9 +17176,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=878,
+        registers=880,
         clock="i_clk",
-        paired_free=645,
+        paired_free=646,
         gold_only_free=58,
         gate_only_free=163,
         equiv_free=7,
@@ -17189,8 +17189,8 @@ TWIN_COMPARISONS = {
         initialized_nets=4,
     ),
     ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
-        primitive_points=244,
-        all_points=70336,
+        primitive_points=245,
+        all_points=70959,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -17200,9 +17200,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=868,
+        registers=870,
         clock="i_clk",
-        paired_free=645,
+        paired_free=646,
         gold_only_free=58,
         gate_only_free=163,
         equiv_free=7,
@@ -21953,7 +21953,7 @@ def test_coherence_l1d_filter_overlap_contract() -> None:
         assert f"select -assert-count 8 {checks} c:*p_joint_feed_sealed %i" in script
         assert f"select -assert-count 1 {checks} c:*p_joint_feed_retire %i" in script
         keep_retire = "setattr -set keep 1 c:*p_joint_feed_retire"
-        assert (keep_retire in script) == name.startswith("joint_m8_h32_w0_p1_")
+        assert (keep_retire in script) == ("_w0_" in name)
         if keep_retire in script:
             assert script.index(keep_retire) < script.index(
                 "prep -top coherence_l1d -flatten"
