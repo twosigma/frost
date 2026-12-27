@@ -75,6 +75,7 @@ void portable_init(core_portable *p, int *argc, char *argv[])
 }
 
 #ifdef FROST_PGO_DUMP
+void abort(void) __attribute__((noreturn));
 void pgo_dump(void);
 #endif
 
@@ -82,7 +83,13 @@ void portable_fini(core_portable *p)
 {
     p->portable_id = 0;
 #ifdef FROST_PGO_DUMP
-    /* PGO training build only: stream this run's gcda out over HTIF. */
+    /* CoreMark checks the three CRCs for this seed and size combination. */
+    const core_results *res =
+        (const core_results *) ((const char *) p - offsetof(core_results, port));
+    if (res->seed1 != 8 || res->seed2 != 8 || res->seed3 != 8 ||
+        res->datasize != 1200 / NUM_ALGORITHMS || res->execs != ALL_ALGORITHMS_MASK ||
+        res->err != 0)
+        abort();
     pgo_dump();
 #endif
 }

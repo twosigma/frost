@@ -1286,3 +1286,59 @@ if os.getenv("FROST_TEST_BF16"):
                         await injector.run(op, rm, value ^ (1 << bit))
                         assert int(dut.o_last_latency.value) == 4
         _check_counters(dut, injector.count)
+
+
+@cocotb.test()
+async def test_late_exact_digits(dut: Any) -> None:
+    """Check exact exits at every attainable digit and the encodings on either side."""
+    await setup(dut)
+    inj = Injector(dut)
+    unified = _expected_div_unit()
+
+    async def check(op: str, a: int, b: int, cycles: int) -> None:
+        for rm in ROUNDING_MODES:
+            await inj.run(op, rm, a, b)
+            if unified:
+                actual = int(dut.o_last_latency.value)
+                assert actual == cycles, (op, rm, hex(a), hex(b), actual, cycles)
+
+    for fmt, width, frac, bias, div_steps, root_steps in (
+        ("H", 16, 10, 15, 4, 4),
+        ("S", 32, 23, 127, 7, 8),
+        ("D", 64, 52, 1023, 14, 18),
+    ):
+        high = MASK64 ^ ((1 << width) - 1)
+        unit = 1 << frac
+        for k in range(2, frac):
+            # Divide 1.5 * (1 + 2^-k) at the minimum normal exponent
+            # by 1.5 * 2^(frac-k+1). In units of the least subnormal
+            # the quotient is exactly 2^(k-1) + 1/2. Its neighbors
+            # cannot divide exactly because their numerators lack a
+            # factor of three. The unrounded significand ratio divided
+            # by two needs k+1 bits, four per digit, then a zero check.
+            a = 3 * unit // 2 + (3 * unit >> (k + 1))
+            b = ((bias + frac - k + 1) << frac) | (unit >> 1)
+            digits = (k + 4) // 4
+            for delta in (-1, 0, 1):
+                steps = div_steps if delta else min(div_steps, digits + 1)
+                for sign in (0, 1 << (width - 1)):
+                    await check(
+                        f"FDIV_{fmt}", high | sign | (a + delta), high | b, 5 + steps
+                    )
+
+        for shift in (0, 2):
+            # (1 + 2^-k)^2, optionally scaled by 2^(emin-2).
+            # The first k bits of the root fraction take ceil(k/3)
+            # digits. An adjacent input can have a zero partial
+            # remainder with unconsumed radicand bits still to come.
+            for k in range(2, (frac - shift) // 2 + 1):
+                square = unit + (unit >> (k - 1)) + (unit >> (2 * k))
+                a = square >> shift if shift else (bias - 1) * unit + square
+                digits = (k + 2) // 3
+                for delta in (-1, 0, 1):
+                    steps = root_steps if delta else digits + 1
+                    await check(
+                        f"FSQRT_{fmt}", high | (a + delta), 0, 4 + shift + steps
+                    )
+    _check_counters(dut, inj.count)
+    dut._log.info("exact digits and adjacent encodings: %d vectors", inj.count)

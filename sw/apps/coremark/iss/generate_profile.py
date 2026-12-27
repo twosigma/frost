@@ -114,6 +114,7 @@ def build(work_dir: Path, tune_flags: list[str]) -> Path:
         '-DMEM_LOCATION="STACK"',
         # The official profile data set: PROFILE_RUN, seeds 8/8/8.
         "-DTOTAL_DATA_SIZE=1200",
+        "-DPROFILE_RUN=1",
         '-DCOMPILER_VERSION="iss"',
         '-DCOMPILER_FLAGS="iss"',
         "-DFROST_PGO_DUMP=1",
@@ -162,9 +163,10 @@ def run_and_merge(elf_path: Path, work_dir: Path) -> None:
             ["spike", f"--isa=rv64{EXTENSIONS}", str(elf_path)],
             check=True,
             stdout=stream,
+            timeout=60,
         )
     if b"GCOV-ABORT" in stream_path.read_bytes():
-        raise RuntimeError("the gcov dumper aborted; see iss/pgo_dump.c")
+        raise RuntimeError("CoreMark profile run or counter dump aborted")
     subprocess.run(
         [f"{RISCV_PREFIX}gcov-tool", "merge-stream", stream_path.name],
         cwd=work_dir,
@@ -197,15 +199,22 @@ def main() -> int:
             return 1
 
     tune_flags = arguments.tune_flags or list(DEFAULT_TUNE_FLAGS)
+    subprocess.run(
+        ["make", "-s", "COREMARK_PGO=0", "check-sources"],
+        cwd=APP_DIR,
+        check=True,
+        timeout=30,
+    )
     with tempfile.TemporaryDirectory(prefix="coremark_pgo_") as temporary:
         work_dir = Path(temporary)
         elf_path = build(work_dir, tune_flags)
         run_and_merge(elf_path, work_dir)
-        for name in PROFILED_SOURCES:
-            source = work_dir / f"sw.elf-{name}.gcda"
-            if not source.exists():
-                print(f"error: {source.name} was not produced", file=sys.stderr)
-                return 1
+        profiles = [work_dir / f"sw.elf-{name}.gcda" for name in PROFILED_SOURCES]
+        missing = [path.name for path in profiles if not path.is_file()]
+        if missing:
+            print(f"error: missing profiles {', '.join(missing)}", file=sys.stderr)
+            return 1
+        for source in profiles:
             shutil.copy(source, APP_DIR / source.name)
             print(f"installed {source.name}")
     return 0

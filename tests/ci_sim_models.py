@@ -38,13 +38,10 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import ci_reuse
-from ci_transfers import artifact_download_can_retry
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 STORE = ROOT / ".ci-sim-models"
-DOWNLOAD_TIMEOUT_SECONDS = 40
-DOWNLOAD_RETRY_DELAYS = (10, 30, 80)
 DOWNLOAD_WORKERS = 2
 DDR_PARAMETERS = ("DDR_MODEL_LATENCY", "DDR_MODEL_LATENCY_JITTER", "DDR_MODEL_REORDER")
 SOURCE_SUFFIXES = (
@@ -81,12 +78,18 @@ CACHE_BUILD_FILES = (
     "tests/ci_sim_models.py",
     "tests/coverage_toggle.py",
     "tests/coverage_toggle.json",
+)
+CACHE_NATIVE_RUNNER_FILES = (
     "tests/native_benchmark_runner.py",
     "tests/native_result.py",
-    "tests/rvv_simulator.py",
-    "tests/test_riscv_vector_tests.py",
 )
 CACHE_NATIVE_BUILD_FILES = ("verif/ddr_timing.py",)
+CACHE_RVV_BUILD_FILES = (
+    "tests/rvv_simulator.py",
+    "tests/rvv_sum_operands.py",
+    "tests/suite_guard.py",
+    "tests/test_riscv_vector_tests.py",
+)
 # Exported for ci_sim_reuse.py (whole-tree static inputs for simulation reuse).
 CACHE_FULL_TREES = ("hw", "asic/sram")
 CACHE_SUFFIX_TREES = ("boards", "tests/fixtures")
@@ -930,8 +933,9 @@ def build_bundle(models: list[dict], output: Path) -> None:
 
 
 def download(artifact: str, *, allowed_keys: Collection[str] | None = None) -> None:
-    """Retry transfers unless the failure is permanent, using fresh storage."""
-    attempts = len(DOWNLOAD_RETRY_DELAYS) + 1
+    """Transfer a simulator artifact and extract only the requested models."""
+    from ci_transfers import downloaded_simulator
+
     wanted = (
         None
         if allowed_keys is None
@@ -939,62 +943,23 @@ def download(artifact: str, *, allowed_keys: Collection[str] | None = None) -> N
             _validate_model_key(key, label="allowed model key") for key in allowed_keys
         )
     )
-    for attempt in range(attempts):
-        print(
-            f"{artifact}: download attempt {attempt + 1}/{attempts} "
-            f"(timeout {DOWNLOAD_TIMEOUT_SECONDS}s)",
-            flush=True,
-        )
-        try:
-            with TemporaryDirectory(dir=STORE) as directory:
-                subprocess.run(
-                    [
-                        "gh",
-                        "run",
-                        "download",
-                        os.environ["GITHUB_RUN_ID"],
-                        "--name",
-                        artifact,
-                        "--dir",
-                        directory,
-                    ],
-                    check=True,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    timeout=DOWNLOAD_TIMEOUT_SECONDS,
-                )
-                src_root = Path(directory)
-                if wanted is None:
-                    _reject_symlinks(src_root, context=artifact)
-                    shutil.copytree(src_root, STORE, symlinks=False, dirs_exist_ok=True)
-                else:
-                    for entry in sorted(src_root.iterdir()):
-                        if entry.name not in wanted:
-                            continue
-                        if entry.is_symlink():
-                            raise ValueError(
-                                f"{artifact}: refusing symlinked model entry {entry.name!r}"
-                            )
-                        if entry.is_dir():
-                            _reject_symlinks(entry, context=f"{artifact}/{entry.name}")
-                            shutil.copytree(
-                                entry,
-                                STORE / entry.name,
-                                symlinks=False,
-                                dirs_exist_ok=False,
-                            )
+    with downloaded_simulator(artifact, STORE) as src_root:
+        if wanted is None:
+            _reject_symlinks(src_root, context=artifact)
+            shutil.copytree(src_root, STORE, symlinks=False, dirs_exist_ok=True)
             return
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-            if isinstance(error, subprocess.CalledProcessError):
-                if error.stderr:
-                    print(error.stderr.rstrip(), file=sys.stderr)
-                if not artifact_download_can_retry(error.stderr or ""):
-                    raise
-            if attempt == attempts - 1:
-                raise
-            delay = DOWNLOAD_RETRY_DELAYS[attempt]
-            print(f"{artifact}: {error}; retrying in {delay}s", flush=True)
-            time.sleep(delay)
+        for entry in sorted(src_root.iterdir()):
+            if entry.name not in wanted:
+                continue
+            if entry.is_symlink():
+                raise ValueError(
+                    f"{artifact}: refusing symlinked model entry {entry.name!r}"
+                )
+            if entry.is_dir():
+                _reject_symlinks(entry, context=f"{artifact}/{entry.name}")
+                shutil.copytree(
+                    entry, STORE / entry.name, symlinks=False, dirs_exist_ok=False
+                )
 
 
 def receive(request: dict) -> None:
@@ -1481,15 +1446,20 @@ def verilator_cache_inputs(
     if need_fixtures:
         walk(repo / "tests/fixtures", suffix_filter=SOURCE_SUFFIXES)
 
-    for rel_file in CACHE_BUILD_FILES:
+    build_files = list(CACHE_BUILD_FILES)
+    # The Cocotb producer runs Make with a normalized configuration. Only
+    # native producers load these Python runners, directly or via the RVV CLI.
+    if not models or any("native" in model or "vlen" in model for model in models):
+        build_files.extend(CACHE_NATIVE_RUNNER_FILES)
+    if any("native" in model for model in models):
+        build_files.extend(CACHE_NATIVE_BUILD_FILES)
+    # Only the generated-vector model builder invokes the RVV suite's CLI.
+    if not models or any("vlen" in model for model in models):
+        build_files.extend(CACHE_RVV_BUILD_FILES)
+    for rel_file in build_files:
         path = (repo / rel_file).resolve()
         if path.is_file():
             files.add(path)
-    if any("native" in model for model in models):
-        for rel_file in CACHE_NATIVE_BUILD_FILES:
-            path = (repo / rel_file).resolve()
-            if path.is_file():
-                files.add(path)
 
     return sorted(files)
 

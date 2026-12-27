@@ -37,12 +37,9 @@ from ci_formal import (
 )
 from ci_matrix import WORKFLOW, workflow_jobs
 from ci_parallel import _cocotb_memory_peaks
-from ci_sim_models import (
-    DOWNLOAD_RETRY_DELAYS,
-    DOWNLOAD_TIMEOUT_SECONDS,
-    DOWNLOAD_WORKERS,
-)
+from ci_sim_models import DOWNLOAD_WORKERS
 from ci_sim_plan import compile_keyword_matcher, plan, registry_tests
+from ci_transfers import SIMULATOR_DOWNLOAD_TIMEOUT, SIMULATOR_RETRY_DELAYS
 from ci_verilator import (
     FETCH_BRAM,
     HOSTED_SECONDS_FILE,
@@ -742,10 +739,10 @@ def test_simulator_download_retries_fit_setup_budgets(
     """Keep all transfer attempts and backoffs inside existing setup allowances."""
     _, consumers = plan(full, matrix(campaign, 1, "", 20), toggle=toggle, event=event)
     jobs = workflow_jobs()
-    per_artifact = DOWNLOAD_TIMEOUT_SECONDS * (len(DOWNLOAD_RETRY_DELAYS) + 1)
-    per_artifact += sum(DOWNLOAD_RETRY_DELAYS)
-    assert DOWNLOAD_TIMEOUT_SECONDS > 0
-    assert DOWNLOAD_RETRY_DELAYS and all(delay > 0 for delay in DOWNLOAD_RETRY_DELAYS)
+    per_artifact = SIMULATOR_DOWNLOAD_TIMEOUT * (len(SIMULATOR_RETRY_DELAYS) + 1)
+    per_artifact += sum(SIMULATOR_RETRY_DELAYS)
+    assert SIMULATOR_DOWNLOAD_TIMEOUT > 0
+    assert SIMULATOR_RETRY_DELAYS and all(delay > 0 for delay in SIMULATOR_RETRY_DELAYS)
     for job, shards in consumers.items():
         fetch = next(
             step

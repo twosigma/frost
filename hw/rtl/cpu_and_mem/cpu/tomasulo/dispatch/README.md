@@ -194,8 +194,12 @@ recovery and predictor training.
 
 The `dispatch` cocotb target covers stalls, station routing, source
 resolution and renaming, two-slot bundles, checkpoints, immediates, and
-rounding modes. The `dispatch_admission` formal target checks the bundle
-admission equations with `SLOT2_VALID_FROM_BUNDLE` off and on.
+rounding modes. A stalled integer pair retries across the tag wrap. Both
+station packets and the registered repair requests are checked against the
+last writer of each source in program order. Two more pairs check that the
+second instruction waits for the first only on a register of the same file.
+The `dispatch_admission` formal target checks the bundle admission equations
+with `SLOT2_VALID_FROM_BUNDLE` off and on.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.

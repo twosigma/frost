@@ -58,6 +58,10 @@ Original Author: Shay Gal-on
 #ifndef HAS_PRINTF
 #define HAS_PRINTF 1
 #endif
+/* The UART formatter supports the C99 unsigned 32-bit format. */
+#ifndef HAS_C99
+#define HAS_C99 1
+#endif
 #include "uart.h"
 #define printf uart_printf
 
@@ -84,11 +88,11 @@ typedef uint64_t CORE_TICKS;
 /* ee_ptr_int must hold a pointer without truncation. */
 typedef signed short ee_s16;
 typedef unsigned short ee_u16;
-typedef signed int ee_s32;
+typedef int32_t ee_s32;
 typedef float ee_f32;
 typedef float ee_f16;
 typedef unsigned char ee_u8;
-typedef unsigned int ee_u32;
+typedef uint32_t ee_u32;
 typedef uintptr_t ee_ptr_int;
 typedef size_t ee_size_t;
 /* Round up to a 4-byte boundary for the matrix input blocks. */
