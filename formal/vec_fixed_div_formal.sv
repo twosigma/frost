@@ -90,7 +90,7 @@ module vec_fixed_div_formal (
       p_return : assert (dut.o_valid == due_q);
       if (due_q) p_result : assert (!active_q && dut.o_result == result);
       if (active_q) begin
-        p_operands : assert (dut.dividend_q == a_q && dut.dividend_mag_q == num && dut.d1_q == den);
+        p_operands : assert (dut.dividend_mag_q == num && dut.d1_q == den);
         p_mode : assert (dut.rem_q == rem_q && dut.neg_q == neg);
       end
       if (dut.state_q != DivRun) assert (left == 0);

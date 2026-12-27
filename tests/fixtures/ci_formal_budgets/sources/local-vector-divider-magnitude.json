@@ -1,0 +1,5 @@
+{
+  "local-vector-divider-magnitude": {
+    "description": "CPU seconds for each complete test_run_formal.py invocation with its descendants in the project image and YOSYS_MAX_THREADS=1. Each task uses the larger of the maximum resident set reported by wait4 and the process tree resident set sampled every 0.2 s, plus 20 percent. The scheduler also considers all previous memory peaks."
+  }
+}
