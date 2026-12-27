@@ -6167,9 +6167,11 @@ preprocessing and needs no temporal induction or reset reachability
 assumption. When every equivalence cell proves, the transition is equivalent.
 Otherwise a SAT miter checks every observable output and paired next-state bit
 with undefined-bit tracking. A synthesis `keep_hierarchy` attribute on the
-module is removed first, so the miter flattens both designs. The miter proves
-one output group at a time, selecting its complete input cone and the
-generated defined-input assumptions. A cut with more than 4,096 observed
+module is removed first, so the miter flattens both designs. The checker
+folds complementary Boolean rails in the defined-input constraints from
+undefined-bit tracking. It proves the resulting constraints by SAT before
+removing them. Each subsequent query selects the complete input cone of its
+output group. A cut with more than 4,096 observed
 ports compares each large family of them, names that differ only in their
 indices, in groups of up to 256 bits: the Xilinx view's `coherence_home`
 observes 21,437 ports, most of them single pins of per-bit LUT primitives,
@@ -6193,14 +6195,14 @@ a function's result undefined outside the branch that calls it; in
 CRC chains, which then share no structure with slang's, and SAT on the
 combined comparison does not finish. Their refined parts prove at word level,
 where the second stage queries each part first, 20 seconds per query within
-120 seconds. Parts still open go to the same netlist reduced to their
-combined input cones, mapped to gates with constants folded and equivalent
-nodes merged by ABC (`techmap`, `opt -fast`, `abc -g simple`), and are
-queried again. Shift and part-select amounts with few run-time bits fold
-there: `coherence_home_engine` writes bytes at a run-time half-line offset,
-and at word level each 32-bit group of its 512-bit line kept every 512-bit
-shift whole. Every comparison must report completed proofs;
-`observations.json` maps groups back to the original ports. This fallback
+120 seconds. The bit-level fallback maps the cones of up to 32 open
+observation groups at a time. It reduces operand widths after encoding
+undefined bits. Gate mapping folds shift and part-select amounts with few
+run-time bits, and ABC merges equivalent Boolean nodes. This bounds the
+number of cones mapped together when a datapath has wide shifts or
+variable-index selects. Every open definedness and value check must reach
+a partition and report a completed proof. `observations.json` maps groups
+back to the original ports. This fallback
 permits different internal wires without accepting a different transition.
 Do not add `equiv_simple -short`: the signed FMA regression passes
 incorrectly with that option in the pinned tool. Unsupported state layouts,
