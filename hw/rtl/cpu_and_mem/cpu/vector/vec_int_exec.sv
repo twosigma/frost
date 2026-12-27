@@ -2393,6 +2393,8 @@ module vec_int_exec #(
 `ifndef SYNTHESIS
 `ifndef FORMAL
   logic ie_reset_seen_q = 1'b0;
+  logic perm_active_q;
+  wire  perm_active = state == SLIDE_RUN || state == GATHER_RUN || state == COMP_RUN;
   logic rd_slot_q, rd_slot_d1_q, rd_slot_d2_q;
   logic [MulStages-2:0] gm_uses_old_vd_q;
   logic ex_uses_old_vd;
@@ -2405,6 +2407,7 @@ module vec_int_exec #(
     rd_slot_d1_q     <= !i_rst && rd_slot_q;
     rd_slot_d2_q     <= !i_rst && rd_slot_d1_q;
     gm_uses_old_vd_q <= i_rst ? '0 : {gm_uses_old_vd_q[MulStages-3:0], ex_uses_old_vd};
+    perm_active_q    <= !i_rst && perm_active;
   end
   always @(posedge i_clk) begin
     if (i_rst) ie_reset_seen_q <= 1'b1;
@@ -2471,8 +2474,9 @@ module vec_int_exec #(
                  state == SLIDE_RUN || state == GATHER_RUN || state == COMP_RUN) &&
                 (gm_valid_q[MulStages-1] || red_last_sr_q[0])))
       else $error("vec_int_exec: mask/perm write collided with product/reduction write");
-      assert (!((state == SLIDE_RUN || state == GATHER_RUN || state == COMP_RUN) &&
-                we_q && (wbe_q == '0)))
+      // A final permute write can be visible after the state returns to IDLE.
+      p_perm_write_mask :
+      assert (!((perm_active || perm_active_q) && we_q && (wbe_q == '0)))
       else $error("vec_int_exec: permute/compress write with zero byte enables");
       assert (!(red_read_q[1] && ex_q.last && (ex_red_stages < 3'(RedStages)) &&
                 red_last_sr_q[ex_red_stages]))
