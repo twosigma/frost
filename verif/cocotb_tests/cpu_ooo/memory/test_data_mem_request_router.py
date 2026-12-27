@@ -142,6 +142,39 @@ async def test_fast_sq_write_done_next_cycle(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_uncached_sq_store_lanes(dut: Any) -> None:
+    """The same SQ class can select BRAM, a physical device or the DDR alias."""
+    await _setup_test(dut)
+    alias_bit = 32 if DDR_CAPACITY_LOG2_BYTES == 31 else DDR_CAPACITY_LOG2_BYTES
+    alias = CACHED_BASE | (1 << alias_bit)
+    for addr, lanes, expected in (
+        (0x1000, 0x0F, 0x0F),
+        (0x3_FFFC, 0xF0, 0xF0),
+        (0x4_0000, 0x0F, 0),
+        (MMIO_ADDR, 0x0F, 0),
+        (alias + 0x1000, 0x0F, 0),
+    ):
+        dut.i_sq_mem_write_en.value = 1
+        dut.i_sq_mem_write_is_mmio.value = 1
+        dut.i_sq_mem_write_addr.value = addr
+        dut.i_sq_mem_write_byte_en.value = lanes
+        await _settle()
+        assert int(dut.o_data_mem_addr.value) == addr
+        assert int(dut.o_data_mem_bram_byte_wr_en.value) == expected
+        assert int(dut.o_data_mem_bram_write_any.value) == bool(expected)
+        assert int(dut.o_data_mem_per_byte_wr_en.value) == lanes
+        assert not int(dut.o_data_mem_cached_byte_wr_en.value)
+        assert not int(dut.o_uncached_write_byte_en.value)
+        assert not int(dut.o_sq_mem_write_done.value)
+        await _advance_cycle(dut)
+        dut.i_sq_mem_write_en.value = 0
+        await _settle()
+        assert int(dut.o_sq_mem_write_done.value)
+        assert not int(dut.o_data_mem_bram_write_any.value)
+        await _advance_cycle(dut)
+
+
+@cocotb.test()
 async def test_cached_sq_write_handshake(dut: Any) -> None:
     """Check a cached SQ write: masked off BRAM, completes on cached done."""
     await _setup_test(dut)

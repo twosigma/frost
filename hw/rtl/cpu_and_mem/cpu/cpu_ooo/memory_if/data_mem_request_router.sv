@@ -57,7 +57,7 @@ module data_mem_request_router #(
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
     // cpu_top routes all noncached accesses through an AXI completion path.
-    // The legacy local-memory wrapper retains its one-cycle path at zero.
+    // Standalone users can select one-cycle local access with zero.
     parameter bit VARIABLE_UNCACHED = 1'b0
 ) (
     input logic [1:0] i_coherent_read_kind = '0,
@@ -96,6 +96,7 @@ module data_mem_request_router #(
     input logic [riscv_pkg::MemDataBits-1:0] i_sq_mem_write_data,
     input logic [riscv_pkg::MemStrbBits-1:0] i_sq_mem_write_byte_en,
     input riscv_pkg::mem_size_e i_sq_mem_write_size = riscv_pkg::MEM_SIZE_DOUBLE,
+    // Transfer class. This includes NC and IO mappings of low BRAM.
     input logic i_sq_mem_write_is_mmio,
     input logic i_sq_mem_write_buffered = 1'b0,
     // Registered cached-tier flag for the SQ write (parallels is_mmio).
@@ -167,8 +168,7 @@ module data_mem_request_router #(
     output logic [       riscv_pkg::MemDataBits-1:0] o_data_mem_wr_data,
     output logic [       riscv_pkg::MemStrbBits-1:0] o_data_mem_per_byte_wr_en,
     output logic [       riscv_pkg::MemStrbBits-1:0] o_data_mem_bram_byte_wr_en,
-    // Equivalent to |o_data_mem_bram_byte_wr_en; formed from arbitration
-    // terms for timing. Used by the legacy TestRIG debug store mirror.
+    // The local store snoop uses the reduction of the selected strobes.
     output logic                                     o_data_mem_bram_write_any,
     output logic                                     o_data_mem_read_enable,
     // Cached-tier write/read requests (asserted only for cached-range accesses).
@@ -237,7 +237,6 @@ module data_mem_request_router #(
   logic [                  XLEN-1:0] sq_mem_write_addr;
   logic [riscv_pkg::MemDataBits-1:0] sq_mem_write_data;
   logic [riscv_pkg::MemStrbBits-1:0] sq_mem_write_byte_en;
-  logic                              sq_mem_write_is_mmio;
   logic                              sq_mem_write_is_cached;
   logic                              amo_mem_write_en;
   logic [                  XLEN-1:0] amo_mem_write_addr;
@@ -251,7 +250,6 @@ module data_mem_request_router #(
   assign sq_mem_write_addr       = i_sq_mem_write_addr;
   assign sq_mem_write_data       = i_sq_mem_write_data;
   assign sq_mem_write_byte_en    = i_sq_mem_write_byte_en;
-  assign sq_mem_write_is_mmio    = i_sq_mem_write_is_mmio;
   assign sq_mem_write_is_cached  = i_sq_mem_write_is_cached;
   assign amo_mem_write_en        = i_amo_mem_write_en && !i_block_new_requests;
   assign amo_mem_write_addr      = i_amo_mem_write_addr;
@@ -402,10 +400,12 @@ module data_mem_request_router #(
   assign write_port_busy = sq_mem_write_en || amo_mem_write_en || i_cached_write_inflight ||
       (VARIABLE_UNCACHED && i_uncached_write_inflight);
 
-  // Low-BRAM write selects use registered request and tier flags.
+  // The physical uncached range selects BRAM even for NC and IO leaves.
+  // A device or the uncached DDR alias can carry the same SQ class bit.
   logic sq_bram_write;
   logic amo_bram_write;
-  assign sq_bram_write = sq_mem_write_en && !sq_mem_write_is_mmio && !sq_mem_write_is_cached;
+  assign sq_bram_write = sq_mem_write_en && !sq_mem_write_is_cached &&
+      ((sq_mem_write_addr - riscv_pkg::PmaUncachedBase) < riscv_pkg::PmaUncachedBytes);
   assign amo_bram_write = amo_mem_write_en && !amo_mem_write_is_cached;
 
   // Physical device and PBMT=IO reads must first pass through the
@@ -478,8 +478,7 @@ module data_mem_request_router #(
     o_data_mem_per_byte_wr_en = sq_mem_write_en ? sq_mem_write_byte_en :
                                 amo_mem_write_en ?
                                 amo_write_strobes : '0;
-    // Mask MMIO and cached writes using registered tier flags; neither may
-    // write an aliased BRAM word.
+    // Preserve the SQ byte lanes only for addresses in BRAM.
     o_data_mem_bram_byte_wr_en =
         sq_bram_write ? sq_mem_write_byte_en :
         amo_bram_write ? amo_write_strobes : '0;
@@ -820,6 +819,15 @@ module data_mem_request_router #(
       // The any-byte-written flag must equal the strobe reduction for all inputs.
       p_bram_write_any_is_strobe_reduction :
       assert (o_data_mem_bram_write_any == (|o_data_mem_bram_byte_wr_en));
+      // Exactly the stores in the uncached memory range drive BRAM lanes.
+      if (i_sq_mem_write_en && !i_block_new_requests && !i_sq_mem_write_is_cached &&
+          !i_amo_mem_write_en) begin
+        p_low_bram_sq_strobes :
+        assert (o_data_mem_bram_byte_wr_en ==
+                ((i_sq_mem_write_addr >= riscv_pkg::PmaUncachedBase &&
+                  i_sq_mem_write_addr < riscv_pkg::PmaUncachedLimit) ?
+                 i_sq_mem_write_byte_en : '0));
+      end
       p_cached_read_is_accept :
       assert (o_data_mem_cached_read_enable == (lq_mem_read_accepted && lq_mem_request_is_cached));
       p_mmio_valid_is_accept : assert (o_mmio_load_valid == lq_pending_mmio_read_accepted);
@@ -1020,6 +1028,11 @@ module data_mem_request_router #(
       cover_nc_low_bram_accept_after_write :
       cover (f_nc_hold_seen && f_nc_memory_pending && lq_pending_read_accepted &&
              o_lq_mem_request_is_mmio && !o_mmio_read_pulse);
+      cover_low_bram_pbmt_store :
+      cover (i_sq_mem_write_en && !i_block_new_requests && i_sq_mem_write_is_mmio &&
+             !i_sq_mem_write_is_cached && !i_amo_mem_write_en &&
+             i_sq_mem_write_addr == XLEN'(32'h1000) && i_sq_mem_write_byte_en == 8'h0f &&
+             o_data_mem_bram_byte_wr_en == 8'h0f);
       cover_write_and_drain_park :
       cover (lq_mem_request_valid && lq_pending_physical_device &&
              !i_sq_committed_empty && write_port_busy);

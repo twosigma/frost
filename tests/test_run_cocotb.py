@@ -6386,15 +6386,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cpu_ooo.memory.test_data_mem_request_router",
         hdl_toplevel_module="data_mem_request_router",
         description=(
-            "Memory-request arbitration under store pressure, device staging, store draining, and flush "
-            "handling"
+            "Memory-request arbitration, NC and IO store lanes, device staging, "
+            "store draining, and flush handling"
         ),
     ),
     "data_mem_request_router_axi": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.memory.test_data_mem_request_router_axi",
         hdl_toplevel_module="data_mem_request_router",
         description=(
-            "Variable-latency uncached reads and writes, IO read arming and live NC reads, "
+            "Variable-latency uncached reads and writes, PBMT BRAM lanes, IO read arming and live NC reads, "
             "flush cancellation, response arbitration, and AXI error delivery"
         ),
         verilator_extra_args=("-GVARIABLE_UNCACHED=1",),
@@ -6402,7 +6402,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "data_mem_request_router_1g": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.memory.test_data_mem_request_router",
         hdl_toplevel_module="data_mem_request_router",
-        description="Memory-request router device and cached boundaries at 1 GiB DDR",
+        description="Router BRAM, device, alias and cached boundaries at 1 GiB DDR",
         include_in_pytest=False,
         extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "30"),),
         verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=30",),

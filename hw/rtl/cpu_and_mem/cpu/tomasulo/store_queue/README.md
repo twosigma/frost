@@ -191,9 +191,9 @@ and a second Zicbom entry waits until the first has freed. A flush or inval
 pulses the block-wide L0 invalidation at `rs1` on the cycle it frees.
 The ROB marks a Zicbom op done at issue wherever its block lies: cached DDR,
 low BRAM or a device window. The write outputs are registered,
-including `is_mmio` and `is_cached` flags that let the memory router steer the
-write without decoding the address again. `is_mmio` also gives an NC or IO
-store to low BRAM its Device bus attributes. `o_mem_write_buffered` identifies
+including `is_cached` for cached routing and `is_mmio` for Device bus
+attributes. An NC or IO store to low BRAM also sets `is_mmio`. The router
+uses the physical address to select the local BRAM byte lanes. `o_mem_write_buffered` identifies
 an ordinary Normal store that permits concurrent L0 hits. The wrapper uses
 the registered write-through permission and SC flag to identify retired
 uncached stores for AXI error handling. This includes NC and IO mappings

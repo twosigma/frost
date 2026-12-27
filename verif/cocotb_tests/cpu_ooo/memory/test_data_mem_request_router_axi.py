@@ -55,6 +55,8 @@ class Bench:
             "cached_read_ready",
             "cached_read_held",
             "data_mem_addr",
+            "data_mem_bram_byte_wr_en",
+            "data_mem_bram_write_any",
             "data_mem_cached_byte_wr_en",
             "data_mem_cached_read_enable",
         )
@@ -195,6 +197,26 @@ async def flush_cancels_unaccepted_device_read(dut: Any) -> None:
         s = await b.step(flush_all=0)
         assert not s["lq_mem_request_valid"] and not s["uncached_read_enable"]
         assert not s["lq_mem_read_valid"]
+
+
+@cocotb.test()
+async def pbmt_bram_store_waits_for_reply(dut: Any) -> None:
+    """Check AXI request and response timing when local lanes are selected."""
+    b = Bench(dut)
+    await b.reset()
+    s = await b.step(
+        sq_mem_write_en=1,
+        sq_mem_write_addr=0x1004,
+        sq_mem_write_is_mmio=1,
+        sq_mem_write_byte_en=0xF0,
+    )
+    assert s["data_mem_addr"] == 0x1004
+    assert s["data_mem_bram_byte_wr_en"] == 0xF0 and s["data_mem_bram_write_any"]
+    assert s["uncached_write_byte_en"] == 0xF0 and not s["sq_mem_write_done"]
+    s = await b.step(sq_mem_write_en=0, uncached_write_inflight=1)
+    assert not s["sq_mem_write_done"] and not s["data_mem_bram_write_any"]
+    s = await b.step(uncached_write_done=1, uncached_write_inflight=0)
+    assert s["sq_mem_write_done"] and not s["sq_mem_write_error"]
 
 
 @cocotb.test()

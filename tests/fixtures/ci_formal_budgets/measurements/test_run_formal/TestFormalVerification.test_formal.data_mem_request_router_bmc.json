@@ -1,8 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[data_mem_request_router_bmc]": {
-    "seconds": 3.05,
-    "source": "ci-51774734672",
-    "parallel_workers": 2,
+    "seconds": 14.558,
+    "source": "local-bram-select",
+    "memory_peak_bytes": 337068032,
     "observations": [
       {
         "seconds": 1.66,
@@ -13,6 +13,11 @@
         "source": "ci-50453837634",
         "memory_peak_bytes": 1945166644,
         "memory_source": "ci-50661477473"
+      },
+      {
+        "seconds": 3.05,
+        "source": "ci-51774734672",
+        "parallel_workers": 2
       }
     ]
   }
