@@ -699,6 +699,7 @@ module debug_module #(
                                                                riscv_pkg::DebugAbstractAddr));
       end
       if ($past(i_rst || dm_clear || i_go_taken)) assert (!o_go);
+      if ($past(i_rst || dm_clear)) p_reset_clears_ack : assert (!resumeack_q);
       if ($past(i_go_taken)) assert (cmd_state_q != CmdGo && res_state_q != ResGo);
       // Check both outcomes on every edge, including after a stop or reset.
       // A resume GO also falls once the hart is seen outside Debug Mode.
@@ -769,8 +770,11 @@ module debug_module #(
       cover ($past(haltreq_q && !o_haltreq && !park_ready_q) && o_haltreq);
       // A program's own dret ends a resume before the hart takes GO: while the
       // slice is being published, and with the resume GO up.
-      cover ($past(res_state_q == ResSync && !i_debug_mode && !unavail && !i_rst && !dm_clear) &&
-             resumeack_q);
+      cover ($past(res_state_q == ResSync && !slice_clean && !i_debug_mode && !unavail &&
+                   !i_rst && !dm_clear) && resumeack_q);
+      c_reset_clears_ack : cover ($past(resumeack_q && i_rst) && !resumeack_q);
+      c_clear_races_resume : cover ($past(res_busy && !i_debug_mode && !unavail &&
+                                         !i_rst && dm_clear && !resume_write) && !resumeack_q);
       cover ($past(o_go && res_state_q == ResGo && !i_debug_mode && !unavail && !i_go_taken &&
                    !i_rst && !dm_clear) && resumeack_q && !o_go);
     end

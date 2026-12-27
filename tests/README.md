@@ -3089,7 +3089,11 @@ activates the module ignores `haltreq`, `ndmreset` and `resumereq`,
 and repeating it applies them.
 Core reset cancels commands and resumes awaiting GO acceptance. `ndmreset`
 cancels them on the clock after its write, with the core reset arriving 1, 3 or
-9 clocks later, and a resume in the same write never raises GO. A command
+9 clocks later, and a resume in the same write never raises GO. On the clock
+where an earlier resume completes, a write with `resumereq` and `ndmreset`
+with `haltreq` clear leaves `resumeack` clear. A write with `ndmreset` alone or
+with `haltreq` keeps the acknowledgement, whether the earlier resume's GO
+was taken or still pending. A command
 whose GO the hart takes on the `ndmreset` write runs to completion after the
 reset, and a take one clock later is cancelled. Reset, fatal stop and
 deactivation leave an interrupted resume unacknowledged at every stage. A
