@@ -90,7 +90,7 @@ MATRIX = [
 FETCH_LINE = re.compile(r"^core\s+\d+: 0x")
 
 
-def build(extra_flags: list[str], elf_path: Path) -> None:
+def build(extra_flags: list[str], elf_path: Path, seed_set: str | None) -> None:
     """Compile CoreMark plus the Spike port layer into elf_path."""
     command = [
         f"{RISCV_PREFIX}gcc",
@@ -124,6 +124,7 @@ def build(extra_flags: list[str], elf_path: Path) -> None:
         # Flat single-segment image; RWX is intended here.
         "-Wl,--no-warn-rwx-segments",
         "-lgcc",
+        *([f"-D{seed_set.upper()}_RUN=1"] if seed_set else []),
         *extra_flags,
         "-o",
         str(elf_path),
@@ -151,19 +152,20 @@ def count(elf_path: Path) -> tuple[int, int]:
         # start_time()/stop_time() are the program's only `cycle` reads.
         if "cycle" in line:
             markers.append(total)
-    process.wait()
-    if len(markers) != 2:
+    if process.wait() or len(markers) != 2:
         raise RuntimeError(
-            f"expected 2 timed-region markers, saw {len(markers)} in {total} "
-            "instructions; did the program trap before finishing?"
+            f"Spike exited with status {process.returncode} after {total} "
+            f"instructions and {len(markers)} timed-region markers (expected 2)"
         )
     return markers[1] - markers[0] - 1, total
 
 
-def measure(extra_flags: list[str], work_dir: Path) -> tuple[int, int]:
+def measure(
+    extra_flags: list[str], work_dir: Path, seed_set: str | None
+) -> tuple[int, int]:
     """Build and run one configuration."""
     elf_path = work_dir / "coremark.elf"
-    build(extra_flags, elf_path)
+    build(extra_flags, elf_path, seed_set)
     return count(elf_path)
 
 
@@ -175,6 +177,7 @@ def main() -> int:
     parser.add_argument(
         "--matrix", action="store_true", help="measure the fixed flag-set matrix"
     )
+    parser.add_argument("--seed-set", choices=("performance", "validation"))
     parser.add_argument(
         "flags", nargs="*", help="extra compiler flags (after --), without --matrix"
     )
@@ -191,16 +194,22 @@ def main() -> int:
             )
             return 1
 
+    subprocess.run(
+        ["make", "-s", "COREMARK_PGO=0", "check-sources"],
+        cwd=APP_DIR,
+        check=True,
+        timeout=30,
+    )
     with tempfile.TemporaryDirectory(prefix="coremark_iss_") as temporary:
         work_dir = Path(temporary)
         if arguments.matrix:
             print(f"{'flags':<38}{'instructions':>20}")
             for name, flags in MATRIX:
-                timed, _ = measure(flags, work_dir)
+                timed, _ = measure(flags, work_dir, arguments.seed_set)
                 print(f"{name:<38}{timed:>20,}")
             return 0
 
-        timed, total = measure(arguments.flags, work_dir)
+        timed, total = measure(arguments.flags, work_dir, arguments.seed_set)
         print(f"timed-region instructions {timed:,} (whole program {total:,})")
     return 0
 
