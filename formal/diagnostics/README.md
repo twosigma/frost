@@ -33,7 +33,7 @@ no safety result. Run the matching safety task separately.
 | `fp_owners` | `vec_fp_mem_overlap:queue_bmc` | Can the queue see a conflict beyond the first register, a mask dependency, another reader, a gather during an FP write, or a flush or error on promotion? |
 | `array_lane` | `coherence_array_equiv:coh_array_equiv_bmc` and its BRAM, UltraRAM and hit-port data jobs | Can a held hit after a partial write actually enable data comparison? The enabled jobs choose a trace-constant byte and require a distinct written neighbor. |
 | `pd_operands:backing_bmc` | `pd_backing_redirect:bmc` | Can slot 1's predecoded bits 24 through 20 disagree with the instruction without `a_slot1_rs2`? |
-| `pd_operands:pd_source_bmc` | `pd_id_slot2_redirect:pd_id_slot2_bmc` | Can slot 2's early rs2 disagree with the instruction without `a_slot2_rs2`? |
+| `pd_operands:pd_source_bmc` | `pd_id_slot2_redirect:pd_id_slot2_bmc` | Can slot 2's early rs2 disagree with the instruction when `a_slot2_rs2` no longer constrains IF's bits 24 through 20? |
 | `csr_enables` | `csr_file:bmc` | Can a trap entry enable disagree with the trap decision when the three enable equalities are removed? |
 | `bridge_address` | `coherence_control:coh_reader_prove`, `coh_ingress_prove` | Does the early reader depend on the home returning the right address? Can the constrained bridge reuse an identity and can DMA issue a write? |
 

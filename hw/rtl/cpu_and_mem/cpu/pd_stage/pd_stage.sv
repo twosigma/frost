@@ -2211,10 +2211,12 @@ module pd_stage #(
                (instruction_non_nop_2[14:13] != 2'b01)));
       assume (i_from_if_to_pd_2.source_hot_predecoded ==
               {instruction_non_nop_2[21], instruction_non_nop_2[17:16]});
-      assume (source_reg_1_2 == instruction_non_nop_2[19:15]);
+      // IF supplies the split fields. The early source assertions check
+      // PD's reconstruction, including the order of the register bits.
+      assume (i_from_if_to_pd_2.rs1_rest_predecoded ==
+              {instruction_non_nop_2[19:18], instruction_non_nop_2[15]});
       a_slot2_rs2 :
-      assume (source_reg_2_2 == instruction_non_nop_2[24:20]);
-      assume (source_reg_1_2[2:1] == i_from_if_to_pd_2.source_hot_predecoded[1:0]);
+      assume (i_from_if_to_pd_2.bits24_20_predecoded == instruction_non_nop_2[24:20]);
     end
     assume (i_from_if_to_pd.pd_target_native_low == formal_s1_native_low_sum[PdTargetSplit-1:0]);
     assume (i_from_if_to_pd.pd_target_native_high_select ==

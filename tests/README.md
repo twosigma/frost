@@ -6644,7 +6644,9 @@ jump predictions are disabled, its permission stays with a packet that is
 flushed during a stall, and a backing entry of the other size does not block it.
 Three cases cover slot 2's bimodal fallback: PD uses the bit in the default
 build, the bit overrides a tagged not-taken direction, and IF takes it from the
-wrong halfword.
+wrong halfword. Two cases exchange bits 4 and 3 in PD's second-slot rs1 or
+rs2 after IF supplies the input fields. Each requires a counterexample at the
+corresponding early source assertion.
 The fetch case inverts the branch flag on the served second slot and requires
 the packet checker to identify that flag. Three cases break the direction
 predictor's halfword key in the fetch stage: slot 2 takes the lower halfword's

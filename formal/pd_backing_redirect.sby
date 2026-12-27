@@ -9,6 +9,7 @@ prove_cold_return prove cold
 [options]
 bmc: mode bmc
 bmc: depth 10
+bmc: aigsmt boolector
 cover: mode cover
 cover: depth 10
 prove: mode prove
