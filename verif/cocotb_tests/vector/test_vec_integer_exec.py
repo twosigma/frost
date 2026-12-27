@@ -2777,14 +2777,17 @@ async def div_pool_4x(dut: Any) -> None:
     )
     checked += 4
 
-    # 6. Signed overflow must be exercised even when e64/m1 only holds two elements.
+    # 6. Exercise both divisor sources when e64/m1 only holds two elements.
     model.regs = [rng.getrandbits(vlen) for _ in range(32)]
     model.set_elem(8, 0, 64, 1 << 63)
     model.set_elem(16, 0, 64, (1 << 64) - 1)
     for name, f6 in (("div", 0x21), ("rem", 0x23)):
-        _, w = await run_div(name, f6, 2, 64, 0, 1, 1, 24, 8, 16)
-        assert w == 1, (name, w)
-        checked += 1
+        for f3 in (2, 6):
+            _, writes = await run_div(
+                name, f6, f3, 64, 0, 1, 1, 24, 8, 16, (1 << 64) - 1
+            )
+            assert writes == 1, (name, f3, writes)
+            checked += 1
 
     # 7. Four consecutive launches whose radix-4 step counts are 4, 3, 2, 1.
     #    They return together and occupy every result hold buffer.
