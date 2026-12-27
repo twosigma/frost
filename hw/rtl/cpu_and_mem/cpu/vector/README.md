@@ -665,6 +665,9 @@ the full products from the same multipliers.
 (64 mask bits/cycle) and `viota.m`/`vid.v` (`64/SEW` elements/cycle).
 Mask-unit operations snapshot `vs2`, `v0`, and (for scans) old `vd` once before
 their first writeback, preserving prestart, masked-off and tail bits/bytes.
+For the integer performance event, each feed captures the low eight activity
+bits alongside a single flag for the remaining scan bits. Their OR counts
+one beat if any element was active, including scans that used only high bits.
 Vector slides (`vslideup`, `vslidedown`, `vslide1up`, `vslide1down`) stream one
 full `VLEN`-bit destination register per cycle across adjacent source register
 pairs through a two-stage registered coarse-then-fine byte barrel shifter
