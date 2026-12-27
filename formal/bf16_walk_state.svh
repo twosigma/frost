@@ -108,6 +108,9 @@ always_ff @(posedge clk)
     assert (!pending || wellformed(head));
     assert (!dut.prepare_forward_q && !dut.broadcast_pending_q && !dut.serial_we_q &&
               dut.prepare_match_q == 0 && !dut.dot_pair_q && dut.return_remaining_q <= 9);
+    // No general FP roll can be cancelled in this BF16-only walk.
+    // A pending retry would arm it at the next ADDRESS state.
+    p_no_roll_retry : assert (!dut.roll_retry_q);
     assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q && !dut.mask_skip_q &&
               !dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
               !dut.redminmax_q && !dut.mm_active_q && !dut.mm_prod_done_q &&
