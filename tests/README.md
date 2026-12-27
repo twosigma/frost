@@ -3997,27 +3997,30 @@ stores and arithmetic on shared registers through the production unit, with
 stalled requests and responses returned after random delays in random order,
 and compare every stored byte with an in-order reference. They check the
 PMU load and store pulses against the two-edge handshake history, the
-priority between stall reasons and the packed dot subset. They require
-independent multiply-adds to issue while a load is in flight, loads to start
-while older arithmetic on other registers runs, two independent loads to be
-in the memory unit at once, arithmetic to overwrite a store's source
-registers once the store has captured them, and a copy loop's load to start
-beside the previous strip's posted store, with a load of a just-stored
-sector and two stores to one sector in the same program. A separate result
-range preserves the loaded version. Mixed streams include strided and
-fault-only-first loads. The scalar operand port returns the requested
-register on the following cycle, and a directed line-client test exercises
-the earliest response edge. Integer streams check continuous issue through
-independent multiply-adds and reductions, repeated accumulator reads,
-one-beat returns, mask and seed dependencies and a flush while retired
-writes drain. Crypto programs compare issue and write cycles for two operand
-sets, exercising independent and dependent streams, all three vector source
-ports, a scalar key inside an earlier destination, memory and integer
+priority between stall reasons and the packed dot subset. At LMUL 8,
+loads with immediate replies target the last two source registers of a
+packed add with carry and a sign extension. The stores after each load
+must preserve the arithmetic result computed from the older operands.
+The benches require independent multiply-adds to issue while a load is in
+flight, loads to start while older arithmetic on other registers runs, two
+independent loads to be in the memory unit at once, arithmetic to overwrite
+a store's source registers once the store has captured them, and a copy
+loop's load to start beside the previous strip's posted store, with a load
+of a just-stored sector and two stores to one sector in the same program. A
+separate result range preserves the loaded version. Mixed streams include
+strided and fault-only-first loads. The scalar operand port returns the
+requested register on the following cycle, and a directed line-client test
+exercises the earliest response edge. Integer streams check continuous issue
+through independent multiply-adds and reductions, repeated accumulator
+reads, one-beat returns, mask and seed dependencies and a flush while
+retired writes drain. Crypto programs compare issue and write cycles for two
+operand sets, exercising independent and dependent streams, all three vector
+source ports, a scalar key inside an earlier destination, memory and integer
 dependencies, and flush during writeback. A carry-less multiply stream
 checks that an empty body at zero length or at `vstart == vl` leaves no
-dependency while a real producer enforces the ten-cycle separation.
-An older load feeding a multiply retains its base across a
-younger branch redirect but reads it again on a configuration change.
+dependency while a real producer enforces the ten-cycle separation. An older
+load feeding a multiply retains its base across a younger branch redirect
+but reads it again on a configuration change.
 
 A delayed-response test fills both memory contexts and queues a third load.
 A register-disjoint add issues while that load is still waiting. Stores check

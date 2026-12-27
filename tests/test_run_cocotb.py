@@ -6199,7 +6199,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"Vector unit arithmetic beside memory transfers: register and memory order "
                 f"of retired programs against an in-order reference, with stalled and "
                 f"reordered line-client responses, PMU handshake timing and stall priority, "
-                f"whole moves, mixed-width chains, "
+                f"whole moves, mixed-width chains, packed source reservations during loads, "
                 f"continuous integer issue, short reductions, crypto forwarding, "
                 f"empty crypto instructions, key dependencies, retired writes across flush, "
                 f"load preparation across a younger redirect, "

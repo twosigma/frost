@@ -208,6 +208,10 @@ class Op:
             return 0xC2002057 | self.vs2 << 20 | self.vs1 << 15 | self.vd << 7
         if self.kind == "vnsrl":
             return 0xB200B057 | self.vs2 << 20 | self.vd << 7  # vnsrl.wi by one
+        if self.kind == "vadc":
+            return 0x40000057 | self.vs2 << 20 | self.vs1 << 15 | self.vd << 7
+        if self.kind == "vsext":
+            return 0x4A03A057 | self.vs2 << 20 | self.vd << 7  # vsext.vf2
         if self.kind == "vmv8r":
             return 0x9E03B057 | self.vs2 << 20 | self.vd << 7
         if self.kind == "vmv":
@@ -351,6 +355,17 @@ class Reference:
                 op.vd,
                 [(lo >> 1) | (hi << 31) for lo, hi in zip(parts[::2], parts[1::2])],
             )
+        elif op.kind == "vadc":
+            carry = self.regs[0]
+            pairs = zip(self.elems(op.vs2), self.elems(op.vs1))
+            self.put(
+                op.vd, [a + b + (carry >> i & 1) for i, (a, b) in enumerate(pairs)]
+            )
+        elif op.kind == "vsext":
+            # The low half of the element list is one source group of LMUL / 2.
+            halves = [h for e in self.elems(op.vs2) for h in (e & 0xFFFF, e >> 16)]
+            count = len(halves) // 2
+            self.put(op.vd, [ctypes.c_int16(h).value for h in halves[:count]])
         elif op.kind == "vdot4a":
             x, y, acc = self.elems(op.vs1), self.elems(op.vs2), self.elems(op.vd)
             for i in range(len(acc)):
@@ -1744,6 +1759,24 @@ async def test_memory_beside_older_arithmetic(dut: Any) -> None:
     events = await check_program(dut, 0x2A3 + vlen, program)
     dut._log.info(f"VLEN={vlen} overlap events {events}")
     assert events.get("memory_beside_arith", 0) > 0, events
+
+
+@cocotb.test()
+async def test_load_overwrites_packed_source(dut: Any) -> None:
+    """A load into the last source registers waits for the final packed beat."""
+    r = stride(len(dut.u_engine.o_xr_data))
+    program = [Op("vle", vd=v, addr=BASE + v * r) for v in (0, 8, 16)]
+    for k in range(4):
+        out = BASE + 4096 + 16 * k * r
+        program += [
+            Op("vadc", vd=24, vs2=8, vs1=16),
+            Op("vle", vd=22, addr=BASE + 2048 + 4 * k * r, e8=True),
+            Op("vse", vd=24, addr=out),
+            Op("vsext", vd=24, vs2=16),
+            Op("vle", vd=18, addr=BASE + 2048 + (4 * k + 2) * r, e8=True),
+            Op("vse", vd=24, addr=out + 8 * r),
+        ]
+    await check_program(dut, 0x2A4, program, lmul=8, response_delay=0)
 
 
 @cocotb.test()
