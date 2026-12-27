@@ -26,9 +26,9 @@
  *
  * Buffers use fixed cached-DDR addresses in both memory tiers. Each case
  * checks data or completion behavior and contributes to <<PASS>> or <<FAIL>>.
- * A second pass repeats the copy, message-passing, AMO, abort and stress
- * cases with DMA_ENGINE_MODE_BURST, so each line moves as a four-beat AXI
- * burst; their names carry a _burst suffix.
+ * A second pass repeats copy, byte-masked fill, message-passing, AMO, abort
+ * and stress cases with DMA_ENGINE_MODE_BURST, so each line moves as a
+ * four-beat AXI burst. Their names carry a _burst suffix.
  */
 #include <stdint.h>
 
@@ -167,6 +167,59 @@ static void start_engine(uint32_t src,
 {
     dma_engine_setup(src, dst, len, mode | g_mode_extra, pattern, status_addr, status_value);
     dma_engine_start();
+}
+
+static void test_fill_byte_masks(void)
+{
+    static const struct {
+        uint32_t offset;
+        uint32_t length;
+    } cases[] = {
+        {12u, 3u * LINE_BYTES},      /* unaligned line, whole words */
+        {13u, 3u * LINE_BYTES},      /* byte start, word-multiple length */
+        {12u, 2u * LINE_BYTES + 7u}, /* word start, byte length */
+        {29u, 2u * LINE_BYTES + 6u}, /* byte start and length */
+        {31u, 2u * LINE_BYTES + 1u}, /* exclusive end on a line boundary */
+    };
+    const uint32_t pattern = 0x96ef34f8u;
+    const volatile uint8_t *const bytes = (const volatile uint8_t *) g_dst;
+    const uint32_t window = 6u * LINE_BYTES;
+    int ok = 1;
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (uint32_t w = 0; w < window / 4u; w++)
+            g_dst[w] = 0xa7a7a7a7u;
+        uint32_t first = LINE_BYTES + cases[i].offset;
+        uint32_t end = first + cases[i].length;
+        uint32_t status =
+            run_engine(0, pa(g_dst) + first, cases[i].length, DMA_ENGINE_MODE_FILL, pattern, 0, 0);
+        uint32_t lines = dma_engine_read(DMA_ENGINE_LINES);
+        __asm__ volatile("fence i, rw" ::: "memory");
+        dma_engine_ack();
+        if ((status & (DMA_ENGINE_STATUS_DONE | DMA_ENGINE_STATUS_ERROR)) !=
+                DMA_ENGINE_STATUS_DONE ||
+            lines != (end - 1u) / LINE_BYTES - first / LINE_BYTES + 1u) {
+            uart_printf("fill byte masks case=%u status=%x lines=%u\n", i, status, lines);
+            ok = 0;
+        }
+        for (uint32_t b = 0; b < window; b++) {
+            uint8_t want = 0xa7u;
+            if (b >= first && b < end) {
+                uint32_t word = pattern + (b / 4u - first / 4u);
+                want = (uint8_t) (word >> (8u * (b % 4u)));
+            }
+            uint8_t got = bytes[b];
+            if (got != want) {
+                uart_printf("fill byte masks case=%u byte=%u got=%x want=%x\n",
+                            i,
+                            b,
+                            (unsigned) got,
+                            (unsigned) want);
+                ok = 0;
+                break;
+            }
+        }
+    }
+    check("fill_byte_masks", ok);
 }
 
 /* No claim or ACK between these two zero-length fills. */
@@ -851,6 +904,7 @@ int main(void)
     test_copy_order("disjoint", 0, 4);
     test_copy_order("reverse", 1, 0);
     test_copy();
+    test_fill_byte_masks();
     test_corr();
     test_mp(0);
     test_mp(1);
@@ -865,6 +919,7 @@ int main(void)
     test_atomics();
     g_mode_extra = DMA_ENGINE_MODE_BURST;
     test_copy();
+    test_fill_byte_masks();
     test_mp(0);
     test_mp(1);
     test_amo();
