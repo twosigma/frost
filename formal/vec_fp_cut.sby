@@ -26,8 +26,10 @@ cover_mode: smtbmc boolector
 [script]
 rolling_any: read_slang --single-unit --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_stream_formal.sv vec_fp_cut_formal.sv
 bmc: read_slang --single-unit -GREPLAY=1 --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_cut_formal.sv
-original_any: read_slang --single-unit --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_stream_formal.sv vec_fp_cut_formal.sv
-original_bmc: read_slang --single-unit -GREPLAY=1 --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_cut_formal.sv
+# The original schedule excludes the separate two-lane BF16 reader.
+# bf16_walk_v256 checks that reader.
+original_any: read_slang --single-unit --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 -DFROST_VECTOR_BF16_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_stream_formal.sv vec_fp_cut_formal.sv
+original_bmc: read_slang --single-unit -GREPLAY=1 --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 -DFROST_VECTOR_BF16_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_cut_formal.sv
 hierarchy -top vec_fp_cut_formal
 script free_undefined.ys
 prep -top vec_fp_cut_formal -flatten

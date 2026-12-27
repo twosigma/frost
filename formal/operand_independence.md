@@ -210,8 +210,24 @@ On 2026-12-02, all 23 unbounded proof tasks and all 23 cover tasks passed
 through the registered formal runner in the pinned image. No operand-dependent
 completion or handshake was found for the covered instructions. No production
 RTL was changed.
-The 256-bit and 512-bit slide proofs allow 600 and 660 seconds,
+The default 256-bit and 512-bit slide proofs allow 600 and 660 seconds,
 respectively. The corresponding group proofs allow 660 and 840 seconds.
+
+The local two-lane proofs at VLEN 256 and 512 use the same four induction
+frames and the same data cuts as the default four-lane proofs. The lane
+count sets both the executor width and the number of extra lanes checked
+for idle state. Each limit is at least the default limit and at least 2.2
+times the elapsed measurement, rounded up to whole minutes. The table
+keeps the largest elapsed time and memory reading per case. Container
+samples taken every 50 ms include other tasks running at the same time.
+
+| Local proof | Elapsed seconds | Peak bytes | Limit in seconds |
+|---|---:|---:|---:|
+| `slide256_lanes2_prove` | 216.947 | 2,792,337,408 | 600 |
+| `slide512_lanes2_prove` | 374.501 | 3,685,761,024 | 840 |
+| `group256_lanes2_prove` | 250.374 | 3,685,761,024 | 660 |
+| `group512_lanes2_prove` | 418.770 | 3,685,752,832 | 960 |
+
 The integer proofs preserve the initial state and every transition by
 one-step induction. The other induction tasks retain four frames.
 Covers use 90 frames for the integer executor.

@@ -27,9 +27,9 @@ packet: btor btormc
 # Payload twin: two tomasulo_wrapper copies on the same inputs from the same
 # zero state, each reservation station with RS_STAGE2_PAYLOAD_HAVOC (an
 # arbitrary, independent stage2/stage2b payload on every edge after which the
-# stage holds no packet). The harness asserts every wrapper output equal, and
-# the RS issue packets equal while valid: no reader takes the payload outside
-# its valid.
+# stage holds no packet). The twin compares valid issue packets and selected
+# wrapper outputs, including the counter snapshot. It omits o_perf_event_pulse_q,
+# o_coherent_write_more and o_coherent_next_same.
 #
 # Each safety task replaces only combinational values. For each function
 # and frame A has a fresh arbitrary vector. B shares it on equality of the

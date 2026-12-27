@@ -9617,8 +9617,10 @@ async def test_mixed_products_with_both_integer_adapters_blocked(
             assert lane1.valid and lane1.tag == mem[mem_sent - 1]
             if due[cycle] == mul[2]:
                 # The older ADD takes port 0 before the younger SH1ADD.
-                assert iface.read_rs_issue()["rob_tag"] == alu[0]
-                assert iface.read_int_rs_issue_2()["rob_tag"] == alu[1]
+                first = iface.read_rs_issue()
+                second = iface.read_int_rs_issue_2()
+                assert first["valid"] and first["rob_tag"] == alu[0]
+                assert second["valid"] and second["rob_tag"] == alu[1]
         for lane in (lane0, lane1):
             if lane.valid:
                 assert lane.tag not in seen and not lane.exception

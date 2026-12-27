@@ -19,6 +19,7 @@
 // merge-mask data; scheduling must ignore these arbitrary independent values.
 module zvkt_group_formal #(
     parameter int unsigned VLEN = 256,
+    parameter int unsigned FP_LANES = (VLEN >= 256) ? 4 : 2,
     // The cover tasks read idle stand-ins for all FP lanes and the ordered-sum
     // adder (zvkt_fp_idle_units.sv); the proofs use the real units and check
     // that the idle FP executor leaves every lane empty.
@@ -77,6 +78,7 @@ module zvkt_group_formal #(
   for (genvar c = 0; c < 2; c++) begin : gen_copy
     vec_engine #(
         .VLEN(VLEN),
+        .VECTOR_FP_LANES(FP_LANES),
         .SPLIT_ISSUE(1'b1)
     ) dut (
         .i_clk(i_clk),
@@ -115,7 +117,7 @@ module zvkt_group_formal #(
   end
   if (!IDLE_FP_UNITS) begin : gen_fp_lanes_empty
     for (genvar c = 0; c < 2; c++) begin : gen_copy_empty
-      for (genvar l = 2; l < (VLEN >= 256 ? 4 : 2); l++) begin : gen_lite_empty
+      for (genvar l = 2; l < FP_LANES; l++) begin : gen_lite_empty
         always_ff @(posedge i_clk) begin
           if (started && !rst)
             assert (!gen_copy[c].dut.u_fp_exec.g_lite_lane[l].u_lane.entry_valid_q &&

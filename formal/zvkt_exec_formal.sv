@@ -20,6 +20,7 @@
 module zvkt_exec_formal #(
     parameter int unsigned KIND = 0,
     parameter int unsigned VLEN = 256,
+    parameter int unsigned FP_LANES = (VLEN >= 256) ? 4 : 2,
     parameter bit REG_DATA = 1'b1,
     // The FP slide cover tasks read idle stand-ins for the FP lanes and the
     // ordered-sum adder (zvkt_fp_idle_units.sv); the slide proofs use the real
@@ -147,7 +148,7 @@ module zvkt_exec_formal #(
         (insn[6:0] == riscv_pkg::OPC_OP_VE && (sew == 2'd2 || sew == 2'd3)) ||
         (insn[6:0] == riscv_pkg::OPC_OP_V && sew == 2'd3));
     // Slot 2 forwards o_wdata (distance 6 non-split, distance 8 VLEN=128 split);
-    // slot 4 forwards stage-3 ar/gr/cr/sr (all non-split producers).
+    // slot 4 forwards aes_align_q, gr, cr or sr for non-split producers.
     wire prod_is_ghash = (running_insn[6:0] == riscv_pkg::OPC_OP_VE) &&
         ((running_insn[31:26] == 6'h2c) ||
          (running_insn[31:26] == 6'h28 && running_insn[19:15] == 5'd17));
@@ -335,6 +336,7 @@ module zvkt_exec_formal #(
     end else begin : gen_fp_slide
       vec_fp_exec #(
           .VLEN(VLEN),
+          .LANES(FP_LANES),
           .VRF_REG_DATA(REG_DATA)
       ) dut (
           .i_clk(i_clk),
@@ -959,7 +961,7 @@ module zvkt_exec_formal #(
             assert (gen_copy[c].gen_fp_slide.dut.u_ordered_sum.widen_valid_q == 0);
           end
         end
-        for (genvar l = 2; l < (VLEN >= 256 ? 4 : 2); l++) begin : gen_lite_empty
+        for (genvar l = 2; l < FP_LANES; l++) begin : gen_lite_empty
           always_ff @(posedge i_clk) begin
             if (started && !rst)
               `ZVKT_LANE_EMPTY(gen_copy[c].gen_fp_slide.dut.g_lite_lane[l].u_lane);
