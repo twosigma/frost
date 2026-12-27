@@ -11,6 +11,7 @@ prove: depth 18
 cover: mode cover
 cover: depth 18
 timeout 300
+prove: aigsmt boolector
 
 [engines]
 bmc: smtbmc boolector

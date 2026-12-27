@@ -26,6 +26,9 @@ pd_id_slot2_bimodal_bmc: depth 8
 pd_id_slot2_bimodal_bmc: aigsmt boolector
 pd_id_slot2_bimodal_cover: mode cover
 pd_id_slot2_bimodal_cover: depth 8
+pd_id_slot2_bmc: aigsmt boolector
+pd_id_slot2_vector_bmc: aigsmt boolector
+pd_id_cold_return_bmc: aigsmt boolector
 
 [engines]
 pd_id_slot2_bmc: abc bmc3

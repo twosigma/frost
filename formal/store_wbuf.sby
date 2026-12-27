@@ -17,6 +17,8 @@ scan_bmc: mode bmc
 scan_bmc: depth 2
 scan_cover: mode cover
 scan_cover: depth 10
+bmc: aigsmt boolector
+bmc_deep: aigsmt boolector
 
 [engines]
 bmc: abc bmc3

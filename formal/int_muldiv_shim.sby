@@ -66,6 +66,12 @@ mulw2_prove: depth 8
 mulw2_align: mode prove
 mulw2_cover: mode cover
 mulw2_cover: depth 40
+prove_alignment: aigsmt boolector
+prove_alignment_fallback: aigsmt boolector
+prove_alignment_direct: aigsmt boolector
+prove_alignment_direct_fallback: aigsmt boolector
+cl2_align: aigsmt boolector
+mulw2_align: aigsmt boolector
 
 [engines]
 vector: smtbmc boolector
