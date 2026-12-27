@@ -293,6 +293,44 @@ async def test_read_write_roundtrip(dut: Any) -> None:
     assert captured == (0x69 << 34) | (0x89AB_CDEF << 2) | STATUS_OK
 
 
+async def _check_hardreset_capture(jtag: Bscan) -> None:
+    """Check all three fields before the first NOP update."""
+    raw = await jtag.capture_shift(OP_NOP, DMI_WIDTH, dmi=True)
+    await jtag.update(dmi=True)
+    assert raw == 0, f"first capture after hard reset {raw:#x}"
+
+
+@cocotb.test()
+@cocotb.parametrize(reset=("soft", "soft_in_flight", "hard"))
+async def test_dmi_result_across_reset(dut: Any, reset: str) -> None:
+    """Dmireset preserves a read result. A hard reset restores the DMI register."""
+    jtag, model = await _setup(dut)
+    model.regs[0x69] = 0x89AB_CDEF
+    model.regs[0x56] = 0xC0DE_5678
+    hard = reset == "hard"
+    if reset == "soft_in_flight":
+        model.latency = 600
+    await jtag.dmi(OP_READ, 0x69)
+    if reset != "soft_in_flight":
+        await _wait_answered(jtag, model, 1)
+    # No DMI scan between the read and the reset. The next capture
+    # precedes the update starting a second, distinct access.
+    await jtag.dtmcs(DTMCS_DMIHARDRESET if hard else DTMCS_DMIRESET)
+    if reset == "soft_in_flight":
+        assert int(dut.busy.value) and not model.cancelled
+        await _wait_answered(jtag, model, 1)
+        model.latency = 2
+    raw = await jtag.capture_shift((0x56 << 34) | OP_READ, DMI_WIDTH, dmi=True)
+    await jtag.update(dmi=True)
+    expected = 0 if hard else (0x69 << 34) | (0x89AB_CDEF << 2)
+    assert raw == expected, f"first capture {raw:#x}, expected {expected:#x}"
+    await _wait_answered(jtag, model, 2)
+    raw = await jtag.capture_shift(OP_NOP, DMI_WIDTH, dmi=True)
+    await jtag.update(dmi=True)
+    assert raw == (0x56 << 34) | (0xC0DE_5678 << 2)
+    assert model.requests == [(OP_READ, 0x69, 0), (OP_READ, 0x56, 0)]
+
+
 @cocotb.test()
 async def test_hardreset_abandons_request_in_flight(dut: Any) -> None:
     """Dmihardreset abandons a slow request: it runs once and its data is dropped.
@@ -318,10 +356,7 @@ async def test_hardreset_abandons_request_in_flight(dut: Any) -> None:
         f"the abandoned request was issued again: {model.requests[requests_before:]}"
     )
     assert model.regs[0x06] == 0x2222_2222
-    status, data = await jtag.dmi(OP_NOP)
-    assert status == STATUS_OK and data == 0x1111_1111, (
-        f"the abandoned response was kept: status {status} data {data:#x}"
-    )
+    await _check_hardreset_capture(jtag)
 
     model.latency = 2
     await jtag.dmi(OP_READ, 0x06)
@@ -340,6 +375,12 @@ async def test_hardreset_while_core_held(dut: Any) -> None:
         assert status == STATUS_OK and int(dut.busy.value)
         await jtag.dtmcs(DTMCS_DMIHARDRESET)
         assert not int(dut.busy.value)
+        await _check_hardreset_capture(jtag)
+        # The old request cannot be acknowledged yet. Its launch
+        # registers must stay stable even though the DMI register reset.
+        assert int(dut.o_dmi_req_addr.value) == 0x04
+        assert int(dut.o_dmi_req_data.value) == 0xDEAD_BEEF
+        assert int(dut.o_dmi_req_op.value) == OP_WRITE
     status, _ = await jtag.dmi(OP_WRITE, 0x06, 0xABCD_1234)
     assert status == STATUS_OK and int(dut.busy.value)
     assert not model.requests
@@ -378,8 +419,7 @@ async def test_hardreset_on_the_response_edge(dut: Any) -> None:
     assert int(dut.busy.value) == 0, "dmihardreset left the DTM busy"
     await jtag.idle(4)
     assert len(model.requests) == requests_before + 1
-    status, data = await jtag.dmi(OP_NOP)
-    assert status == STATUS_OK and data != 0xDEAD_BEEF
+    await _check_hardreset_capture(jtag)
 
     model.latency = 2
     await jtag.dmi(OP_READ, 0x07)
