@@ -3271,3 +3271,56 @@ async def bf16_narrow_read_ahead(dut: Any) -> None:
             masked = Image(data, vt=8 | lm, vl=vl - 3, frm=4)
             cases.append((masked, [word ^ (1 << 25)]))
     await check_stream(dut, cases)
+
+
+@cocotb.test()
+async def bf16_context_reuse(dut: Any) -> None:
+    """Cross two independent streams, then reuse both destinations at first readiness."""
+    from models.bf16_ref import Image, box
+
+    from .test_bf16_stream import check_stream
+
+    # e16,m2. A masked narrow and a scalar widening MAC can coexist.
+    # The next widen consumes v14-v15 in the high half of v12-v15.
+    # Finally a second MAC reads both chains and narrows in place.
+    words = [
+        0x488E9757,  # vfncvtbf16.f.f.w v14, v8, v0.t
+        0xED405C57,  # vfwmaccbf16.vf v24, f0, v20, v0.t
+        0x48E69657,  # vfwcvtbf16.f.f.v v12, v14, v0.t
+        0x48CE9A57,  # vfncvtbf16.f.f.w v20, v12, v0.t
+        0xED6A1C57,  # vfwmaccbf16.vv v24, v20, v22, v0.t
+        0x498E9C57,  # vfncvtbf16.f.f.w v24, v24, v0.t
+    ]
+    size = len(dut.o_wdata) // 8
+    n = size  # VLMAX
+    cases = []
+    for frm in range(5):
+        for start, scalar in (
+            (0, box(0x3F80, 16)),
+            (1, box(0x7F81, 16)),
+            (1, box(0x7F81, 16) ^ (1 << (16 + 11 * frm))),
+        ):
+            data = bytearray([0xA5]) * (32 * size)
+            # Keep both sides of the register boundary and the last
+            # element of the body. Leave signaling NaNs in the holes.
+            mask = 1 | (3 << (n // 2 - 1)) | (3 << (n - 2))
+            data[:size] = mask.to_bytes(size, "little")
+            for i in range(n):
+                x = 0x7F800001
+                if mask >> i & 1 and start <= i < n - 1:
+                    # Bracket the change in tininess at the rounded
+                    # minimum normal. The last product stresses overflow.
+                    x = 0x007FBFFF + (i == n // 2)
+                    if i == n - 2:
+                        x = 0x7F7F8000
+                for reg, width, bits in (
+                    (8, 4, x),
+                    (20, 2, 0x3F80),
+                    (22, 2, 0x4000),
+                    (24, 4, 0x80000000),
+                ):
+                    offset = reg * size + i * width
+                    data[offset : offset + width] = bits.to_bytes(width, "little")
+            image = Image(bytes(data), (scalar,) + (0,) * 31, 9, n - 1, start, frm)
+            cases.append((image, words))
+    await check_stream(dut, cases)
