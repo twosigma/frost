@@ -1039,15 +1039,19 @@ async def test_btb_s2_hold_respects_cold_return_policy(dut: Any) -> None:
     assert not dut.o_btb_s2_hold_valid.value
     assert not dut.o_correct_branch_commit_pending_2_raw.value
 
-    # Slot-1 conditional blocks slot-2 JAL, return, and non-return JALR:
-    # non-return JALR never loads hold; JAL and return load hold iff COLD_RETURN=1.
-    for is_jal, is_jalr, is_ret, expect_hold in (
-        (False, True, False, False),
-        (True, False, False, cold_return),
-        (False, True, True, cold_return),
+    # A not-taken conditional takes the training port. The next instruction
+    # can train on a later cycle only if it is a JAL or a return. Distinguish
+    # both link classes on each path, including JALR x5,0(x1) (pop and push).
+    for is_jal, is_call, is_ret, expect_hold in (
+        (False, False, False, False),  # JALR x0,0(x2)
+        (False, True, False, False),  # JALR x1,0(x2)
+        (True, False, False, cold_return),  # JAL x0
+        (True, True, False, cold_return),  # JAL x1
+        (False, False, True, cold_return),  # JALR x0,0(x1)
+        (False, True, True, cold_return),  # JALR x5,0(x1)
     ):
         _clear_inputs(dut)
-        _drive_commit(dut, {"valid": True, "tag": 3, "pc": 0xF300, "is_branch": True})
+        _drive_commit(dut, {"valid": True, "tag": 3, "pc": 0xF3FC, "is_branch": True})
         _drive_commit_2(
             dut,
             {
@@ -1058,7 +1062,8 @@ async def test_btb_s2_hold_respects_cold_return_policy(dut: Any) -> None:
                 "branch_taken": True,
                 "is_branch": True,
                 "is_jal": is_jal,
-                "is_jalr": is_jalr,
+                "is_jalr": not is_jal,
+                "is_call": is_call,
                 "is_return": is_ret,
             },
         )
@@ -1070,8 +1075,12 @@ async def test_btb_s2_hold_respects_cold_return_policy(dut: Any) -> None:
         assert bool(dut.o_btb_s2_hold_valid.value) is expect_hold
         if expect_hold:
             assert int(dut.o_btb_s2_hold_pc.value) == 0xF400
+            assert int(dut.o_btb_s2_hold_branch_target.value) == 0xF480
+            assert dut.o_btb_s2_hold_branch_taken.value
+            assert not dut.o_btb_s2_hold_is_compressed.value
             assert bool(dut.o_btb_s2_hold_is_jal.value) is is_jal
-            assert bool(dut.o_btb_s2_hold_is_jalr.value) is is_jalr
+            assert bool(dut.o_btb_s2_hold_is_jalr.value) is (not is_jal)
+            assert bool(dut.o_btb_s2_hold_is_call.value) is is_call
             assert bool(dut.o_btb_s2_hold_is_return.value) is is_ret
             await _advance_cycle(dut)
             assert not dut.o_btb_s2_hold_valid.value

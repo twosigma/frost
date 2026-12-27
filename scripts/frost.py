@@ -99,7 +99,7 @@ CHECK_STEPS = (
     ("Lint", ("pre-commit", "run", "--all-files")),
     (
         "Fast Python Tests",
-        ("pytest", "tests", "-m", FAST_TEST_MARKERS, "-v"),
+        ("pytest", "tests", "fpga/ooc/tests", "-m", FAST_TEST_MARKERS, "-v"),
     ),
 )
 
