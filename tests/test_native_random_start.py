@@ -523,6 +523,8 @@ def test_frost_native_random_start_vlt_exposes_only_image_and_probe_signals() ->
     assert exposed == {
         ("public_flat_rw", "tdp_bram_dc_byte_en", "sim_load_image"),
         ("public_flat_rw", "axi_behavioral_memory", "sim_load_image"),
+        ("public_flat_rd", "imem_predecode", "init_mem"),
+        ("public_flat_rw", "sdp_block_ram_dc_init", "ram"),
         ("public_flat_rw", "line_port_axi_bridge", "sim_assertion_probe"),
         ("public_flat_rw", "nic_engine", "sim_assertion_probe"),
     }
@@ -544,6 +546,13 @@ def test_main_cpp_command_args_precedes_model_construction_and_hashes_plusargs()
     assert "if (*p < '0' || *p > '9')" in text
     assert "saved.cycles < kRandomStartMinCheckpointCycle" in text
 
+
+_IMEM_SOURCES = (
+    "cpu_and_mem/cpu/riscv_pkg.sv",
+    "lib/ram/sdp_block_ram_dc_init.sv",
+    "lib/ram/sdp_dist_ram_init.sv",
+    "cpu_and_mem/imem_predecode.sv",
+)
 
 _SYNTHETIC_RANDOM_START_SV = """\
 module reorder_buffer (
@@ -601,6 +610,44 @@ module soc_top (
 );
   logic nic_access_q = 1'b0;
   tdp_bram_dc_byte_en data_memory (.i_clk(i_clk), .o_word0(o_word0));
+
+  // Invert every word of the real instruction memory before the cycle-18
+  // reload, then fetch all of them. The image also covers higher words.
+  logic [31:0] image [0:31];
+  int unsigned cycle_q = 0;
+  logic [3:0] fetch_q;
+  logic [63:0] fetched;
+  initial begin
+    for (int i = 0; i < 32; i++) image[i] = '0;
+    $readmemh("sw.mem", image);
+  end
+  /* verilator lint_off PINMISSING */
+  imem_predecode #(
+      .ADDR_WIDTH(4),
+      .INIT_ADDR_WIDTH(5)
+  ) instruction_memory (
+      .i_port_a_clk(i_clk),
+      .i_port_a_rst(1'b0),
+      .i_port_a_enable(1'b1),
+      .i_port_a_byte_address(4 * cycle_q),
+      .i_port_a_write_data(~image[cycle_q[4:0]]),
+      .i_port_a_write_enable(cycle_q < 16),
+      .i_port_b_clk(i_clk),
+      .i_port_b_rst(1'b0),
+      .i_port_b_enable(1'b1),
+      .i_port_b_byte_address(4 * cycle_q),
+      .i_port_b_next_byte_address(4 * cycle_q + 4),
+      .o_port_b_read_data(fetched)
+  );
+  /* verilator lint_on PINMISSING */
+  always_ff @(posedge i_clk) begin
+    cycle_q <= cycle_q + 1;
+    fetch_q <= cycle_q[3:0];
+    if (cycle_q > 20) begin
+      assert (fetched == {image[{1'b0, fetch_q + 4'd1}], image[{1'b0, fetch_q}]})
+      else $error("cycle-18 instruction_memory reload did not restore sw.mem");
+    end
+  end
 endmodule
 
 module sub_subsystem (
@@ -730,6 +777,7 @@ def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolat
             str(mdir),
             str(NATIVE_VLT),
             str(NATIVE_RANDOM_START_VLT),
+            *(str(REPO_ROOT / "hw" / "rtl" / source) for source in _IMEM_SOURCES),
             str(harness_sv),
             "--timescale",
             "1ns/1ps",
@@ -775,7 +823,14 @@ def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolat
 
     mem_dir = tmp_path / "mem"
     mem_dir.mkdir()
-    (mem_dir / "sw.mem").write_text("00000000\n", encoding="utf-8")
+    # Leave the last word of the instruction memory to its zero padding, and
+    # place one word above it.
+    words = random.Random(18)
+    (mem_dir / "sw.mem").write_text(
+        "".join(f"{words.getrandbits(32):08x}\n" for _ in range(15))
+        + "@00000010\ndeadbeef\n",
+        encoding="utf-8",
+    )
     (mem_dir / "sw64.mem").write_text(
         "cafebabe12345678\n0000000000000000\n", encoding="utf-8"
     )
@@ -1207,6 +1262,18 @@ package riscv_pkg;
   localparam int DdrAxiAddrBits = 32;
 endpackage
 
+// The runner reloads these banks after cold reset. Nothing fetches here.
+module sdp_block_ram_dc_init #(parameter int DATA_WIDTH = 4) ();
+  logic [DATA_WIDTH-1:0] ram [0:0];
+endmodule
+
+module imem_predecode ();
+  logic [31:0] init_mem [0:1];
+  sdp_block_ram_dc_init #(28) u_even_cold (), u_odd_cold ();
+  sdp_block_ram_dc_init u_even_frontend_hot (), u_odd_frontend_hot ();
+  sdp_block_ram_dc_init u_even_compressed (), u_odd_compressed ();
+endmodule
+
 module nic_dma_front(input logic i_clk, i_rst);
   // Deliberately stale until the harness clears history after settling.
   bit reset_seen_q = 1'b1;
@@ -1228,6 +1295,7 @@ module soc_top (
   if (1) begin : gen_cached_tier
     nic_engine nic (.i_clk, .i_rst(reset_request_soc));
   end
+  imem_predecode instruction_memory ();
   logic nic_access_q;
   logic [43:0] delayed_access;
   always_ff @(posedge i_clk) begin
