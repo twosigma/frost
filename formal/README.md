@@ -5562,7 +5562,7 @@ two owners. Induction allows 600 seconds and cover allows 300 seconds.
 - `vec_opve_head_bounds` — Check OP-VE fast and waited bounds against the saved head, including stalls, flushes and retries.
 - `vec_fixed_mul_div_equiv` checks widening products, packed byte dots, division and remainder through integer writeback and proves the divider service and result.
 - `vec_fixed_packed` checks packed fixed point, carry, borrow and extension from issue through writeback, signed product assembly, rounding and per-byte saturation.
-- `vec_fixed_owner` checks the queued integer handoff condition at the live executor inputs.
+- `vec_fixed_owner` checks the queued integer handoff condition at the live executor inputs. Each width requires the named handoff assertion after elaboration.
 - `vec_mixed_mac` — Check signed and unsigned widening multiply-accumulate operands, returns and masked writes for vwmaccus.vx and vwmaccsu.vv/vx.
 - `vec_crypto_bypass` — Check dependent crypto issue timing, registered sources, youngest-wins WAW+RAW bypass and architectural byte retirement through drain.
   The two-command induction proves that the queue never acquires a packed dot

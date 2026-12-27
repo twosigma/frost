@@ -56,6 +56,7 @@ module vec_fixed_owner_formal (
       assert (issue == pop_int_exec);
       if (issue) begin
         assert (count_q != 0);
+        p_fixed_owner_legal_handoff :
         assert (aux_idle || eng_int_finishing || (eng_int_stream_ready && stream_form(
             insn, vl, start
         )));
