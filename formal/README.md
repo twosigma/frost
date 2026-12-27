@@ -1010,6 +1010,12 @@ assumes only facts that an earlier one proves:
   bounding the way indices and classifying operations in Freeze. The helpers
   rule out arbitrary induction states containing a probe in Freeze or
   maintenance way 1 in this one-way model.
+  The controller checks also bound the previous and reused store ways
+  while their flags are valid. Reuse requires a store in Lookup, an idle
+  array and no other lookup.
+  With write overlap enabled, a store in UpdateWait cannot find the array
+  in WriteWait (its data write uses the write pipeline while the array
+  phase stays Idle).
 - `records_prove` (3-step induction, 64-byte home lines) assumes the earlier
   57 ownership/match facts and 14 array facts. It proves 43 store-record,
   endpoint, atomic and pair-ownership facts, plus two acquisition helpers.
@@ -1027,8 +1033,17 @@ assumes only facts that an earlier one proves:
   from induction.
 - `snapshot_prove` (5-step induction) checks the remaining 25 snapshot,
   write-back and acquisition facts for 64-byte home lines, assuming only
-  the earlier ownership, match, array and record results. The experimental
-  proof passes in 544 seconds with a 0.89 GiB peak; the normal runner passes
+  the earlier ownership, match, array and record results. The freeze
+  check reads the tag array for the previous sector while its store
+  history is valid within a store operation. It also checks the pending
+  sector on reuse and during Update and UpdateWait. Each entry must
+  match the sector and be Modified. In Update a store must write the
+  pending sector in Modified state, even while the array stalls. This
+  prevents an arbitrary induction state from overwriting the previous
+  tag with an unrelated line. The link proofs use the same
+  controller and tag checks. The SC/writeback proof checks the saved
+  ways, reuse conditions and tags in its own L1D invariant. The original
+  experiment took 544 seconds with a 0.89 GiB peak. The normal runner passed
   in 557 seconds with a 0.94 GiB peak. The 32-byte chain
   checks all 80 facts directly from the earlier 57. The original 80 obligations
   remain covered in both chains: the 53 snapshot and absorbed-PutM assertions,
@@ -1105,7 +1120,7 @@ no pending two-sector grant or TwinOp: each sector acquires its own home line.
 | --- | ---: |
 | `owned_prove` | 523 |
 | `match_prove` | 74 |
-| `array_prove` | 62 |
+| `array_prove` | 171 |
 | `records_prove` | 1,521 |
 | `snapshot_prove` | 4,068 |
 | `prove` | 1,498 |
@@ -1115,7 +1130,7 @@ no pending two-sector grant or TwinOp: each sector acquires its own home line.
 | `buffer_cover` | 204 |
 | `owned_prove_32` | 342 |
 | `match_prove_32` | 93 |
-| `snapshot_prove_32` | 1,870 |
+| `snapshot_prove_32` | 2,524 |
 | `prove_32` | 340 |
 | `cover_32` | 210 |
 | `zero_cover_32` | 661 |
@@ -1124,8 +1139,11 @@ no pending two-sector grant or TwinOp: each sector acquires its own home line.
 
 The allowances use the largest retained measurements in
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/).
-The 64-byte snapshot proof has a 9,000-second limit. Its 32-byte counterpart
-has a 4,114-second limit.
+The 32-byte snapshot proof passed in 2,523.54 seconds with the saved
+way and Modified tag assertions.
+The array proof allows 420 seconds for a 171-second measurement with
+two-worker contention and the task margin. The 64-byte snapshot proof
+allows 9,000 seconds and its 32-byte counterpart allows 6,300 seconds.
 
 The earlier `HOME_LINE_BYTES=32` snapshot induction failure at
 `p_snap_op_wb_2` was a reset-reachable coherence bug: `coherence_l1d` did not
@@ -1505,8 +1523,9 @@ Per-task limits live in `formal/coherence_l1d_home.sby` and
 `tests/test_run_formal.py`, each at least 2.2 times every retained parallel-load
 observation for its current configuration in
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/).
-`store_pair_prove` has a 1,260-second SBY and runner limit. The highest
-retained peak is 5,264,420,864 bytes.
+Both limits are 1,260 seconds for `store_pair_prove` and 840 seconds for
+`array_prove`. The latter took 325 seconds with two workers checking store
+reuse. The highest retained peak is 5,264,420,864 bytes.
 
 Earlier merged runs used a 14 GiB container limit and peaked at
 5,225,025,536 bytes. The prior checkpoint used a 13 GiB limit and peaked
@@ -1705,7 +1724,11 @@ completed measurements in seconds, including the hosted one-stage joint
 proof. It excludes reused results. `s2_writeback_prove` uses the 604-second
 measurement from the five-worker merge run. The three hit covers ran under
 a 14 GiB container limit. The path and controller stages ran two at a time,
-and the retain covers ran beside one other proof.
+and the retain covers ran beside one other proof. The three queue proofs
+ran with seven concurrent proof workers.
+They check the Modified tags and the pending Modified write address,
+using the saved store way from the phase proofs.
+Each queue proof has a 2,460-second limit.
 
 | Link task | One stage seconds | Two stages seconds | Three stages seconds |
 | --- | --- | --- | --- |
@@ -1725,7 +1748,7 @@ and the retain covers ran beside one other proof.
 | `writeback_prove` | 491 | 604 | 224 |
 | `phase_prove` | 143 | 139 | 133 |
 | `classes_prove` | 119 | 154 | 139 |
-| `queue_prove` | 360 | 260 | 464 |
+| `queue_prove` | 702.02 | 1000.31 | 788.75 |
 | `prove` | 1737.598 | 1411 | 3329 |
 | `grant_prove` | 139 | 319 | 245 |
 | `atomic_cover` | 150 | 155 | 135 |
@@ -2022,6 +2045,8 @@ scalar-store configuration in `coherence_sc_wa`. This unbounded proof has
 zero assumptions and composes production `coherence_l1d`, production
 `coherence_home`, a legal DMA requester, a free-latency memory responder,
 and all eight real `coherence_link` channels for `LINK_STAGES` 0, 1, 2, and 3.
+The three-stage proof took 544.74 seconds with seven proof workers.
+Its SBY and runner limits are 1,380 seconds.
 For a selected PutM, the completion invariant checks the live match
 and requires every issued match to block W through the issued mask.
 It uses an eight-bit request-address domain, disables stream prefetching,
@@ -2377,7 +2402,9 @@ exact per-case durations and peaks are recorded in the CI budget fixture.
 CI runs the following cases from reset. Each
 cover asks whether the check can fire under its input contract. Safety
 comes from the paired BMC or induction. The bridge searches have 180-second
-limits and the other cases have 600-second limits.
+limits. The promoted store gather reached its witness at step 15 in
+337.299 seconds with two searches in parallel. Its CI and diagnostic
+tasks allow 840 seconds each. The other cases have 600-second limits.
 
 | CI target and task | Depth | Safety companion | Witness |
 | --- | ---: | --- | --- |

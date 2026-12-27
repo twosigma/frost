@@ -66,6 +66,7 @@ match: timeout 240
 probe: timeout 240
 partition: timeout 600
 store_pair: timeout 1260
+array: timeout 840
 covers: timeout 360
 endpoints_cover: timeout 420
 env_prove: timeout 390

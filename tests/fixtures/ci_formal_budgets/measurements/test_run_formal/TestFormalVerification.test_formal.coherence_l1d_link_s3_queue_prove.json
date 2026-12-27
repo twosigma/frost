@@ -1,8 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_queue_prove]": {
-    "seconds": 464,
-    "source": "local-l1d-links",
+    "seconds": 788.75,
+    "source": "local-l1d-store-reuse-queue",
     "memory_peak_bytes": 1799595213,
-    "memory_source": "ci-50307577876"
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 464,
+        "source": "local-l1d-links"
+      }
+    ],
+    "parallel_workers": 7
   }
 }

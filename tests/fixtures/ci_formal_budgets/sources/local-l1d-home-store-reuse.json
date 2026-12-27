@@ -1,0 +1,5 @@
+{
+  "local-l1d-home-store-reuse": {
+    "description": "Home array induction with store reuse and the stalled store payload check passed in 325 seconds with two proof workers in the pinned container on 2026-12-27. Retain the slower run and the previous memory observation."
+  }
+}

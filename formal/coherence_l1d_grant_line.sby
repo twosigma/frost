@@ -24,7 +24,7 @@ records: depth 3
 records: timeout 3720
 arrays: mode prove
 arrays: depth 5
-arrays: timeout 240
+arrays: timeout 420
 matches: mode prove
 matches: depth 2
 matches: timeout 180
@@ -45,7 +45,7 @@ owned_prove: timeout 1320
 owned_prove_32: timeout 960
 match_prove_32: timeout 240
 snapshot_prove: timeout 9000
-snapshot_prove_32: timeout 4560
+snapshot_prove_32: timeout 6300
 theorem: timeout 1200
 basic_covers: timeout 900
 twin_covers: timeout 660

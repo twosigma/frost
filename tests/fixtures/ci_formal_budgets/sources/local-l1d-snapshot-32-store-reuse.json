@@ -1,0 +1,5 @@
+{
+  "local-l1d-snapshot-32-store-reuse": {
+    "description": "The 32-byte grant-line snapshot proof passed in the pinned container on 2026-12-27 with saved store way, payload and Modified tag assertions. The complete SBY run took 2523.54 seconds. Other proofs ran for part of that interval. Charge the full two-worker factor and keep the retained memory peak."
+  }
+}
