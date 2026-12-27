@@ -15283,17 +15283,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # default of ci_parallel.py formal; the job must not set a second value.
     assert "--memory-budget-bytes" not in command
     assert "--memory-records formal-memory-records.jsonl" in command
+    assert '--record-selection "$PYTEST_FILTER"' in command
     nodes = collect_nodes(command, "")
     assert nodes
-    # Discovery must also include new modules absent from both CI commands.
+    # Discovery must include new modules absent from the CI command.
     discovered = collect_nodes('pytest tests -m formal -k "$PYTEST_FILTER"', "")
     assert sorted(nodes) == sorted(discovered)
-    record_command = next(
-        step["run"]
-        for step in workflow["jobs"]["test-formal"]["steps"]
-        if step.get("name") == "Record the selected tests"
-    ).split("--collect-only")[0]
-    assert sorted(collect_nodes(record_command, "")) == sorted(discovered)
     for target_name, names in required.items():
         for name in names:
             assert sum(f"[{target_name}_{name}]" in node for node in nodes) == 1
