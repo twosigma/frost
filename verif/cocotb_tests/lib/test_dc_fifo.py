@@ -15,10 +15,12 @@
 """Unit tests for dc_fifo (hw/rtl/lib/fifo/dc_fifo.sv) as the UART transmit FIFO.
 
 The bench builds the FIFO like frost.sv's TX FIFO, scaled down (DEPTH 128,
-ALMOST_FULL_MARGIN 64), with the read clock a quarter of the write clock and
-its rising edges on write-clock edges. The reader behaves like uart_tx: when
+ALMOST_FULL_MARGIN 64, CLEAR_FROM_WRITE enabled). The read clock runs at a
+quarter of the write clock with rising edges on write-clock edges. The clear
+case stalls the reader and offers fresh bytes as the clear boundary crosses
+to the read side. In the burst cases the reader behaves like uart_tx. When
 idle it takes a byte as soon as one is presented, then stays busy for a byte
-time. The writer behaves like a 16550 driver: it samples the TX status (not
+time. The writer emulates a 16550 driver. It samples the TX status (not
 almost full) and then writes a burst without checking again.
 """
 
@@ -27,7 +29,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge, RisingEdge
+from cocotb.triggers import FallingEdge, RisingEdge, Timer
 from cocotb_tests.lib.fifo_boundaries import check_wrap
 
 DEPTH = 128
@@ -222,3 +224,77 @@ async def dc_fifo_boundaries(dut: Any) -> None:
     """Repeat and invert bytes across write and read pointer wrap."""
     await _setup(dut)
     await check_wrap(dut, DEPTH)
+
+
+@cocotb.test()
+async def clear_at_wrap(dut: Any) -> None:
+    """Clear a stalled TX queue at every phase of the divided read clock."""
+    dut.i_clk.value = dut.o_clk.value = 0
+    dut.i_valid.value = dut.i_ready.value = 0
+    dut.i_write_clear.value = dut.i_read_clear.value = 0
+    dut.i_data.value = 0
+
+    async def edge(cycle: int) -> None:
+        # Drive coincident rising edges together, including the write that
+        # ends the discarded prefix when both sides see clear together.
+        await Timer(5, unit="ns")
+        dut.i_clk.value = 1
+        dut.o_clk.value = int(cycle % 4 < 2)
+        await Timer(5, unit="ns")
+        dut.i_clk.value = 0
+
+    for fill in (DEPTH - 4, DEPTH - 1, DEPTH):
+        for phase in range(4):
+            dut.i_rst.value = dut.o_rst.value = 1
+            dut.i_valid.value = dut.i_ready.value = 0
+            for cycle in range(-16, 0):
+                await edge(cycle)
+            dut.i_rst.value = dut.o_rst.value = 0
+            # Stall the consumer with the oldest word in the output register.
+            # At DEPTH the remaining DEPTH-1 words fill RAM.
+            for cycle in range(fill):
+                dut.i_valid.value = 1
+                dut.i_data.value = 0xA5
+                assert int(dut.o_ready.value)
+                await edge(cycle)
+            dut.i_valid.value = 0
+            clear = DEPTH + 16 + phase
+            for cycle in range(fill, clear):
+                await edge(cycle)
+            assert int(dut.o_valid.value) and int(dut.o_data.value) == 0xA5
+            assert bool(dut.o_ready.value) == (fill < DEPTH)
+            assert int(dut.o_almost_full.value)
+
+            # At clear discard the concurrent write too. Start offering
+            # fresh bytes on the next write edge. At phases 1 and 2 this
+            # precedes the first read edge that sees the clear.
+            dut.i_write_clear.value = dut.i_read_clear.value = 1
+            dut.i_ready.value = 1
+            dut.i_valid.value = int(fill < DEPTH)
+            dut.i_data.value = 0xE7
+            await edge(clear)
+            dut.i_write_clear.value = 0
+            expected: list[int] = []
+            received: list[int] = []
+            payload = [0x10 + i for i in range(12)]
+            for elapsed in range(1, 160):
+                cycle = clear + elapsed
+                clearing = elapsed < 4
+                dut.i_read_clear.value = int(clearing)
+                if len(expected) < len(payload):
+                    byte = payload[len(expected)]
+                    dut.i_valid.value = 1
+                    dut.i_data.value = byte
+                    if int(dut.o_ready.value):
+                        expected.append(byte)
+                else:
+                    dut.i_valid.value = 0
+                if cycle % 4 == 0 and not clearing and int(dut.o_valid.value):
+                    received.append(int(dut.o_data.value))
+                    assert received == expected[: len(received)], (fill, phase, elapsed)
+                await edge(cycle)
+                if clearing and cycle % 4 == 0:
+                    assert not int(dut.o_valid.value)
+            assert received == expected == payload, (fill, phase)
+            assert int(dut.o_empty.value) and not int(dut.o_valid.value)
+            assert int(dut.o_ready.value) and not int(dut.o_almost_full.value)
