@@ -1294,7 +1294,7 @@ package riscv_pkg;
 
   // Machine-mode CSR addresses (for trap/interrupt handling)
   localparam bit [11:0] CsrMstatus = 12'h300;  // Machine status register
-  localparam bit [11:0] CsrMisa = 12'h301;  // Machine ISA register (read-only)
+  localparam bit [11:0] CsrMisa = 12'h301;  // Machine ISA register (writes ignored)
   localparam bit [11:0] CsrMedeleg = 12'h302;  // Machine exception delegation
   localparam bit [11:0] CsrMideleg = 12'h303;  // Machine interrupt delegation
   localparam bit [11:0] CsrMie = 12'h304;  // Machine interrupt enable

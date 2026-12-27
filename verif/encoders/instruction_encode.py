@@ -577,7 +577,7 @@ class CSRAddress(IntEnum):
 
     # Machine-mode CSRs
     MSTATUS = 0x300  # Machine status (MIE, MPIE, MPP)
-    MISA = 0x301  # ISA description (read-only)
+    MISA = 0x301  # ISA description (writes ignored)
     MIE = 0x304  # Machine interrupt enable
     MTVEC = 0x305  # Machine trap vector base
     MCOUNTEREN = 0x306  # S/U counter enables (CY/TM/IR; resets to 0x7)
