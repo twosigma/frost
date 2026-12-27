@@ -3,15 +3,16 @@
 **F**PGA **R**ISC-V **O**pen-sourced in **S**ystemVerilog by **T**woSigma
 
 FROST is a two-wide, out-of-order RISC-V processor for FPGAs, written in
-SystemVerilog. It implements RV64GCB with machine, supervisor, and user modes
-and Sv39 virtual memory. The X3 configuration adds V with VLEN 256. The
-VCU118 defaults to scalar. Its optional `--vector` build accepts `--vlen`
-128, 256, or 512 and defaults to 256. The AMD Alveo X3522PV configuration boots
-Debian 13 with Debian's unmodified riscv64 kernel, mounting its root filesystem
-over NFS through its own 10 Gigabit Ethernet NIC. [CoreMark®](#coremark) scores
-5.09 to 5.16 CoreMark/MHz on Debian with plain GCC `-O3`. The table
-below reaches 6.68 CoreMark/MHz on bare metal with on-chip memory.
-That build uses tuned flags and a CoreMark branch profile.
+SystemVerilog. It reaches **6.68 [CoreMark®/MHz](#coremark)** on bare metal
+with on-chip memory, using tuned flags and a CoreMark branch profile. Its best
+score on Debian Linux is 5.85.
+
+It implements RV64GCB with machine, supervisor, and user modes and Sv39 virtual
+memory. The X3 configuration adds V with VLEN 256. The VCU118 defaults to
+scalar. Its optional `--vector` build accepts `--vlen` 128, 256, or 512 and
+defaults to 256. The AMD Alveo X3522PV configuration boots Debian 13 with
+Debian's unmodified riscv64 kernel, mounting its root filesystem over NFS
+through its own 10 Gigabit Ethernet NIC.
 
 [![FROST architecture: two-wide out-of-order CPU, Sv39 translation, X3 cache hierarchy, and system peripherals](docs/diagrams/frost-architecture.svg)](docs/diagrams/frost-architecture.svg)
 
@@ -92,11 +93,6 @@ The caches run at 1:1. Both DDR environments shown here use virtual memory.
 The bare-metal user-mode program sets up Sv39 itself. Debian runs the static
 POSIX program.
 
-With plain `-O3` on Debian, CoreMark scored 5.16 with the C extension enabled
-for its sources and 5.09 with it disabled. All other rows use the latter
-setting for the benchmark sources. CoreMark uses a 2,000-byte work buffer.
-These results cannot predict your program's throughput.
-
 Tuned builds enable loop unrolling and change inlining, register allocation
 and scheduling. Profile-guided builds also use branch counts from CoreMark's
 separate training data. The overview compares on-chip execution with two
@@ -104,6 +100,11 @@ user-mode environments. The [full guide](sw/apps/coremark/README.md#benchmark-re
 adds the three bare-metal DDR builds with translation off and gives validation
 throughput for all 13 configurations. The [record](sw/apps/coremark/scores.json)
 includes flags, image hashes and timings.
+
+With plain `-O3` on Debian, CoreMark scored 5.16 with the C extension enabled
+for its sources and 5.09 with it disabled. All other rows use the latter
+setting for the benchmark sources. CoreMark uses a 2,000-byte work buffer.
+These results cannot predict your program's throughput.
 
 <details><summary>Full reporting lines</summary>
 
