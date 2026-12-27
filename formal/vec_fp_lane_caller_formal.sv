@@ -122,8 +122,7 @@ module vec_fp_lane #(
           assert (!due[10:2]);
           else p_order : assert (o_latency != 0 && (due >> o_latency) == 0);
         for (int k = 0; k < 8; k++) cover (i_kind == k);
-        // The next beat can launch one edge after the joined lane output.
-        cover ($past(div_out && !i_rst) && i_kind == 2);
+        cover (div_v && i_kind == 2);
       end
     end
   end
@@ -245,6 +244,8 @@ vec_fp_exec #(
   wire [5:0] tags = dut.tag_count_q;
   wire [10:0] beats = `L0.due | `L1.due;
   wire [1:0] busy = {`L1.busy, `L0.busy};
+  wire [1:0] entry = {`L1.iter_entry, `L0.iter_entry};
+  wire [1:0] finishing = {`L1.div_v, `L0.div_v};
   wire [1:0] outputs = {`L1.div_out, `L0.div_out};
   wire iter = |busy || |outputs;
   wire mm = dut.redminmax_q;
@@ -380,19 +381,36 @@ vec_fp_exec #(
           assert (dut.mm_prod_done_q == (st == 0));
           if (!dut.mm_active_q) assert (!beats);
         end
-      // A lane that finished before its peer still owns part of this tag.
+      // A lane can be computing, returning or saved. Different remaining
+      // iteration counts within a pair do not imply separate tags.
       assert (dut.iter_flight_q == iter);
       if (!iter) assert (!dut.iter_done_q);
       if (iter) begin
         assert (!beats && !dut.return_remaining_q && tags != 0);
         assert (exclusive && (st == 0 || st inside {4, 5, 6, 7, 8, 15}));
         if (st != 0) assert (dut.stream_q && dut.lane_kind_q == 2);
-        assert (tags == 1 && !dut.stream_launch);
         assert (dut.head_active_q == dut.tag_active_q[dut.tag_head_q]);
-        assert (dut.head_active_q == (busy | outputs | dut.iter_done_q));
+        assert (dut.head_dw_q == dut.tag_dw_q[dut.tag_head_q]);
+        if (st != 0) assert (dut.head_dw_q == dut.dw);
+        if (dut.iter_ready_q) assert (tags == 1 && (&dut.lane_ready_q));
         assert (!(outputs & dut.iter_done_q));
-        assert (!(busy & (outputs | dut.iter_done_q)));
-        assert (dut.stream_result == (!busy && (|outputs)));
+        if (tags == 1) begin
+          assert (dut.head_active_q == (busy | outputs | dut.iter_done_q));
+          assert (!(busy & (outputs | dut.iter_done_q)));
+          assert (dut.stream_result == (!busy && (|outputs)));
+        end else begin
+          // The younger tag has just entered. Every older lane is
+          // already saved or in its output register on this clock.
+          assert (tags == 2 && (|entry) && busy == entry);
+          assert (dut.head_active_q == (outputs | dut.iter_done_q));
+          assert (dut.tag_active_q[dut.tag_head_next] == entry);
+          assert (dut.tag_dw_q[dut.tag_head_next] == dut.head_dw_q);
+          assert (dut.stream_result && !dut.stream_launch);
+        end
+        if (dut.stream_launch) begin
+          assert (dut.head_context_q == ctx && dut.head_dw_q == dut.dw);
+          assert (busy == finishing && (&dut.lane_ready_q));
+        end
         if (&busy) assert (`L0.width == `L1.width);
         if (st != 0) begin
           if (busy[0]) assert (`L0.width == dut.dw);
@@ -406,10 +424,11 @@ vec_fp_exec #(
       if (exclusive && st inside {1, 2, 3}) assert (!tags && !dut.stream_we_q);
       if (st != 0 && exclusive && !cmp && !mm && !serial && st != 1 && dut.lane_kind_q == 2)
         assert (!beats);
-      c_split_return : cover (!i_rst && iter && (|dut.iter_done_q) && dut.stream_result);
       cover (example && cycle == 11 && st == 15 && dut.stream_launch && !i_rst &&
              dut.lane_kind_q == 5 && dut.lane_latency == 4 &&
              dut.return_remaining_q == 4 && beats[3]);
+      c_split_overlap :
+      cover (!i_rst && iter && tags == 2 && (|dut.iter_done_q) && dut.stream_result && (|entry));
     end
   `undef CTX
   `undef L0

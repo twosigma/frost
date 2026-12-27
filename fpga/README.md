@@ -290,7 +290,8 @@ FROST_VEC_FP_ROLLING=0 ./fpga/build/build.py x3 --start-at opt
 The generated tree lists each enabled BF16 extension in both ISA
 properties with either lane count. At VLEN 256, two lanes have dedicated
 BF16 read-ahead and four lanes can use general FP read-ahead.
-Setting `FROST_VECTOR_BF16_ROLLING=0` changes only the read schedule.
+Setting `FROST_VECTOR_BF16_ROLLING=0` disables dedicated read-ahead with
+two lanes and has no effect with four lanes.
 Use the same switches for the build and packaging.
 
 The `vec_bf16_test` program loads on X3 only: it needs `VLEN=256`, which a

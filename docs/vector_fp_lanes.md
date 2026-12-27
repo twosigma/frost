@@ -24,6 +24,13 @@ the first pair. An instruction may start fewer elements at a register
 boundary or when a mask, restart or short vector leaves positions inactive.
 Only active elements contribute flags or result bytes.
 
+Both dividers must be free before the next pair of elements can start,
+even when a mask selects just one lane. The executor saves early results
+and flags for the oldest beat until all its active lanes return. The
+next beat of the same instruction can enter while the last result crosses
+the lane output register. The two destination tags then overlap for one
+clock. Empty beats need no tag.
+
 The executor reads register snapshots and packs returning elements onto
 the existing write port. The lane count does not add register file ports
 or change memory access width. Ordered sums follow element order. For a
@@ -34,7 +41,7 @@ See the [execution details](../hw/rtl/cpu_and_mem/cpu/vector/README.md)
 and [operand forwarding](vector_fp_forward.md).
 
 BF16 widening conversion uses two lanes. BF16 multiply-accumulate can use
-all the selected lanes. At VLEN 256 the default two-lane configuration
+all the selected lanes. At VLEN 256 the two-lane configuration
 uses dedicated BF16 read-ahead for eligible streams. Four lanes use
 general FP read-ahead for widening and multiply-accumulate. Device-tree
 generation lists all enabled BF16 extensions in both ISA properties,
@@ -43,7 +50,7 @@ dedicated read-ahead only with two lanes at VLEN 256.
 
 ## Limits
 
-Division and square root allow one beat in flight at a time. Neither
+Division and square root cannot overlap across instructions. Neither
 configuration implements eight lanes or a fully parallel reduction tree.
 The [two-lane profile](vector_fp_profile.md) records the earlier
 measurements and the workloads behind them.

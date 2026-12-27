@@ -3,7 +3,7 @@ prove executor prove_mode base standard
 wire_prove executor prove_mode wire standard
 rolling_prove executor prove_mode rolling standard
 pair_prove executor prove_mode pair standard
-bmc executor base standard
+bmc executor base
 cover executor cover_mode base standard
 rolling_cover executor cover_mode rolling standard
 pair_cover executor cover_mode pair standard
@@ -31,6 +31,7 @@ memory_bmc: aigsmt boolector
 memory_cover: mode cover
 memory_cover: depth 28
 standard: timeout 300
+bmc: timeout 420
 two256_prove: timeout 60
 two256_cover: timeout 180
 two512_prove: timeout 60

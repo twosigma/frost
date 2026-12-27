@@ -75,13 +75,24 @@ module vec_fp_cut_formal #(
       .o_flags_valid(),
       .o_flags()
   );
-  wire grant = dut.broadcast_pending_q && !dut.stream_we_q;
-  wire enqueue = dut.state == 17 && dut.broadcast_live_q && (!dut.broadcast_pending_q || grant);
-  wire available = dut.state == 0 || (enqueue && dut.broadcast_last_q);
-  wire serial = dut.state == 13 && dut.write_q;
+  wire  grant = dut.broadcast_pending_q && !dut.stream_we_q;
+  wire  enqueue = dut.state == 17 && dut.broadcast_live_q && (!dut.broadcast_pending_q || grant);
+  wire  available = dut.state == 0 || (enqueue && dut.broadcast_last_q);
+  wire  serial = dut.state == 13 && dut.write_q;
+  // Model the next entry slot independently. A surviving tag can release
+  // the slot only for the same owner and width, with both units free.
+  logic slot;
+  always @(posedge clk) begin
+    if (rst) slot <= 1;
+    else if (dut.stream_launch || dut.tag_count_q > 1) slot <= 0;
+    else if (!dut.tag_count_q || dut.stream_result) slot <= 1;
+    else
+      slot <= dut.iter_flight_q && (&dut.lane_readies_next[1:0]) &&
+        {dut.context_q, dut.dw} == {dut.head_context_q, dut.head_dw_q};
+  end
   wire launch = dut.state == 15 && !dut.redminmax_q && (|dut.stream_active_q) &&
       (&(dut.lane_ready_q | ~dut.stream_active_q)) && dut.tag_count_q < 32 && dut.order_ok_q &&
-      !dut.iter_flight_q && (dut.lane_kind_q != 3'd2 || dut.tag_count_q == 6'd0);
+      (dut.lane_kind_q == 2 ? slot : !dut.iter_flight_q);
   wire capture = (dut.state == 3 && dut.first_snapshot_q) ||
       dut.state == 7 || (dut.state == 0 && dut.prepare_forward_q);
   // Independent recurrence for the original registered reader. In the
@@ -154,7 +165,7 @@ module vec_fp_cut_formal #(
       p_reserve :
       assert (dut.reserve_write == ((launch && (!dut.cmp_q || !dut.cmp_reserved_q)) || enqueue ||
           (dut.state == 12 && dut.write_q) || dut.mm_open));
-      p_launch : assert (dut.stream_launch == launch);
+      p_launch : assert (dut.iter_ready_q == slot && dut.stream_launch == launch);
       p_step :
       assert (dut.stream_step == (dut.state == 15 &&
           (dut.redminmax_q ? (!(|dut.stream_active_q) || dut.mm_can_launch) :

@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_slide128_prove]": {
-    "seconds": 91.574,
-    "source": "local-zvkt-slide-sum",
+    "seconds": 134.038936,
+    "source": "local-vector-integrated-tasks",
     "memory_peak_bytes": 2004221543,
     "memory_source": "ci-51040281951",
     "previous_measurements": [
