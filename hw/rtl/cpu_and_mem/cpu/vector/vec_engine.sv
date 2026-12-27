@@ -660,7 +660,7 @@ module vec_engine #(
 
   // Active register-group range for [i_vstart, i_vl), precomputed for seq_accept.
   logic [1:0] d_lane_sew;
-  logic [3:0] d_groups, d_eff_last_g, d_first_vd, d_last_vd;
+  logic [3:0] d_groups, d_eff_last_g;
   logic [2:0] d_epr_shift;
   logic [15:0] d_first_g_raw, d_last_g_raw;
   logic [4:0] d_vs2_init, d_vs1_init;
@@ -680,9 +680,6 @@ module vec_engine #(
       (d_last_g_raw >= {12'd0, d_groups}) ? (d_groups - 4'd1) : d_last_g_raw[3:0];
   assign d_vs2_init = d_vs2 + 5'(d_first_g_raw[3:0] >> d_width.expand_a);
   assign d_vs1_init = d_vs1 + 5'(d_first_g_raw[3:0] >> d_width.expand_b);
-  assign d_first_vd = d_first_g_raw[3:0] >> d_width.narrow;
-  assign d_last_vd = d_eff_last_g >> d_width.narrow;
-
   // Registered write mask of pipeline tail stages (E0, E1, E2, W and compare
   // MWR), updated each cycle from the previous stages' flops so RAW hazard
   // checks only combine this registered mask with stage R1. Because vec_vrf
@@ -713,14 +710,32 @@ module vec_engine #(
     if (e2_valid_q && e2_mask_dest_q) cmp_wr_mask[e2_vd_reg_q] = 1'b1;
     if (w_valid_q && w_mask_dest_q) cmp_wr_mask[w_vd_reg_q] = 1'b1;
   end
-  // Register up to eight offsets from vd. Decode the absolute registers
-  // after acceptance so the EEW and restart calculations do not feed a
-  // 32-way destination decoder on the queue-to-sequencer path.
-  always_comb begin
-    for (int i = 0; i < 8; i++) begin
-      d_wr_mask[i] = d_mask_dest ? (i == 0) : (4'(i) >= d_first_vd && 4'(i) <= d_last_vd);
+  // Compute the possible relative write masks from the vector
+  // configuration and the restart point. Only the final selection
+  // depends on instruction decode. A whole move uses vs1 as its
+  // last group and cannot be a mixed-width operation.
+  function automatic logic [7:0] offset_mask(input logic [3:0] first, input logic [3:0] last);
+    for (int i = 0; i < 8; i++) offset_mask[i] = (4'(i) >= first && 4'(i) <= last);
+  endfunction
+  (* keep = "true" *) logic [7:0] ordinary_mask, wide_mask, narrow_mask, whole_mask;
+  for (genvar m = 0; m < 2; m++) begin : gen_write_range
+    localparam logic [3:0] Base = m == 0 ? 4'd1 : 4'd2;
+    wire [ 1:0] sew = i_vsew[1:0] + 2'(m);
+    wire [ 2:0] shift = 3'(ByteBits) - {1'b0, sew};
+    wire [ 3:0] groups = i_vlmul[2] ? 4'd1 : (Base << i_vlmul[1:0]);
+    wire [ 3:0] first = 4'(i_vstart >> shift);
+    wire [15:0] last_raw = (i_vl - 16'd1) >> shift;
+    wire [ 3:0] last = last_raw >= 16'(groups) ? groups - 4'd1 : last_raw[3:0];
+    if (m == 0) begin : gen_ordinary
+      assign ordinary_mask = offset_mask(first, last);
+      assign whole_mask = offset_mask(first, d_vs1[3:0]);
+    end else begin : gen_mixed
+      assign wide_mask   = offset_mask(first, last);
+      assign narrow_mask = offset_mask(first >> 1, last >> 1);
     end
   end
+  assign d_wr_mask = d_mask_dest ? 8'h01 : d_whole ? whole_mask :
+      d_width.narrow ? narrow_mask : d_mixed ? wide_mask : ordinary_mask;
   always_comb begin
     seq_wr_mask = 32'd0;
     for (int i = 0; i < 8; i++) seq_wr_mask[5'(seq_vd_q+5'(i))] = seq_wr_mask_q[i];
@@ -1103,6 +1118,15 @@ module vec_engine #(
   always @(posedge i_clk) begin
     if (i_rst) eng_reset_seen_q <= 1'b1;
     if (eng_reset_seen_q && !i_rst) begin
+      // Check all eight relative offsets against the decoded group range.
+      if (seq_accept) begin
+        for (int i = 0; i < 8; i++) begin
+          p_seq_write_range :
+          assert (d_wr_mask[i] == (d_mask_dest ? i == 0 :
+                  (4'(i) >= (d_first_g_raw[3:0] >> d_width.narrow) &&
+                   4'(i) <= (d_eff_last_g >> d_width.narrow))));
+        end
+      end
       assert ($onehot0(
           {seq_valid_q || grp_pipe_busy, !aux_idle, !fp_idle, !crypto_idle}
       ) || (Pair && i_pair_fp && crypto_idle && !fp_idle && (aux_idle || o_group_empty)))
