@@ -517,29 +517,44 @@ async def test_fast_pipe_ops_skid_and_concurrency(dut: Any) -> None:
     assert max_skid == 5, f"expected worst-case fast_skid_count == 5, saw {max_skid}"
     assert received_results == expected_results
 
-    # 4. Selective partial flush kills younger skid/fast_trk entries while preserving older ones.
+    # 4. Kill younger operations with both fast storage stages occupied.
+    survivors: dict[int, tuple[int, int]] = {}
+
+    def sample_survivor() -> None:
+        packet = unpack_fu_complete(int(dut.o_pipe_complete.value))
+        if packet["valid"]:
+            tag = packet["tag"]
+            assert tag <= 10, f"killed tag {tag} leaked past partial flush"
+            assert tag not in survivors, (
+                f"duplicate completion after partial flush: {tag}"
+            )
+            survivors[tag] = (packet["value"], packet["fp_flags"])
+
     for cyc in range(5):
         drive(iface, 1 + cyc, "FADD_D", DP_7_0, DP_3_0)
         await iface.step()
+        sample_survivor()
     for cyc in range(4):
         drive(iface, 10 + cyc, "FMV_X_D", 0x9000 + cyc)
         await iface.step()
+        sample_survivor()
     iface.clear_issue()
-    # Let two fast ops enter skid while FMAs drain, then flush everything younger than tag 10.
-    await iface.step()
-    await iface.step()
+    assert int(pipe.fast_skid_count.value) == 2, (
+        "flush must see two queued fast results"
+    )
+    assert int(pipe.fast_trk_valid.value).bit_count() == 2, (
+        "flush must see two active fast stages"
+    )
     iface.drive_partial_flush(10, 0)  # tags 1..5, 10 survive; tags 11, 12, 13 killed
     await iface.step()
     iface.clear_partial_flush()
-    survived: dict[int, int] = {}
     for _ in range(20):
-        p = unpack_fu_complete(int(dut.o_pipe_complete.value))
-        if p["valid"]:
-            assert p["tag"] <= 10, f"killed tag {p['tag']} leaked past partial flush"
-            survived[p["tag"]] = p["value"]
+        sample_survivor()
         await iface.step()
-    assert 10 in survived and survived[10] == 0x9000
-    assert all(tag not in survived for tag in (11, 12, 13))
+    assert survivors == {
+        **dict.fromkeys(range(1, 6), (exp_fma, flg_fma)),
+        10: (0x9000, 0),
+    }
 
 
 @cocotb.test()
