@@ -14,13 +14,14 @@
 
 """Prove the composed PD/ID transition under the invalid-payload relation.
 
-All control and unchanged PD storage is shared. Changed PD payload and ID
-payload can differ while invalid. The second fast-taken bit is shared when
-either slot is valid because it feeds the first slot's history. Compare every next
-state bit, qualifying only packet payload by its *next* validity. Compare the
-PD packets and all eight ID packet views while valid, plus PD redirect/history
-outputs under their actual enables. This is an inductive relation, not a
-bounded replay. Reset validity and both independent stall inputs are included.
+All control and unchanged PD storage is shared. A bubble has no control-flow
+class and cannot own the backing prediction. Check both properties on D.
+Changed PD and ID payload may differ while invalid. The second fast-taken
+bit is shared when either slot is valid because it feeds the first slot's
+history. Compare all next-state bits and qualify only payload by its next
+validity. Compare the PD packets and all eight ID packet views while valid,
+plus PD redirect and history outputs under their actual enables. The
+inductive relation includes reset validity and both independent stalls.
 """
 
 import hashlib
@@ -233,13 +234,53 @@ def with_full_indirect_targets(source: str) -> str:
     return source
 
 
+def with_packet_history(source: str) -> str:
+    """Replay the three history controls on the pre-split packet registers."""
+    # Use only inputs and decode in the pinned reference. A stalled flush
+    # holds the decoded class but invalidates both prediction sources.
+    old = "  assign pd_hist_backing_slot1 = pd_bc_cand_r[0] && pd_reg_live[0];"
+    assert source.count(old) == 1
+    source = source.replace(
+        old,
+        """  wire hist_1 = !i_from_if_to_pd.sel_nop && !i_from_if_to_pd.fetch_fault &&
+      !pd_slot1_illegal_rvc && !pd_redirect_r;
+  wire hist_2 = !pd_slot2_nop && !i_from_if_to_pd_2.fetch_fault &&
+      !i_from_if_to_pd_2.decomp_illegal && !pd_redirect_r;
+  always_ff @(posedge i_clk) begin
+    if (i_pipeline_ctrl.reset) begin
+      o_q_cf <= 2'b00;
+      pd_hist_backing_slot1 <= 1'b0;
+    end else begin
+      if (!i_pipeline_ctrl.stall) begin
+        o_q_cf[0] <= !i_pipeline_ctrl.flush && hist_1 &&
+            (pd_jump_raw_next[0] || pd_cond_branch_raw_next[0]);
+        o_q_cf[1] <= !i_pipeline_ctrl.flush && hist_2 &&
+            (pd_jump_raw_next[1] || pd_cond_branch_raw_next[1]);
+        pd_hist_backing_slot1 <= hist_1 && !i_from_if_to_pd.btb_predicted_taken &&
+            (i_backing_hit[0] ? (i_backing_compressed[0] == pd_sel_compressed) &&
+             pd_jump_raw_next[0] : pd_cold_pre[0]);
+      end
+      if (i_pipeline_ctrl.flush) pd_hist_backing_slot1 <= 1'b0;
+    end
+  end""",
+    )
+    for slot in range(2):
+        old = (
+            f"  assign o_q_cf[{slot}] = (pd_cond_branch_raw_r[{slot}] || "
+            f"pd_jump_raw_r[{slot}]) && pd_reg_live[{slot}];"
+        )
+        assert source.count(old) == 1
+        source = source.replace(old, "")
+    return source
+
+
 def prove(vector, mutation=None):
     """Prove one arbitrary-state transition and its observable outputs."""
     name = f"vector{vector}" + ("_" + mutation if mutation else "")
     work = TASK / name
     work.mkdir(parents=True, exist_ok=True)
     old = {path: reference_source(work, path) for path in (PD, ID)}
-    old[PD] = with_full_indirect_targets(old[PD])
+    old[PD] = with_packet_history(with_full_indirect_targets(old[PD]))
     if mutation == "lost_push":
         # Restore the two fast-taken vetoes from before call replay.
         start = old[PD].index("  assign o_pd_redirect_ras_push =")
@@ -382,12 +423,49 @@ def prove(vector, mutation=None):
             )
             return out
 
+        def share_input(position):
+            shared = allocate()[0]
+            module["ports"]["frost_state_q"]["bits"][position] = shared
+            module["netnames"]["frost_state_q"]["bits"][position] = shared
+            return shared
+
+        def drive_q(bit, value):
+            module["cells"][f"payload_alias_{bit}"] = dict(
+                type="$pos",
+                parameters={"A_SIGNED": "0", "A_WIDTH": "1", "Y_WIDTH": "1"},
+                attributes={},
+                port_directions={"A": "input", "Y": "output"},
+                connections={"A": [value], "Y": [bit]},
+            )
+
         # The last field of relation_payload_pd1 is btb_predicted_taken.
         # Even when slot 2 is a bubble, its cold-return candidate selects a
         # history bit for an unpredicted slot-1 jump. The reference clears
         # that bit only on reset or a squash of both slots. Pair it whenever
         # either slot is valid, and prove this same condition on the next D.
         names = module["netnames"]
+        # Bubbles have no control-flow class or backing ownership. This
+        # used to follow combinationally from inject_nop. Establish the
+        # relation on Q and prove it on D, including stalls and flushes.
+        # The three control D bits and both invalid D bits are also
+        # compared unconditionally between the two sides.
+        history = list(enumerate(names["raw_o_q_cf"]["bits"]))
+        (owner,) = names["u_pd.pd_hist_backing_slot1"]["bits"]
+        history.append((0, owner))
+        bad_history = []
+        for slot, bit in history:
+            bubble = names[f"relation_control_pd{slot}"]["bits"][0]
+            assert bit in state and bit not in payload and bubble not in payload
+            shared = share_input(order.index(bit))
+            drive_q(bit, mux(shared, "0", bubble))
+            bad_history.append(mux("0", state[bit].data, state[bubble].data))
+        assert len(bad_history) == 3
+        add_port(
+            module,
+            "history_on_bubble",
+            "output",
+            bad_history if side == "gate" else ["0"] * len(bad_history),
+        )
         slot2_taken = names["relation_payload_pd1"]["bits"][0]
         slot1_invalid = names["relation_control_pd0"]["bits"][0]
         assert slot2_taken in payload and slot1_invalid in state
@@ -408,22 +486,13 @@ def prove(vector, mutation=None):
             module["ports"]["frost_state_d"]["bits"][position] = masked_d
             module["netnames"]["frost_state_d"]["bits"][position] = masked_d
             if side == "gate":
-                shared = allocate()[0]
-                module["ports"]["frost_state_q"]["bits"][position] = shared
-                module["netnames"]["frost_state_q"]["bits"][position] = shared
-                # Restore the original Q net as the conditional relation value.
+                shared = share_input(position)
                 result = (
                     mux(shared, free[index], ctl)
                     if invalid
                     else mux(free[index], shared, ctl)
                 )
-                module["cells"][f"payload_alias_{bit}"] = dict(
-                    type="$pos",
-                    parameters={"A_SIGNED": "0", "A_WIDTH": "1", "Y_WIDTH": "1"},
-                    attributes={},
-                    port_directions={"A": "input", "Y": "output"},
-                    connections={"A": [result], "Y": [bit]},
-                )
+                drive_q(bit, result)
                 index += 1
         assert side != "gate" or index == free_count
     transition = work / "transition.json"
@@ -470,7 +539,9 @@ def prove(vector, mutation=None):
             p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in [PD, ID]
         },
         relation=(
-            "Payload may differ while invalid. Slot 2 fast-taken may differ only "
+            "A bubble has no control-flow class or backing ownership. "
+            "Invalid payload may differ. "
+            "Slot 2 fast-taken may differ only "
             "when both PD slots are invalid. Apply the same relation to next state."
         ),
     )
