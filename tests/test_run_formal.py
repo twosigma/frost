@@ -160,6 +160,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("sdp_dist_ram", "ram_odd_cover"): 60,
     ("sdp_dist_ram", "ram_xlen_prove"): 60,
     ("sdp_dist_ram", "ram_xlen_cover"): 60,
+    ("coherence_l1d_reuse", "bmc"): 300,
+    ("coherence_l1d_reuse", "cover"): 240,
     ("coherence_l1d_put", "prove"): 300,
     ("coherence_l1d_put", "prove_withdraw"): 300,
     ("coherence_l1d_put", "prove_serial_keep"): 300,
@@ -1799,6 +1801,12 @@ FORMAL_TARGETS = [
         "coherence_l1d_put_home.sby",
         "Live W and R payloads and keyed acknowledgements through the links and home",
         tasks=("prove",),
+    ),
+    FormalTarget(
+        "coherence_l1d_reuse.sby",
+        "A masked store promoted on a saved way preserves both Modified lines. "
+        "A probe sees the newest bytes and only invalidation requires an early GetS.",
+        tasks=("bmc", "cover"),
     ),
     FormalTarget(
         "coherence_l1d_overlap.sby",

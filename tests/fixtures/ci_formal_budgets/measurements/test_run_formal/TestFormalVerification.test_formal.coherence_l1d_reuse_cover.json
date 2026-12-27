@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_reuse_cover]": {
+    "seconds": 36.492,
+    "source": "local-l1d-store-reuse-reload",
+    "memory_peak_bytes": 834923725,
+    "memory_source": "local-l1d-store-reuse-reload"
+  }
+}
