@@ -66,14 +66,16 @@ that build their own flags take the names from `common/arch.mk`:
 The vector crypto interrupt application compares AES, CLMUL and SHA results
 against independent expected values while sweeping the interrupt boundary.
 
-X3 and the default VCU118 `--vector` build include a 256-bit vector unit.
-VCU118 also accepts `--vlen 128` or `--vlen 512`. The vector unit is
-advertised through `misa.V`. The device trees list V, Zvbb,
-Zvbc, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn,
-Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt and the `Zvl*b` guarantees
-through the configured width. A 512-bit VCU118 tree lists `Zvl512b` as well
-as the shorter lengths. Vector code enables `mstatus.VS` before using the
-vector registers or CSRs.
+The [FPGA guide](../fpga/README.md#vector-unit) lists the vector configurations.
+See [advertised ISA](../linux/README.md#advertised-isa) for the extensions
+and vector lengths in the device tree. Bare-metal vector code enables
+`mstatus.VS` before using the vector registers or CSRs.
+
+The FPGA loader builds matrix tests for the selected
+[matrix switches](../fpga/README.md#vector-and-floating-point-switches).
+`vec_tile_lsu_test` needs tile transfers. `vec_matrix_test` needs integer
+or BF16 matrix products.
+
 The `vec_smoke` and `vec_state_test` programs use `VEC_ADVERTISE` for the
 expected `misa.V` bit; the simulation runner supplies it from `VECTOR` and
 `VECTOR_ADVERTISE`. Direct builds default to advertised V for `vec_smoke`
@@ -313,8 +315,8 @@ stack space.
 
 Vector loads and stores support misaligned accesses in cached DDR. Low BRAM,
 device windows and Svpbmt NC/IO mappings require natural alignment. DDR
-mapped as NC or IO also requires an alias. On VCU118, these DDR mappings
-raise an access fault even for aligned accesses. With `MEM_CONFIG=bram`, use
+mapped as NC or IO uses the board's coherent DDR alias. VCU118 places
+that alias above 4 GiB. With `MEM_CONFIG=bram`, use
 a `.ddr_*` section or the heap for vector data that needs misaligned access.
 Select the tier with `FROST_COCOTB_MEM_CONFIG=ddr` in simulation or `--ddr`
 on the FPGA loader. Several interrupt and trap tests force
@@ -566,9 +568,12 @@ cycle delta and the measured spacing between UART writes. The FreeRTOS
 demo checks successful queue sends, ordered data and exclusive UART
 ownership under contention.
 
-`coremark_pro_core` takes about 5,700,000 cycles within the default
-15,000,000-cycle budget, and `coremark_pro_nnet` about 12,900,000. CI turns
-off CoreMark-PRO's optional progress tracing to save host time.
+In the BRAM regressions, `coremark_pro_core` reaches the success marker
+in about 2,700,000 simulated cycles and `coremark_pro_nnet` in about
+2,400,000.
+
+The [simulation settings](../tests/README.md#environment-and-output) list
+CoreMark-PRO's cycle budget and progress tracing controls.
 
 ```bash
 ./scripts/frost.py cocotb hello_world                               # simulate from low BRAM
