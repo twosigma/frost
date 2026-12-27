@@ -518,9 +518,10 @@ payload reports cycle, instruction, time, and IPC deltas for its own workload.
 headers from snapshot.debian.org and checks their sizes and SHA-256 sums.
 Transient transfer errors, including a response that ends before all bytes
 arrive, allow two retries after 20 and 110 seconds.
-On both fresh extraction and cache reuse, it checks that all 19 options in
+On both fresh extraction and cache reuse, it checks that all 20 options in
 `REQUIRED_KERNEL_CONFIG` are built in (`=y`). They cover APLIC and IMSIC
-interrupts, RISC-V ISA and SBI PMU support, the serial console, syscon reset,
+interrupts, RISC-V ISA and SBI PMU support, the 8250 driver and its console,
+device-tree serial port discovery, syscon reset,
 networking, debugfs and the [`/dev/mem` restrictions](#memory-map). A failure
 lists every missing, disabled or modular option.
 The pinned release is `7.3.4+deb13-riscv64`
@@ -636,10 +637,15 @@ its RJ45 or boot SPI node, and X3 through Svpbmt without those nodes. When
 Svpbmt identifies X3, both ISA properties must agree if both are present. The
 chosen initrd range must match the packed initrd exactly and be absent for a
 boot without one. The loader uses the DTB address passed by the staged BRAM
-shim to validate prebuilt images. Regenerate prebuilt images after changing the
+shim to validate prebuilt images. A sparse DDR image must supply the entry
+words for both firmware and payload, at offsets 0 and 2 MiB. The initramfs
+must begin immediately after the 64 KiB DTB slot and include every word
+through the final padded word. Regenerate prebuilt images after changing the
 board, memory size or payload. The packer rejects OpenSBI heap-size overrides.
 
-For custom raw inputs to `frost_boot_image.py`, supply
+Each binary supplied to `frost_boot_image.py` must be nonempty, even when
+a footprint is specified. Omit `--initrd` and leave `FROST_INITRD` unset for
+a boot without an initramfs. For custom raw inputs, supply
 `--payload-footprint` and `--firmware-footprint` in bytes if the live spans
 exceed their binary files. Include BSS, stacks, scratch space and heap.
 Linux Image headers provide the kernel span. A raw binary carries no such
