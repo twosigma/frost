@@ -45,6 +45,7 @@ from ci_sim_plan import (
     registry_tests,
 )
 from ci_startup_plan import workflow_environment
+import ci_transfers
 from ci_verilator import aperture_matrix, job_matrix
 from native_benchmark_runner import (
     native_model_key,
@@ -780,14 +781,14 @@ def test_receive_retries_with_clean_downloads(
     identity = ["999:sha256:img", "deadbeef"]
     monkeypatch.setattr(models, "scope", lambda: identity)
     delays: list[int] = []
-    monkeypatch.setattr(models.time, "sleep", delays.append)
+    monkeypatch.setattr(ci_transfers.time, "sleep", delays.append)
     attempts: Counter[str] = Counter()
     directories: list[Path] = []
 
     def fake_download(
         cmd: list[str], *, check: bool, timeout: int, **kwargs: object
     ) -> subprocess.CompletedProcess:
-        assert check and timeout == models.DOWNLOAD_TIMEOUT_SECONDS
+        assert check and timeout == ci_transfers.SIMULATOR_DOWNLOAD_TIMEOUT
         assert cmd[:4] == ["gh", "run", "download", "999"]
         artifact = cmd[cmd.index("--name") + 1]
         attempts[artifact] += 1
@@ -816,7 +817,7 @@ def test_receive_retries_with_clean_downloads(
         )
         return subprocess.CompletedProcess(cmd, 0)
 
-    monkeypatch.setattr(models.subprocess, "run", fake_download)
+    monkeypatch.setattr(ci_transfers.subprocess, "run", fake_download)
     request = {
         "artifacts": ["sim-first", "sim-second"],
         "shared": ["first", "second"],
@@ -825,7 +826,7 @@ def test_receive_retries_with_clean_downloads(
     models.receive(request)
     assert (store / "first" / "Vtop").read_bytes() == b"vtop-bin"
     assert attempts == {"sim-first": 1, "sim-second": 3}
-    assert delays == list(models.DOWNLOAD_RETRY_DELAYS[:2])
+    assert delays == list(ci_transfers.SIMULATOR_RETRY_DELAYS[:2])
     assert all(not path.exists() for path in directories)
     assert not (store / "second" / "partial").exists()
     assert json.loads((store / "selection.json").read_text()) == request
@@ -869,7 +870,7 @@ def test_receive_and_select_fail_visibly_on_missing_or_corrupt_build(
     if failure_mode.startswith("download_"):
         attempts = 0
         delays: list[int] = []
-        monkeypatch.setattr(models.time, "sleep", delays.append)
+        monkeypatch.setattr(ci_transfers.time, "sleep", delays.append)
 
         def fail_download(cmd: list[str], **kwargs: object) -> None:
             nonlocal attempts
@@ -880,14 +881,16 @@ def test_receive_and_select_fail_visibly_on_missing_or_corrupt_build(
             if failure_mode == "download_cancelled":
                 raise KeyboardInterrupt
             if failure_mode == "download_timeout":
-                raise subprocess.TimeoutExpired(cmd, models.DOWNLOAD_TIMEOUT_SECONDS)
+                raise subprocess.TimeoutExpired(
+                    cmd, ci_transfers.SIMULATOR_DOWNLOAD_TIMEOUT
+                )
             if failure_mode == "download_missing_token":
                 raise subprocess.CalledProcessError(
                     1, cmd, stderr="set the GH_TOKEN environment variable"
                 )
             raise subprocess.CalledProcessError(1, cmd, stderr="artifact not found")
 
-        monkeypatch.setattr(models.subprocess, "run", fail_download)
+        monkeypatch.setattr(ci_transfers.subprocess, "run", fail_download)
         error = {
             "download_timeout": subprocess.TimeoutExpired,
             "download_cancelled": KeyboardInterrupt,
@@ -903,7 +906,7 @@ def test_receive_and_select_fail_visibly_on_missing_or_corrupt_build(
                 }
             )
         expected = (
-            list(models.DOWNLOAD_RETRY_DELAYS)
+            list(ci_transfers.SIMULATOR_RETRY_DELAYS)
             if failure_mode == "download_timeout"
             else []
         )
@@ -2316,7 +2319,12 @@ def _make_mini_repo(tmp_path: Path) -> Path:
         ("tests/ci_sim_models.py", "# sim models\n"),
         ("tests/coverage_toggle.py", "# toggle\n"),
         ("tests/coverage_toggle.json", "{}\n"),
+        ("tests/ci_transfers.py", "SIMULATOR_RETRY_DELAYS = (10, 30, 80)\n"),
+        ("tests/native_benchmark_runner.py", "# native runner\n"),
+        ("tests/native_result.py", "# native verdict\n"),
         ("tests/rvv_simulator.py", "# rvv sim\n"),
+        ("tests/rvv_sum_operands.py", "# generated sum operands\n"),
+        ("tests/suite_guard.py", "BASE_RVV_ARGS = ('-DFROST_VECTOR_ZVVM_STATE=0',)\n"),
         ("tests/test_riscv_vector_tests.py", "# rvv tests\n"),
         ("docs/unrelated.md", "# docs\n"),
         ("hw/README.md", "# RTL\n"),
@@ -2325,6 +2333,65 @@ def _make_mini_repo(tmp_path: Path) -> Path:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
     return repo
+
+
+@pytest.mark.parametrize(
+    ("path", "new_source"),
+    [
+        ("tests/rvv_simulator.py", "# updated simulator launcher\n"),
+        ("tests/rvv_sum_operands.py", "# updated sum operands\n"),
+        ("tests/test_riscv_vector_tests.py", "# updated suite driver\n"),
+        ("tests/suite_guard.py", "BASE_RVV_ARGS = ('-DFROST_VECTOR_ZVVM_STATE=1',)\n"),
+    ],
+)
+def test_rvv_build_files_only_key_bundles_with_an_rvv_model(
+    tmp_path: Path, path: str, new_source: str
+) -> None:
+    """Only the generated-vector recipe loads the generated-vector inputs."""
+    repo = _make_mini_repo(tmp_path)
+    cocotb = {"key": "cocotb", "config": {"TOPLEVEL": "frost"}}
+    native = {"key": "native", "native": {"verilator_extra_args": ""}}
+    rvv = {"key": "rvv-128", "vlen": 128}
+    bundles: list[list[dict[str, Any]]] = [[cocotb], [native], [rvv], [cocotb, rvv]]
+
+    def keys() -> list[str]:
+        return [
+            models.bundle_cache_key("sim", bundle, "tool-image", env={}, root=repo)
+            for bundle in bundles
+        ]
+
+    before = keys()
+    (repo / path).write_text(new_source)
+    after = keys()
+    assert before[:2] == after[:2]
+    assert before[2] != after[2]
+    assert before[3] != after[3]
+
+
+@pytest.mark.parametrize(
+    "path", ["tests/native_benchmark_runner.py", "tests/native_result.py"]
+)
+def test_native_runner_files_only_key_bundles_with_a_native_model(
+    tmp_path: Path, path: str
+) -> None:
+    """Keep native launcher inputs in every native or mixed bundle."""
+    repo = _make_mini_repo(tmp_path)
+    cocotb = {"key": "cocotb", "config": {"TOPLEVEL": "frost"}}
+    native = {"key": "native", "native": {"verilator_extra_args": ""}}
+    rvv = {"key": "rvv-128", "vlen": 128}
+    bundles: list[list[dict[str, Any]]] = [[cocotb], [native], [rvv], [cocotb, native]]
+
+    def keys() -> list[str]:
+        return [
+            models.bundle_cache_key("sim", bundle, "tool-image", env={}, root=repo)
+            for bundle in bundles
+        ]
+
+    before = keys()
+    (repo / path).write_text("# modified native runner input\n")
+    after = keys()
+    assert before[0] == after[0]
+    assert all(old != new for old, new in zip(before[1:], after[1:], strict=True))
 
 
 @pytest.mark.parametrize(
@@ -2376,10 +2443,10 @@ def test_bundle_cache_key_changes_on_every_verilator_build_input(
     base_key = models.bundle_cache_key(
         "sim-k1", bundle, tools_id, env=base_env, root=repo
     )
-    # Unrelated doc changes and cocotb DDR seed changes keep the same cache key.
-    # So does a checkout without its documentation.
+    # Unrelated docs, transfer retries and runtime DDR seeds keep the key.
     (repo / "docs/unrelated.md").write_text("# edited docs\n")
     (repo / "hw/README.md").unlink()
+    (repo / "tests/ci_transfers.py").write_text("SIMULATOR_RETRY_DELAYS = (5, 10)\n")
     assert (
         models.bundle_cache_key(
             "sim-k1",
