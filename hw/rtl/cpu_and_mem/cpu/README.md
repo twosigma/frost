@@ -1638,9 +1638,11 @@ later CSR access or full flush discards the prediction before reloading the
 architectural state. The ownership bit adds no dispatch wait, including after
 immediate configuration instructions. Most arithmetic rejects nonzero `vstart`,
 which the specification permits. Whole-register moves, carry-less
-multiply and packed dots honor the start index. A packed dot checks the
-architectural index when the tracker predicts a nonzero start. An index
-at or above VLMAX traps, while an index in the tail leaves `vd` unchanged. Cryptographic element groups restart at multiples of four.
+multiply and packed dots honor the start index.
+`vmv<nr>r.v` traps with `vill`. On an otherwise valid move, FROST writes no elements for the reserved case `vstart >= nr * VLEN / SEW`.
+A packed dot checks the architectural index when the tracker predicts a
+nonzero start. An index at or above VLMAX traps, while an index in the tail
+leaves `vd` unchanged. Cryptographic element groups restart at multiples of four.
 AES, SHA-2 and GHASH use four-element groups. The registered geometry check
 requires room for a complete group even when `vl` is zero. SHA-512 at VLEN 128
 uses LMUL 2 or larger. A scalar AES key occupies the first group of its
@@ -2118,6 +2120,7 @@ registered commit, memory instructions at the head, `vcpop.m` and `vfirst.m`
 off the head once the load retires, and `vsetvli x0, x0` at its commit); a
 vector arithmetic instruction right behind the load reads it on the next edge,
 with no cycle to spare.
+FROST preserves `vl` when a fault-only-first load completes without a fault.
 
 The X3 configuration and the opt-in VCU118 `--vector` build use `VECTOR=1`,
 `VLEN=256` and `VECTOR_ADVERTISE=1`, so `misa.V` reads one. Their device trees
