@@ -423,6 +423,26 @@ def test_return_stack_depth(depth):
         assert counts == (*shallow[:2], shallow[2] + inputs, shallow[3] + outputs)
 
 
+@pytest.mark.parametrize(
+    ("text", "depth"),
+    [
+        ("localparam int unsigned/**/RasDepth = 8;", 8),
+        ('localparam string NAME = "//"; localparam RasDepth = 16;', 16),
+        ('localparam string NAME = "/*"; localparam RasDepth = 16; // */', 16),
+        ('localparam string NAME = "RasDepth = 8;"; localparam RasDepth = 16;', 16),
+        ("localparam RasDepth = 1/**/6;", None),
+        ('localparam string NAME = "RasDepth = 16;";', None),
+    ],
+)
+def test_return_stack_depth_reads_sv_tokens(text, depth):
+    """Recognize declarations with comments or strings next to the real tokens."""
+    if depth is None:
+        with pytest.raises(ValueError, match="return stack depth"):
+            mf.return_stack_depth(text)
+    else:
+        assert mf.return_stack_depth(text) == depth
+
+
 def test_archived_driver_rejects_unknown_bytes(tmp_path):
     """Never patch an unverified external driver."""
     driver = tmp_path / "driver"
@@ -1379,6 +1399,15 @@ def test_stage_before_depth_needs_eight_entries(tmp_path, h):
     case = stage_before_depth(tmp_path, h, depth=16)
     _, approval = approve(tmp_path, case)
     with pytest.raises(ValueError, match="lacks has_deep_ras"):
+        mf.inventory(tmp_path, approval)
+
+
+def test_stage_checks_explicit_return_stack_depth(tmp_path):
+    """An approved manifest also needs the depth declared by its package."""
+    case = stage_before_depth(tmp_path, 8, depth=16)
+    case["capabilities"]["has_deep_ras"] = False
+    _, approval = approve(tmp_path, case)
+    with pytest.raises(ValueError, match="return stack depth capability"):
         mf.inventory(tmp_path, approval)
 
 
