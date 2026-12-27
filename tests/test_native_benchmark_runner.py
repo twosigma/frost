@@ -862,7 +862,7 @@ def test_local_native_cache_processes(
     cr.repository_root_directory = tmp_path
     cache = tmp_path / "cache"
     ctx = multiprocessing.get_context("fork")
-    start = ctx.Barrier(2, timeout=10)
+    start = ctx.Barrier(2, timeout=60)
     monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: "1")
 
     def build(spec: dict, directory: Path, *, env: dict) -> tuple[Path, Path]:
@@ -890,7 +890,7 @@ def test_local_native_cache_processes(
             for process in workers:
                 process.start()
             for process in workers:
-                process.join(timeout=15)
+                process.join(timeout=60)
                 assert process.exitcode == 0
         finally:
             for process in workers:

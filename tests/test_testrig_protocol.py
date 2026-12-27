@@ -324,13 +324,13 @@ def test_sail_wfi_monitor(case: str) -> None:
         exchange.extend(((instruction, after), (end, halt)))
 
     with socket.create_server(("127.0.0.1", 0)) as listener:
-        listener.settimeout(3)
+        listener.settimeout(test_testrig.DII_TEST_TIMEOUT_S)
         failures: list[Exception] = []
 
         def serve() -> None:
             try:
                 with listener.accept()[0] as peer:
-                    peer.settimeout(3)
+                    peer.settimeout(test_testrig.DII_TEST_TIMEOUT_S)
                     reader = wire.PacketReader(peer)
                     for request, response in exchange:
                         assert reader.read(wire.DII_PACKET_BYTES) == request
@@ -343,10 +343,12 @@ def test_sail_wfi_monitor(case: str) -> None:
 
         worker = threading.Thread(target=serve, daemon=True)
         worker.start()
-        monitor = stats.WfiTraceMonitor("Sail", listener.getsockname()[1], 3)
+        monitor = stats.WfiTraceMonitor(
+            "Sail", listener.getsockname()[1], test_testrig.DII_TEST_TIMEOUT_S
+        )
         try:
             with socket.create_connection(
-                ("127.0.0.1", monitor.port), timeout=3
+                ("127.0.0.1", monitor.port), timeout=test_testrig.DII_TEST_TIMEOUT_S
             ) as engine:
                 reader = wire.PacketReader(engine)
                 engine.sendall(query + version)
@@ -361,11 +363,11 @@ def test_sail_wfi_monitor(case: str) -> None:
                     assert reader.read(len(expected)) == expected
                 else:
                     assert engine.recv(1) == b""
-            worker.join(timeout=3)
+            worker.join(timeout=test_testrig.DII_TEST_TIMEOUT_S)
             assert not worker.is_alive()
         finally:
             monitor.close()
-            worker.join(timeout=3)
+            worker.join(timeout=test_testrig.DII_TEST_TIMEOUT_S)
     assert not failures
     if success:
         assert monitor.traces == [stats.TraceCounts(2, 2)]
