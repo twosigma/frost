@@ -6033,7 +6033,10 @@ each of the 257 alignments of the addend.
 
 `bf16_walk_v256` and `bf16_owners_v256` select two lanes explicitly to
 exercise the dedicated BF16 read-ahead. This includes the rolling and
-stress tasks. At the four-lane default, the general read-ahead can handle
+stress tasks. Both harnesses prove that the general read-ahead stays
+inactive, including its retry bit. A stale retry could restart general
+reads on the next address cycle.
+At the four-lane default, the general read-ahead can handle
 BF16 widening and multiply-accumulate. The BF16 pair witnesses distinguish
 these swaps from the non-BF16 swaps by the instruction in flight.
 
