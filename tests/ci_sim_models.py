@@ -1987,6 +1987,18 @@ def _validate_model_arguments(args: list[str], config: dict[str, str]) -> None:
     ):
         raise ValueError("cached simulator parameters differ")
 
+    assertion_flags = {"--assert": True, "--no-assert": False, "--noassert": False}
+    expected_assertions = next(
+        (assertion_flags[flag] for flag in reversed(extra) if flag in assertion_flags),
+        True,
+    )
+    actual_assertions = next(
+        (assertion_flags[flag] for flag in reversed(args) if flag in assertion_flags),
+        False,
+    )
+    if actual_assertions != expected_assertions:
+        raise ValueError("cached simulator assertion mode differs")
+
     coverage = config.get("FROST_COVERAGE") == "1"
     random = config.get("FROST_RANDOM_START") == "1"
     selective = selective_visibility_enabled(top, config)

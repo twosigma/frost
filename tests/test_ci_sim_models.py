@@ -2061,6 +2061,30 @@ def test_makefile_assertions_match_model_settings(tmp_path: Path, top: str) -> N
     assert models.settings(top, explicit) == models.settings(top, {})
 
 
+@pytest.mark.parametrize(
+    ("requested", "trailing"),
+    (
+        ("", "--no-assert"),
+        ("", "--noassert"),
+        ("--no-assert", "--assert"),
+        ("--no-assert --assert", "--no-assert"),
+    ),
+)
+def test_cached_model_checks_effective_assertion_mode(
+    tmp_path: Path, requested: str, trailing: str
+) -> None:
+    """Detect a late switch that undoes the assertion mode recorded by the plan."""
+    if shutil.which("cocotb-config") is None:
+        pytest.skip("cocotb-config is not on PATH")
+    top = "cdb_arbiter"
+    env = {"FROST_VERILATOR_EXTRA_ARGS": requested}
+    config = models.settings(top, env)
+    command = _makefile_compile_command(tmp_path, env, top=top)["verilator"]
+    models._validate_model_arguments(command, config)
+    with pytest.raises(ValueError, match="cached simulator assertion mode differs"):
+        models._validate_model_arguments([*command[:-1], trailing, command[-1]], config)
+
+
 def test_model_settings_preserve_assertion_overrides() -> None:
     """An explicit assertion override makes the order of the flags significant."""
     for args in ("--no-assert --assert", "--assert --no-assert"):
