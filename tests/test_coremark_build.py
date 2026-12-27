@@ -100,6 +100,21 @@ def test_bad_options(variables: tuple[str, ...]) -> None:
 @pytest.mark.skipif(
     not (APP / "coremark/core_main.c").is_file(), reason="needs CoreMark sources"
 )
+def test_release_sources() -> None:
+    """Check the upstream manifest and every source it lists."""
+    result = subprocess.run(
+        ["make", "-s", "COREMARK_PGO=0", "check-sources"],
+        cwd=APP,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(
+    not (APP / "coremark/core_main.c").is_file(), reason="needs CoreMark sources"
+)
 @pytest.mark.parametrize("target", ["sw.elf", "linux"])
 def test_refused_profile(tmp_path: Path, target: str) -> None:
     """GCC warns but returns success for a mismatched gcda version."""
