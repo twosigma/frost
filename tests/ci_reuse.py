@@ -918,6 +918,22 @@ def write_output(name: str, value: str) -> None:
     print(f"{name}={value}")
 
 
+def write_formal_selection(
+    root: Path, directory: Path, tools_id: str, expression: str, nodes: list[str]
+) -> None:
+    """Store the live formal collection for the next run's image decision."""
+    universe = selection_universe(root, tools_id, expression)
+    directory.mkdir(parents=True, exist_ok=True)
+    record = {
+        "schema": SCHEMA,
+        "universe": universe,
+        "nodes": nodes,
+        "roster": roster_digest(nodes),
+    }
+    (directory / RECORD_NAME).write_text(json.dumps(record, indent=1) + "\n")
+    print(f"Recorded {len(nodes)} selected tests")
+
+
 def command_formal_record(arguments: argparse.Namespace) -> int:
     """Record which tests a formal job selected, for the next run's plan."""
     if not arguments.dir:
@@ -932,18 +948,9 @@ def command_formal_record(arguments: argparse.Namespace) -> int:
         print(f"No selection record: {error}")
         (directory / RECORD_NAME).unlink(missing_ok=True)
         return 0
-    universe = selection_universe(
-        Path(arguments.root), arguments.tools_id, arguments.expression
+    write_formal_selection(
+        Path(arguments.root), directory, arguments.tools_id, arguments.expression, nodes
     )
-    directory.mkdir(parents=True, exist_ok=True)
-    record = {
-        "schema": SCHEMA,
-        "universe": universe,
-        "nodes": nodes,
-        "roster": roster_digest(nodes),
-    }
-    (directory / RECORD_NAME).write_text(json.dumps(record, indent=1) + "\n")
-    print(f"Recorded {len(nodes)} selected tests")
     return 0
 
 
