@@ -64,6 +64,9 @@ LOCAL_GROUPS = {
     "Exclusive-executor control for the packed dots that CI runs beside FP work": [
         "vec_dot_fp_serial",
     ],
+    "Standalone mixed-format vector divide and square root bench": [
+        "vec_fdivsqrt_multi",
+    ],
     "Stride-8 vector loads as one span, an option that is off by default": [
         f"vec_{unit}_stride_span_v{width}"
         for unit in ("head_mmu", "vmu")

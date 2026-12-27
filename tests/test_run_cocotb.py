@@ -6303,6 +6303,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Vector FP64 divide and square root, bit for bit against Berkeley SoftFloat",
         verilator_extra_args=("-GEXP=11", "-GFRAC=52"),
     ),
+    "vec_fdivsqrt_multi": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_fdivsqrt",
+        hdl_toplevel_module="vec_fdivsqrt_multi",
+        description="Mixed FP16/FP32/FP64 division and square root with busy, reset and restart checks",
+        verilator_extra_args=("--assert",),
+        include_in_pytest=False,
+    ),
     **{
         f"vec_integer_exec_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_integer_exec",
