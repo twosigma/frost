@@ -19,6 +19,6 @@
 
 /* Let ../core_portme.h compile without sw/lib/include in the Spike build.
  * uart_printf is a sink defined in stub.c. */
-int uart_printf(const char *format, ...);
+void uart_printf(const char *format, ...) __attribute__((format(__printf__, 1, 2)));
 
 #endif /* FROST_ISS_UART_H */
