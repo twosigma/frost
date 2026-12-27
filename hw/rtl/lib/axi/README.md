@@ -420,6 +420,10 @@ Set `EXT_AXIL_WINDOW = 1` (works with both `ENABLE_CACHED_TIER = 1` and
 (`o_ext_axil_*` / `i_ext_axil_*`) mapped at physical addresses
 `0x4002_4000` through `0x4002_7FFF`.
 
+Use [vector segment accesses](../../cpu_and_mem/cpu/vector/README.md#segment-accesses-to-devices)
+only if every addressed register accepts the transfer, since a later error
+response can cause a retry to repeat earlier side effects.
+
 - Addressing and isolation: `o_ext_axil_awaddr` and `o_ext_axil_araddr` are
   14-bit byte offsets within the 16 KiB window. `soc_top` places an
   `axil_register_slice` on the boundary (plus `axil_checker` in simulation),
