@@ -1001,6 +1001,73 @@ def test_vcu118_legacy_image_without_fp_lanes(tmp_path: Path) -> None:
     assert programmer.read_image_sidecar(path) == record
 
 
+@pytest.mark.parametrize(
+    ("board", "config_name"),
+    (
+        ("x3", fpga_build.X3_NETLIST_CONFIG_NAME),
+        ("vcu118", fpga_build.VCU118_NETLIST_CONFIG_NAME),
+    ),
+)
+def test_completion_checks_available_netlist_identity(
+    tmp_path: Path, board: str, config_name: str
+) -> None:
+    """Reject stale bytes or a different mode while accepting a copied image."""
+    image = tmp_path / f"{board}_frost.bit"
+    image.write_bytes(b"image")
+    config = tmp_path / config_name
+    config.write_text('{"gty_rx_eq": "DFE"}\n')
+    completion = image.with_suffix(".complete.json")
+    record = {
+        "board": board,
+        image.name: programmer.file_sha256(image),
+        "gty_rx_eq": "DFE",
+        config_name: programmer.file_sha256(config),
+    }
+    completion.write_text(json.dumps(record))
+    assert programmer.check_image_completion(image, board) is None
+
+    config.write_text('{"gty_rx_eq": "DFE"}\n ')
+    with pytest.raises(ValueError, match=f"SHA-256 mismatch for {config_name}"):
+        programmer.check_image_completion(image, board)
+
+    config.write_text('{"gty_rx_eq": "LPM"}\n')
+    record[config_name] = programmer.file_sha256(config)
+    completion.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match=f"gty_rx_eq disagrees with {config_name}"):
+        programmer.check_image_completion(image, board)
+
+    config.rename(tmp_path / "archived.json")
+    assert programmer.check_image_completion(image, board) is None
+
+
+@pytest.mark.parametrize("altered_mode", (None, "LPM"))
+def test_completion_binds_gty_to_vcu118_image_profile(
+    tmp_path: Path, altered_mode: str | None
+) -> None:
+    """The profile and completion record must report the same receiver mode."""
+    image = _managed_helpers._write_vcu118_image(tmp_path, 256)
+    sidecar = image.with_suffix(".bit.json")
+    profile = json.loads(sidecar.read_text())
+    profile["gty_rx_eq"] = "DFE"
+    sidecar.write_text(json.dumps(profile))
+    completion = image.with_suffix(".complete.json")
+    record = {
+        "board": "vcu118",
+        image.name: programmer.file_sha256(image),
+        sidecar.name: programmer.file_sha256(sidecar),
+        "gty_rx_eq": "DFE",
+    }
+    completion.write_text(json.dumps(record))
+    assert programmer.check_image_completion(image, "vcu118") == profile
+    if altered_mode is None:
+        del record["gty_rx_eq"]
+    else:
+        record["gty_rx_eq"] = altered_mode
+    completion.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="gty_rx_eq disagrees with"):
+        programmer.check_image_completion(image, "vcu118")
+
+
 @pytest.mark.parametrize("lanes", (False, 2.0, "2", None, 1, 99))
 def test_completion_rejects_invalid_fp_lanes(tmp_path: Path, lanes: object) -> None:
     """A malformed optional lane count invalidates the completion record."""

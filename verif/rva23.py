@@ -108,11 +108,10 @@ def at_path(value: dict[str, Any], path: str) -> Any:
 
 def sv_integer(text: str) -> int:
     """Decode an unsigned literal used in an RTL parameter or define."""
-    text = text.replace("_", "")
-    if "'" not in text:
-        return int(text)
-    _, literal = text.split("'", 1)
-    return int(literal[1:], {"b": 2, "d": 10, "h": 16}[literal[0]])
+    value = int(sv_parsers(ROOT)._parse_sv_int(text))
+    if value < 0:
+        raise ValueError(f"not an unsigned SystemVerilog literal: {text!r}")
+    return value
 
 
 @cache

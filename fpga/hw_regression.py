@@ -2329,6 +2329,14 @@ def resolve_isa_vlenb(
             bits = int(meta["vlen"]) if (meta is not None and meta["vector"]) else 0
         if bits > 0 and bits % 8 == 0 and _is_supported_vlenb(bits // 8):
             return bits // 8
+    # The full board wrapper may forward a named parameter rather than a literal.
+    # Keep the source-only fallback for archived tops without a subsystem file.
+    try:
+        bits, _ = board_vector_config(board, repo, vector=bool(vector))
+    except (OSError, ValueError):
+        bits = 0
+    if bits:
+        return bits // 8
     for path, pattern in (
         (repo / f"boards/{board}/{board}_frost.sv", r"\.VLEN\(\s*(\d+)\s*\)"),
         (repo / "hw/rtl/frost.sv", r"\bVLEN\s*=\s*(\d+)"),

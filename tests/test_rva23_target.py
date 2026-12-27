@@ -692,6 +692,18 @@ def test_ssstateen_status_follows_csr_existence(
     )
 
 
+@pytest.mark.parametrize("text", ("_256", "4'd256", "-1"))
+def test_unsigned_sv_evidence_requires_a_representable_literal(text: str) -> None:
+    """Names, overflow and negative values cannot supply an unsigned CSR or PMA."""
+    with pytest.raises(ValueError):
+        target.sv_integer(text)
+
+
+def test_unsigned_sv_evidence_reads_leading_zero_as_decimal() -> None:
+    """A leading zero does not change the base of an unsized SV decimal."""
+    assert target.sv_integer("00_256") == 256
+
+
 def test_csr_map_ignores_unimplemented_names(tmp_path: Path) -> None:
     """A named constant or a comment does not establish a legal CSR address."""
     package = tmp_path / "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
