@@ -1501,13 +1501,28 @@ def require_rtl_reads_fp_switches(selected: Mapping[str, int]) -> None:
     Synthesis would ignore the define, and the netlist record would then name
     hardware that the checkpoint does not have.
     """
+    overrides = {
+        name: value for name, value in selected.items() if value != FP_SWITCHES[name]
+    }
+    if not overrides:
+        return
+
     cpu = BOARD_DESIGN_DIR.parents[1] / "hw/rtl/cpu_and_mem/cpu"
-    for name, value in selected.items():
-        if value != FP_SWITCHES[name] and not any(
-            re.search(rf"^\s*`ifdef {name}\b", (cpu / package).read_text(), re.M)
-            for package in ("riscv_pkg.sv", "vector/vec_pkg.sv")
-        ):
-            raise ValueError(f"{name}={value} has no effect: this RTL does not read it")
+    for package in ("riscv_pkg.sv", "vector/vec_pkg.sv"):
+        # Preserve line boundaries so a directive after a comment stays visible.
+        source = re.sub(
+            r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"',
+            lambda match: " " + "\n" * match[0].count("\n"),
+            (cpu / package).read_text(),
+            flags=re.S,
+        )
+        for name in re.findall(r"(?m)^[ \t]*`ifdef[ \t]+(\w+)\b", source):
+            overrides.pop(name, None)
+        if not overrides:
+            return
+
+    name, value = next(iter(overrides.items()))
+    raise ValueError(f"{name}={value} has no effect: this RTL does not read it")
 
 
 def require_x3_netlist_configuration(

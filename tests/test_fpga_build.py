@@ -5369,8 +5369,9 @@ def test_fp_switch_defaults_match_the_rtl(
     rtl = tmp_path / "hw/rtl/cpu_and_mem/cpu"
     (rtl / "vector").mkdir(parents=True)
     (rtl / "riscv_pkg.sv").write_text("`ifdef FROST_ZFBFMIN\n`endif\n")
-    (rtl / "vector/vec_pkg.sv").write_text(
-        "// FROST_DOT_FP_PAIR is not an option here\n"
+    vector_package = rtl / "vector/vec_pkg.sv"
+    vector_package.write_text(
+        "/* Example from a newer package:\n`ifdef FROST_DOT_FP_PAIR\n`endif\n*/\n"
     )
     monkeypatch.setattr(fpga_build, "BOARD_DESIGN_DIR", tmp_path / "fpga/build")
     fpga_build.require_rtl_reads_fp_switches(fpga_build.FP_SWITCHES)
@@ -5381,6 +5382,11 @@ def test_fp_switch_defaults_match_the_rtl(
         fpga_build.require_rtl_reads_fp_switches(
             fpga_build.FP_SWITCHES | {"FROST_DOT_FP_PAIR": 0}
         )
+    with vector_package.open("a") as source:
+        source.write("/* preceding comment\n*/ `ifdef FROST_DOT_FP_PAIR\n`endif\n")
+    fpga_build.require_rtl_reads_fp_switches(
+        fpga_build.FP_SWITCHES | {"FROST_DOT_FP_PAIR": 0}
+    )
 
 
 @pytest.mark.parametrize("board", ["x3", "vcu118"])
