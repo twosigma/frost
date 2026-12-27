@@ -5412,9 +5412,12 @@ The other five tasks allow 180 seconds each. These limits include the
 `vec_fixed_mul_div_equiv` retains 140 clocks for each executor transaction.
 The 8-, 16- and 32-bit safety tasks select widening multiplies and MACs.
 The 32-bit task also checks the four packed byte dots. Both mixed-sign
-`vwmaccsu` forms and `vwmaccus.vx` are included. Each instance samples
-the source registers, the operand form, a single active bit repeated
-across the mask and one 128-bit accumulator value for both old rows.
+`vwmaccsu` forms and `vwmaccus.vx` are included. On the sampling edge
+the checker compares the encoded `vwmaccsu` function and operand form
+directly with the symbolic selection, independently of the concrete
+cover inputs. Each instance samples the source registers, the operand
+form, a single active bit repeated across the mask and one 128-bit
+accumulator value for both old rows.
 This check cannot distinguish a swap of the two old rows. The separate
 `vec_mixed_mac` checks use independent mask bits and accumulator rows
 for the mixed-sign forms. Check both writes and the byte positions
