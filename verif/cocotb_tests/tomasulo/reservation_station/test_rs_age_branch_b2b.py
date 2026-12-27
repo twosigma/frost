@@ -548,3 +548,240 @@ async def test_stage_admission_empty_refill_and_branch_hint(dut: Any) -> None:
     assert int(dut.o_issue_staged.value) == 0
     assert int(dut.o_issue_2_staged.value) == 0
     assert iface.empty
+
+
+@cocotb.test()
+@cocotb.parametrize(recovery=["cut", "reset", "drain"])
+async def test_full_window_forward_then_recover(dut: Any, recovery: str) -> None:
+    """Wake a branch and shift in the last two rows, then hold the shift."""
+    port = await setup_rs(dut)
+    dut.i_rob_head_tag.value = 16
+    words = {16: 0x8000_0000_0000_1111, 17: 0xFFFF_0000_0000_2222}
+    # Keep twelve older dependent adds asleep while both independent
+    # producers and their two consumers enter rows 12 through 15.
+    for tag in range(18, 30, 2):
+        port.drive_dispatch(rob_tag=tag, op=OPS["ADD"], src1_tag=16, src2_tag=17)
+        port.drive_dispatch_2(
+            intent_1=True, rob_tag=tag + 1, op=OPS["ADD"], src1_tag=17, src2_tag=16
+        )
+        await port.step()
+        port.clear_dispatch()
+        port.clear_dispatch_2()
+    a, b = 0xFFFF_0000_0000_0027, 0x8000_0000_0000_000D
+    port.drive_dispatch(
+        rob_tag=30,
+        op=OPS["ADD"],
+        src1_ready=True,
+        src1_value=a,
+        src2_ready=True,
+        src2_value=4,
+    )
+    port.drive_dispatch_2(
+        intent_1=True,
+        rob_tag=31,
+        op=OPS["XOR"],
+        src1_ready=True,
+        src1_value=b,
+        src2_ready=True,
+        src2_value=6,
+    )
+    await port.step()
+    port.clear_dispatch()
+    port.clear_dispatch_2()
+    port.drive_dispatch(
+        rob_tag=0,
+        op=OPS["BEQ" if recovery == "drain" else "BNE"],
+        src1_tag=30,
+        src2_tag=31,
+        pc=0x1000,
+        imm=0x2000,
+        has_checkpoint=True,
+        checkpoint_id=2,
+    )
+    port.drive_dispatch_2(
+        intent_1=True, rob_tag=1, op=OPS["SRA"], src1_tag=31, src2_tag=30
+    )
+    await port.step()
+    port.clear_dispatch()
+    port.clear_dispatch_2()
+    assert port.count == 16 and port.full and port.full_for_2
+    dut.i_fu_ready.value = 1
+    dut.i_fu_ready_2.value = 1
+    await port.step()
+    producers = (port.read_issue(), read_issue2(dut))
+    assert [p["rob_tag"] for p in producers if p["valid"]] == [30, 31]
+    assert (port.count, port.full_for_2) == (14, False)
+    first, second = a + 4, b ^ 6
+    dut.i_b2b_value.value = first
+    dut.i_b2b_value_2.value = second
+    await port.step()
+    assert port.count == 12
+    dut.i_b2b_value.value = 0
+    dut.i_b2b_value_2.value = 0
+    dut.i_fu_ready_2.value = 0
+    port.drive_cdb(30, first)
+    port.drive_cdb_2(31, second)
+    await Timer(1, unit="ns")
+    branch = port.read_issue()
+    assert branch["valid"] and branch["rob_tag"] == 0 and branch["is_branch_class"]
+    assert (branch["src1_value"], branch["src2_value"]) == (first, second)
+    assert not read_issue2(dut)["valid"] and dut.o_issue_2_staged.value
+    await port.step()
+    port.clear_cdb()
+    port.clear_cdb_2()
+    dut.i_fu_ready.value = 0
+    await port.step()
+    assert dut.o_issue_2_staged.value
+
+    # The older producers broadcast in reverse order on the recovery edge.
+    # A held wrong-path packet must not consume a tag after the cut.
+    port.drive_cdb(17, words[17])
+    port.drive_cdb_2(16, words[16])
+    if recovery == "cut":
+        port.drive_partial_flush(flush_tag=0, head_tag=16)
+    elif recovery == "reset":
+        dut.i_rst_n.value = 0
+    await port.step()
+    port.clear_cdb()
+    port.clear_cdb_2()
+    port.clear_partial_flush()
+    dut.i_rst_n.value = 1
+    assert bool(dut.o_issue_2_staged.value) == (recovery == "drain")
+    assert port.count == (0 if recovery == "reset" else 12)
+    dut.i_fu_ready.value = 1
+    dut.i_fu_ready_2.value = 1
+    await Timer(1, unit="ns")
+    shift = read_issue2(dut)
+    assert shift["valid"] == (recovery == "drain")
+    if shift["valid"]:
+        assert (shift["rob_tag"], shift["op"]) == (1, OPS["SRA"])
+        assert (shift["src1_value"], shift["src2_value"]) == (second, first)
+        assert int(dut.o_issue_shift_amount_2.value) == first % 64
+
+    # Refill during the first selection after recovery. The replacement
+    # has the discarded tag and different operands and operation.
+    fresh = {"cut": 1, "reset": 0, "drain": 2}[recovery]
+    port.drive_dispatch(
+        rob_tag=fresh,
+        op=OPS["SUB"],
+        src1_ready=True,
+        src1_value=9,
+        src2_ready=True,
+        src2_value=4,
+    )
+    expected = (
+        []
+        if recovery == "reset"
+        else [
+            (tag, OPS["ADD"], words[16 + tag % 2], words[17 - tag % 2])
+            for tag in range(18, 30)
+        ]
+    )
+    expected.append((fresh, OPS["SUB"], 9, 4))
+    observed = []
+    for _ in range(9):
+        await port.step()
+        port.clear_dispatch()
+        for packet in (port.read_issue(), read_issue2(dut)):
+            if packet["valid"]:
+                observed.append(
+                    tuple(
+                        packet[k] for k in ("rob_tag", "op", "src1_value", "src2_value")
+                    )
+                )
+    assert observed == expected
+    assert (
+        port.empty and not dut.o_issue_staged.value and not dut.o_issue_2_staged.value
+    )
+
+
+@cocotb.test()
+async def test_four_wake_sources_on_one_edge(dut: Any) -> None:
+    """Both ports capture ALU forwards and both CDB lanes on the same edge."""
+    iface = await setup_rs(dut)
+    mask = (1 << 64) - 1
+    # Two producers issue first: tag 2 on port 0 (ALU lane 0) and tag 3 on
+    # port 1 (lane 1). Tags 20 and 21 belong to units outside the station
+    # and arrive on CDB lanes 0 and 1 on the edge after the producers issue.
+    left = (0x7FFF_FFFF_0000_0010, 0x0123_4567_89AB_CDEF)
+    right = (0x0000_0001_FFFF_FFF0, 0xF0F0_0F0F_1234_5678)
+    words = {
+        "b0": (left[0] + right[0]) & mask,
+        "b1": left[1] ^ right[1],
+        "c0": 0x8000_0000_C0C0_0000,
+        "c1": 0x4000_0000_C1C1_0001,
+    }
+    tags = {"b0": 2, "b1": 3, "c0": 20, "c1": 21}
+    order = ("b0", "b1", "c0", "c1")
+    # Each source feeds each of the four operand positions once, beside a
+    # different source. Two more cases wake both operands from one result.
+    cases = [tuple(order[(k + n) % 4] for n in range(4)) for k in range(4)]
+    cases += [("c1", "c1", "b0", "b0"), ("c0", "b1", "c0", "b1")]
+    for case in cases:
+        await iface.reset_dut()
+        dut.i_b2b_allow.value = 1
+        dut.i_b2b_allow_next.value = 1
+        dut.i_rob_head_tag.value = 16
+        dut.i_fu_ready.value = 0
+        dut.i_fu_ready_2.value = 0
+        iface.drive_dispatch(
+            rob_tag=2,
+            op=OPS["ADD"],
+            src1_ready=True,
+            src1_value=left[0],
+            src2_ready=True,
+            src2_value=right[0],
+        )
+        iface.drive_dispatch_2(
+            intent_1=True,
+            rob_tag=3,
+            op=OPS["XOR"],
+            src1_ready=True,
+            src1_value=left[1],
+            src2_ready=True,
+            src2_value=right[1],
+        )
+        await iface.step()
+        for drive, tag, (src1, src2) in (
+            (iface.drive_dispatch, 4, case[:2]),
+            (lambda **kw: iface.drive_dispatch_2(intent_1=True, **kw), 5, case[2:]),
+        ):
+            drive(
+                rob_tag=tag,
+                op=OPS["ADD"],
+                src1_ready=False,
+                src1_tag=tags[src1],
+                src2_ready=False,
+                src2_tag=tags[src2],
+            )
+        await iface.step()
+        iface.clear_dispatch()
+        iface.clear_dispatch_2()
+        assert iface.count == 4
+
+        dut.i_fu_ready.value = 1
+        dut.i_fu_ready_2.value = 1
+        await iface.step()
+        assert iface.read_issue()["rob_tag"] == 2 and read_issue2(dut)["rob_tag"] == 3
+
+        dut.i_b2b_value.value = words["b0"]
+        dut.i_b2b_value_2.value = words["b1"]
+        iface.drive_cdb(tags["c0"], words["c0"])
+        iface.drive_cdb_2(tags["c1"], words["c1"])
+        await iface.step()
+        dut.i_b2b_value.value = 0
+        dut.i_b2b_value_2.value = 0
+        iface.clear_cdb()
+        iface.clear_cdb_2()
+        for packet, tag, (src1, src2) in (
+            (iface.read_issue(), 4, case[:2]),
+            (read_issue2(dut), 5, case[2:]),
+        ):
+            assert packet["valid"] and packet["rob_tag"] == tag, (case, packet)
+            assert (packet["src1_value"], packet["src2_value"]) == (
+                words[src1],
+                words[src2],
+            ), (case, tag, hex(packet["src1_value"]), hex(packet["src2_value"]))
+        assert iface.empty
+        await iface.step()
+        assert not iface.issue_valid and not read_issue2(dut)["valid"]
