@@ -4204,9 +4204,10 @@ frame, fault on a noncanonical first or second page whose 27-bit page number
 is in the table, and invalidate in a page-0 check holding a hit, in each walk
 wait, after page 0 took a hit and before the arm.
 
-The `vec_vmt` bench checks all six distinct completion pairs, simultaneous
-retirement/completion/flush, pre-edge allocation, generation wrap and random
-lifecycle traffic. The composed formal proof uses the production two-producer
+The `vec_vmt` bench retires in order and checks all six distinct completion
+pairs on a retirement edge with and without a simultaneous flush. It checks
+pre-edge allocation, generation wrap, random lifecycle traffic and a one-edge
+reset with a retired entry and pending flushes. The composed formal proof uses the production two-producer
 completion merger; its dropped-completion mutation must produce a safety
 counterexample.
 
