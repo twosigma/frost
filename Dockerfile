@@ -587,20 +587,23 @@ for path in [*out.iterdir(), out]:
 PY
 FROST_RT
 
+# Embed the exact inputs used by frost.py doctor and install the entrypoint.
+# Fix timestamps in this layer so checkouts and fresh runners produce the
+# same layer when the tool layers and these inputs match. Mount the context
+# on the existing /mnt directory so BuildKit needs no new mountpoint files.
+RUN --mount=type=bind,target=/mnt \
+    install -d -m 0755 /workspace /usr/local/share/frost-image-inputs \
+    && install -m 0444 /mnt/Dockerfile /usr/local/share/frost-image-inputs/Dockerfile \
+    && install -m 0444 /mnt/docker_entrypoint.py /usr/local/share/frost-image-inputs/docker_entrypoint.py \
+    && install -m 0755 /mnt/docker_entrypoint.py /usr/local/bin/docker_entrypoint.py \
+    && chmod 0755 /usr/local/bin \
+    && chmod 0755 /usr/local/lib /usr/local/share /usr/local/include \
+    && touch -m -d @0 /workspace /usr/local/bin /usr/local/share \
+        /usr/local/bin/docker_entrypoint.py /usr/local/share/frost-image-inputs \
+        /usr/local/share/frost-image-inputs/Dockerfile \
+        /usr/local/share/frost-image-inputs/docker_entrypoint.py
 # Use the bind-mounted repository as the workspace.
 WORKDIR /workspace
-
-# Embed the exact local image inputs so ``frost.py doctor`` can distinguish a
-# current image from one that merely happens to expose similar tool versions.
-COPY Dockerfile docker_entrypoint.py /usr/local/share/frost-image-inputs/
-
-# Install the submodule-initializing entrypoint.
-COPY docker_entrypoint.py /usr/local/bin/
-# Some source installs leave /usr/local/bin too private for ``docker run --user``.
-RUN chmod 0755 /usr/local/bin \
-    && chmod 0755 /usr/local/lib /usr/local/share /usr/local/include \
-    && chmod 0755 /usr/local/bin/docker_entrypoint.py \
-    && chmod 0444 /usr/local/share/frost-image-inputs/*
 ENTRYPOINT ["/usr/local/bin/docker_entrypoint.py"]
 
 # Default to a shell when no command is supplied.

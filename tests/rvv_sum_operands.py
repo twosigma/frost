@@ -15,13 +15,11 @@
 """Operands with one answer for the unordered sums of the generated tests.
 
 vfredusum.vs and vfwredusum.vs may add the seed and the active elements along
-any binary tree, rounding at every node, so for arbitrary operands the result
-and the flags depend on the tree. The generated tests take their expected values
-from Spike, which adds from left to right; FROST adds in a tree. rewrite()
-therefore gives the cases of those two instructions operands for which every
-binary tree gives the same result and raises the same flags, so that Spike's
-answer is the only answer, and adds a check of fflags. Inactive and tail
-elements become signaling NaNs.
+any binary tree, rounding at every node. Each node may round in a format with
+range and precision at least as great as the destination format. Spike adds in
+element order and FROST adds in a tree. rewrite() gives each case with vl > 0
+operands for which every tree gives the same result and flags. Inactive and tail
+operand slots in those cases hold signaling NaNs. Every case checks fflags.
 """
 
 import random
@@ -52,7 +50,7 @@ KINDS = (
 # These place a value beside the seed, so they need an active element.
 NEEDS_ELEMENT = ("sticky", "tie", "invalid", "quiet_nan", "signaling_nan")
 
-RTZ, RDN, RUP = 1, 2, 3
+RNE, RTZ, RDN, RUP, RMM = range(5)
 
 
 def _bias(width: int) -> int:
@@ -129,14 +127,18 @@ def operands(
             values[a] = encode(k, scale, widths[a])
             values[b] = encode(-k, scale, widths[b])
     elif kind == "sticky":
-        # One operand far below half an ulp of any partial sum of the others,
-        # which all have one sign: rounding to nearest drops it, a directed
-        # mode may step once, and no later addition rounds again.
+        # The main terms have one sign and sum exactly. The tiny term is below
+        # half a destination ulp of any such sum. Directed rounding preserves
+        # its one-step effect as the sum grows.
         u = max(0, subnormal_exponent + precision + 3) + rng.randint(0, 3)
         largest = ((2 << FORMATS[sew][1]) - 1) << (_bias(sew) - FORMATS[sew][1])
         cap = min(limit, largest >> u)
         values = [encode(rng.randint(1, cap) * sign, u, width) for width in widths]
         tiny = {RTZ: -sign, RDN: -1, RUP: 1}.get(rm) or rng.choice((-1, 1))
+        if rm == RMM:
+            # Opposite signs make RMM resolve a halfway round toward the
+            # unperturbed sum even at higher intermediate precision.
+            tiny = -sign
         place = rng.choice(places)
         values[place] = encode(tiny, u - precision - 3, widths[place])
     elif kind == "tie":
@@ -158,8 +160,15 @@ def operands(
             if count:
                 values[rng.randrange(1, count + 1)] = values[0]
         else:
-            # Elements cannot reach the wider format's range: start at its end.
-            values = [small(width, sign) for width in widths]
+            if rm in (RNE, RMM):
+                # One power-of-two perturbation avoids repeated nearest rounds
+                # near the largest finite value when intermediate precision varies.
+                values = [0] * (count + 1)
+                if count:
+                    tiny = -sign if rm == RMM else sign
+                    values[rng.randrange(1, count + 1)] = encode(tiny, scale, sew)
+            else:
+                values = [small(width, sign) for width in widths]
             values[0] = infinity(int(sign < 0), dw) - 1
     elif kind == "infinity":
         negative = rng.randrange(2)
