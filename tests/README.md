@@ -5089,8 +5089,50 @@ and a short shift followed by a fractional multiply. The
 `vec_unit_memorder_v*` programs also check dependencies between packed
 saturation, register gather, loads, stores, floating-point work and
 cryptographic operations.
-For all 46 multiply, MAC, packed dot and reduction forms,
-they check consecutive lane launches, tagged write addresses and byte
+
+`test_integer_write_order` in `vec_unit_memorder_v*` checks the queued
+configuration, each enabled byte and the saturation flag on each write against
+Python integer models. A long divide keeps the unit busy while seven
+instructions enter the issue queue, the most reachable under registered
+backpressure. Later instructions reuse destinations, so a final register
+dump alone could miss a wrong result. The test checks these cases.
+
+- Carry and borrow instructions update bits 0 through 64 in a single
+  write. The last byte must retain its seven upper bits. Adding
+  127 and 128 with carry-in must write the original carry bits back
+  into `v0`. A later three-element operation writes just the low byte.
+- A second prefix sum issues on the final write of the first. Three
+  successive scans feed compressions of 63, 64 and 65 elements, then
+  a slide and gather read the new last element.
+- A multiply writes `v30` and `v31`. A reduction must use the new
+  seed in `v31` before a comparison turns that row into a packed mask.
+- Each extra reduction beat allows the first read one clock closer to
+  a preceding product. An e8 product updates seven bytes of an e64
+  accumulator. At VLEN 512 the test covers the tenth clock of forwarding
+  and the first register-file read on the eleventh.
+- All 16 OP-VE forms write the same destination in turn. Packed dots,
+  whole moves and crypto operations also resume from a nonzero start.
+- Fixed-point cases use every supported SEW and LMUL pair under all four
+  tail and mask policies. An alternating mask disables odd elements.
+  Two-element groups use separate lengths to expose the masked element
+  and the tail. FROST preserves inactive bytes even when the
+  policy permits changing them. Four narrowing clips give identical
+  bytes with alternating saturation flags. Inserting a single minimum
+  value before a fractional multiply places saturation on the last
+  beat. Shortening the same operation by one element removes it.
+
+`test_integer_reset` interrupts eleven kinds of live work with synchronous
+reset. These include busy divider lanes, four simultaneous remainder
+results, the last mask comparison, a saturating fractional product,
+dot accumulation, reduction, gather, a partial compressed row, a prefix
+sum, a partially assembled carry mask and SHA-512. A three-bit carry
+mask after reset must discard the previous byte enables. The test
+checks for stray writes, completions and CSR
+effects after reset, then reuses a tag and destination. The register
+file itself has no reset.
+
+For all 46 multiply, MAC, packed dot and reduction forms, the unit benches
+check consecutive lane launches, tagged write addresses and byte
 enables, including fractional groups, restart boundaries and legal overlap.
 The divide-pool cases drive four consecutive launches with staggered radix-4
 step counts. They require all four lanes to return in the same cycle,
@@ -8393,9 +8435,9 @@ shard checks require each unit bench to appear once.
 | --- | ---: | ---: | ---: | --- |
 | Unit Tests A | 4 | 76 | 2,340 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
-| Unit Tests C | 4 | 16 | 2,408 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
+| Unit Tests C | 4 | 16 | 2,414 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 68 | 2,366 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
-| Unit Tests E | 4 | 45 | 3,211 | Includes `dmmu_pa56`, tile and matrix tests |
+| Unit Tests E | 4 | 45 | 3,272 | Includes `dmmu_pa56`, tile and matrix tests |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,379 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
 | Unit Tests H | 4 | 128 | 2,467 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
@@ -8405,6 +8447,14 @@ shard checks require each unit bench to appear once.
 The `vec_cfg_unit_v*` budgets keep the hosted allowance and add 2.2 times
 the measured local simulation time for the full AVL sweep, rounded up.
 The expanded checks reuse the same RTL build.
+
+The `vec_unit_memorder` programs run the same integer subtests in
+the default and tile configurations. The allowances add 2.2 times
+the one-CPU simulation time of those subtests at the corresponding
+VLEN to each previous allowance, rounded up. The
+`vec_unit_memorder_subtests` record in `ci_unit_budgets.json` lists
+the local measurements by width. The historical measurements stay
+unchanged.
 
 The estimate benches in F and H share a 2 GB reservation for
 `vec_fp_estimate_multi`. This conservative estimate allows for the wider
