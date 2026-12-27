@@ -43,7 +43,7 @@ cover: read_slang --top vec_head_stride_span_formal --single-unit -DSYNTHESIS ri
 load: hierarchy -top vec_head_stride_span_formal
 load: script free_undefined.ys
 load: prep -top vec_head_stride_span_formal -flatten
-load: select -assert-count 17 t:$check r:FLAVOR=assert %i
+load: select -assert-count 18 t:$check r:FLAVOR=assert %i
 load: select -assert-count 10 t:$check r:FLAVOR=cover %i
 
 # The checks of vec_head_prepare and vec_head_admission with the option on.
