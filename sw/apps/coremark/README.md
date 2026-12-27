@@ -129,6 +129,9 @@ larger of the board's usual iteration count and the count needed for ten
 seconds at eight iterations/s/MHz. Set `ITERATIONS` to override the count
 on both ports. Elapsed time can vary between runs.
 
+Publication also requires the ABI, code model, carry-less multiply extensions
+and default optimization settings described in the benchmark guide.
+
 The [X3 record](scores.json) gives the commit of the checkout that built
 the programs, the target, CPU and DDR clocks, compiler, flags, image hashes,
 iterations, time and CRCs. The four reference
