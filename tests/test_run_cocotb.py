@@ -6566,6 +6566,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"continuous integer issue, ordered integer writes and saturation across "
                 f"configuration changes, reset during execution, whole moves and arithmetic "
                 f"at every active restart index, full-length mask counts and scalar extraction, "
+                f"mixed integer programs checked against Spike after each instruction, "
                 f"short reductions, crypto forwarding, "
                 f"empty crypto instructions, key dependencies, retired writes across flush, "
                 f"load preparation across a younger redirect, "

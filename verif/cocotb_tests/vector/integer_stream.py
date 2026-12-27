@@ -27,7 +27,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from .test_vec_crypto_exec import execute as crypto
-from .test_vec_engine import Model, OPS, check_group
+from .test_vec_engine import Model, OPS, UNARY, check_group
 from .test_vec_integer_exec import SPECS, check_operands, execute
 from .test_vec_unit_memorder import (
     BASE,
@@ -59,6 +59,8 @@ for name, f6 in (
         FORMS[name, False] = (f6, 2, None)
 GROUP = {name: f6 for f6, (name, forms) in OPS.items() if "vv" in forms}
 GROUP["mv"] = GROUP["merge"]
+BIT_OP = {name: code for code, name in UNARY.items()}
+IMM_OP = {name: f6 for name, f6, f3, code in SPECS if f3 == 3 and code is None}
 MASK_WORDS = {
     "msbf",
     "msof",
@@ -87,6 +89,7 @@ class IntegerOp(Op):
     rm: int = 0
     policy: int = 0
     vx: bool = False
+    immediate: int | None = None
 
     @property
     def vtype(self) -> int:
@@ -112,7 +115,21 @@ class IntegerOp(Op):
             return CSR[self.kind] << 20 | 5 << 15 | 1 << 12 | 0x73
         if self.kind in CRYPTO:
             return super().insn()
-        if self.kind in GROUP:
+        if self.kind in BIT_OP:
+            f6, f3, field = 0x12, 2, BIT_OP[self.kind]
+        elif self.immediate is not None:
+            assert not self.vx
+            # vror.vi has a sixth unsigned shift bit in instruction bit 26.
+            if self.kind == "ror":
+                assert 0 <= self.immediate <= 63
+                f6 = GROUP[self.kind] | (self.immediate >> 5)
+            else:
+                assert (
+                    self.kind in ("sadd", "madc", "adc") and -16 <= self.immediate <= 15
+                )
+                f6 = IMM_OP[self.kind]
+            f3, field = 3, self.immediate & 31
+        elif self.kind in GROUP:
             f6, f3, field = (
                 GROUP[self.kind],
                 4 if self.vx else 0,
@@ -159,6 +176,7 @@ class Destination(Model):
         word = op.insn()
         f6, f3 = word >> 26, (word >> 12) & 7
         saturated: dict[int, int] = {}
+        scalar = op.immediate if op.immediate is not None else op.scalar
         if name in CRYPTO or name.startswith("clmul"):
             if name in CRYPTO:
                 assert vm and not (op.start % 4 or op.vl % 4)
@@ -178,12 +196,12 @@ class Destination(Model):
                 f3,
                 word >> 15 & 31,
             )
-        elif name in GROUP:
+        elif name in GROUP or name in BIT_OP:
             assert op.start == 0
-            form = "vx" if op.vx else "vv"
+            form = "vi" if op.immediate is not None else "vx" if op.vx else "vv"
             check_group(name, form, vm, b, a, sew, max(1, int(lm)))
             self.execute(
-                name, form, sew, op.vl, 0, vm, vd, b, a, op.scalar & ((1 << sew) - 1)
+                name, form, sew, op.vl, 0, vm, vd, b, a, scalar & ((1 << sew) - 1)
             )
             if name.startswith("ms") and op.vl:
                 # Compare merges all bits into a single register write.
@@ -205,8 +223,8 @@ class Destination(Model):
                     vd,
                     b,
                     a,
-                    op.scalar,
-                    op.vx,
+                    scalar,
+                    op.vx or op.immediate is not None,
                     op.rm,
                     first,
                 )
