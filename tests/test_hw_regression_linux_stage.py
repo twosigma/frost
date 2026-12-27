@@ -1933,6 +1933,37 @@ def test_prebuilt_skips_the_firmware_build(monkeypatch: pytest.MonkeyPatch) -> N
     build_linux_firmware(REPO_ROOT)
 
 
+def test_missing_buildroot_submodule_stops_even_with_prebuilt_firmware(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A cached fw_jump.bin cannot mask an uninitialized buildroot submodule."""
+    seen = _stub_board(monkeypatch)
+    firmware = tmp_path / "linux/build-mmu/images/fw_jump.bin"
+    firmware.parent.mkdir(parents=True)
+    firmware.write_bytes(b"stale")
+    monkeypatch.setattr(shutil, "which", lambda tool: "dtc")
+    monkeypatch.delenv("FROST_LINUX_PREBUILT", raising=False)
+    monkeypatch.setattr(hw, "build_linux_firmware", build_linux_firmware)
+    monkeypatch.setattr(
+        hw.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout="Nothing to be done\n"),
+    )
+    monkeypatch.setattr(hw, "linux_root_from_env", lambda: ROOT)
+    monkeypatch.setattr(
+        hw, "linux_root_preflight", lambda *args: pytest.fail("installed programs")
+    )
+    argv = ["runner", "--board", "x3", "--repo", str(tmp_path)]
+    monkeypatch.setattr(hw.sys, "argv", [*argv, "hello_world", hw.LINUX_STAGE])
+    assert hw.main() == 1
+    assert not seen
+    error = capsys.readouterr().err
+    assert "ERROR: linux_boot: environment not ready" in error
+    assert "buildroot submodule not initialized" in error
+
+
 @pytest.mark.parametrize("sweep", [False, True])
 @pytest.mark.parametrize(
     "on_time,exit_code,loader_line,status",

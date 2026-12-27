@@ -1003,6 +1003,22 @@ def _copy_guides(tmp_path: Path) -> list[Path]:
         ("flags", "-static", ""),
         ("extra_flags", "MEM_STACK", "MEM_STACK -march=rv64imafd_zicsr"),
         ("extra_flags", "MEM_STACK", "MEM_STACK -O0"),
+        ("compiler", "(riscv64-linux-musl)", "(riscv64-linux-musl)\nbad"),
+        ("flags", "-O3", "-O3\n-Wall"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -DITERATIONS=1"),
+        ("extra_flags", "MEM_STACK", "MEM_MALLOC"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -DVALIDATION_RUN=1"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -DPERFORMANCE_RUN=1"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -DCOREMARK_SV39"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -DMULTITHREAD=2"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -D MULTITHREAD=2"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -D"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -flto"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -flto=auto"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -funroll-loops"),
+        ("flags", "-O3", "-O3 -DMULTITHREAD=2"),
+        ("flags", "-O3", "-O3 -D MULTITHREAD=2"),
+        ("flags", "-O3", "-O3 -DITERATIONS=1"),
     ],
 )
 def test_publish_rejects_bad_record(
@@ -1022,6 +1038,58 @@ def test_publish_rejects_bad_record(
     assert not (tmp_path / cm.BASELINE).exists()
     for path in paths:
         assert (tmp_path / path).read_bytes() == (REPO_ROOT / path).read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("variant", "dataset", "extra", "accepted"),
+    [
+        ("bram-o3", "performance", "-DMEM_METHOD=MEM_STACK -DITERATIONS=0", True),
+        ("linux-o3", "performance", "-DMEM_METHOD=MEM_STACK -DITERATIONS=0", False),
+        ("bram-o3", "performance", "-DMEM_METHOD=MEM_STACK -DITERATIONS=1", False),
+        (
+            "bram-o3",
+            "performance",
+            "-DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DVALIDATION_RUN=0",
+            True,
+        ),
+        (
+            "bram-o3",
+            "validation",
+            "-DMEM_METHOD=MEM_STACK -DVALIDATION_RUN=1 -DPERFORMANCE_RUN=0",
+            True,
+        ),
+        (
+            "bram-o3",
+            "performance",
+            "-DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DVALIDATION_RUN=1",
+            False,
+        ),
+        (
+            "bram-o3",
+            "validation",
+            "-DMEM_METHOD=MEM_STACK -DVALIDATION_RUN=1 -DPERFORMANCE_RUN=1",
+            False,
+        ),
+        ("bram-o3", "performance", "-DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=0", False),
+        ("bram-o3", "validation", "-DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=0", False),
+    ],
+)
+def test_accepts_auto_iterations_and_inactive_seed_selectors(
+    variant: str, dataset: str, extra: str, accepted: bool
+) -> None:
+    """Allow bare-metal auto-calibration and zeroed opposite seed selectors."""
+    run = _reference()
+    run.measurements = [
+        replace(m, extra_flags=extra)
+        if m.variant == variant and m.dataset == dataset
+        else m
+        for m in run.measurements
+    ]
+    if accepted:
+        run.check_complete()
+    else:
+        with pytest.raises(ValueError):
+            run.check_complete()
 
 
 def test_publish_updates_all_views(tmp_path: Path) -> None:
