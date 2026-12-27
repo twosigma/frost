@@ -18,6 +18,7 @@ import argparse
 import importlib
 from pathlib import Path
 import shlex
+import textwrap
 
 from fpga.coremark_results import (
     BASELINE,
@@ -31,6 +32,7 @@ from fpga.coremark_results import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+HEADLINE_START = "written in\nSystemVerilog. It reaches "
 
 
 def _section(text: str, start: str, end: str, body: str) -> str:
@@ -129,6 +131,23 @@ def _details(record: Record) -> str:
     return "\n".join(lines)
 
 
+def _headline(ranked: list[Measurement]) -> str:
+    """Lead the README with the highest score, then the highest on Linux."""
+    best = ranked[0]
+    place, mode = best.variant.split("-", 1)
+    text = (
+        f"**{best.coremark_per_mhz:.2f} [CoreMark®/MHz](#coremark)** "
+        f"{ENVIRONMENTS[place].intro}, using {MODES[mode].intro}."
+    )
+    if place != "linux":
+        linux = next(row for row in ranked if row.variant.startswith("linux-"))
+        text += f" Its best score on Debian Linux is {linux.coremark_per_mhz:.2f}."
+    indent = " " * len(HEADLINE_START.rpartition("\n")[2])
+    return textwrap.fill(
+        text, 79, initial_indent=indent, break_long_words=False, break_on_hyphens=False
+    )[len(indent) :]
+
+
 def documents(record: Record, root: Path) -> dict[Path, str]:
     """Render every result, including the comparisons outside the tables."""
     record.check_complete()
@@ -144,19 +163,14 @@ def documents(record: Record, root: Path) -> dict[Path, str]:
     ratio = f"{record.ddr_mhz / record.cpu_mhz:.1f}"
     scores = {row.variant: row.coremark_per_mhz for row in ranked}
     plain, compressed = scores["linux-o3"], scores["linux-o3-rvc"]
-    span = " to ".join(sorted({f"{plain:.2f}", f"{compressed:.2f}"}, key=float))
     overview = record.ranked(summary=True)
-    best = overview[0]
-    place, mode = best.variant.split("-", 1)
     readme = root / "README.md"
     guide = root / BASELINE.with_name("README.md")
     summary = _section(
         readme.read_text(),
-        "[CoreMark®](#coremark) scores\n",
+        HEADLINE_START,
         "\n\n",
-        f"{span} CoreMark/MHz on Debian with plain GCC `-O3`. The table\n"
-        f"below reaches {best.coremark_per_mhz:.2f} CoreMark/MHz {ENVIRONMENTS[place].intro}.\n"
-        f"That build uses {MODES[mode].intro}.",
+        _headline(overview),
     )
     summary = _section(
         summary,
@@ -171,11 +185,6 @@ The caches run at 1:1. Both DDR environments shown here use virtual memory.
 The bare-metal user-mode program sets up Sv39 itself. Debian runs the static
 POSIX program.
 
-With plain `-O3` on Debian, CoreMark scored {compressed:.2f} with the C extension enabled
-for its sources and {plain:.2f} with it disabled. All other rows use the latter
-setting for the benchmark sources. CoreMark uses a 2,000-byte work buffer.
-These results cannot predict your program's throughput.
-
 Tuned builds enable loop unrolling and change inlining, register allocation
 and scheduling. Profile-guided builds also use branch counts from CoreMark's
 separate training data. The overview compares on-chip execution with two
@@ -183,6 +192,11 @@ user-mode environments. The [full guide](sw/apps/coremark/README.md#benchmark-re
 adds the three bare-metal DDR builds with translation off and gives validation
 throughput for all {len(ranked)} configurations. The [record](sw/apps/coremark/scores.json)
 includes flags, image hashes and timings.
+
+With plain `-O3` on Debian, CoreMark scored {compressed:.2f} with the C extension enabled
+for its sources and {plain:.2f} with it disabled. All other rows use the latter
+setting for the benchmark sources. CoreMark uses a 2,000-byte work buffer.
+These results cannot predict your program's throughput.
 
 <details><summary>Full reporting lines</summary>
 
