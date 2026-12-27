@@ -1363,6 +1363,80 @@ async def test_store_no_dest_rename(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_memory_dispatch_to_register_zero(dut: Any) -> None:
+    """Keep memory effects for x0 and rename f0 normally in either slot."""
+    dut_if = await _setup(dut)
+    cases = [(LOAD, OPC_LOAD, f3, 0) for f3 in range(7)]
+    cases += [(LOAD_FP, OPC_LOAD_FP, f3, 0) for f3 in (1, 2, 3)]
+    for name, funct5 in (
+        ("LR", 2),
+        ("SC", 3),
+        ("AMOSWAP", 1),
+        ("AMOADD", 0),
+        ("AMOXOR", 4),
+        ("AMOAND", 12),
+        ("AMOOR", 8),
+        ("AMOMIN", 16),
+        ("AMOMAX", 20),
+        ("AMOMINU", 24),
+        ("AMOMAXU", 28),
+    ):
+        for f3 in (2, 3):
+            cases.append((_INSTR_OPS[name], OPC_AMO, f3, funct5 << 2))
+
+    for op, opcode, funct3, funct7 in cases:
+        rs2 = 2 if opcode == OPC_AMO and op != LR else 0
+        word = _make_instr(
+            opcode=opcode,
+            funct3=funct3,
+            funct7=funct7,
+            source_reg_1=1,
+            source_reg_2=rs2,
+        )
+        for second in (False, True):
+            if second:
+                dut_if.drive_instruction(
+                    valid=True,
+                    instruction_operation=ADD,
+                    instruction=_make_instr(dest_reg=6),
+                )
+            else:
+                dut_if.drive_instruction_2(valid=False)
+            drive = dut_if.drive_instruction_2 if second else dut_if.drive_instruction
+            drive(
+                valid=True,
+                rs1_addr=1,
+                rs2_addr=rs2,
+                instruction_operation=op,
+                instruction=word,
+            )
+            await dut_if.step()
+
+            case = (hex(word), second)
+            fp = op == LOAD_FP
+            req = (
+                dut_if.read_rob_alloc_req_2() if second else dut_if.read_rob_alloc_req()
+            )
+            renamed = dut_if.rat_alloc_valid_2 if second else dut_if.rat_alloc_valid
+            assert req["alloc_valid"] and req["dest_reg"] == 0, case
+            assert req["dest_valid"] == renamed == fp, case
+            assert req["is_lr"] == (op == LR), case
+            assert req["is_sc"] == (op == SC), case
+            assert req["is_amo"] == (opcode == OPC_AMO), case
+
+            rs = (
+                dut_if.read_mem_rs_dispatch_2()
+                if second
+                else unpack_rs_dispatch(int(dut.o_mem_rs_dispatch.value))
+            )
+            assert rs["valid"] and rs["op"] == op, case
+            assert rs["mem_size"] == funct3 & 3, case
+            assert rs["is_fp_mem"] == fp, case
+            assert rs["mem_needs_lq"] == (op != SC), case
+            assert rs["mem_needs_sq"] == (op == SC), case
+
+
+@cocotb.test()
 async def test_x0_dest_no_rename(dut: Any) -> None:
     """ADD with rd=x0 should not rename (x0 is hardwired zero)."""
     dut_if = await _setup(dut)
