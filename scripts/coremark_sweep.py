@@ -80,6 +80,13 @@ def capture(*command: str) -> str:
     return subprocess.check_output(command, cwd=ROOT, text=True).strip()
 
 
+def benchmark_inputs(directory: Path) -> list[Path]:
+    """Find the benchmark sources, header and release checksum list."""
+    return sorted(
+        [*directory.glob("*.c"), *directory.glob("*.h"), directory / "coremark.md5"]
+    )
+
+
 def fingerprint() -> str:
     """Return a digest of the sources, to detect edits during the sweep."""
     digest = hashlib.sha256(capture("git", "rev-parse", "HEAD").encode())
@@ -96,7 +103,7 @@ def fingerprint() -> str:
     # git diff shows an edited submodule only as dirty, so a second edit would
     # not change it: hash the benchmark sources directly.
     benchmark = ROOT / "sw/apps/coremark/coremark"
-    for path in sorted([*benchmark.glob("*.c"), *benchmark.glob("*.h")]):
+    for path in benchmark_inputs(benchmark):
         digest.update(path.name.encode())
         digest.update(path.read_bytes())
     for path in sorted(benchmark.parent.glob("sw.elf-*.gcda")):
@@ -139,6 +146,7 @@ def main(argv: list[str] | None = None) -> int:
             "--output must be outside the checkout to keep source fingerprints stable"
         )
     output.mkdir(parents=True, exist_ok=False)
+    benchmark = ROOT / "sw/apps/coremark/coremark"
     source_hash = fingerprint()
     metadata = {
         "revision": capture("git", "rev-parse", "HEAD"),
@@ -160,11 +168,12 @@ def main(argv: list[str] | None = None) -> int:
         "note": "One iteration with synthetic timer frequency; compare matching run indices. "
         "DDR runs once, matching the repository's reset/image-loading contract.",
         "benchmark_sources": {
-            name: hashlib.sha256(
-                (ROOT / "sw/apps/coremark/coremark" / (name + ".c")).read_bytes()
-            ).hexdigest()
+            name: hashlib.sha256((benchmark / (name + ".c")).read_bytes()).hexdigest()
             for name in SOURCES
         },
+        "benchmark_checksum_manifest": hashlib.sha256(
+            (benchmark / "coremark.md5").read_bytes()
+        ).hexdigest(),
         "benchmark_gitlink": capture(
             "git", "ls-tree", "HEAD", "sw/apps/coremark/coremark"
         ),
@@ -187,9 +196,8 @@ def main(argv: list[str] | None = None) -> int:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target)
     (output / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    benchmark = ROOT / "sw/apps/coremark/coremark"
     (output / "benchmark").mkdir()
-    for path in [*benchmark.glob("*.c"), *benchmark.glob("*.h")]:
+    for path in benchmark_inputs(benchmark):
         shutil.copy2(path, output / "benchmark" / path.name)
     if args.pgo == "1":
         (output / "profiles").mkdir()
