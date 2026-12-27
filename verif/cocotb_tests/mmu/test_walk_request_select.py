@@ -19,18 +19,22 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.handle import Immediate
 from cocotb.triggers import FallingEdge, ReadOnly
 
 
 @cocotb.test()
 async def test_data_walk_train(dut: Any) -> None:
     """Verify D priority on back-to-back D requests and I handover after one idle D gap."""
-    dut.i_rst.value = 1
+    # A random start can raise the clock with a request on the data port and
+    # no hold before queued writes take effect. Drive clock and reset first.
+    dut.i_clk.value = Immediate(0)
+    dut.i_rst.value = Immediate(1)
     dut.i_invalidate.value = 0
     dut.i_i_valid.value = dut.i_d_valid.value = 0
     dut.i_d_hold.value = dut.i_ready.value = 1
     dut.i_i_vpn.value = 0x1234
-    Clock(dut.i_clk, 10, unit="ns").start()
+    Clock(dut.i_clk, 10, unit="ns").start(start_high=False)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
     dut.i_i_valid.value = dut.i_d_valid.value = 1

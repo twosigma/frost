@@ -908,7 +908,7 @@ def test_required_jobs_and_slow_owners() -> None:
     assert len(GROUPS["negative"]) == len(set(GROUPS["negative"])) == 19
     # Discover independently of the workflow path lists, including class markers.
     status, collected, output = _collect_pytest_nodes(
-        ["tests", "-m", "slow or cocotb"], os.environ.copy()
+        ["tests", "fpga/ooc/tests", "-m", "slow or cocotb"], os.environ.copy()
     )
     assert status == 0, output
     nodes = set(collected)

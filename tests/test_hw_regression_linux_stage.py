@@ -3665,6 +3665,135 @@ NETTEST_SOURCE = (
 )
 
 
+def test_nettest_carrier_deadline(tmp_path: Path) -> None:
+    """Exercise the real wait and ethtool ioctls with a virtual clock and sysfs."""
+    cc = hw.shutil.which("cc")
+    if not cc:
+        pytest.skip("no native C compiler")
+    source = tmp_path / "carrier.c"
+    source.write_text(
+        r"""
+#include <assert.h>
+#define main nettest_main
+#define clock_gettime fake_clock_gettime
+#define nanosleep fake_nanosleep
+#define ioctl fake_ioctl
+#define read fake_read
+#define lseek fake_lseek
+#include "frost_nettest.c"
+#undef main
+
+static int ms, rise, dumps, counters;
+int fake_clock_gettime(clockid_t clock, struct timespec *ts)
+{
+    assert(clock == CLOCK_MONOTONIC);
+    *ts = (struct timespec){ms / 1000, (ms % 1000) * 1000000};
+    return 0;
+}
+int fake_nanosleep(const struct timespec *ts, struct timespec *rest)
+{
+    ms += ts->tv_sec * 1000 + ts->tv_nsec / 1000000;
+    assert(ms <= 35000);
+    return 0;
+}
+off_t fake_lseek(int fd, off_t pos, int whence)
+{
+    assert(fd == 42 && !pos && whence == SEEK_SET);
+    return 0;
+}
+ssize_t fake_read(int fd, void *buf, size_t len)
+{
+    assert(fd == 42 && len > 0);
+    if (ms == 5050) {
+        errno = EINTR;
+        return -1;
+    }
+    *(char *)buf = ms >= rise ? '1' : '0';
+    return 1;
+}
+int fake_ioctl(int fd, unsigned long request, ...)
+{
+    va_list ap;
+    va_start(ap, request);
+    struct ifreq *ifr = va_arg(ap, struct ifreq *);
+    va_end(ap);
+    assert(fd == 43 && request == SIOCETHTOOL && ms >= 5000);
+    void *arg = ifr->ifr_data;
+    switch (*(uint32_t *)arg) {
+    case ETHTOOL_GREGS: {
+        struct ethtool_regs *r = arg;
+        uint32_t words[] = {0xe9, 4, 0x33, 0xe, 3, 8, 11};
+        assert(r->len == sizeof(words));
+        r->version = 1;
+        memcpy(r->data, words, sizeof(words));
+        dumps++;
+        break;
+    }
+    case ETHTOOL_GDRVINFO:
+        ((struct ethtool_drvinfo *)arg)->n_stats = 2;
+        break;
+    case ETHTOOL_GSTRINGS: {
+        struct ethtool_gstrings *names = arg;
+        assert(names->len == 2 && names->string_set == ETH_SS_STATS);
+        strcpy((char *)names->data, "tx_frames");
+        strcpy((char *)names->data + ETH_GSTRING_LEN, "rx_pcs_bad_block");
+        break;
+    }
+    case ETHTOOL_GSTATS: {
+        struct ethtool_stats *s = arg;
+        assert(s->n_stats == 2);
+        s->data[1] = 4294967297ULL;
+        counters++;
+        break;
+    }
+    default:
+        assert(0);
+    }
+    return 0;
+}
+int main(void)
+{
+    uint64_t elapsed;
+    strcpy(g_ifname, "eth0");
+    g_attrs[CARRIER].fd = 42;
+    g_ctl = 43;
+    rise = 4950;
+    assert(wait_carrier(&elapsed) == 0 && elapsed == 4950 && !dumps && !counters);
+    for (int late = 0; late < 2; late++) {
+        rise = late ? 5100 : 40000;
+        ms = dumps = counters = 0;
+        assert(wait_carrier(&elapsed) == -1 && elapsed == 5000);
+        assert(ms == 35000 && dumps == 2 + late && counters == 2);
+        assert(!strcmp(g_reason, "eth0: no carrier within 5000 ms"));
+    }
+}
+"""
+    )
+    binary = tmp_path / "carrier"
+    build = hw.subprocess.run(
+        [cc, "-I", str(NETTEST_SOURCE.parent), str(source), "-o", str(binary)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if build.returncode and "linux/" in build.stderr and "No such file" in build.stderr:
+        pytest.skip("no Linux kernel headers for a native build")
+    assert build.returncode == 0, build.stderr
+    result = hw.subprocess.run(
+        [str(binary)], text=True, capture_output=True, timeout=10
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.count("late carrier after 5100 ms") == 1
+    assert result.stdout.count("carrier observation error:") == 2
+    assert result.stdout.count("no carrier observed during the extra 30000 ms") == 1
+    assert (
+        result.stdout.count("LINK=0x000000e9 PHY_CTRL=0x00000004 STATUS=0x00000033")
+        == 5
+    )
+    assert result.stdout.count("rx_pcs_bad_block=4294967297") == 4
+    assert "tx_frames" not in result.stdout
+
+
 def test_frost_nettest_decoder_self_test_and_markers(tmp_path: Path) -> None:
     """Build frost_nettest natively and run its frame decoder's self-test.
 
