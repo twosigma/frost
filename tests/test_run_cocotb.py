@@ -5990,7 +5990,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
-            "mid-run interrupts, uncached runs (all forms, "
+            "mid-run interrupts, segment device prechecks and replay, uncached runs (all forms, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
             "(walks against a table model, superpage frames, canonicality, invalidation races), "
             "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
@@ -6004,7 +6004,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
-            "mid-run interrupts, uncached runs (all forms, "
+            "mid-run interrupts, segment device prechecks and replay, uncached runs (all forms, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
             "(walks against a table model, superpage frames, canonicality, invalidation races), "
             "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
@@ -6018,7 +6018,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
-            "mid-run interrupts, uncached runs (all forms, "
+            "mid-run interrupts, segment device prechecks and replay, uncached runs (all forms, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
             "(walks against a table model, superpage frames, canonicality, invalidation races), "
             "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
