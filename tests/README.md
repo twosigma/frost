@@ -129,6 +129,8 @@ cause, including a carry out of the low four word-address bits.
 The `mops` bench executes every Zimop and Zcmop variant in M, S and U modes,
 checks dependent consumers and unchanged register, CSR and memory state, and
 checks the original compressed encoding in `mtval` for reserved neighbors.
+It also runs uncontended LR.D/SC.D retry loops with each native and
+compressed NTL hint immediately before the SC, alongside NOP controls.
 The decompressor bench compares all 65,536 inputs with a specification oracle
 and the Python predecode mirror.
 

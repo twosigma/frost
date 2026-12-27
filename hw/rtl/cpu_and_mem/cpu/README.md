@@ -921,6 +921,9 @@ optional instruction-memory metadata banks used by component tests.
 
 FROST traps on the reserved SLLIW, SRLIW and SRAIW encodings with `imm[5]` set.
 
+Compressed HINTs execute as their base instruction expansions. In particular,
+`C.NTL` expands to `ADD x0, x0, rs2` and leaves a live LR reservation intact.
+
 `id_stage/instr_decoder.sv` maps each instruction to an eight-bit
 `riscv_pkg::instr_op_e` value, while `id_stage/instr_operand_classifier.sv`
 extracts its reservation station, register-operand flags and serialization
