@@ -386,6 +386,12 @@ column through the drain and that its report cannot outlive that owner.
 Product and addition cells return arbitrary values and flags. Use the
 `cover` task for the matrix flag witness.
 
+The local tasks `vec_fp_roll:prove` and `original_prove` explicitly select
+two lanes and use a fresh Boolector query per induction and reset step.
+Complete runs with and without read-ahead took 181.179 and 110.240 CPU
+seconds respectively within the 1,800-second limit. The bounded walks
+and cover tasks keep their own engines.
+
 The transition proofs check local invariants with recurrent reset.
 The phase, stream and refill proofs compare each 32-bit slice's word,
 position and load enable with the shared decision. This includes an
