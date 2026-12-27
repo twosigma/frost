@@ -668,7 +668,8 @@
     "vec_unit_memorder_zvvm_tile_legacy_v256": 198,
     "vec_unit_memorder_zvvm_tile_v128": 138,
     "vec_unit_memorder_zvvm_tile_v256": 171,
-    "id_stage_vector": 56
+    "id_stage_vector": 56,
+    "sync_dist_ram_fifo": 72
   },
   "hosted_parallel_measurements": {
     "run": 51719284497,
@@ -3430,6 +3431,17 @@
         "if_stage_cold_return": 0.14,
         "if_stage_slot2_bimodal": 0.07
       }
+    },
+    {
+      "base_commit": "964743eeba09483a72021303e6c8941fe0eb16a0",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean build and simulation with line, branch, toggle and user coverage, one compiler job, one CPU and startup seed 270341. Elapsed time excludes container startup. The cgroup peak includes file cache. Allow 2.2 times the measurement before scheduling with four workers in Unit Tests H.",
+      "measured_seconds": {
+        "sync_dist_ram_fifo": 32.56
+      },
+      "container_memory_peak_bytes": {
+        "sync_dist_ram_fifo": 390586368
+      }
     }
   ],
   "hosted_measurements": [
@@ -5052,6 +5064,14 @@
         "peak_cgroup_bytes": 2620000000,
         "planned_peak_bytes": 1200000000
       },
+      "sync_dist_ram_fifo": {
+        "case": "sync_dist_ram_fifo",
+        "jobs": 1,
+        "wall_seconds": 32.56,
+        "peak_rss_bytes": 310714368,
+        "peak_cgroup_bytes": 390586368,
+        "planned_peak_bytes": 1200000000
+      },
       "tage_history": {
         "case": "tage_history",
         "run": 51719284497,
@@ -6204,6 +6224,10 @@
       "source": "measured"
     },
     "store_wbuf": {
+      "bytes": 1200000000,
+      "source": "measured"
+    },
+    "sync_dist_ram_fifo": {
       "bytes": 1200000000,
       "source": "measured"
     },
