@@ -1822,6 +1822,7 @@ Preparation does not read `v0`. Ordinary unmasked
 zero-`vstart` spans derive the first and last element directly from `vl`,
 skipping the two mask-search states while retaining registered address sums
 and page checks. Empty spans still perform no memory access.
+Whole-register loads and stores use `evl = NFIELDS * VLEN / EEW` even with `vill`. FROST makes no memory access for an otherwise valid transfer with the reserved `vstart >= evl`.
 
 A completed preparation waits in `HM_PREPARED` when the backend is busy;
 an already-ready result bypasses that holding state. The head retains the last
