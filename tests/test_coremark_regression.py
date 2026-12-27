@@ -131,11 +131,16 @@ def test_bad_linux_elf_does_not_replace_installed_program(
 
 def _flags(mode: str) -> str:
     rvc = "c" if mode == "o3-rvc" else ""
+    tuning = (
+        "-funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB "
+        "-fselective-scheduling -mtune=generic-ooo"
+    )
     return (
-        f"-march=rv64imafd{rvc}_zicsr -mabi=lp64d -mcmodel=medany -static -O3 "
+        f"-march=rv64imafd{rvc}_zicsr_zbc_zbkc_zifencei "
+        "-mabi=lp64d -mcmodel=medany -static -O3 "
         + {
-            "pgo": "-funroll-loops -fbranch-probabilities -mtune=generic-ooo",
-            "tuned": "-funroll-loops -mtune=generic-ooo",
+            "pgo": f"{tuning} -fbranch-probabilities",
+            "tuned": tuning,
             "o3": "-fno-strict-aliasing -fstrict-aliasing",
             "o3-rvc": "-fno-strict-aliasing -fstrict-aliasing",
         }[mode]
@@ -1000,7 +1005,7 @@ def _copy_guides(tmp_path: Path) -> list[Path]:
         ("extra_flags", "MEM_STACK", "MEM_STACK -T"),
         ("extra_flags", "MEM_STACK", "MEM_STACK\n-DOTHER"),
         ("extra_flags", "MEM_STACK", "MEM_STACK\r"),
-        ("flags", "-march=rv64imafd_zicsr", ""),
+        ("flags", "-march=rv64imafd_zicsr_zbc_zbkc_zifencei", ""),
         ("flags", "-O3", "-O3 -march=rv64imafdc_zicsr"),
         ("flags", "_zicsr", "_zicsr_v"),
         ("flags", "_zicsr", "_v1p0_zicsr"),
@@ -1139,6 +1144,60 @@ def test_accepts_auto_iterations_and_inactive_seed_selectors(
     else:
         with pytest.raises(ValueError):
             run.check_complete()
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (" --param max-inline-insns-auto=200", ""),
+        (" -fira-algorithm=CB", ""),
+        (" -fselective-scheduling", ""),
+        ("_zbc_", "_"),
+        ("_zbkc_", "_"),
+    ],
+)
+def test_publish_requires_guide_tuning(tmp_path: Path, before: str, after: str) -> None:
+    """The two rows can agree with each other and contradict the guide."""
+    paths = _copy_guides(tmp_path)
+    record = _reference()
+    record.measurements = [
+        replace(row, flags=row.flags.replace(before, after))
+        if row.variant in ("bram-tuned", "bram-pgo")
+        else row
+        for row in record.measurements
+    ]
+    source = record.write(tmp_path / "custom.json", success=True)
+    with pytest.raises(ValueError, match=r"bram-.*guide"):
+        coremark_docs.publish(source, tmp_path)
+    assert not (tmp_path / cm.BASELINE).exists()
+    for path in paths:
+        assert (tmp_path / path).read_bytes() == (REPO_ROOT / path).read_bytes()
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "-mcmodel=medlow",
+        "-mabi=lp64f",
+        "-mtune=generic",
+        "-fira-algorithm=priority",
+        "-fno-selective-scheduling",
+        "-fno-unroll-loops",
+        "--param=max-inline-insns-auto=150",
+        "--param max-inline-insns-auto=150",
+    ],
+)
+def test_publish_requires_effective_guide_options(override: str) -> None:
+    """Extra flags can cancel the common options that supplied a stock label."""
+    record = _reference()
+    record.measurements = [
+        replace(row, extra_flags=f"{row.extra_flags} {override}")
+        if row.variant == "linux-tuned"
+        else row
+        for row in record.measurements
+    ]
+    with pytest.raises(ValueError, match=r"linux-tuned.*guide"):
+        coremark_docs.documents(record, REPO_ROOT)
 
 
 def test_publish_updates_all_views(tmp_path: Path) -> None:

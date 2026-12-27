@@ -146,7 +146,7 @@ def _check_flags(variant: str, args: list[str], extra: list[str]) -> None:
 
 
 def _compiler_options(flags: str) -> list[str]:
-    """Split build options, joining defines and omitting include paths and scripts."""
+    """Split build options, joining defines and parameters and omitting paths."""
     options = []
     args = iter(shlex.split(flags))
     for arg in args:
@@ -158,6 +158,11 @@ def _compiler_options(flags: str) -> list[str]:
             if not define:
                 raise ValueError("missing define after -D")
             options.append(f"-D{define}")
+        elif arg == "--param":
+            parameter = next(args, "")
+            if not parameter:
+                raise ValueError("missing parameter after --param")
+            options.append(f"--param={parameter}")
         elif not arg.startswith(("-I", "-T")):
             options.append(arg)
     return options
@@ -269,6 +274,10 @@ class Measurement:
         if self.extra_flags.splitlines() != [self.extra_flags]:
             raise ValueError("expected one line of extra compiler flags")
         return _compiler_options(self.extra_flags)
+
+    def common_options(self) -> list[str]:
+        """Return the normalized common compiler options reported by the port."""
+        return _compiler_options(self.flags)
 
     def check(self, cpu_mhz: float) -> None:
         """Fail closed on invalid or internally inconsistent evidence."""

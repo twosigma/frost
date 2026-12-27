@@ -17,6 +17,7 @@
 import argparse
 import importlib
 from pathlib import Path
+import re
 import shlex
 import textwrap
 
@@ -148,16 +149,56 @@ def _headline(ranked: list[Measurement]) -> str:
     )[len(indent) :]
 
 
+def _check_guide_options(row: Measurement) -> None:
+    """Require the stock code model, ISA extensions and tuning the guide names."""
+    options = row.common_options() + row.extra_options()
+
+    def last(prefix: str) -> str:
+        return next(
+            (option for option in reversed(options) if option.startswith(prefix)), ""
+        )
+
+    if (
+        last("-mcmodel=") != "-mcmodel=medany"
+        or last("-mabi=") != "-mabi=lp64d"
+        or (row.variant.startswith("linux-") and "musl" not in row.compiler)
+    ):
+        raise ValueError(f"{row.variant} differs from the guide's description")
+    extensions = last("-march=").split("_")[1:]
+    if not all(
+        any(re.fullmatch(ext + r"(?:\d+(?:p\d+)?)?", token) for token in extensions)
+        for ext in ("zbc", "zbkc")
+    ):
+        raise ValueError(f"{row.variant} lacks the guide's Zbc and Zbkc options")
+    if row.variant.endswith(("-tuned", "-pgo")):
+        required = {
+            "-mtune=": "-mtune=generic-ooo",
+            "-fira-algorithm=": "-fira-algorithm=CB",
+            "--param=max-inline-insns-auto=": "--param=max-inline-insns-auto=200",
+        }
+        toggles = ("unroll-loops", "selective-scheduling")
+        if any(last(prefix) != value for prefix, value in required.items()) or any(
+            next(
+                (
+                    option
+                    for option in reversed(options)
+                    if option in (f"-f{toggle}", f"-fno-{toggle}")
+                ),
+                "",
+            )
+            != f"-f{toggle}"
+            for toggle in toggles
+        ):
+            raise ValueError(f"{row.variant} differs from the guide's tuning flags")
+
+
 def documents(record: Record, root: Path) -> dict[Path, str]:
     """Render every result, including the comparisons outside the tables."""
     record.check_complete()
     if (record.board, record.vector) != ("x3", True):
         raise ValueError("the README requires an X3 record")
     for row in record.measurements:
-        if "-mcmodel=medany" not in shlex.split(row.flags) or (
-            row.variant.startswith("linux-") and "musl" not in row.compiler
-        ):
-            raise ValueError(f"{row.variant} differs from the guide's description")
+        _check_guide_options(row)
     ranked = record.ranked()
     gcc = gcc_version(ranked[0].compiler)
     ratio = f"{record.ddr_mhz / record.cpu_mhz:.1f}"
