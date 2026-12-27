@@ -274,19 +274,22 @@ def rewrite(source: Path, vlen: int, name: str) -> None:
         ):
             raise ValueError(f"{source}: unexpected operand loads in case {index}")
         mask = int.from_bytes(data[loads[0][0] : loads[0][0] + vlen // 8], "little")
+        rng = random.Random(f"{name} {index}")
         if vl:
-            rng = random.Random(f"{name} {index}")
             active = [i for i in range(vl) if not case["masked"] or mask >> i & 1]
             kind = KINDS[(split + index + index // len(KINDS)) % len(KINDS)]
             seed, elements = operands(kind, rng, sew, dw, len(active), int(case["rm"]))
-            for register, width in ((vs2, sew), (vs1, dw)):
-                offset, group = loads[register]
-                for slot in range(group * vlen // width):
-                    put(
-                        offset + slot * width // 8,
-                        width,
-                        nan(rng, width, signaling=True),
-                    )
+        # At vl=0 neither input should be used. Keep both poisoned so a
+        # mistaken read can show up in the result or exception flags.
+        for register, width in ((vs2, sew), (vs1, dw)):
+            offset, group = loads[register]
+            for slot in range(group * vlen // width):
+                put(
+                    offset + slot * width // 8,
+                    width,
+                    nan(rng, width, signaling=True),
+                )
+        if vl:
             for i, value in zip(active, elements, strict=True):
                 put(loads[vs2][0] + i * sew // 8, sew, value)
             put(loads[vs1][0], dw, seed)

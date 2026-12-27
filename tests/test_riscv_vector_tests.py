@@ -1636,6 +1636,45 @@ def test_sum_widening_avoids_repeated_nearest_rounding(sew: int, dw: int) -> Non
             assert ((seed >> (dw - 1)) != bool(tiny & sign_bit)) == (rm == rmm)
 
 
+@pytest.mark.parametrize("wide", [False, True])
+def test_sum_rewrite_poisons_both_inputs_at_zero_length(
+    tmp_path: Path, wide: bool
+) -> None:
+    """All elements in both source groups are inactive when vl is zero."""
+    path = tmp_path / "sum.S"
+    op = "vfwredusum.vs" if wide else "vfredusum.vs"
+    loads = "".join(
+        f"li a5, {16 * register}\n"
+        "add a0, a0, a5\n\n"
+        f"# Load data into v{register} register group.\n"
+        "vsetvli t1, x0, e64,m1,tu,mu\n"
+        for register in range(3)
+    )
+    path.write_text(
+        f"csrwi frm, 0\n{loads}"
+        "# -------------- TEST BEGIN --------------\n"
+        "li t0, 0\nvsetvli t1, t0, e16,m1,tu,mu\n"
+        f"{op} v3, v1, v2, v0.t\n.word 0x0\n\n"
+        "testdata:\n" + "  .quad 0x0\n" * 6 + "RVTEST_DATA_END\n"
+    )
+    rvv_sum_operands.rewrite(path, 128, "sum-0")
+    source = path.read_text()
+    data = b"".join(
+        int(word, 16).to_bytes(8, "little")
+        for word in re.findall(r"^\s*\.quad 0x([0-9a-f]+)$", source, re.M)
+    )
+    assert len(data) == 48
+    assert data[:16] == bytes(16)
+    for block, width in [(1, 16), (2, 32 if wide else 16)]:
+        exponent_bits, fraction_bits = rvv_sum_operands.FORMATS[width]
+        exponent_mask = (1 << exponent_bits) - 1
+        fraction_mask = (1 << fraction_bits) - 1
+        for offset in range(16 * block, 16 * (block + 1), width // 8):
+            value = int.from_bytes(data[offset : offset + width // 8], "little")
+            assert (value >> fraction_bits) & exponent_mask == exponent_mask
+            assert 0 < value & fraction_mask < 1 << (fraction_bits - 1)
+
+
 @needs_suite
 def test_sum_tests_check_fflags(tmp_path: Path) -> None:
     """The rewritten sum tests pass on Spike, and their flag checks are live."""

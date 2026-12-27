@@ -4559,8 +4559,8 @@ results, [`rvv_sum_operands.py`](rvv_sum_operands.py) replaces operands for
 The cases exercise exact sums, tiny and half-ulp addends, overflow, infinities,
 NaNs, signed zeros and subnormals. Widening range-end sums with active elements
 raise NX. They also raise OF when rounding toward infinity of the seed's sign.
-Inactive and tail slots in the rewritten cases hold signaling NaNs. Every sum
-checks `fflags`, including when `vl = 0`.
+Inactive and tail slots hold signaling NaNs, including both source groups at
+`vl = 0`. Every sum checks `fflags`.
 `pytest tests/test_riscv_vector_tests.py -k sum_` enumerates small trees and
 samples larger trees, including both folds, at destination precision. It also
 checks the operand constraints for higher precision and the flag checks on Spike.
