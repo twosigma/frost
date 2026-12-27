@@ -140,7 +140,8 @@ group that has one, which gives the same index as a serial priority encoder.
 With `AGE_BRANCH_SCHED=1`, `rs_age_branch_selector` supplies the folded four-entry
 group pick and group index for the oldest ready branch (or oldest ready non-branch
 when no branch is ready).
-The same group winner selects the resident value and its forwarding flags.
+The same winner selects the resident value by index and its forwarding flags
+by one-hot grant when issue controls are prepared.
 The selected operand prefers lane 0, then lane 1, then CDB or resident/repair
 data. Coincident CDB matches retain the existing bitwise OR of their values.
 This preserves the integer station's grouped operand-selection structure
@@ -288,11 +289,21 @@ Port 1 feeds ALU2.
   the two ports never take the same entry.
 
 `rs_age_branch_selector` (in [`coherent_rs_issue2_selector.sv`](coherent_rs_issue2_selector.sv))
-computes port 0's oldest branch, port 0's oldest non-branch, folded four-entry
-group pick and index, and port 1's second-oldest non-branch (`popcount(older & ready) == 1`)
-in parallel via shared 3-input triple reductions for each of the four CDB-valid
-combinations (`PREPARE_ISSUE_CONTROLS=1`, `PRE_SPLIT=1`). Live CDB validity
-selects the prepared outputs in one final mux level.
+ranks the four CDB-valid combinations in parallel
+(`PREPARE_ISSUE_CONTROLS=1`, `PRE_SPLIT=0`). For each row, every branch
+outranks a non-branch and age breaks ties within a class. These comparisons
+can run before wakeup completes. A ready row wins port 0 if no higher-ranked
+row is ready. Its one-hot bit gates the back-to-back and CDB forwarding
+flags directly. An empty mask preserves the encoded pick's row-zero
+fallback. Operand data still uses the four-entry group pick and index.
+
+Port 1 compares non-branches by age. It can select the oldest non-branch
+beside a branch, or use the candidate with exactly one older ready
+non-branch when port 0 takes the oldest. Triple reductions share the
+presence and population checks. Live CDB validity selects the prepared
+outputs. The simulation checks the one-hot winner against a selector
+that ranks the two classes separately using live readiness. The local proof
+uses split inputs for its independent port 1 reference.
 
 In legacy lowest-index mode (`AGE_BRANCH_SCHED=0`),
 [`rs_issue2_selector.sv`](rs_issue2_selector.sv) computes port 1's pick with a
