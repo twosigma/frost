@@ -5165,6 +5165,42 @@ def test_sbi_packer_rejects_empty_inputs(
         packer.main(args)
 
 
+@pytest.mark.parametrize("missing", ["firmware", "payload"])
+def test_prebuilt_entry_words(tmp_path: Path, missing: str) -> None:
+    """The sparse loader must find both entry words before the handoff DTB."""
+    packer = _load_module(SBI_PACKER)
+    layout = packer.plan_layout(4)
+    shim = packer.build_shim(tmp_path, layout, "riscv64-linux-", "rv64i_zicsr", "lp64")
+    (tmp_path / "sw.mem").write_text("@0\n" + "\n".join(packer.to_words(shim)) + "\n")
+    path = tmp_path / "sw_ddr.mem"
+    limit = 64 << 20
+    dtb = packer.compile_dtb(
+        packer.gen_dts(
+            clk_hz=packer.X3_CLK_HZ,
+            initrd_range=None,
+            bootargs="",
+            model="FROST",
+            mem_size=limit,
+        ),
+        tmp_path,
+        "dtc",
+    )
+    # An entry word may be in the middle of a line. A later word in the
+    # same region cannot replace the one the processor jumps to.
+    tree = f"@{layout.dtb_offset // 4:x}\n" + "\n".join(packer.to_words(dtb)) + "\n"
+    firmware = "@0\n00000013 00000013\n"
+    payload = "@7ffff\n00000000 00000013 00000013\n"
+    path.write_text(firmware + payload + tree)
+    assert packer.read_prebuilt_dtb(path, limit) == dtb
+    if missing == "firmware":
+        firmware = "@1\n00000013\n"
+    else:
+        payload = "@7ffff\n00000000\n@80001\n00000013\n"
+    path.write_text(firmware + payload + tree)
+    with pytest.raises(ValueError, match=f"missing {missing} entry word"):
+        packer.read_prebuilt_dtb(path, limit)
+
+
 @pytest.mark.parametrize("damage", ["first", "middle", "early", "late"])
 def test_prebuilt_initrd_coverage(tmp_path: Path, damage: str) -> None:
     """A matching last word alone cannot establish a valid initramfs range."""

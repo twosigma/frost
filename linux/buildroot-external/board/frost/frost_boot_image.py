@@ -862,8 +862,16 @@ def read_prebuilt_dtb(path: Path, mem_limit: int) -> bytes:
         raise ValueError(f"{path}: shim DTB slot exceeds DDR")
     data = bytearray()
     length = None
+    # The shim jumps to firmware and OpenSBI jumps to the payload. A
+    # sparse image can hold the correct DTB while skipping either entry.
+    end = 0
     for offset, words in _image_lines(path):
-        if offset + 4 * len(words) <= start:
+        if offset > end:
+            for name, entry in (("firmware", FW_OFFSET), ("payload", PAYLOAD_OFFSET)):
+                if end <= entry < offset:
+                    raise ValueError(f"{path}: missing {name} entry word")
+        end = offset + 4 * len(words)
+        if end <= start:
             continue
         if offset > start + len(data):
             break
