@@ -323,8 +323,9 @@ def test_shell_probe_matches_build(
         "sentinel:\n\ttouch compiled\n"
         "Vtop__ALL.a:\n\ttouch archived\n" + source
     )
+    before = {entry.name: entry.read_bytes() for entry in model.iterdir()}
     assert rt.qualify(args, model)
-    assert rt.clean_namespace(model)
+    assert {entry.name: entry.read_bytes() for entry in model.iterdir()} == before
 
 
 @pytest.mark.parametrize(
@@ -345,8 +346,9 @@ def test_probe_side_effects(
     with (model / "Vtop.mk").open("a") as rules:
         rules.write(rule + "\n")
     args = invocation(model)
+    before = {entry.name: entry.read_bytes() for entry in model.iterdir()}
     assert rt.prepare(args) == args
-    assert rt.clean_namespace(model)
+    assert {entry.name: entry.read_bytes() for entry in model.iterdir()} == before
 
 
 @pytest.mark.skipif(not rt.DRIVER.exists(), reason="image compiler test")
@@ -485,11 +487,12 @@ def test_dry_run_preserves_prior_build(
 ) -> None:
     """GNU make runs recursive recipes under -n."""
     monkeypatch.setenv(key, flags)
-    (tmp_path / rt.FRAGMENT).touch()
-    (tmp_path / rt.OBJECTS[0]).touch()
+    before = {rt.FRAGMENT: b"generated rules\n", rt.OBJECTS[0]: b"object bytes"}
+    for name, data in before.items():
+        (tmp_path / name).write_bytes(data)
     args = invocation(tmp_path)
     assert rt.prepare(args) == args
-    assert (tmp_path / rt.FRAGMENT).exists() and (tmp_path / rt.OBJECTS[0]).exists()
+    assert {entry.name: entry.read_bytes() for entry in tmp_path.iterdir()} == before
 
 
 def test_rollback_removes_only_runtime(tmp_path: Path) -> None:
