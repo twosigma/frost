@@ -351,7 +351,8 @@ These targets take explicit numeric configurations. Use
 on and off variants. Unprefixed tasks compile `FROST_VEC_FP_ROLLING=1`.
 Tasks prefixed with `original_` select zero. The targets retain the
 same five-read, two-write register file interface in either configuration.
-For `vec_fp_cut`, `vec_fp_roll_unit` and `vec_fp_pair`, use the outer
+For `vec_fp_cut`, `vec_fp_roll_unit`, `vec_fp_roll_csr` and `vec_fp_pair`,
+use the outer
 prefix `lanes2_` for two lanes at VLEN 256. The same tasks without it use
 four lanes. For example, `lanes2_original_bmc` selects two lanes without
 general read-ahead in the cut and unit targets. Each pair of tasks has
@@ -375,11 +376,11 @@ Use an explicit target and task to run the other configurations.
 | `vec_fp_roll_lanes` | 24, 128, 160 | Real arithmetic lane readiness, latency changes, exclusion, fixed exact products and an iterative divide |
 | `vec_fp_handoff` | 24, 160, 192 | Two registered owners, early finish, transfer debt, returned exceptions and slot reuse |
 | `vec_fp_roll_unit` | 16, 160, 256 | Allocation, retired arithmetic, selected FP ports, redirects and speculative reservation removal in the vector unit |
-| `vec_fp_roll_csr` | 16, 192, 384 | CPU commit, CSR flag merge and suppression, rounding mode and pending status, including BF16 matrix completion. The rolling induction runs in CI. |
+| `vec_fp_roll_csr` | 16, 192, 384 | CPU commit, CSR flag merge and suppression, rounding mode and pending status, including BF16 matrix completion. The rolling inductions run in CI with two and four lanes. |
 | `vec_fp_roll_sum` | 16, 160, 256 | Accumulator feedback and original group boundary reads. `long_cover` searches 3,072 clocks for the 128-term FP16 sum and next acceptance. |
 
-`vec_fp_roll_csr:prove` follows the matrix class and flag-writing format
-from allocation to the active CSR entry. It checks that a joined FP
+`vec_fp_roll_csr:prove` and `lanes2_prove` follow the matrix class and flag-writing format
+from allocation to the active CSR entry. They check that a joined FP
 instruction retains that entry, that the BF16 controller owns the last
 column through the drain and that its report cannot outlive that owner.
 Product and addition cells return arbitrary values and flags. Use the
@@ -459,7 +460,9 @@ Safety varies memory and group hazards independently. Covers retain
 the corresponding arbitration. The first clock resets the design.
 Integer and crypto stream readiness and integer finishing require a
 prior issue on the same client since it was idle. Queue occupancy,
-ownership and CSR exclusion are checked properties. The witnesses show
+ownership and CSR exclusion are checked properties. A paired reader,
+a busy FP port, a live FP context and an active BF16 matrix operation require an
+active FP flag owner. The witnesses show
 reachability under these interfaces and do not certify a complete CPU
 instruction stream or numerical FP results.
 

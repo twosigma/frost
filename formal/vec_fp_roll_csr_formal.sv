@@ -57,6 +57,8 @@ module vec_fp_roll_csr_formal #(
     active,
     active_flag,
     other_live,
+    paired_fp,
+    fp_idle,
     fp_live,
     input logic [141:0] entries[8],
     input logic [16+ClassW:0] staged_meta,
@@ -167,6 +169,10 @@ module vec_fp_roll_csr_formal #(
       if (!rst) begin
         p_wait :
         assert ((!access_flags || !pending) && serial_ok && (!ack || !head_flags || !pending));
+        // Pairing may retain the CSR entry after a read. The FP port
+        // can still be busy after the context has stopped accepting work.
+        p_pair_owner : assert (!paired_fp || (active && active_flag));
+        p_fp_owner : assert (fp_idle || (active && active_flag));
         p_pending : assert ((!fp_report || pending) && ring_ok && capacity && owners && metadata);
         p_nonzero : assert (!fp_report || fp_flags != 0);
         c_issue : cover (issuing);
@@ -226,8 +232,9 @@ bind cpu_ooo vec_fp_roll_csr_formal #(
     .other_live(gen_vector_unit.u_vec_unit.u_engine.clients.live),
     // A joined FP instruction also owns the active CSR entry. A dot may
     // issue alongside it and retain that entry even after its last read.
-    .fp_live(gen_vector_unit.u_vec_unit.pair_fp_q ||
-        gen_vector_unit.u_vec_unit.u_engine.u_fp_exec.context_busy ||
+    .paired_fp(gen_vector_unit.u_vec_unit.pair_fp_q),
+    .fp_idle(gen_vector_unit.u_vec_unit.fp_idle),
+    .fp_live(gen_vector_unit.u_vec_unit.u_engine.u_fp_exec.context_busy ||
         gen_vector_unit.u_vec_unit.u_engine.clients.mx_fp_live),
     .mx_report(gen_vector_unit.u_vec_unit.u_engine.mx_flags_valid),
     .entries(gen_vector_unit.u_vec_unit.viq_q),

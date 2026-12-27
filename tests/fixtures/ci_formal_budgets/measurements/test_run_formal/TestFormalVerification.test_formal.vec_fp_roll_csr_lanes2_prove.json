@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_roll_csr_lanes2_prove]": {
+    "seconds": 299.961,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 3361030144
+  }
+}
