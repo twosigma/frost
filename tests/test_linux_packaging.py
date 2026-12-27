@@ -5067,6 +5067,23 @@ def test_debian_kernel_rejects_missing_builtin_irqchips_and_platform_options(
     assert len(fetched) == len(helper.PACKAGES)
 
 
+@pytest.mark.parametrize(
+    "option",
+    ["CONFIG_SERIAL_8250", "CONFIG_SERIAL_8250_CONSOLE", "CONFIG_SERIAL_OF_PLATFORM"],
+)
+def test_debian_kernel_requires_ttys0_console(tmp_path: Path, option: str) -> None:
+    """The driver, kernel console and device-tree probe must all work at boot."""
+    helper = _load_module(DEBIAN_KERNEL)
+    config = helper.required_files(tmp_path)["config"]
+    config.parent.mkdir(parents=True)
+    settings = _synthetic_kernel_config(helper)
+    config.write_text(settings.replace(f"{option}=y", f"# {option} is not set"))
+    with pytest.raises(
+        RuntimeError, match=f"missing required built-in kernel options: {option}$"
+    ):
+        helper.check_interrupt_config(tmp_path)
+
+
 def test_debian_kernel_reports_all_missing_options(tmp_path: Path) -> None:
     """Report absent, modular and disabled options together by name."""
     helper = _load_module(DEBIAN_KERNEL)
