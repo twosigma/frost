@@ -184,12 +184,12 @@ module if_stage #(
     input logic i_itt_train_valid,
     input riscv_pkg::itt_lookup_t i_itt_train_lookup,
     input logic i_itt_train_bank,
-    input logic [riscv_pkg::PhysAddrBits-2:0] i_itt_train_target,
+    input logic [riscv_pkg::IttAddrBits-2:0] i_itt_train_target,
     input logic i_itt_train_mispredicted,
     output riscv_pkg::itt_lookup_t o_itt_slot_lookup,
     output riscv_pkg::itt_lookup_t o_itt_slot_lookup_2,
     output logic [1:0] o_itt_hit,
-    output logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_itt_target
+    output logic [1:0][riscv_pkg::IttAddrBits-2:0] o_itt_target
 );
 
   // ===========================================================================
@@ -200,6 +200,7 @@ module if_stage #(
       riscv_pkg::BackingBtbEntries / riscv_pkg::BackingBtbWays
   );
   localparam int unsigned BackingTargetBits = riscv_pkg::PhysAddrBits - 1;
+  localparam int unsigned IttTargetBits = riscv_pkg::IttAddrBits - 1;
   localparam int unsigned RasPtrBits = riscv_pkg::RasPtrBits;
   localparam int unsigned F0GhrIdxBits = riscv_pkg::BpDirIdxBits - 2;
   localparam int unsigned F0GhrTagBits = 6;
@@ -268,7 +269,7 @@ module if_stage #(
     riscv_pkg::itt_lookup_t itt_w0;
     riscv_pkg::itt_lookup_t itt_w1;
     logic [1:0] itt_hit;
-    logic [1:0][BackingTargetBits-1:0] itt_target;
+    logic [1:0][IttTargetBits-1:0] itt_target;
     logic [F0GhrIdxBits-1:0] f0_ghr_idx_fold;
     logic [F0GhrTagBits-1:0] f0_ghr_tag_fold;
     logic [riscv_pkg::TageHistBits-1:0] itt_hist;
@@ -276,7 +277,7 @@ module if_stage #(
 
   localparam int unsigned MetaBits = (2 * (XLEN - 2)) + (XLEN - 1) +
       RasPtrBits + (RasPtrBits + 1) + XLEN + 2 + (2 * TageWordBits) +
-      (2 * riscv_pkg::IttLookupBits) + 2 + (2 * BackingTargetBits) + riscv_pkg::TageHistBits +
+      (2 * riscv_pkg::IttLookupBits) + 2 + (2 * IttTargetBits) + riscv_pkg::TageHistBits +
       F0GhrIdxBits + F0GhrTagBits;
 
   typedef struct packed {
@@ -332,7 +333,7 @@ module if_stage #(
     riscv_pkg::itt_lookup_t itt_bank0;
     riscv_pkg::itt_lookup_t itt_bank1;
     logic [1:0] itt_hit;
-    logic [1:0][BackingTargetBits-1:0] itt_target;
+    logic [1:0][IttTargetBits-1:0] itt_target;
     logic [riscv_pkg::TageHistBits-1:0] itt_hist;
     logic [3:0] backing_hit;
     logic [3:0] backing_comp;
@@ -1473,7 +1474,7 @@ module if_stage #(
   riscv_pkg::itt_lookup_t itt_bank0_live;
   riscv_pkg::itt_lookup_t itt_bank1_live;
   logic [1:0] itt_hit_live;
-  logic [1:0][BackingTargetBits-1:0] itt_target_live;
+  logic [1:0][IttTargetBits-1:0] itt_target_live;
   logic [riscv_pkg::TageHistBits-1:0] itt_hist_live;
 
   ittage_predictor u_ittage_predictor (
@@ -2417,7 +2418,7 @@ module if_stage #(
   riscv_pkg::tage_lookup_t s1_tage_lookup;
   riscv_pkg::itt_lookup_t s1_itt_lookup;
   logic s1_itt_hit;
-  logic [BackingTargetBits-1:0] s1_itt_target;
+  logic [IttTargetBits-1:0] s1_itt_target;
   assign s1_tage_half = TAGE_HALFWORD_KEY && s1_p.hw_in_win[0];
   assign s1_tage_cov = s1_p.hw_in_win[1] ? s1_m.tage_cov[1] : s1_m.tage_cov[0];
   assign s1_tage_pred_valid = s1_p.hw_in_win[1] ? meta0_tage_pv[1][s1_tage_half] :
@@ -2603,7 +2604,7 @@ module if_stage #(
   riscv_pkg::tage_lookup_t s2_tage_lookup;
   riscv_pkg::itt_lookup_t s2_itt_lookup;
   logic s2_itt_hit;
-  logic [BackingTargetBits-1:0] s2_itt_target;
+  logic [IttTargetBits-1:0] s2_itt_target;
 
   assign s2_tage_half = s1_comp ? s2_tage_half_p2 : s2_tage_half_p4;
   assign s2_tage_cov = s2_p.hw_in_win[1] ? s2_m.tage_cov[1] : s2_m.tage_cov[0];

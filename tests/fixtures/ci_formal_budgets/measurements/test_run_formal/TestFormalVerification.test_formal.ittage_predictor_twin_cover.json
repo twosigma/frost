@@ -1,14 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[ittage_predictor_twin_cover]": {
-    "seconds": 2.431,
-    "source": "ci-51040281951",
+    "seconds": 7.658,
+    "source": "local-sv39-indirect",
     "memory_peak_bytes": 3278553908,
     "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 2.07,
         "source": "ci-46749865194"
+      },
+      {
+        "seconds": 2.431,
+        "source": "ci-51040281951"
       }
-    ]
+    ],
+    "local_memory_peak_bytes": 264265728
   }
 }

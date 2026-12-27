@@ -58,7 +58,7 @@ DATA_COUNTS = (
     (126, 158, 4661, 3377),
     (56, 41, 750, 711),
     (48, 36, 886, 830),
-    (67, 35, 1959, 1615),
+    (67, 35, 1966, 1629),
     (65, 66, 1071, 4574),
 )
 # With the 2 GiB alias, each physical address grows by one bit, including

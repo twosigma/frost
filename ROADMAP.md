@@ -514,10 +514,11 @@ arithmetic in Linux workloads.
    performance.
 4. Branch prediction. Evaluate steering fetch from a backing-BTB hit before
    PD. Measure the redirect cycles saved and keep the fetch loop within the
-   target clock. On dynamically linked Linux, first measure `JALR` targets
-   outside the predictor's 4 GiB region, including calls into shared
-   libraries. Have ITTAGE score those targets as misses and skip their
-   allocation, matching the BTBs.
+   target clock. Traces of dynamically linked Linux programs show repeated
+   indirect jumps outside the fast BTB's 4 GiB region, including calls into
+   shared libraries. ITTAGE now predicts the full Sv39 target in PD.
+   Evaluate predicting these targets in the first-cycle BTB to save the
+   redirect bubbles without lengthening the fetch PC path.
 5. Floating point. Use workload traces to guide the next scalar
    floating-point changes.
 6. Integer multiply and divide. Use instruction traces to evaluate lower

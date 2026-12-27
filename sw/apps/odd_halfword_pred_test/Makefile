@@ -13,7 +13,7 @@
 #    limitations under the License.
 
 # Directed odd-halfword fast-BTB, non-crossing target-holdoff, spanning fault,
-# and overlapping-encoding test.
+# overlapping-encoding and cross-region Sv39 indirect call test.
 SRC_C := ../../lib/src/uart.c main.c
 EXTRA_ASM_SRC := cases.S
 include ../../common/common.mk

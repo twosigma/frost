@@ -563,6 +563,16 @@ module if_prediction_walk_past_formal (
     end
   endfunction
 
+  // Derive slot 2's window and word independently of the ITTAGE mux.
+  logic itt_second_word;
+  logic itt_next_window;
+  logic [1:0][riscv_pkg::IttAddrBits-2:0] itt_second_window;
+  assign itt_second_word = u_if_stage.q_view_ctl[0][3] ? u_if_stage.view1.hw_in_win[1] :
+                                                         u_if_stage.view2.hw_in_win[1];
+  assign itt_next_window = u_if_stage.q_count_ge2 ? (u_if_stage.q_ring_last[0] ||
+      (!u_if_stage.q_view_ctl[0][3] && u_if_stage.q_ring_last[1])) : u_if_stage.q_count_eq1;
+  assign itt_second_window = itt_next_window ? u_if_stage.meta1.itt_target :
+                                             u_if_stage.meta0.itt_target;
   logic checked_edge = 1'b0;
   logic [3:0][3:0] queue_slot_valid_q = '0;
   logic queue_source_ok;
@@ -652,6 +662,31 @@ module if_prediction_walk_past_formal (
       end
     end
     if (checked_edge) begin
+`ifdef PREDICTOR_FETCH_CONTRACT
+      // Follow both full targets from arbitrary bank responses through
+      // the stall register and the PC-dependent word and slot selections.
+      p_itt_hold :
+      assert (u_if_stage.f1_pred_hold_q.itt_target == ($past(
+          u_if_stage.f1_pred_fresh_q
+      ) ? $past(
+          u_if_stage.u_ittage_predictor.f_target
+      ) : $past(
+          u_if_stage.f1_pred_hold_q.itt_target
+      )));
+      p_itt_banks :
+      assert ({u_if_stage.f1_push_meta.itt_target[!u_if_stage.f1_win_pc[2]],
+               u_if_stage.f1_push_meta.itt_target[u_if_stage.f1_win_pc[2]]} ==
+              (u_if_stage.f1_pred_fresh_q ? u_if_stage.u_ittage_predictor.f_target :
+                                            u_if_stage.f1_pred_hold_q.itt_target));
+      p_itt_s1 :
+      assert ((u_if_stage.view0.hw_in_win[1] ||
+               u_if_stage.o_itt_target[0] == u_if_stage.meta0.itt_target[0]) &&
+              (!u_if_stage.view0.hw_in_win[1] ||
+               u_if_stage.o_itt_target[0] == u_if_stage.meta0.itt_target[1]));
+      p_itt_s2 :
+      assert ((itt_second_word || u_if_stage.o_itt_target[1] == itt_second_window[0]) &&
+              (!itt_second_word || u_if_stage.o_itt_target[1] == itt_second_window[1]));
+`endif
       p_queue_source_on_use : assert (queue_source_ok);
       p_queue_sideband : assert (queue_sideband_ok);
       c_queued_compressed :
@@ -1068,7 +1103,7 @@ module ittage_predictor #(
     parameter int unsigned HIST3 = riscv_pkg::IttHist3Bits,
     parameter int unsigned INDEX_BITS = riscv_pkg::IttIndexBits,
     parameter int unsigned TAG_BITS = riscv_pkg::IttTagBits,
-    parameter int unsigned TARGET_BITS = riscv_pkg::PhysAddrBits,
+    parameter int unsigned TARGET_BITS = riscv_pkg::IttAddrBits,
     parameter int unsigned LOOKUP_HI = riscv_pkg::TageLookupHiBit
 ) (
     input  logic                                                      i_clk,

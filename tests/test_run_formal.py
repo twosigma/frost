@@ -4926,7 +4926,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "predictor_fetch_contract.sby",
         "The real fetch stage supplies PD packet order, PC and backing fields, source "
-        "register and target data, and the PC controller's registered recovery arm",
+        "register data, full indirect targets and the PC controller's registered recovery arm",
         tasks=(
             "bmc",
             "prove_order",
@@ -4956,7 +4956,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "pd_history_twin.sby",
         "Decode packets, redirects, stack operations, history folds, training and FTQ RAM "
-        "pins match the original PD and history stages with fast-taken ITTAGE call links restored "
+        "pins match the original stages with full Sv39 targets, fast-taken call links restored "
         "and taken fall-through candidates discarded. With cold return redirects enabled they "
         "match on traces that exclude every cold-return pattern, including one in the data of "
         "a slot-2 bubble. With the slot-2 bimodal fallback on they match on every packet except "
@@ -4989,7 +4989,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "ittage_predictor_twin.sby",
-        "Both indirect banks, target selection, captured lookup, and every "
+        "Both indirect banks, full Sv39 targets, captured lookup, and every "
         "table RAM pin match the original indirect predictor",
         tasks=("bmc", "prove", "cover"),
     ),
@@ -4997,7 +4997,7 @@ FORMAL_TARGETS = [
         "ittage_training.sby",
         "Indirect prediction holds the captured lookup; each table uses the retiring lookup's "
         "bank and index, forwards a colliding write, updates an owned provider's confidence, "
-        "usefulness and target, and repairs an unowned provider; a replaced target keeps "
+        "usefulness and full Sv39 target, and repairs an unowned provider; a replaced target keeps "
         "usefulness, or clears it with IttageReplaceClearsUseful",
         tasks=("prove", "cover", "prove_clears_useful", "cover_clears_useful"),
     ),
@@ -16918,7 +16918,7 @@ PREDICTOR_ASSERTION_TASKS = {
         (
             "pd_history_twin",
             ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
-            "a4e9e4f062c5758e402e04a71c6c60820d186343cf885bd7ac1083d2ffeda35e",
+            "a4196517c2ed724acc93bb29862a74e2586ed62151fdc991b718c9d3359ac336",
             (12, 3, 7),
         ),
         (
@@ -16954,7 +16954,7 @@ PREDICTOR_ASSERTION_TASKS |= {
 PREDICTOR_ASSERTION_TASKS |= {
     ("pd_history_twin", task): (
         ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
-        "2a9a222bdc21df7541cfdb713ece71ed279c9d9804fd715d5abb02c4863a54cc",
+        "7259738becea80a6ad19e140c588a6eaf922418ad8179c905b6bc4e5a2ffb8a7",
         depth,
     )
     for task, depth in (("prove_cold_return", 3), ("cover_cold_return", 7))
@@ -16963,7 +16963,7 @@ PREDICTOR_ASSERTION_TASKS |= {
 PREDICTOR_ASSERTION_TASKS |= {
     ("pd_history_twin", task): (
         ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
-        "a11955c60674b19009c5116a2adfe92e4ffb9ccbddfc5981b6d40674e9e87d64",
+        "78eb31fd1e5d57153f7beae4866a4c066f728a7e84ad69568c343d578086bd90",
         depth,
     )
     for task, depth in (

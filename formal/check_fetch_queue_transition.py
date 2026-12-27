@@ -29,9 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "formal"))
 from check_fetch_queue_refinement import (  # noqa: E402
     FAULT_BIT,
-    META_BITS,
-    PARCEL_BITS,
     QUEUE,
+    elaborate,
     esc,
     expose_transition,
     flop_bits,
@@ -40,12 +39,26 @@ from check_fetch_queue_refinement import (  # noqa: E402
 )
 
 
+def queue_widths(module):
+    """Read the four-parcel input and the metadata of one fetch window."""
+    ports = module["ports"]
+    width, remainder = divmod(len(ports["i_push_parcels"]["bits"]), 4)
+    meta = len(ports["i_push_meta"]["bits"])
+    if remainder or not width or not meta:
+        raise ValueError("invalid queue port widths")
+    return width, meta
+
+
 def prove(reference, name, width, meta, actual, raw):
     """Compare all outputs and all next-state bits under an exact state pairing."""
     work = ROOT / "sim_build/fetch_queue_transition" / name
     work.mkdir(parents=True, exist_ok=True)
     if actual:
-        width, meta = PARCEL_BITS, META_BITS
+        # Extract the queue instantiated by the current fetch stage. Metadata
+        # includes both indirect targets and varies with the predictor.
+        instance = work / "instance"
+        instance.mkdir(exist_ok=True)
+        width, meta = queue_widths(elaborate(instance, "gate", actual=True))
     parameters = (
         f"-GPARCEL_WIDTH={width} -GMETA_WIDTH={meta} -GPREPARED_DRAIN={int(not raw)}"
     )
@@ -86,6 +99,11 @@ def prove(reference, name, width, meta, actual, raw):
                 "fetch_parcel_queue"
             ]
         )
+        observed = queue_widths(modules[-1])
+        if observed != (width, meta):
+            raise ValueError(
+                f"{kind} queue widths {observed} differ from requested {(width, meta)}"
+            )
     states = [flop_bits(m) for m in modules]
     paired = match_state(*modules, *states)
     assert set(paired) == set(states[0]), (
@@ -166,6 +184,8 @@ def prove(reference, name, width, meta, actual, raw):
     assert rc == 0, tail
     record = dict(
         proved=True,
+        parcel_width=width,
+        meta_width=meta,
         reference=str(reference),
         source_sha256=hashes,
         paired_state_bits=len(paired),

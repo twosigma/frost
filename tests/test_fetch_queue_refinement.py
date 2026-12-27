@@ -29,6 +29,35 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "formal"))
 import check_fetch_pc_controls as pc_controls  # type: ignore[import-not-found]  # noqa: E402
 import check_fetch_queue_refinement as refinement  # type: ignore[import-not-found]  # noqa: E402
+import check_fetch_queue_transition as transition  # type: ignore[import-not-found]  # noqa: E402
+
+
+def test_transition_uses_instantiated_queue_widths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject a stale metadata width even when both standalone queues agree."""
+
+    def queue(meta: int) -> dict[str, Any]:
+        return {
+            "ports": {
+                "i_push_parcels": {"bits": list(range(4 * 94))},
+                "i_push_meta": {"bits": list(range(meta))},
+            }
+        }
+
+    def run(work: Path, name: str, cmds: list[str], *_: Any) -> tuple[int, str]:
+        assert "-GPARCEL_WIDTH=94 -GMETA_WIDTH=712 " in cmds[0]
+        model = {"modules": {"fetch_parcel_queue": queue(698)}}
+        (work / "gold.json").write_text(json.dumps(model))
+        return 0, ""
+
+    reference = tmp_path / "reference.sv"
+    reference.write_text("// synthetic queue")
+    monkeypatch.setattr(transition, "ROOT", tmp_path)
+    monkeypatch.setattr(transition, "elaborate", lambda *a, **k: queue(712))
+    monkeypatch.setattr(transition, "run_yosys", run)
+    with pytest.raises(ValueError, match="gold queue widths .* differ from requested"):
+        transition.prove(reference, "width", 4, 4, True, False)
 
 
 def _synthetic_if_module(

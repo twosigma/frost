@@ -37,6 +37,20 @@ module pd_history_twin_side #(
     !i.from_if_to_pd_2.sel_nop && !i.from_if_to_pd_2.fetch_fault,
     !i.from_if_to_pd.sel_nop && !i.from_if_to_pd.fetch_fault
   };
+  // Supply the frozen PD's wide backing ports with the same addresses as
+  // the core's narrow backing BTB. Both slots use slot 1's region.
+  logic [1:0][riscv_pkg::PhysAddrBits-2:0] backing_target, backing_by_size;
+`ifdef PREDICTOR_TWIN_REFERENCE
+  for (genvar b = 0; b < 2; b++) begin : gen_backing
+    assign backing_target[b] = {i.from_if_to_pd.program_counter[38:32], i.backing_target[b]};
+    assign backing_by_size[b] = {
+      i.from_if_to_pd.program_counter[38:32], i.backing_slot2_target_by_size[b]
+    };
+  end
+`else
+  assign backing_target = i.backing_target;
+  assign backing_by_size = i.backing_slot2_target_by_size;
+`endif
   pd_stage
 `ifndef PREDICTOR_TWIN_REFERENCE
   #(
@@ -52,9 +66,9 @@ module pd_history_twin_side #(
       .i_backing_hit(i.backing_hit),
       .i_backing_compressed(i.backing_compressed),
       .i_backing_return(i.backing_return),
-      .i_backing_target(i.backing_target),
+      .i_backing_target(backing_target),
       .i_backing_slot2_return_by_size(i.backing_slot2_return_by_size),
-      .i_backing_slot2_target_by_size(i.backing_slot2_target_by_size),
+      .i_backing_slot2_target_by_size(backing_by_size),
       .i_itt_hit(i.itt_hit),
       .i_itt_target(i.itt_target),
       .o_from_pd_to_id(packet),
@@ -102,7 +116,14 @@ module pd_history_twin_side #(
     end
   end
   assign o.pd_redirect_taken = o.pd_redirect ? pd_redirect_taken : '0;
+`ifdef PREDICTOR_TWIN_REFERENCE
+  // The frozen mux fills above bit 38 from the PC. Only an indirect
+  // selection takes those bits from the destination's sign instead.
+  assign o.pd_redirect_target = !o.pd_redirect ? '0 : pd.pd_itt_target_select_r ?
+      {{25{pd_redirect_target[38]}}, pd_redirect_target[38:0]} : pd_redirect_target;
+`else
   assign o.pd_redirect_target = o.pd_redirect ? pd_redirect_target : '0;
+`endif
   assign o.pd_redirect_slot2 = o.pd_redirect ? pd_redirect_slot2 : '0;
   assign o.pd_redirect_ras_link = o.pd_redirect_ras_push ? pd_redirect_ras_link : '0;
   assign o.pd_backing_refresh_pc = o.pd_backing_refresh ? pd_backing_refresh_pc : '0;
@@ -117,7 +138,7 @@ module pd_history_twin_side #(
   logic train_mispredicted;
   riscv_pkg::itt_lookup_t itt_train_lookup;
   logic itt_train_bank;
-  logic [riscv_pkg::PhysAddrBits-2:0] itt_train_target;
+  logic [pd_history_twin_pkg::IttBits-2:0] itt_train_target;
   logic itt_train_mispredicted;
 
   // The reference predates the JAL entries for early JAL recovery, the 2-deep
