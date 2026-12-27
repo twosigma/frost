@@ -3107,7 +3107,9 @@ data and status before the first update. The test shifts in a NOP and
 checks that it sends no request. It repeats the check after resetting
 during a failed or unanswered access and checks the idle hint, address
 width and version in `dtmcs` each time. A successful read returns the
-full seven-bit address alongside its data.
+full seven-bit address alongside its data. The test also checks all
+41 bits after hard reset with and without an outstanding transaction.
+A soft status clear preserves both a pending read and its result.
 `debug_module` checks the complete active DMI address map after
 activation, after writes to implemented words and absent addresses,
 and after reactivation. It also probes every unsupported command type

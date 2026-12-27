@@ -514,7 +514,9 @@ NOP has no specified payload.
 A DMI request arriving during system reset waits for release. Writing
 `dtmcs.dmireset` clears sticky status and keeps the request. Writing
 `dtmcs.dmihardreset` also abandons the request immediately, so a new scan
-can start without the old reply. The transport holds the old payload until
+can start without the old reply. The first capture after this hard
+reset returns zero address, data and status, as specified for
+`dtmhardreset` in Debug 1.0. The transport holds the old payload until
 the core acknowledges cancellation and can buffer one replacement during
 that handshake. Cancellation discards a reply racing with hard reset.
 A write that already took effect stays in effect.
