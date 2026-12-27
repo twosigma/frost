@@ -395,6 +395,7 @@ module fetch_ghr_dir_override_formal #(
   logic [BimBits+GhrTagBits:1] prev_train_pc_q;
   logic [EvenDirBits-1:0] prev_train_idx_fold_q;
   logic [GhrTagBits-1:0] prev_train_tag_fold_q;
+  logic prev_train_valid_q, prev_train_taken_q, prev_train_alloc_q;
   logic s1_ref_hit;
   ref_ghr_entry_t s1_ref_cur;
   ref_ghr_entry_t s1_ref_next;
@@ -407,7 +408,7 @@ module fetch_ghr_dir_override_formal #(
     s1_ref_next.hw = dut.ghr_s1_hw_q;
     s1_ref_next.tag = dut.ghr_s1_tag_q;
     s1_ref_next.ctr = s1_ref_hit ?
-        ref_sat_2b(s1_ref_cur.ctr, dut.ghr_s1_taken_q) : (dut.ghr_s1_taken_q ? 2'b10 : 2'b01);
+        ref_sat_2b(s1_ref_cur.ctr, prev_train_taken_q) : (prev_train_taken_q ? 2'b10 : 2'b01);
   end
 
   always_ff @(posedge i_clk) begin
@@ -418,6 +419,12 @@ module fetch_ghr_dir_override_formal #(
     prev_train_pc_q <= i_ghr_train_pc;
     prev_train_idx_fold_q <= i_ghr_train_idx_fold;
     prev_train_tag_fold_q <= i_ghr_train_tag_fold;
+    // A request on the last scrub edge is still discarded. Outcome and
+    // allocation are sampled unconditionally, just like the key.
+    prev_train_valid_q <= i_ghr_train_valid && !f_rst && !i_invalidate_all &&
+        !dut.ghr_scrub_active_q;
+    prev_train_taken_q <= i_ghr_train_taken;
+    prev_train_alloc_q <= i_ghr_train_alloc;
 
     if (f_rst || i_invalidate_all) begin
       for (int b = 0; b < 2; b++) begin
@@ -429,7 +436,7 @@ module fetch_ghr_dir_override_formal #(
     end else if (!dut.ghr_scrub_active_q) begin
       if (dut.ghr_s2_we_q[0]) ram_shadow[0][dut.ghr_s2_idx_q] <= dut.ghr_s2_entry_q;
       if (dut.ghr_s2_we_q[1]) ram_shadow[1][dut.ghr_s2_idx_q] <= dut.ghr_s2_entry_q;
-      if (dut.ghr_s1_valid_q && (s1_ref_hit || dut.ghr_s1_alloc_q)) begin
+      if (prev_train_valid_q && (s1_ref_hit || prev_train_alloc_q)) begin
         arch_shadow[dut.ghr_s1_bank_q][dut.ghr_s1_idx_q] <= s1_ref_next;
       end
     end
@@ -452,6 +459,10 @@ module fetch_ghr_dir_override_formal #(
         )));
       end
 
+      // Check the captured request independently of the table updates.
+      p_train_valid : assert (dut.ghr_s1_valid_q == prev_train_valid_q);
+      p_train_taken : assert (dut.ghr_s1_taken_q == prev_train_taken_q);
+      p_train_alloc : assert (dut.ghr_s1_alloc_q == prev_train_alloc_q);
       // Check the key before using it to address the training shadow.
       p_train_bank_hw : assert ({dut.ghr_s1_bank_q, dut.ghr_s1_hw_q} == prev_train_pc_q[2:1]);
       p_train_row :
@@ -520,9 +531,9 @@ module fetch_ghr_dir_override_formal #(
           assert ((dut.ghr_rd_lookup[0] == ram_shadow[0][dut.ghr_lookup_idx[0]]) &&
                   (dut.ghr_rd_lookup[1] == ram_shadow[1][dut.ghr_lookup_idx[1]]));
           p_bmc_train_bypass_matches_arch :
-          assert (!dut.ghr_s1_valid_q || (dut.ghr_s1_cur == s1_ref_cur));
+          assert (!prev_train_valid_q || (dut.ghr_s1_cur == s1_ref_cur));
           p_bmc_no_alloc_without_alloc_flag :
-          assert (!(dut.ghr_s1_valid_q && !s1_ref_hit && !dut.ghr_s1_alloc_q) ||
+          assert (!(prev_train_valid_q && !s1_ref_hit && !prev_train_alloc_q) ||
                   !dut.ghr_s1_do_write);
         end
       end

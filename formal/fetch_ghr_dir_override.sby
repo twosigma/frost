@@ -33,8 +33,8 @@ select -assert-none t:$check r:FLAVOR=assume %i
 prove: chformal -cover -remove
 bmc: chformal -cover -remove
 cover: chformal -assert -remove
-prove: select -assert-count 14 t:$check r:FLAVOR=assert %i
-bmc: select -assert-count 17 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 17 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 20 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
 
 [files]

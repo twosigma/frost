@@ -1,0 +1,5 @@
+{
+  "local-redirect-owner": {
+    "description": "Elapsed seconds for one redirect completion task per process, including setup and witness generation where applicable. The commit fallback and early recovery covers track the original checkpoint owner."
+  }
+}

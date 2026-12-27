@@ -1,10 +1,13 @@
 [tasks]
-prove prove_mode paired
-cover cover_mode paired
-unpaired_prove prove_mode unpaired
-unpaired_cover cover_mode unpaired
-bf16_prove prove_mode bf16
-bf16_cover cover_mode bf16
+prove prove_mode paired four
+cover cover_mode paired four
+unpaired_prove prove_mode unpaired four
+unpaired_cover cover_mode unpaired four
+bf16_prove prove_mode bf16 four
+bf16_cover cover_mode bf16 four
+lanes2_prove prove_mode paired2 two
+lanes2_bf16_prove prove_mode bf16_2 two
+lanes2_bf16_cover cover_mode bf16_2 two
 
 [options]
 prove_mode: mode prove
@@ -18,8 +21,10 @@ smtbmc boolector
 
 [script]
 paired: read_slang --single-unit --top vec_fp_exec -GVLEN=256 -GFP_ROLLING=1 -GDOT_PAIR=1 -GEXTERNAL_READ_MUX=1 -GVRF_REG_DATA=1 -GPREDECODED_OVERLAP=1 -GREGISTERED_HAZARD=1 -DSYNTHESIS --blackboxed-module vec_fp_lane --blackboxed-module vec_fp_fma_lite_lane --blackboxed-module vec_ordered_sum riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv bf16_convert.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_due_formal.sv
+paired2: read_slang --single-unit --top vec_fp_exec -GVLEN=256 -GLANES=2 -GFP_ROLLING=1 -GDOT_PAIR=1 -GEXTERNAL_READ_MUX=1 -GVRF_REG_DATA=1 -GPREDECODED_OVERLAP=1 -GREGISTERED_HAZARD=1 -DSYNTHESIS --blackboxed-module vec_fp_lane --blackboxed-module vec_fp_fma_lite_lane --blackboxed-module vec_ordered_sum riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv bf16_convert.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_due_formal.sv
 unpaired: read_slang --single-unit --top vec_fp_exec -GVLEN=256 -GFP_ROLLING=1 -GDOT_PAIR=0 -GEXTERNAL_READ_MUX=1 -GVRF_REG_DATA=1 -GPREDECODED_OVERLAP=1 -GREGISTERED_HAZARD=1 -DSYNTHESIS --blackboxed-module vec_fp_lane --blackboxed-module vec_fp_fma_lite_lane --blackboxed-module vec_ordered_sum riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv bf16_convert.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_due_formal.sv
 bf16: read_slang --single-unit --top vec_fp_exec -GVLEN=256 -GFP_ROLLING=1 -GDOT_PAIR=1 -GEXTERNAL_READ_MUX=1 -GVRF_REG_DATA=1 -GPREDECODED_OVERLAP=1 -GREGISTERED_HAZARD=1 -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 --blackboxed-module vec_fp_lane --blackboxed-module vec_fp_fma_lite_lane --blackboxed-module vec_ordered_sum riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv bf16_convert.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_due_formal.sv
+bf16_2: read_slang --single-unit --top vec_fp_exec -GVLEN=256 -GLANES=2 -GFP_ROLLING=1 -GDOT_PAIR=1 -GEXTERNAL_READ_MUX=1 -GVRF_REG_DATA=1 -GPREDECODED_OVERLAP=1 -GREGISTERED_HAZARD=1 -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 --blackboxed-module vec_fp_lane --blackboxed-module vec_fp_fma_lite_lane --blackboxed-module vec_ordered_sum riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv bf16_convert.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_due_formal.sv
 hierarchy -top vec_fp_exec
 script free_undefined.ys
 cutpoint -blackbox
@@ -27,9 +32,11 @@ prep -top vec_fp_exec -flatten
 opt -keepdc -purge
 memory_map -keepdc
 opt -keepdc -purge
-select -assert-count 16 t:$check r:FLAVOR=assert %i
+four: select -assert-count 16 t:$check r:FLAVOR=assert %i
+two: select -assert-count 14 t:$check r:FLAVOR=assert %i
 select -assert-count 2 t:$check r:FLAVOR=assume %i
-select -assert-count 9 t:$check r:FLAVOR=cover %i
+four: select -assert-count 9 t:$check r:FLAVOR=cover %i
+two: select -assert-count 8 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

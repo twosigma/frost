@@ -51,8 +51,8 @@ bimodal: select -assert-count 8 t:$check r:FLAVOR=cover %i
 # checks the other assertions for both settings.
 if_slot2_halfword_bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*f_if_slot1_tage_* c:*f_if_slot2_tage_* %u %d
 if_slot2_halfword_bmc: select -assert-count 8 t:$check r:FLAVOR=assert %i
-# SLOT2_BIMODAL drives one packet bit, which if_stage does not read.
-# if_slot2_precompute_bmc checks the other assertions for both settings.
+# SLOT2_BIMODAL affects the packet direction and o_tage_base_taken[1].
+# This task checks the packet bit. Simulation checks both outputs.
 if_slot2_bimodal_bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:f_if_slot2_bimodal_exact %d
 if_slot2_bimodal_bmc: select -assert-count 1 t:$check r:FLAVOR=assert %i
 

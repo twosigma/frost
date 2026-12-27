@@ -659,6 +659,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_due", "unpaired_cover"): 300,
     ("vec_fp_due", "bf16_prove"): 300,
     ("vec_fp_due", "bf16_cover"): 300,
+    ("vec_fp_due", "lanes2_prove"): 300,
+    ("vec_fp_due", "lanes2_bf16_prove"): 300,
+    ("vec_fp_due", "lanes2_bf16_cover"): 300,
     ("vec_fp_mem_overlap", "bmc"): 1800,
     ("vec_fp_mem_overlap", "cover"): 300,
     ("vec_fp_mem_overlap", "queue_bmc"): 3960,
@@ -743,14 +746,18 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_exec", "slide128_prove"): 360,
     ("zvkt_exec", "slide128_cover"): 600,
     ("zvkt_exec", "slide256_prove"): 600,
+    ("zvkt_exec", "slide256_lanes2_prove"): 600,
     ("zvkt_exec", "slide256_cover"): 600,
     ("zvkt_exec", "slide512_prove"): 660,
+    ("zvkt_exec", "slide512_lanes2_prove"): 840,
     ("zvkt_exec", "slide512_cover"): 600,
     ("zvkt_group", "group128_prove"): 600,
     ("zvkt_group", "group128_cover"): 600,
     ("zvkt_group", "group256_prove"): 660,
+    ("zvkt_group", "group256_lanes2_prove"): 660,
     ("zvkt_group", "group256_cover"): 720,
     ("zvkt_group", "group512_prove"): 840,
+    ("zvkt_group", "group512_lanes2_prove"): 960,
     ("zvkt_group", "group512_cover"): 1080,
     ("rs_int_equiv", "prove"): 1800,
     ("rs_int_equiv", "cover"): 1020,
@@ -2032,6 +2039,7 @@ FORMAL_TARGETS = [
             "slide512_prove",
             "slide512_cover",
         ),
+        local_tasks=("slide256_lanes2_prove", "slide512_lanes2_prove"),
     ),
     FormalTarget(
         "zvkt_group.sby",
@@ -2044,6 +2052,7 @@ FORMAL_TARGETS = [
             "group512_prove",
             "group512_cover",
         ),
+        local_tasks=("group256_lanes2_prove", "group512_lanes2_prove"),
     ),
     FormalTarget(
         "zvkt_vtox.sby",
@@ -3832,8 +3841,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_due.sby",
-        "Four-lane FP read-ahead phase and BF16 narrowing row strides. Checks the default, "
-        "pairing disabled, and the two-lane BF16 read-ahead option set to zero",
+        "FP read-ahead position agrees with the next state for two and four lanes. "
+        "Only four lanes use the general path for BF16 narrowing",
         tasks=(
             "prove",
             "cover",
@@ -3841,6 +3850,9 @@ FORMAL_TARGETS = [
             "unpaired_cover",
             "bf16_prove",
             "bf16_cover",
+            "lanes2_prove",
+            "lanes2_bf16_prove",
+            "lanes2_bf16_cover",
         ),
     ),
     FormalTarget(
@@ -6639,6 +6651,8 @@ SBY_TASKS = [
     ("unpaired_prove", "FP read-ahead without port sharing"),
     ("unpaired_cover", "Reach FP read-ahead without port sharing"),
     ("bf16_prove", "FP read-ahead with port sharing and BF16"),
+    ("lanes2_bf16_prove", "Two-lane FP read-ahead without dedicated BF16 reads"),
+    ("lanes2_bf16_cover", "Reach the eight two-lane FP read-ahead events"),
     ("bf16_cover", "Reach FP read-ahead with port sharing and BF16"),
     ("registered_prove", "Induction with a registered output"),
     ("registered_cover", "Reachability with a registered output"),
@@ -7720,14 +7734,30 @@ SBY_TASKS = [
     ("slide128_prove", "Prove equal execution handshakes for independent data"),
     ("slide128_cover", "Reach active execution and completion with independent data"),
     ("slide256_prove", "Prove equal execution handshakes for independent data"),
+    (
+        "slide256_lanes2_prove",
+        "Prove equal slide handshakes with two FP lanes at VLEN 256",
+    ),
     ("slide256_cover", "Reach active execution and completion with independent data"),
     ("slide512_prove", "Prove equal execution handshakes for independent data"),
+    (
+        "slide512_lanes2_prove",
+        "Prove equal slide handshakes with two FP lanes at VLEN 512",
+    ),
     ("slide512_cover", "Reach active execution and completion with independent data"),
     ("group128_prove", "Prove equal execution handshakes for independent data"),
     ("group128_cover", "Reach active execution and completion with independent data"),
     ("group256_prove", "Prove equal execution handshakes for independent data"),
+    (
+        "group256_lanes2_prove",
+        "Prove equal group handshakes with two FP lanes at VLEN 256",
+    ),
     ("group256_cover", "Reach active execution and completion with independent data"),
     ("group512_prove", "Prove equal execution handshakes for independent data"),
+    (
+        "group512_lanes2_prove",
+        "Prove equal group handshakes with two FP lanes at VLEN 512",
+    ),
     ("group512_cover", "Reach active execution and completion with independent data"),
     ("retirement_prove", "Check head WFI retirement against a reference flush window"),
     ("retirement_cover", "Reach a ready head WFI in each recovery or flush window"),
@@ -18090,6 +18120,28 @@ def test_pm_mode_select_ddr36_define_value(tmp_path: Path) -> None:
         runner.run_formal(target, task)
 
 
+def test_zvkt_two_lane_tasks() -> None:
+    """Each local proof changes only the FP lane count and its time limit."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    for name, prefix in (("zvkt_exec", "slide"), ("zvkt_group", "group")):
+        target = next(t for t in FORMAL_TARGETS if t.name == name)
+        source = sby_config.source(directory / target.sby_file)
+        for width in (256, 512):
+            default = f"{prefix}{width}_prove"
+            local = f"{prefix}{width}_lanes2_prove"
+            assert default in target.tasks and local in target.local_tasks
+            base = source.task(default)
+            two = source.task(local)
+            assert int(two.options["timeout"]) == formal_task_timeout_s(name, local)
+            assert two.options == {**base.options, "timeout": two.options["timeout"]}
+            assert two.files == base.files
+            assert two.engines == base.engines
+            commands = base.commands(directory)
+            (reader,) = [cmd for cmd in commands if cmd[0] == "read_slang"]
+            reader.insert(reader.index(f"-GVLEN={width}") + 1, "-GFP_LANES=2")
+            assert commands == two.commands(directory)
+
+
 def test_sdp_dist_ram_geometries() -> None:
     """Keep the proof and witnesses on the same RAM at every size."""
     path = Path(__file__).resolve().parents[1] / FORMAL_DIR / "sdp_dist_ram.sby"
@@ -23041,7 +23093,7 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "0b1bb755d2fe08fe617379e6def71e70375c4fe085124c84a8e504cb021acb32",
+            "rs_payload_twin.sby": "228fdee3ffabd0dcbbfe4b3152bf53bdc9ec4f669aa493fb97fb9c5acafc8f41",
             "rs_payload_twin_formal.sv": "e12c0eef096672a117d9d4ad4163299bda9d6be447d8b7d38147c8efff0bf737",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }

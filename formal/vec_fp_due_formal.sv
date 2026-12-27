@@ -20,7 +20,9 @@
 // Bound to vec_fp_exec, this shows that due_d equals the position computed from
 // the next state, group and pair, for every instruction, stall and reset. The
 // other checks relate the phase registers that due_d reads to the state.
-module vec_fp_due_formal (
+module vec_fp_due_formal #(
+    parameter int unsigned LANES = 4
+) (
     input logic i_clk,
     input logic i_rst,
     input logic i_valid,
@@ -90,9 +92,33 @@ module vec_fp_due_formal (
         ) + 3'd1);
       end
     end
-    if (past && $past(past && !i_rst && narrow && roll_q && request_next)) begin
-      p_narrow_source : assert (src_row == $past(src_row) + 5'd1);
-      p_narrow_dest : assert (dst_row == $past(dst_row) + 5'($past(word_idx[0])));
+  end
+  if (LANES == 4) begin : gen_narrow_read_ahead
+    // A narrow BF16 group takes a whole source row and half a destination
+    // row. Check both registered addresses independently of the response.
+    always_ff @(posedge i_clk) begin
+      if (past && $past(past && !i_rst && narrow && roll_q && request_next)) begin
+        p_narrow_source : assert (src_row == $past(src_row) + 5'd1);
+        p_narrow_dest : assert (dst_row == $past(dst_row) + 5'($past(word_idx[0])));
+      end
+    end
+    always_comb begin
+      if (past && narrow && pre_q) begin
+        p_narrow_decode : assert (roll_shape);
+        p_narrow_fit :
+        assert (rows_fit == (6'(src) + 6'(last_word) < 32 && 6'(dst) + 6'(last_word[2:1]) < 32));
+      end
+      c_narrow : cover (past && !i_rst && narrow && roll_q && roll_cross && word_idx == 2);
+    end
+  end else begin : gen_two_lanes
+    // With two lanes at VLEN 256 even the widest group has two beats.
+    // General read-ahead never takes a narrowing conversion.
+    always_comb begin
+      if (past) begin
+        // ADDRESS can restart the same group shape after a cancelled read.
+        p_two_lane_pairs : assert (!(roll_q || roll_retry_q) || last_pair_q != 3'd0);
+        p_no_narrow_roll : assert (!(narrow && (roll_q || roll_retry_q)));
+      end
     end
   end
   always_comb begin
@@ -109,16 +135,7 @@ module vec_fp_due_formal (
       p_stream : assert (issue_q == stream);
       p_roll_not_sum : assert (!((roll_q || roll_retry_q) && sum_q));
       p_strides : assert (!roll_shape || strides_match);
-      // A narrow BF16 group consumes a whole source row and half a
-      // destination row. Check the actual addresses after a request,
-      // independently of the data response, including the row-31 edge.
-      if (narrow && pre_q) begin
-        p_narrow_decode : assert (roll_shape);
-        p_narrow_fit :
-        assert (rows_fit == (6'(src) + 6'(last_word) < 32 && 6'(dst) + 6'(last_word[2:1]) < 32));
-      end
       if (!i_rst) begin
-        c_narrow : cover (narrow && roll_q && roll_cross && word_idx == 2);
         p_due : assert (due_d == position_next);
         c_accept_in_broadcast : cover (accept_instruction && broadcast);
         c_enter : cover (due_d && !issue_q);
@@ -133,7 +150,9 @@ module vec_fp_due_formal (
   end
 endmodule
 
-bind vec_fp_exec vec_fp_due_formal due_position_check (
+bind vec_fp_exec vec_fp_due_formal #(
+    .LANES(LANES)
+) due_position_check (
     .i_clk,
     .i_rst,
     .i_valid,

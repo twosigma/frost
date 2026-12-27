@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[early_redirect_completion_cover]": {
-    "seconds": 10.443,
-    "source": "local-station-vector-recovery",
+    "seconds": 17.973,
+    "source": "local-redirect-owner",
     "memory_peak_bytes": 375456154,
     "observations": [
       {
@@ -11,6 +11,12 @@
       {
         "seconds": 2.014,
         "source": "ci-50453837634",
+        "memory_peak_bytes": 375456154,
+        "memory_source": "ci-50897768355"
+      },
+      {
+        "seconds": 10.443,
+        "source": "local-station-vector-recovery",
         "memory_peak_bytes": 375456154,
         "memory_source": "ci-50897768355"
       }

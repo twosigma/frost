@@ -66,8 +66,9 @@ module vec_fixed_64_cases #(
   );
 endmodule
 
-// Drive real decoder, registered pre-write reads and byte retirement. All
-// operands, mask bits and the old accumulator are independent.
+// Drive the real decoder, registered pre-write reads and byte retirement.
+// One active bit fills the mask. Both old rows use the same 128-bit value.
+// The mixed MAC checks exercise distinct old rows and per-element masks.
 module vec_fixed_mul_div_equiv_formal #(
     parameter int W = 32,
     parameter bit PRODUCTS = 0,
