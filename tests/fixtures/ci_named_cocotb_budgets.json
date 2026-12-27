@@ -196,6 +196,9 @@
       "startup_seconds": 0,
       "case_seconds": {
         "memory_late_alias_core_reset": 1200
+      },
+      "local_seconds": {
+        "memory_late_alias_core_reset": 162.939
       }
     },
     "vcu118-boot/bram": {
