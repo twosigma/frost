@@ -3226,6 +3226,12 @@ corresponding `vec_perf_bench_shapes_v*` entries, along with `vec_util_matrix`,
 pin default initialization and fixed memory settings for comparable
 cycle counts. Their registry settings override the job's randomization.
 
+The paired vector and FP shape validators also accept saved UART output
+with `tests/vector_perf.py check-log` and `tests/vector_perf_shapes.py check-log`.
+Supply the program output through its final `<<PASS>>` line. The final
+line ending is optional. Both checks reject mixed or repeated verdicts,
+trailing output, and any nonzero failure count in the firmware summary.
+
 ```bash
 FROST_RANDOM_START_SEED=1 ./scripts/frost.py cocotb hello_world
 FROST_RANDOM_START_SEED=1 FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world
