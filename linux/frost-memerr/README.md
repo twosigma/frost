@@ -195,11 +195,12 @@ module at the default daily rate before continuing.
 As root on the board, from a checkout of this repository:
 
 ```bash
-apt install dkms linux-headers-<kernel version>
+kernel_release=$(uname -r)
+apt install dkms "linux-headers-$kernel_release"
 dkms add linux/frost-memerr
 ver=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"$/\1/p' linux/frost-memerr/dkms.conf)
-dkms build frost-memerr/$ver -k <kernel version>
-dkms install frost-memerr/$ver -k <kernel version>
+dkms build "frost-memerr/$ver" -k "$kernel_release"
+dkms install "frost-memerr/$ver" -k "$kernel_release"
 ```
 
 udev then loads the module at boot from the device tree's node. Unlike the NIC
