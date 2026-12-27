@@ -4949,7 +4949,7 @@ runs all six with coverage.
 
 | Key | Direct check |
 | --- | --- |
-| `vec_cfg_unit_v128`, `vec_cfg_unit_v256`, `vec_cfg_unit_v512` | All three vset forms, all 256 low bytes of `vtype`, every reserved bit, all immediate AVLs and register AVL boundaries. Check `vill`, type, x0 selection, VLMAX and VL before the CSR file handles `rd=x0`. |
+| `vec_cfg_unit_v128`, `vec_cfg_unit_v256`, `vec_cfg_unit_v512` | All three vset forms, all 256 low bytes of `vtype`, every reserved bit, all immediate AVLs and every register AVL from zero through twice VLMAX, plus high-bit probes. Check `vill`, type, x0 selection, VLMAX and VL before the CSR file handles `rd=x0`. |
 | `vec_fixed_lane` | All 65,536 byte pairs in each `vxrm` mode for each binary operation at SEW 8, with both carry and borrow settings where applicable. Clips use a double-width source. Wider boundaries include every effective scaling and clipping shift, halfway neighbors, signed limits, multiply saturation and extensions. Check each full result and saturation bit four clocks after launch, including gaps in the stream. |
 | `vec_div_lane` | Signed and unsigned division and remainder at SEW 8 through 64 with extended operands. Check exact variable radix-4, power-of-two, and fast-path latencies, SEW worst-case cycle bounds, 67-bit high-divisor thresholds, mid-flight reset in every state, and immediate reuse. |
 | `vec_ordered_sum` | Alternate native FP16, FP32 and FP64 with FP16-to-FP32 and FP32-to-FP64 sums. Also issue same-width adds on consecutive cycles at each width, checking bubbles and reset with results in flight. Compare every step with SoftFloat in all five rounding modes, including signed zeros, NaNs and ties. Pause between launches, feed back each observed result and check the running OR of the returned flags. Widening requests hold their operands until they return, and same-width ones change them a cycle after launch. The FP executor checks the final hardware flag pulse. |
@@ -8250,6 +8250,10 @@ shard checks require each unit bench to appear once.
 | Unit Tests H | 4 | 126 | 2,446 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
 | Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
+
+The `vec_cfg_unit_v*` budgets keep the hosted allowance and add 2.2 times
+the measured local simulation time for the full AVL sweep, rounded up.
+The expanded checks reuse the same RTL build.
 
 The estimate benches in F and H share a 2 GB reservation for
 `vec_fp_estimate_multi`. This conservative estimate allows for the wider
