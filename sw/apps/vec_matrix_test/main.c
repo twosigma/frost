@@ -19,9 +19,10 @@
  * A is v0..v7, B is v8..v15 and the accumulator starts at v16. */
 #include "../vec_common/vec_test.h"
 #include "mmio.h"
+#include <stdint.h>
 
 #ifndef VEC_VLEN
-#error Supply the target VEC_VLEN
+#define VEC_VLEN 256
 #endif
 
 /* A standalone image exercises both units. A managed build specifies the
@@ -157,8 +158,7 @@ static void prepare(unsigned width, unsigned fmt, unsigned group)
     for (unsigned i = 0; i < WORDS; ++i) {
         uint32_t x = vt_rand(&seed);
         if (width == 0) {
-            x = i < 16 * M ? (bits(small(2 * i)) >> 16) | bits(small(2 * i + 1))
-                           : bits(small(i));
+            x = i < 16 * M ? (bits(small(2 * i)) >> 16) | bits(small(2 * i + 1)) : bits(small(i));
         }
         image[i] = x;
     }
@@ -196,8 +196,8 @@ static void prepare(unsigned width, unsigned fmt, unsigned group)
 static void check(const char *op, unsigned fmt, unsigned log, unsigned cols, unsigned start)
 {
     const unsigned vl = cols << log;
-    const unsigned long type = VT_VTYPE(VT_E32, log, 0) | ((unsigned long) (fmt & 1) << 58)
-                               | ((unsigned long) (fmt >> 1) << 57);
+    const unsigned long type = VT_VTYPE(VT_E32, log, 0) | ((unsigned long) (fmt & 1) << 58) |
+                               ((unsigned long) (fmt >> 1) << 57);
     for (unsigned irq = 0; irq < 2; ++irq) {
         ++cases;
         vt_trap_clear();
