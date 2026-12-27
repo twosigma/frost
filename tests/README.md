@@ -5288,6 +5288,11 @@ The divide-pool cases drive four consecutive launches with staggered radix-4
 step counts. They require all four lanes to return in the same cycle,
 track each result from its launch lane to the element selected as the
 buffers drain, and compare all registers with the element model.
+`mask_unit_64b_stream` compares each registered write address and byte
+enable for packed mask prefixes, `viota.m` and `vid.v`, including masked-off
+beats, partial beats and register crossings. It starts a zero-mask
+`viota.m` on the first idle cycle after an all-ones-mask `viota.m` and checks
+both destinations after the pair.
 `reset_before_arithmetic_write` resets the pool with one to four held
 results, then cancels a saturating product. It checks a masked narrowing
 clip and an in-place fractional multiply. The clip of -257 shifted by one
