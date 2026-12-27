@@ -2340,6 +2340,7 @@ def _make_mini_repo(tmp_path: Path) -> Path:
         ("verif/cocotb_tests/extra.vlt", "`verilator_config\n"),
         ("tests/fixtures/vcu118/ddr_subsys_wrapper.sv", "module ddr; endmodule\n"),
         ("tests/Makefile", "TOPLEVEL ?= frost\n"),
+        ("tests/cocotb_test_filter.mk", "# filter recipe\n"),
         ("tests/ci_sim_models.py", "# sim models\n"),
         ("tests/coverage_toggle.py", "# toggle\n"),
         ("tests/coverage_toggle.json", "{}\n"),
@@ -2431,6 +2432,7 @@ def test_native_runner_files_only_key_bundles_with_a_native_model(
         "board",
         "fixtures",
         "makefile",
+        "filter_include",
         "cxxflags",
         "opt_fast",
         "verilator_version",
@@ -2523,6 +2525,8 @@ def test_bundle_cache_key_changes_on_every_verilator_build_input(
         )
     elif change == "makefile":
         (repo / "tests/Makefile").write_text("TOPLEVEL ?= frost\n# edited\n")
+    elif change == "filter_include":
+        (repo / "tests/cocotb_test_filter.mk").write_text("# updated filter recipe\n")
     elif change == "cxxflags":
         env["CXXFLAGS"] = "-O2"
     elif change == "opt_fast":

@@ -917,6 +917,17 @@ def test_identity_digest_multi_model_and_fail_closed(tmp_path: Path) -> None:
         != base_key
     )
 
+    # Changing only the filter Make include must invalidate a passing result.
+    (repo / "tests/cocotb_test_filter.mk").write_text(
+        "# updated filter recipe\n", encoding="utf-8"
+    )
+    _git(repo, "add", "tests/cocotb_test_filter.mk")
+    _git(repo, "commit", "-q", "-m", "edit filter include")
+    filter_non_rtl = identity.tier1_non_rtl_inputs_digest(
+        repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
+    )
+    assert filter_non_rtl != base_non_rtl
+
     # App source, compiler helper, runtime tree, budget, and submodule edits all bust digest.
     (repo / "sw/apps/hello_world/main.c").write_text(
         "int main(void) { return 1; }\n", encoding="utf-8"
@@ -926,7 +937,7 @@ def test_identity_digest_multi_model_and_fail_closed(tmp_path: Path) -> None:
     app_non_rtl = identity.tier1_non_rtl_inputs_digest(
         repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
     )
-    assert app_non_rtl != base_non_rtl
+    assert app_non_rtl != filter_non_rtl
 
     (repo / "sw/apps/compile_app.py").write_text(
         "# compiler change\n", encoding="utf-8"

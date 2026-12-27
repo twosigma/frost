@@ -70,6 +70,7 @@ NATIVE_NON_RTL_FILES: tuple[str, ...] = (
 CORE_NON_RTL_FILES: tuple[str, ...] = (
     "pyproject.toml",
     "tests/Makefile",
+    "tests/cocotb_test_filter.mk",
     "tests/architecture_manifest.json",
     "tests/conftest.py",
     "tests/test_run_cocotb.py",
