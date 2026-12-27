@@ -21,7 +21,7 @@
  *
  * A MAC direction whose clock domain restarts outside RESET (its clock was
  * lost, or the transceiver reset) drops READY. The NIC disables that
- * direction without necessarily changing carrier or raising an interrupt.
+ * direction, even if carrier was already down and no interrupt follows.
  * Check the enables periodically as well as on LINK events. The rings stay
  * posted and each direction resumes at its retained HEAD.
  *
@@ -1421,6 +1421,32 @@ static const struct net_device_ops frost_netdev_ops = {
 	.ndo_features_check	= frost_features_check,
 };
 
+/*
+ * Register dump v1. Only read status and control words with no read
+ * side effects. Collect LINK first, before closing the interface can
+ * reset its state. Each word is sampled separately.
+ */
+static const u32 frost_link_regs[] = {
+	NET10G_LINK, NET10G_PHY_CTRL, NET10G_STATUS, NET10G_PHY_STATUS,
+	NET10G_CTRL, NET10G_IRQ_STATUS, NET10G_IRQ_MASK,
+};
+
+static int frost_get_regs_len(struct net_device *ndev)
+{
+	return sizeof(frost_link_regs);
+}
+
+static void frost_get_regs(struct net_device *ndev, struct ethtool_regs *regs, void *data)
+{
+	struct frost_priv *priv = netdev_priv(ndev);
+	u32 *words = data;
+	unsigned int i;
+
+	regs->version = 1;
+	for (i = 0; i < ARRAY_SIZE(frost_link_regs); i++)
+		words[i] = readl(priv->base + frost_link_regs[i]);
+}
+
 static void frost_get_drvinfo(struct net_device *ndev,
 			      struct ethtool_drvinfo *info)
 {
@@ -1706,6 +1732,8 @@ static const struct ethtool_ops frost_ethtool_ops = {
 				     ETHTOOL_COALESCE_TX_USECS |
 				     ETHTOOL_COALESCE_TX_MAX_FRAMES,
 	.get_drvinfo	= frost_get_drvinfo,
+	.get_regs_len	= frost_get_regs_len,
+	.get_regs	= frost_get_regs,
 	.get_link	= ethtool_op_get_link,
 	.get_coalesce	= frost_get_coalesce,
 	.set_coalesce	= frost_set_coalesce,
@@ -2002,5 +2030,5 @@ module_platform_driver(frost_driver);
 
 MODULE_DESCRIPTION("FROST net10g 10GBASE-R Ethernet driver");
 /* The DKMS package version: PACKAGE_VERSION in dkms.conf matches it */
-MODULE_VERSION("1.6");
+MODULE_VERSION("1.7");
 MODULE_LICENSE("Dual BSD/GPL");
