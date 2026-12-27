@@ -42,6 +42,7 @@ from fpga.common.zvvm import (  # noqa: E402
     native_firmware,
     parse_verilator_switches,
     sync_cflags,
+    tokenize_verilator_args,
 )
 from models.zvvm_ref import (  # noqa: E402
     CNAN,
@@ -89,7 +90,7 @@ from models.zvvm_ref import (  # noqa: E402
     vector_tile_ok,
     vtype_rule,
 )
-from test_run_cocotb import CocotbRunner  # noqa: E402
+from test_run_cocotb import CocotbRunner, misa_expectations  # noqa: E402
 
 del sys.path[:2]
 
@@ -1021,27 +1022,61 @@ def test_fpga_build_step_tcl_includes_zvvm_switches(switch: str) -> None:
     assert defaults[switch] == ("0" if switch.endswith("STATE") else "1")
 
 
-def test_runner_matrix_geometry(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("prefix", ("-G", "--G"))
+def test_runner_matrix_geometry(monkeypatch: pytest.MonkeyPatch, prefix: str) -> None:
     """Check parameter parsing and protect the firmware and unit test widths."""
     for name in SWITCHES:
         monkeypatch.delenv(name, raising=False)
+    opaque = '''-DUNRELATED="keep  -GVLEN=32'h10 -DFROST_VEC_FP_ROLLING=other value"'''
     for vector, width in product((0, 1), (128, 256, 512)):
-        raw = f"""-GVECTOR="1'b{vector}" -GVLEN="32'd{width}" """
+        raw = f"""{prefix}VECTOR=1'b{vector} {prefix}VLEN="32'd{width}" {opaque}"""
         monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", raw)
         with patch.dict(os.environ):
             runner = CocotbRunner.for_test("hello_world")
             p = runner._zvvm_profile()
             assert p.vlen == width and p.has_state == bool(vector and width != 512)
-            args = runner.setup_environment()["FROST_VERILATOR_EXTRA_ARGS"].split()
+            arguments = runner.setup_environment()["FROST_VERILATOR_EXTRA_ARGS"]
+            assert opaque in arguments
+            args = tokenize_verilator_args(arguments)
             assert f"-GVLEN={width}" in args and f"-GVECTOR={vector}" in args
     monkeypatch.setenv("FROST_VECTOR_ZVVM_STATE", "1")
-    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "-GVLEN=128")
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", f"{prefix}VLEN=128")
     for name in ("vec_vsetvl_test_v256", "vec_cfg_unit_v256"):
         with (
             patch.dict(os.environ),
             pytest.raises(ValueError, match="Conflicting VLEN"),
         ):
             CocotbRunner.for_test(name).setup_environment()
+    assert misa_expectations(
+        f"{prefix}VECTOR=1 {prefix}VECTOR_ADVERTISE=1 {prefix}PERF_COUNTERS=1"
+    ) == {"FROST_EXPECT_MISA_V": "1", "FROST_EXPECT_MISA_X": "1"}
+
+
+@pytest.mark.parametrize("registry_override", (False, True))
+def test_runner_firmware_width_matches_vector_build(
+    monkeypatch: pytest.MonkeyPatch, registry_override: bool
+) -> None:
+    """A mismatched firmware width fails even with one simulator VLEN setting."""
+    for name in (*SWITCHES, "FROST_TEST_VLEN", "FROST_VERILATOR_EXTRA_ARGS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(
+        "EXTRA_CFLAGS", "-DVEC_VLEN=128" if registry_override else "-DVEC_VLEN=256"
+    )
+    with (
+        patch.dict(os.environ),
+        pytest.raises(
+            ValueError, match="VLEN=128 conflicts with the firmware width VLEN=256"
+        ),
+    ):
+        CocotbRunner(
+            "cocotb_tests.test_real_program",
+            "frost",
+            app_name="vec_vsetvl_test",
+            verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
+            extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=256"),)
+            if registry_override
+            else (),
+        ).setup_environment()
 
 
 def test_native_firmware_uses_the_model_configuration() -> None:

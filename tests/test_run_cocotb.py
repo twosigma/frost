@@ -100,6 +100,8 @@ try:
         parse_verilator_switches as parse_zvvm_switches,
         sync_cflags as sync_zvvm_cflags,
         tokenize_verilator_args as tokenize_zvvm_args,
+        verilator_argument_spans,
+        verilator_parameter,
     )
 finally:
     sys.path.pop(0)
@@ -12702,8 +12704,8 @@ def misa_expectations(arguments: str) -> dict[str, str]:
     """Derive the planner and runner's misa checks from the final -G overrides."""
     parameters = {"VECTOR": 0, "VECTOR_ADVERTISE": 0, "PERF_COUNTERS": 0}
     for argument in tokenize_zvvm_args(arguments):
-        name, _, value = argument.removeprefix("-G").partition("=")
-        if argument.startswith("-G") and name in parameters:
+        name, value = verilator_parameter(argument)
+        if name in parameters:
             parameters[name] = CocotbRunner._uint32_parameter(value)
     if parameters["VECTOR_ADVERTISE"] and not parameters["VECTOR"]:
         raise ValueError("VECTOR_ADVERTISE=1 requires VECTOR=1")
@@ -12856,6 +12858,7 @@ class CocotbRunner:
         ).strip()
         # Validate the original spellings before Verilator expands a bare
         # definition or applies last-definition-wins semantics.
+        tokens = tokenize_zvvm_args(arguments)
         for name in (
             "FROST_VEC_FP_ROLLING",
             "FROST_DOT_FP_PAIR",
@@ -12865,12 +12868,14 @@ class CocotbRunner:
             "FROST_VEC_SUM_UNIT",
         ):
             values = [os.environ[name]] if name in os.environ else []
-            for arg in arguments.split():
-                for define in (
-                    arg[8:].split("+")
-                    if arg.startswith("+define+")
-                    else [arg.removeprefix("-D")]
-                ):
+            for arg in tokens:
+                if arg.startswith("+define+"):
+                    definitions = arg[8:].split("+")
+                elif arg.startswith(("-D", "--D")):
+                    definitions = [arg.removeprefix("--D").removeprefix("-D")]
+                else:
+                    continue
+                for define in definitions:
                     key, _, value = define.partition("=")
                     if key == name:
                         values.append(value)
@@ -12891,14 +12896,26 @@ class CocotbRunner:
     def _zvvm_profile(self) -> ZvvmProfile:
         """Resolve the effective Zvvm Profile once from runner, env, and raw args."""
         arguments = self._raw_arguments()
+        fixture_env = dict(self.extra_env)
+        unit_width = fixture_env.get(
+            "FROST_TEST_VLEN", os.environ.get("FROST_TEST_VLEN")
+        )
         vector, vlen, _ = simulator_parameters(
             arguments,
             vector=self.hdl_toplevel_module.startswith("vec_")
             or self.hdl_toplevel_module == "x3_frost",
-            vlen=int(os.environ["FROST_TEST_VLEN"], 0)
-            if "FROST_TEST_VLEN" in os.environ
-            else None,
+            vlen=uint32_parameter(unit_width) if unit_width is not None else None,
         )
+        if self.app_name == "vec_vsetvl_test":
+            cflags = fixture_env.get("EXTRA_CFLAGS", os.environ.get("EXTRA_CFLAGS", ""))
+            for flag in reversed(shlex.split(cflags)):
+                if flag.startswith("-DVEC_VLEN="):
+                    width = uint32_parameter(flag.partition("=")[2])
+                    if width != vlen:
+                        raise ValueError(
+                            f"VLEN={vlen} conflicts with the firmware width VLEN={width}"
+                        )
+                    break
         return ZvvmProfile.from_runner(
             os.environ, arguments, vector=bool(vector), vlen=vlen
         )
@@ -12915,44 +12932,29 @@ class CocotbRunner:
         return tuple(ddr_runtime_plusargs(self._ddr_profile))
 
     def _verilator_extra_args_string(self) -> str:
-        """Canonicalize winning pins only. Never pass superseded literals to Make."""
+        """Canonicalize numeric pins for Make while preserving other tokens."""
         arguments = self._raw_arguments()
-        # Canonicalize geometry literals before Make passes shell arguments
-        # to Verilator. Preserve unrelated flags, including paths with spaces.
-        arguments = re.sub(
-            r"""(?<!\S)(-G(?:VECTOR|VLEN|VECTOR_ADVERTISE|PERF_COUNTERS)=)("[^"]+"|'[^']+'|\S+)""",
-            lambda match: (
-                match[1]
-                + str(
-                    self._uint32_parameter(
-                        tokenize_zvvm_args(match[0])[0].partition("=")[2]
-                    )
-                )
-            ),
-            arguments,
-        )
+        numeric = {"VECTOR", "VLEN", "VECTOR_ADVERTISE", "PERF_COUNTERS"}
         if self.app_name == "uart_echo":
-            normalized = []
-            for argument in arguments.split():
-                name, _, value = argument.removeprefix("-G").partition("=")
-                if argument.startswith("-G") and name in {
-                    "CLK_FREQ_HZ",
-                    "SIM_TIMER_SPEEDUP",
-                }:
-                    argument = f"-G{name}={self._uint32_parameter(value)}"
-                normalized.append(argument)
-            arguments = " ".join(normalized)
-        if self.hdl_toplevel_module not in ddr_timing.TOPS:
-            return arguments
-        timing = self._ddr_profile.timing
-        pins = parameter_overrides(arguments.split())
-        keep = [
-            arg
-            for arg in arguments.split()
-            if not (arg.startswith("-G") and arg[2:].partition("=")[0] in timing)
-        ]
+            numeric.update(("CLK_FREQ_HZ", "SIM_TIMER_SPEEDUP"))
+        timing = (
+            self._ddr_profile.timing
+            if self.hdl_toplevel_module in ddr_timing.TOPS
+            else {}
+        )
+        keep = []
+        timing_pins = set()
+        for argument, start, end in verilator_argument_spans(arguments):
+            name, value = verilator_parameter(argument)
+            if name in numeric:
+                keep.append(f"-G{name}={self._uint32_parameter(value)}")
+            elif name in timing and argument.startswith("-G"):
+                if "=" in argument:
+                    timing_pins.add(name)
+            else:
+                keep.append(arguments[start:end])
         keep.extend(
-            f"-G{name}={value}" for name, value in timing.items() if name in pins
+            f"-G{name}={value}" for name, value in timing.items() if name in timing_pins
         )
         return " ".join(keep)
 

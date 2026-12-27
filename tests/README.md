@@ -9727,6 +9727,12 @@ run `vec_vsetvl_test` with only the state switch enabled, including the `vtype`
 field transitions and illegal-instruction traps on each disabled group of
 matrix and tile words. The two immediate tests also require a completed
 but unretired producer for the encoded register number x19.
+The runner rejects a mismatch between the simulator's VLEN and the unit
+oracle or an explicitly sized `vec_vsetvl_test` image. Geometry parameters
+accept both `-G` and `--G` with decimal or based literals. The runner
+normalizes those values before Make and preserves quoting in other arguments.
+If a registered case specifies `EXTRA_CFLAGS`, that setting replaces the
+caller's value before the runner synchronizes the matrix option.
 `zvvm_off_equiv` compares against frozen sources with all four switches at
 zero for VLEN 128 and 256 and with the VLEN 512 defaults.
 `zvvm_decode_equiv` proves the package decode and legality predicates and
