@@ -72,7 +72,7 @@ module gold_vec_ordered_sum (
         .o_result(cv_result),
         .o_flags(cv_flags)
     );
-    vec_ordered_add #(
+    gold_vec_ordered_add #(
         .EXP (DE),
         .FRAC(DW - DE - 1)
     ) u_add (

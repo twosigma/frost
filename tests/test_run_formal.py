@@ -724,8 +724,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_mem_overlap", "queue_cover"): 1140,
     ("vec_fp_mem_overlap", "queue_cover_release"): 720,
     ("vec_ordered_add", "add16_bmc"): 600,
-    ("vec_ordered_add", "add32_bmc"): 600,
-    ("vec_ordered_add", "add64_bmc"): 3600,
+    ("vec_ordered_add", "add32_bmc"): 660,
+    ("vec_ordered_add", "add64_bmc"): 4260,
     ("vec_ordered_add", "add16_cover"): 60,
     ("vec_ordered_add", "add32_cover"): 60,
     ("vec_ordered_add", "add64_cover"): 90,
@@ -4001,7 +4001,8 @@ FORMAL_TARGETS = [
         "vec_fp_release.sby",
         "With the FP sum unit, the executor reads no register for an instruction that "
         "has released its sources, and no vector load writes one before that, "
-        "including a load launched beside queued FP instructions",
+        "including a load launched beside queued FP instructions. Only unordered FP64 results "
+        "take an extra cycle through the executor",
         tasks=(
             "prove",
             "wire_prove",

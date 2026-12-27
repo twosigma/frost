@@ -1156,74 +1156,86 @@
     {
       "target": "vec_fp_release",
       "task": "prove",
-      "seconds": 8.499,
-      "source": "local-formal-cpu"
+      "seconds": 10.716,
+      "source": "local-vector-ordered-double",
+      "previous_seconds": 2.87
     },
     {
       "target": "vec_fp_release",
       "task": "wire_prove",
-      "seconds": 9.277,
-      "source": "local-formal-cpu"
+      "seconds": 11.004,
+      "source": "local-vector-ordered-double",
+      "previous_seconds": 2.74
     },
     {
       "target": "vec_fp_release",
       "task": "rolling_prove",
-      "seconds": 14.304,
-      "source": "local-formal-cpu"
+      "seconds": 20.634,
+      "source": "local-vector-ordered-double",
+      "previous_seconds": 3.63
     },
     {
       "target": "vec_fp_release",
       "task": "pair_prove",
-      "seconds": 13.453,
-      "source": "local-formal-cpu"
+      "seconds": 16.686,
+      "source": "local-vector-ordered-double",
+      "previous_seconds": 3.0
     },
     {
       "target": "vec_fp_release",
       "task": "bmc",
-      "seconds": 154.775478,
-      "source": "local-vec-divide-release"
+      "seconds": 204.288,
+      "source": "local-vector-ordered-double",
+      "previous_seconds": 154.775478
     },
     {
       "target": "vec_fp_release",
       "task": "cover",
-      "seconds": 16.527,
-      "source": "local-formal-cpu"
+      "seconds": 23.238,
+      "source": "local-vector-ordered-double",
+      "previous_seconds": 4.59
     },
     {
       "target": "vec_fp_release",
       "task": "rolling_cover",
-      "seconds": 42.192,
-      "source": "local-formal-cpu"
+      "seconds": 59.629,
+      "source": "local-vector-ordered-double",
+      "previous_seconds": 8.66
     },
     {
       "target": "vec_fp_release",
       "task": "pair_cover",
-      "seconds": 36.396,
-      "source": "local-formal-cpu"
+      "seconds": 41.554,
+      "source": "local-vector-ordered-double",
+      "previous_seconds": 7.65
     },
     {
       "target": "vec_fp_release",
       "task": "two256_prove",
-      "seconds": 14.726,
-      "source": "local-vec-fp-lane-choice"
+      "seconds": 15.167,
+      "source": "local-vector-ordered-double",
+      "previous_seconds": 14.726
     },
     {
       "target": "vec_fp_release",
       "task": "two256_cover",
-      "seconds": 58.759,
-      "source": "local-vec-fp-lane-choice"
+      "seconds": 65.97,
+      "source": "local-vector-ordered-double",
+      "previous_seconds": 58.759
     },
     {
       "target": "vec_fp_release",
       "task": "two512_prove",
-      "seconds": 19.262,
-      "source": "local-vec-fp-lane-choice"
+      "seconds": 19.582,
+      "source": "local-vector-ordered-double",
+      "previous_seconds": 19.262
     },
     {
       "target": "vec_fp_release",
       "task": "two512_cover",
-      "seconds": 58.145,
-      "source": "local-vec-fp-lane-choice"
+      "seconds": 68.407,
+      "source": "local-vector-ordered-double",
+      "previous_seconds": 58.145
     },
     {
       "target": "bf16_owners_v256",

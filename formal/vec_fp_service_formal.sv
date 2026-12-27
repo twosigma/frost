@@ -135,9 +135,9 @@ module vec_ordered_sum (
   (* anyseq *)logic [63:0] value;
   (* anyseq *)logic [ 4:0] flags;
   logic [13:0] due;
-  // Ordered add takes three, four or five clocks. An initial
+  // Ordered add takes three or four clocks. An initial
   // widening conversion occupies two more.
-  wire  [ 3:0] latency = (i_dw == 3 ? 5 : i_dw == 2 ? 4 : 3) + (i_aw == i_dw ? 0 : 2);
+  wire  [ 3:0] latency = (i_dw == 1 ? 3 : 4) + (i_aw == i_dw ? 0 : 2);
   assign o_valid  = due[0];
   assign o_result = value;
   assign o_flags  = flags;

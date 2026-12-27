@@ -2,11 +2,12 @@
 
 `vec_ordered_add` adds a pair of raw FP16, FP32 or FP64 values with one
 rounding. FP16 uses three registers for magnitude sorting, alignment and
-addition, and combined normalization and rounding/packing. FP32 separates
-normalization into a fourth register. FP64 separates alignment from addition
-for five registers. A dependent operation may consume the output on the next
-edge, giving three, four or five clocks per step. Independent pairs can
-arrive each clock. Reset clears the valid pipeline.
+addition, and combined normalization and rounding/packing. FP32 and FP64 use a separate
+normalization register. After alignment, the FP64 adder computes both
+carry cases for each of four 14-bit sections and selects the next carry
+and sum together. A dependent operation can use the result after three
+clocks for FP16 and four for FP32 or FP64. Independent pairs can arrive
+each clock. Reset clears the valid pipeline.
 Magnitude ordering selects the significands, sign and maximum exponent.
 FP64 registers both directional exponent distances, each saturated to the
 alignment width, alongside the magnitude ordering. Its alignment stage chooses
@@ -36,7 +37,7 @@ rounding mode that long. One `vec_f2f_widen` serves both source formats: the
 exact conversion passes through two register stages (`u_widen` plus
 `converted_q`/`signaling_q`), the add starts two cycles after
 the request, and the conversion's NV flag follows the result. This gives
-six or seven clocks through the widening unit before executor state
+six clocks through the widening unit before executor state
 overhead. Same-width operations bypass conversion. Min/max reductions use
 `vec_fp_lane` and, in four-lane builds, `vec_fp_fma_lite_lane`.
 
@@ -49,7 +50,7 @@ accepts the rounded result. At a register boundary it goes directly to the
 read sequence. Within a snapshot a serial reduction goes directly to operand
 extraction. The next source and continuation decision are registered while the
 current add is in flight, which needs at least two adder clocks. The adder has
-three, four or five clocks for native operations and six or seven when
+three clocks for native FP16, four for native FP32 and FP64 and six when
 widening. Masked elements retain the previous accumulator and contribute no
 flags. Operand and result selection use the stable width and continuation
 state, and the adder's operand choices and width comparison are registered a
@@ -86,12 +87,12 @@ the source registers. The sum result itself is never forwarded.
 
 For `vfredosum` and `vfwredosum`, the unit skips inactive elements.
 A beat that finds the queue empty goes straight to the operand register.
-With active elements waiting, same-width additions start three, four or
-five clocks apart for FP16, FP32 or FP64, including across register
+With active elements waiting, same-width additions start three clocks
+apart for FP16 or four for FP32 and FP64, including across register
 boundaries. An empty beat can delay the next launch. A widening addition
 holds its element, running sum and rounding mode until its result returns.
 The next addition starts one clock later, giving seven clocks between
-FP16 to FP32 launches and eight between FP32 to FP64 launches.
+launches at either widening precision.
 
 For `vfredusum` and `vfwredusum`, the seed starts a FIFO of partial sums.
 The unit takes source positions 0 through `vl - 1` in order, one per clock
@@ -105,8 +106,11 @@ returning on that clock joins the FIFO after the choice.
 
 An inactive position occupies its usual place. A node adds two live inputs,
 copies a lone input bit for bit, or carries an empty slot. All three take
-the destination adder's three, four or five clocks. Only active conversions
-and actual additions supply flags. Thus masks, values and rounding modes
+three, four or five clocks at FP16, FP32 or FP64 respectively. The FP
+executor delays unordered FP64 results and flags one clock so that the
+adder and the copy path return together. A change to that schedule could
+change which values get paired and how the sum rounds. Only active
+conversions and actual additions supply flags. Thus masks, values and rounding modes
 cannot change the tree or its completion schedule. With `vl > 0` an empty
 mask copies even a signaling NaN seed unchanged with no flags. With `vl = 0`
 there is no write. A completed sum takes the serial write registers and

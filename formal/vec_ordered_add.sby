@@ -11,8 +11,8 @@ safety: mode bmc
 witness: mode cover
 depth 20
 add16_bmc: timeout 180
-add32_bmc: timeout 600
-add64_bmc: timeout 3600
+add32_bmc: timeout 660
+add64_bmc: timeout 4260
 add16_cover: timeout 60
 add32_cover: timeout 60
 add64_cover: timeout 90

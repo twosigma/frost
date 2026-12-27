@@ -66,14 +66,14 @@ memory: cutpoint w:cpush_valid_q w:cpush_entry_q w:cpush_meta_q w:cpush_vd_q w:c
 memory: setundef -undriven -anyseq
 executor: prep -top vec_fp_release_formal -flatten
 memory: prep -top vec_unit -flatten
-executor: select -assert-count 11 t:$check r:FLAVOR=assert %i
+executor: select -assert-count 14 t:$check r:FLAVOR=assert %i
 executor: select -assert-count 1 t:$check r:FLAVOR=assume %i
-base: select -assert-count 2 t:$check r:FLAVOR=cover %i
-wire: select -assert-count 2 t:$check r:FLAVOR=cover %i
-rolling: select -assert-count 3 t:$check r:FLAVOR=cover %i
-pair: select -assert-count 3 t:$check r:FLAVOR=cover %i
-two256: select -assert-count 4 t:$check r:FLAVOR=cover %i
-two512: select -assert-count 2 t:$check r:FLAVOR=cover %i
+base: select -assert-count 3 t:$check r:FLAVOR=cover %i
+wire: select -assert-count 3 t:$check r:FLAVOR=cover %i
+rolling: select -assert-count 4 t:$check r:FLAVOR=cover %i
+pair: select -assert-count 4 t:$check r:FLAVOR=cover %i
+two256: select -assert-count 5 t:$check r:FLAVOR=cover %i
+two512: select -assert-count 3 t:$check r:FLAVOR=cover %i
 memory: select -assert-count 13 t:$check r:FLAVOR=assert %i
 memory: select -assert-count 15 t:$check r:FLAVOR=cover %i
 # As in vec_fp_mem_overlap, isolate the late release witness. Keep the

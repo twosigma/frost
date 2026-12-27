@@ -86,7 +86,7 @@ def pairs(width: int) -> list[tuple[int, int, int]]:
 async def test_ordered_add(dut: Any) -> None:
     """All results and flags match; bubbles and resets cancel exactly their pairs."""
     width = len(dut.i_a)
-    latency = 2 if width == 16 else 3 if width == 32 else 4
+    latency = 2 if width == 16 else 3
     fns = functions(width)
     cases = pairs(width)
     expected: dict[int, tuple[int, int, str]] = {}

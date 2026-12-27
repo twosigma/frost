@@ -570,18 +570,18 @@
     "vec_fp_estimate32": 58,
     "vec_fp_estimate64": 82,
     "vec_fp_exec_reg_v128": 525,
-    "vec_fp_exec_reg_v256": 385,
+    "vec_fp_exec_reg_v256": 391,
     "vec_fp_exec_reg_v512": 1187,
     "vec_fp_exec_v128": 272,
-    "vec_fp_exec_v256": 359,
+    "vec_fp_exec_v256": 379,
     "vec_fp_exec_v512": 946,
     "vec_fp_lane": 61,
     "vec_fp_misc16": 23,
     "vec_fp_misc32": 18,
     "vec_fp_misc64": 25,
     "vec_fp_overlap_reg_v128": 84,
-    "vec_fp_overlap_reg_v256": 64,
-    "vec_fp_overlap_reg_v512": 70,
+    "vec_fp_overlap_reg_v256": 131,
+    "vec_fp_overlap_reg_v512": 180,
     "vec_fp_overlap_v128": 27,
     "vec_fp_overlap_v256": 21,
     "vec_fp_overlap_v512": 24,
@@ -616,7 +616,7 @@
     "vec_operand_widths": 28,
     "vec_ordered_add32": 33,
     "vec_ordered_add64": 40,
-    "vec_ordered_sum": 12,
+    "vec_ordered_sum": 27,
     "vec_page_reuse": 24,
     "vec_red_unit": 33,
     "vec_sha2_group": 21,
@@ -3657,6 +3657,45 @@
         "vec_head_mmu_v256": 428298240,
         "vec_head_mmu_v512": 416555008
       }
+    },
+    {
+      "base_commit": "3559a164ac8f7cd2063a3f0d99a7c9319d0c1a4a",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Complete registered executor, overlap and ordered summation simulations with clean builds in frost. CPU seconds include runner and children. Keep larger existing or measured costs. Memory is the shared container peak at completion.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_fp_exec.py": "295df7bdf0e43b110ed3a5d74b995677d01a711d294f121a0712c5080972d0dd",
+        "verif/cocotb_tests/vector/test_vec_fp_overlap.py": "09482c2c1423bf02e7537d2e9b0f8f72410ca7db28822f4d4f0ed770f5f8a89b",
+        "verif/cocotb_tests/vector/test_vec_ordered_add.py": "4e4a8c535da6965bb71273c8bc8849569fc209cf3bd46b1da4601438807a88d8",
+        "verif/cocotb_tests/vector/test_vec_ordered_sum.py": "b8bc1d4f7ea95606400ded00d01c732d19dde08e6c21dc90db6294578f141ad5"
+      },
+      "measured_seconds": {
+        "vec_fp_exec_v128": 191.312,
+        "vec_fp_exec_reg_v128": 217.395,
+        "vec_fp_overlap_reg_v128": 78.805,
+        "vec_fp_exec_v256": 378.883,
+        "vec_fp_exec_reg_v256": 390.441,
+        "vec_fp_overlap_reg_v256": 130.645,
+        "vec_fp_exec_v512": 562.704,
+        "vec_fp_exec_reg_v512": 571.845,
+        "vec_fp_overlap_reg_v512": 179.586,
+        "vec_ordered_add64": 32.115,
+        "vec_ordered_sum": 26.583,
+        "vec_ordered_add32": 28.113
+      },
+      "container_memory_peak_bytes": {
+        "vec_fp_exec_v128": 11719364608,
+        "vec_fp_exec_reg_v128": 11719364608,
+        "vec_fp_overlap_reg_v128": 11719364608,
+        "vec_fp_exec_v256": 11719364608,
+        "vec_fp_exec_reg_v256": 11719364608,
+        "vec_fp_overlap_reg_v256": 7407312896,
+        "vec_fp_exec_v512": 11719364608,
+        "vec_fp_exec_reg_v512": 11719364608,
+        "vec_fp_overlap_reg_v512": 7407312896,
+        "vec_ordered_add64": 11719364608,
+        "vec_ordered_sum": 11719364608,
+        "vec_ordered_add32": 11719364608
+      }
     }
   ],
   "hosted_measurements": [
@@ -3757,8 +3796,8 @@
   "shard_planned_seconds": {
     "Unit Tests A": 2426,
     "Unit Tests B": 7017,
-    "Unit Tests C": 2483,
-    "Unit Tests D": 2374,
+    "Unit Tests C": 2504,
+    "Unit Tests D": 2406,
     "Unit Tests E": 3369,
     "Unit Tests F": 6660,
     "Unit Tests G": 2410,

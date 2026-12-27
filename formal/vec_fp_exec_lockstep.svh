@@ -523,7 +523,7 @@ always_comb begin
     if (gold.ordered_launch)
       assert (gold.u_ordered_sum.widen_valid_q == 0 &&
               gold.u_ordered_sum.g_format[2].u_add.valid_q[2:0] == 0 &&
-              gold.u_ordered_sum.g_format[3].u_add.valid_q[3:0] == 0);
+              gold.u_ordered_sum.g_format[3].u_add.valid_q[2:0] == 0);
     // A widening request holds its operands and rounding mode from the request
     // through the cycle that returns its result, and no request starts in that
     // time. It is in the two-cycle conversion until its addition starts and in
@@ -1132,7 +1132,7 @@ always_comb begin
             dut.feedback_active_q == (dut.ordered_feedback && dut.active_q));
     assert (dut.u_ordered_sum.widen_valid_q == 2'd0 &&
             dut.u_ordered_sum.g_format[2].u_add.valid_q == 4'd0 &&
-            dut.u_ordered_sum.g_format[3].u_add.valid_q == 5'd0 &&
+            dut.u_ordered_sum.g_format[3].u_add.valid_q == 4'd0 &&
             $onehot0(
         dut.u_ordered_sum.g_format[1].u_add.valid_q
     ));

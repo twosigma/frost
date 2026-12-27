@@ -1,7 +1,5 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_release_rolling_prove]": {
-    "seconds": 21.768,
-    "source": "local-vec-fp-refill",
     "memory_peak_bytes": 302649344,
     "memory_source": "local-vec-fp-refill",
     "observations": [
@@ -15,7 +13,15 @@
         "source": "local-vec-fp-ownership",
         "memory_peak_bytes": 307548160,
         "memory_source": "local-vec-fp-ownership"
+      },
+      {
+        "seconds": 20.634,
+        "source": "local-vector-ordered-double",
+        "memory_peak_bytes": 261451776,
+        "memory_source": "local-vector-ordered-double"
       }
-    ]
+    ],
+    "seconds": 21.768,
+    "source": "local-vec-fp-refill"
   }
 }
