@@ -120,6 +120,21 @@ module vec_div_lane_radix4_formal #(
   logic [ 63:0] p_exp_out;
   logic         p_exp_valid;
 
+  // Track accepted operation metadata for induction, BMC, and covers.
+  logic         f_active;
+  logic         f_signed;
+  logic         f_rem;
+  logic [ 63:0] f_a;
+  logic [ 63:0] f_b;
+  logic [  5:0] f_age;
+  logic         f_was_pow2;
+  logic [  2:0] f_rst_state;
+  logic         f_restarted;
+
+  wire  [ 63:0] f_mag_a = (f_signed && f_a[63]) ? (~f_a + 64'd1) : f_a;
+  wire  [ 63:0] f_mag_b = (f_signed && f_b[63]) ? (~f_b + 64'd1) : f_b;
+  wire          f_neg = f_signed && (f_rem ? f_a[63] : (f_a[63] ^ f_b[63]));
+
   logic [ 63:0] exp_out_d;
   logic         exp_valid_d;
   always_comb begin
@@ -128,8 +143,8 @@ module vec_div_lane_radix4_formal #(
     if (!i_rst) begin
       if (dut.state_q == DivPrep && dut.is_prep_done) begin
         exp_valid_d = 1'b1;
-        if (dut.d1_q == 64'd0) exp_out_d = dut.rem_q ? dut.dividend_q : '1;
-        else if (dut.dividend_mag_q < dut.d1_q) exp_out_d = dut.rem_q ? dut.dividend_q : 64'd0;
+        if (dut.d1_q == 64'd0) exp_out_d = dut.rem_q ? f_a : '1;
+        else if (dut.dividend_mag_q < dut.d1_q) exp_out_d = dut.rem_q ? f_a : 64'd0;
         else if (dut.d1_q == 64'd1)
           exp_out_d = dut.rem_q ? 64'd0 :
               (dut.neg_q ? (~dut.dividend_mag_q + 64'd1) : dut.dividend_mag_q);
@@ -145,21 +160,6 @@ module vec_div_lane_radix4_formal #(
       end
     end
   end
-
-  // Track accepted operation metadata for induction, BMC, and covers.
-  logic        f_active;
-  logic        f_signed;
-  logic        f_rem;
-  logic [63:0] f_a;
-  logic [63:0] f_b;
-  logic [ 5:0] f_age;
-  logic        f_was_pow2;
-  logic [ 2:0] f_rst_state;
-  logic        f_restarted;
-
-  wire  [63:0] f_mag_a = (f_signed && f_a[63]) ? (~f_a + 64'd1) : f_a;
-  wire  [63:0] f_mag_b = (f_signed && f_b[63]) ? (~f_b + 64'd1) : f_b;
-  wire         f_neg = f_signed && (f_rem ? f_a[63] : (f_a[63] ^ f_b[63]));
 
   always @(posedge i_clk) begin
     p_rst       <= i_rst;
@@ -246,7 +246,8 @@ module vec_div_lane_radix4_formal #(
 
       // Captured operand invariants throughout active operation.
       if (dut.busy_q) begin
-        p_cap_a : assert (dut.dividend_q == f_a && dut.dividend_mag_q == f_mag_a);
+        p_cap_a : assert (dut.dividend_mag_q == f_mag_a);
+        if (dut.state_q == DivPrep && f_rem) p_restore_a : assert (dut.signed_mag == f_a);
         p_cap_b : assert (dut.d1_q == f_mag_b);
         p_cap_ctrl : assert (dut.rem_q == f_rem && dut.neg_q == f_neg);
       end

@@ -49,7 +49,8 @@ always @(posedge clk) begin
     if (`DIV.state_q == DivIdle) begin
       assert (left == 0);
     end else if (`DIV.state_q == DivPrep) begin
-      assert (`DIV.dividend_q == dividend[63:0]);
+      // A remainder that finishes here can return the input unchanged.
+      if (`DIV.rem_q) assert (`DIV.signed_mag == dividend[63:0]);
       assert (`DIV.dividend_mag_q == num && `DIV.d1_q == den);
       if (den == 64'd0) begin
         assert (`DIV.is_prep_done);

@@ -51,7 +51,6 @@ module vec_div_lane (
   logic          rem_q;
   logic          neg_q;
   logic          pow2_q;
-  logic   [63:0] dividend_q;
   logic   [63:0] dividend_mag_q;
   logic   [63:0] d1_q;
   logic   [64:0] d2_q;
@@ -158,7 +157,7 @@ module vec_div_lane (
   end
 
   // ---------------------------------------------------------------------------
-  // Shared sign-restoration datapath (ST_PREP |d|==1, ST_ALIGN pow2, ST_SIGN)
+  // Shared sign-restoration datapath (ST_PREP fast paths, ST_ALIGN pow2, ST_SIGN)
   // ---------------------------------------------------------------------------
   logic [63:0] final_mag;
   logic [63:0] signed_mag;
@@ -221,7 +220,6 @@ module vec_div_lane (
     case (state_q)
       ST_IDLE: begin
         if (i_valid) begin
-          dividend_q     <= i_a;
           dividend_mag_q <= dividend_magnitude;
           d1_q           <= divisor_magnitude;
           rem_q          <= i_rem;
@@ -235,10 +233,16 @@ module vec_div_lane (
         steps_left_q  <= lz_diff[5:1];
         align_shift_q <= is_pow2 ? (lz_divisor + 6'd1) : {~lz_diff[5:1], 1'b0};
         remainder_q   <= is_pow2 ? d1_minus_one : 64'd0;
-        if (is_div_by_zero) o_result <= rem_q ? dividend_q : '1;
-        else if (is_smaller) o_result <= rem_q ? dividend_q : 64'd0;
-        else if (is_div_by_one) o_result <= rem_q ? 64'd0 : signed_mag;
-        else if (is_equal) o_result <= rem_q ? 64'd0 : (neg_q ? 64'hFFFF_FFFF_FFFF_FFFF : 64'd1);
+        // For remainders neg_q is the dividend sign, even for a zero
+        // divisor. Restoring that sign returns the input bit pattern
+        // for every magnitude, including the most negative value.
+        // A smaller dividend returns itself only for remainder.
+        // A unit divisor returns the signed magnitude only for quotient.
+        if (is_div_by_zero) o_result <= rem_q ? signed_mag : '1;
+        else if (is_smaller || is_div_by_one) begin
+          o_result <= (rem_q == is_smaller) ? signed_mag : 64'd0;
+        end else if (is_equal)
+          o_result <= rem_q ? 64'd0 : (neg_q ? 64'hFFFF_FFFF_FFFF_FFFF : 64'd1);
       end
       ST_ALIGN: begin
         if (pow2_q) begin
