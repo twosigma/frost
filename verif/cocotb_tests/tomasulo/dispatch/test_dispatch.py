@@ -805,6 +805,85 @@ async def test_slot2_raw_source_uses_slot1_rob_tag(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_pair_reads_before_writes_and_retries(dut: Any) -> None:
+    """Score both RS packets and registered repair reads in program order."""
+    port = await _setup(dut)
+    # An older x9 is pending. Slot 1 reads it and writes x9, then slot 2
+    # reads zero, one or two copies of that result and overwrites x9 again.
+    # x6 names a different producer. x7 has already retired.
+    older = {9: 26, 6: 27}
+    values = {9: 0x91, 6: 0x61, 7: 0xA000_0000_0000_0007}
+    port.drive_rob_alloc_resp(alloc_tag=31)
+    port.drive_rob_alloc_resp_2(alloc_tag=0)
+    port.drive_int_src1(1, older[9], values[9])
+    port.drive_int_src2(1, older[6], values[6])
+    port.drive_instruction(
+        rs1_addr=9,
+        rs2_addr=6,
+        instruction_operation=ADD,
+        instruction=_make_instr(dest_reg=9, source_reg_1=9, source_reg_2=6),
+    )
+    for op, left, right in product((ADD, MUL), (9, 6, 7), (9, 6, 7)):
+        port.drive_int_src1_2(int(left in older), older.get(left, 31), values[left])
+        dut.i_int_src2_2.value = pack_rat_lookup(
+            int(right in older), older.get(right, 31), values[right]
+        )
+        port.drive_instruction_2(
+            rs1_addr=left,
+            rs2_addr=right,
+            instruction_operation=op,
+            instruction=_make_instr(
+                dest_reg=9, source_reg_1=left, source_reg_2=right, funct7=int(op == MUL)
+            ),
+        )
+        # One free INT row blocks a pair of adds. An independently full
+        # multiplier blocks the mixed pair. Neither admits a lone writer.
+        for blocked in (True, False):
+            port.set_int_rs_full_for_2(blocked)
+            port.set_mul_rs_full(blocked and op == MUL)
+            port.set_mul_rs_full_for_2(blocked and op == MUL)
+            await port.step()
+            assert port.stall == blocked
+            assert port.rat_alloc_valid == port.rat_alloc_valid_2 == (not blocked)
+            first = port.read_int_rs_dispatch()
+            second = (
+                port.read_mul_rs_dispatch_2()
+                if op == MUL
+                else port.read_int_rs_dispatch_2()
+            )
+            assert first["valid"] == second["valid"] == (not blocked)
+            repair_ports = {
+                1: (dut.o_bypass_valid_1, dut.o_bypass_tag_1),
+                2: (dut.o_bypass_valid_2, dut.o_bypass_tag_2),
+                4: (dut.o_bypass_valid_4, dut.o_bypass_tag_4),
+                5: (dut.o_bypass_valid_5, dut.o_bypass_tag_5),
+            }
+            writers = older.copy()
+            for packet, tag, sources, base in (
+                (first, 31, (9, 6), 1),
+                (second, 0, (left, right), 4),
+            ):
+                for n, reg in enumerate(sources, 1):
+                    channel = base + n - 1
+                    expected = writers.get(reg)
+                    valid, repair = repair_ports[channel]
+                    assert int(valid.value) == (not blocked and expected is not None)
+                    if blocked:
+                        continue
+                    assert packet["rob_tag"] == tag
+                    assert packet[f"src{n}_ready"] == (expected is None)
+                    if expected is None:
+                        assert packet[f"src{n}_value"] == values[reg]
+                    else:
+                        assert packet[f"src{n}_tag"] == int(repair.value) == expected
+                writers[9] = tag
+            assert not dut.o_bypass_valid_3.value and not dut.o_bypass_valid_6.value
+            if not blocked:
+                assert (port.rat_alloc_rob_tag, port.rat_alloc_rob_tag_2) == (31, 0)
+                assert port.rat_alloc_dest_reg == port.rat_alloc_dest_reg_2 == 9
+
+
+@cocotb.test()
 async def test_copy_ld_pre_rename_base(dut: Any) -> None:
     """The LD overwrites the copy source. Both slots read its old mapping."""
     dut_if = await _setup(dut)

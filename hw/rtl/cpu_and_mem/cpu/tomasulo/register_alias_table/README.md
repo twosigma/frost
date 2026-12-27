@@ -91,7 +91,9 @@ checkpoint in use after a commit-time recovery that empties the ROB.
 ## Verification
 
 The `register_alias_table` cocotb target covers two-slot renaming and commit,
-checkpoint management, flushes, and x0. The `register_alias_table` formal
+checkpoint management, flushes, and x0. A nested recovery test rebuilds
+the maps from surviving writers across a full ROB, tag reuse and a jump
+that writes the same register as its partner. The `register_alias_table` formal
 target checks rename and commit-clear transitions, reset and flush behavior,
 and the x0 invariant, and `rat_checkpoint_restore` proves active and
 checkpointed INT and FP lookups, saves for both branch positions, epoch-filtered
