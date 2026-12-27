@@ -509,9 +509,12 @@ are excluded from probe replies.
 Each of the eight records exports its sector and eight word bits. A bit
 is set if any of its four bytes is enabled. The buffer updates the bits
 from the next byte mask on allocation and combining, so the extra state
-costs 64 bits and needs no extra RAM read ports. An aligned local load
-waits for every record that covers a word it reads. An atomic owner
-uses all eight bits of the first hold while the store records are empty.
+costs 64 bits and needs no extra RAM read ports. An aligned local load waits
+for any matching record that covers a word it reads when local completion
+cannot answer it (for example, while a store record installs or on a cache
+miss); local L0/forwarding hits can complete without waiting for an
+installing store to another word. An atomic owner uses all eight bits of the
+first hold while the store records are empty.
 The first hold captures store and atomic addresses on their ownership edges
 and restores the stored sector address when atomic ownership releases.
 Sector data, byte masks and tags sit in distributed RAM read at the head and at
@@ -1043,8 +1046,10 @@ hit under a miss while an older hit with no miss outstanding still waits.
 A later miss or completion leaves their classification unchanged. The
 outstanding count continues to sample each cycle independently. Slot reuse
 preserves captured events, and reset clears both captured and owed events.
-The first write in a record counts at its first permission lookup. Each
-additional write combined by the L1D counts as an access and a buffer hit
+The first write in a record counts at its first permission lookup, or at its
+reused Modified write when consecutive store reuse skips that lookup (unless
+a lookahead already counted the record). Each additional write combined by
+the L1D counts as an access and a buffer hit
 on acceptance, even before permission arrives. With the post-commit
 write buffer, the L1D sees drain writes. Stores that merge into a single
 drain contribute one write to this accounting. Cached SC
@@ -1523,9 +1528,10 @@ An unrelated LR keeps its reservation eligibility.
 Invalidation covers L1D, L0, live read slots, reservations
 and returned-load observations held until retirement. Delayed invalidated
 LR responses cannot establish a reservation, and stale responses cannot
-refill L0. Loads blocked by a pending store or selected atomic are parked so
-that unrelated rows can issue. Cut admission and replay marking run in
-parallel with the probe's array lookup and state update. The probe reply
+refill L0. Matching loads that cannot try a local result, or loads blocked
+by a selected atomic, are parked until a holder changes so that unrelated
+rows can issue. Cut admission and replay marking run in parallel with the
+probe's array lookup and state update. The probe reply
 waits for both operations. An admission answer is clean when the CPU holds
 nothing for the line: no L0 entry at its dword indices, no cached load or
 reservation on it, and no live or pending observation of it. A clean cut
