@@ -7926,6 +7926,9 @@ stop the download immediately.
 Each attempt extracts into a fresh temporary directory; only a completed
 download is copied into the model store. Retry allowances fit within the
 existing job setup budgets, including the vector job's five-minute fetch step.
+The download policy lives in `ci_transfers.py` and is loaded by consumers
+that fetch simulator artifacts. Changing that policy alone preserves model
+cache keys. The consumer still verifies the downloaded model before use.
 
 Cocotb consumers verify the run, checkout, Docker image, compiler arguments,
 source contents and checksums of the executable and its Verilator build

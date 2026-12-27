@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import hashlib
 import http.client
 import json
@@ -45,6 +47,8 @@ IMAGE_DOWNLOAD_BUDGET = 650
 SUBMODULE_BUDGET = 285
 HOOK_TIMEOUT = 240
 DELAYS = (20, 110)
+SIMULATOR_DOWNLOAD_TIMEOUT = 40
+SIMULATOR_RETRY_DELAYS = (10, 30, 80)
 STREAM_CHUNK_BYTES = 1024 * 1024
 ZIP_LFH_STRUCT = struct.Struct("<4sHHHHHIIIHH")
 ZIP_LFH_SIGNATURE = b"PK\x03\x04"
@@ -91,6 +95,51 @@ def artifact_download_can_retry(message: str) -> bool:
     ):
         return True
     return not PERMANENT_ARTIFACT_DOWNLOAD_ERROR.search(message)
+
+
+@contextmanager
+def downloaded_simulator(artifact: str, parent: Path) -> Iterator[Path]:
+    """Yield a complete simulator download in an isolated temporary directory."""
+    attempts = len(SIMULATOR_RETRY_DELAYS) + 1
+    for attempt in range(attempts):
+        print(
+            f"{artifact}: download attempt {attempt + 1}/{attempts} "
+            f"(timeout {SIMULATOR_DOWNLOAD_TIMEOUT}s)",
+            flush=True,
+        )
+        with TemporaryDirectory(dir=parent) as directory:
+            try:
+                subprocess.run(
+                    [
+                        "gh",
+                        "run",
+                        "download",
+                        os.environ["GITHUB_RUN_ID"],
+                        "--name",
+                        artifact,
+                        "--dir",
+                        directory,
+                    ],
+                    check=True,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=SIMULATOR_DOWNLOAD_TIMEOUT,
+                )
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                if isinstance(error, subprocess.CalledProcessError):
+                    if error.stderr:
+                        print(error.stderr.rstrip(), file=sys.stderr)
+                    if not artifact_download_can_retry(error.stderr or ""):
+                        raise
+                if attempt == attempts - 1:
+                    raise
+                delay = SIMULATOR_RETRY_DELAYS[attempt]
+                retry_message = f"{artifact}: {error}; retrying in {delay}s"
+            else:
+                yield Path(directory)
+                return
+        print(retry_message, flush=True)
+        time.sleep(delay)
 
 
 def transfer(
