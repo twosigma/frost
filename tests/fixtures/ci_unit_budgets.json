@@ -621,9 +621,9 @@
     "vec_red_unit": 33,
     "vec_sha2_group": 21,
     "vec_source_eew": 22,
-    "vec_unit_memorder_v128": 151,
-    "vec_unit_memorder_v256": 225,
-    "vec_unit_memorder_v512": 414,
+    "vec_unit_memorder_v128": 165,
+    "vec_unit_memorder_v256": 244,
+    "vec_unit_memorder_v512": 449,
     "vec_unit_offhead_v128": 18,
     "vec_unit_offhead_v256": 22,
     "vec_unit_offhead_v512": 28,
@@ -664,10 +664,10 @@
     "vec_matrix_engine_off_v256": 182,
     "vec_matrix_exec_v128": 46,
     "vec_matrix_exec_v256": 31,
-    "vec_unit_memorder_zvvm_tile_legacy_v128": 162,
-    "vec_unit_memorder_zvvm_tile_legacy_v256": 282,
-    "vec_unit_memorder_zvvm_tile_v128": 179,
-    "vec_unit_memorder_zvvm_tile_v256": 255,
+    "vec_unit_memorder_zvvm_tile_legacy_v128": 176,
+    "vec_unit_memorder_zvvm_tile_legacy_v256": 301,
+    "vec_unit_memorder_zvvm_tile_v128": 193,
+    "vec_unit_memorder_zvvm_tile_v256": 274,
     "id_stage_vector": 56,
     "sync_dist_ram_fifo": 72,
     "dispatch_raw_int_rf": 86
@@ -3558,9 +3558,9 @@
   "shard_planned_seconds": {
     "Unit Tests A": 2340,
     "Unit Tests B": 7017,
-    "Unit Tests C": 2464,
+    "Unit Tests C": 2483,
     "Unit Tests D": 2366,
-    "Unit Tests E": 3340,
+    "Unit Tests E": 3369,
     "Unit Tests F": 6660,
     "Unit Tests G": 2379,
     "Unit Tests H": 2467,
@@ -6599,6 +6599,11 @@
         "vec_unit_memorder_v128": 8.0,
         "vec_unit_memorder_v256": 22.31,
         "vec_unit_memorder_v512": 66.51
+      },
+      "test_integer_spike": {
+        "vec_unit_memorder_v128": 6.66,
+        "vec_unit_memorder_v256": 8.58,
+        "vec_unit_memorder_v512": 16.17
       }
     }
   }

@@ -27,6 +27,7 @@ source hazards, widening accumulator halves and memory ordering. Mixed
 integer programs check each instruction's enabled bytes and saturation,
 configuration changes and synchronous reset with live work. Restart
 cases sweep active positions, empty bodies and off-head scalar results.
+Seeded mixed integer programs compare individual instructions with Spike.
 Crypto streams check the head bounds service, dependent bypasses, key
 broadcast, empty issues and draining reservations across a speculative flush.
 Masked reductions and viota.m race individual source overwrites and stores of
@@ -3802,3 +3803,35 @@ async def test_integer_restarts(dut: Any) -> None:
         h.writes,
         scalar_cases,
     )
+
+
+@cocotb.test()
+async def test_integer_spike(dut: Any) -> None:
+    """Compare a reproducible mixed integer stream with Spike instruction by instruction."""
+    import os
+
+    from .integer_spike import SpikeStream, program, spike_reference
+    from .test_vec_engine import start_clock_in_reset
+
+    start_clock_in_reset(dut, 10)
+    vlen = len(dut.u_engine.o_xr_data)
+    seeds = os.environ.get("FROST_VEC_INT_SEEDS", str(0xF057 + vlen))
+    with spike_reference() as reference:
+        for raw in seeds.split(","):
+            seed = int(raw, 0)
+            ops = program(vlen, seed)
+            dut._log.info(
+                "Integer Spike VLEN %d seed %#x instructions %d", vlen, seed, len(ops)
+            )
+            h = SpikeStream(dut, seed, reference)
+            await h.bench.reset()
+            await h.transfer(True)
+            await h.program(ops)
+            await h.transfer(False)
+            assert len(h.issues) == len(ops)
+            dut._log.info(
+                "Matched %d Spike instructions, %d writes, seed %#x",
+                len(h.issues),
+                h.writes,
+                seed,
+            )

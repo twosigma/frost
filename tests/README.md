@@ -5163,6 +5163,38 @@ result when `vl` is zero. The test alternates the sign as it walks
 every m8 start at each element width. The three widths check a total
 of 2,016 scalar results.
 
+`test_integer_spike` compares a mixed integer program with the Spike
+library in the project image. It shuffles all 22 SEW and LMUL pairs
+and inserts dependent products, mask operations, permutations,
+reductions and crypto. At every size a carry or borrow mask replaces
+`v0` or the low register of a source. A dependent instruction reads
+the result. The group instructions can also read the preceding
+result twice, broadcast a single register within it or overwrite it,
+as each opcode allows. Each instruction starts with explicit vector
+bounds and rounding mode. The reference enables arithmetic restart
+for the forms accepted with a nonzero start. It clears `vxsat` before
+each instruction to isolate that instruction's flag.
+
+After each instruction the Python model and Spike must agree on all
+32 vector registers, `vl`, `vtype`, `vstart` and `vxsat`. The unit's
+enabled writes are checked against those Spike results, with saturation
+checked on the corresponding writes. Stores verify the final register
+image. The activity log counts input elements from the pre-instruction
+mask. The `empty`, `full` and `mixed` counts describe predicated bodies
+with no enabled elements, all enabled, or some of each. Carry and
+borrow inputs are counted separately. The differential program uses
+undisturbed policies. Directed tests use all four policies and check
+the packed dot extension separately.
+
+The default program seed is `0xf057 + VLEN`. To replay one or more
+seeds, supply a comma-separated list of decimal or prefixed integers.
+This selects the input data and instructions independently of the
+simulator initialization seed.
+
+```bash
+FROST_VEC_INT_SEEDS=0x1270000,0x1270001 ./scripts/frost.py cocotb vec_unit_memorder_v256 --testcase test_integer_spike
+```
+
 For all 46 multiply, MAC, packed dot and reduction forms, the unit benches
 check consecutive lane launches, tagged write addresses and byte
 enables, including fractional groups, restart boundaries and legal overlap.
@@ -8477,9 +8509,9 @@ shard checks require each unit bench to appear once.
 | --- | ---: | ---: | ---: | --- |
 | Unit Tests A | 4 | 76 | 2,340 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
-| Unit Tests C | 4 | 16 | 2,464 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
+| Unit Tests C | 4 | 16 | 2,483 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 68 | 2,366 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
-| Unit Tests E | 4 | 45 | 3,340 | Includes `dmmu_pa56`, tile and matrix tests |
+| Unit Tests E | 4 | 45 | 3,369 | Includes `dmmu_pa56`, tile and matrix tests |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,379 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
 | Unit Tests H | 4 | 128 | 2,467 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
@@ -9770,9 +9802,11 @@ the physical page, fault address and restart index for either half.
 The tile profile admits 470 encodings and rejects 7,722. With tiles
 disabled it admits 214 and rejects 7,978. The runner supplies
 the effective switches to firmware that checks the full `vtype` value.
-The RVV architecture, reference and random differential tests run with
-the matrix extension switched off. They do not check the shipped
-configuration with the upper `vtype` fields active.
+The whole-core RVV architecture, reference and random differential
+tests run with the matrix extension switched off. The vector unit's
+`test_integer_spike` runs in the standard and tile configurations.
+It uses ordinary vector types with the upper `vtype` fields clear.
+It does not check matrix operations or changes to those fields.
 `zvvm_tile_equiv` checks decode priority, walk progression and span
 eligibility in the vector formal job. The span-exit and run covers are
 explicit CLI tasks. The default PMA map reaches eleven exits. The remaining
