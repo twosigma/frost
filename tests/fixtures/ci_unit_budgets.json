@@ -670,7 +670,8 @@
     "vec_unit_memorder_zvvm_tile_v256": 274,
     "id_stage_vector": 56,
     "sync_dist_ram_fifo": 72,
-    "dispatch_raw_int_rf": 86
+    "dispatch_raw_int_rf": 86,
+    "lq_coherence_port": 52
   },
   "hosted_parallel_measurements": {
     "run": 51719284497,
@@ -3457,6 +3458,20 @@
       },
       "coverage_container_peak_bytes": 196943872,
       "random_start_seed": "dispatch-20261227",
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "6c8652d0c04e4a9f2d05888ce37d65116a61632d",
+      "description": "Clean Clang build with eight compiler jobs, one simulation thread, assertions, random start 270915 and toggle coverage. The port test checks pending and resident replay for every tag.",
+      "measured_seconds": {
+        "lq_coherence_port": 23.23
+      },
+      "container_memory_peak_bytes": {
+        "lq_coherence_port": 681521152
+      },
+      "measured_peak_rss_bytes": {
+        "lq_coherence_port": 1096753152
+      },
       "allowance_multiplier": 2.2
     }
   ],
@@ -6485,6 +6500,10 @@
     },
     "vec_matrix_exec": {
       "bytes": 1000000000,
+      "source": "assumed"
+    },
+    "lq_coherence_port": {
+      "bytes": 1400000000,
       "source": "assumed"
     }
   },

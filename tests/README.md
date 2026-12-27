@@ -1664,6 +1664,7 @@ by key. The runner checks that every required case ran, so omit `--testcase`.
 ./scripts/frost.py cocotb frost_cache_sequences_32
 ./scripts/frost.py cocotb frost_cache_sequences_64
 ./scripts/frost.py cocotb cache_dma_peer
+./scripts/frost.py cocotb lq_coherence_port
 ```
 
 Both `frost_cache_sequences_*` keys use `frost_cache_test_harness` with
@@ -1691,6 +1692,19 @@ exact replay mask and cancellation of a matching LR before the DMA write
 can enter L2. `test_dma_late_reply` checks that a stale reply cannot refill
 L0 and that a new LR or AMO waits for release. This pairing exercises the
 component interface independently of the CPU's home-based coherence path.
+
+`lq_coherence_port` drives the port alone. On its load queue invalidation
+pulse, `test_pending_observation` presents a load's first observation.
+The next cycle compares the line while this observation is still in
+the pipeline register. The test checks the exact replay mask at done
+for every tag, with matching and unrelated lines in both the register
+and the table.
+
+In the hart, the L1D holds the load queue from probe capture through
+replay marking. This blocks L0 hits, store forwarding and both normal
+and speculative read launches. No observation can arrive on the
+invalidation pulse. Live observations at comparison time are already in
+the table. A clean admission skips invalidation entirely.
 
 `coherence_full_line_pressure` delays one store miss that will replace a
 dirty upper sector. Eight consecutive stores to the original block acquire
@@ -7723,7 +7737,7 @@ all of them.
 | Module | Cover point | Event |
 | --- | --- | --- |
 | `lq_coherence_port` | `cover_dma_write_replays_load` | A DMA write invalidates a line that an executed, unretired load read, and the load is flagged for replay |
-| `lq_coherence_port` | `cover_dma_write_replays_pending_observation` | The same, for a load whose observation is still in the port's pipeline register |
+| `lq_coherence_port` | `cover_dma_write_replays_pending_observation` | A load observation arrives on the invalidation pulse and matches one cycle later. Only the standalone unit test drives this case. The hart holds the load queue throughout invalidation |
 | `lq_coherence_port` | `cover_dma_admission_waits_for_atomic` | A DMA write's admission waits for an AMO or LR between its read and its write |
 | `lq_coherence_port` | `cover_dma_admission_clean` | A DMA write's admission finds its line clean |
 | `lq_coherence_port` | `cover_dma_admission_held` | A DMA write's admission finds its line held |
@@ -8490,7 +8504,7 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 621 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 45 in E,
+The ten jobs run 622 benches, with 77 in A, 24 in B, 16 in C, 68 in D, 45 in E,
 121 in F, 93 in G, 128 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
@@ -8514,7 +8528,7 @@ shard checks require each unit bench to appear once.
 
 | Shard | Workers | Benches | Planned seconds (`shard_planned_seconds`) | Notes |
 | --- | ---: | ---: | ---: | --- |
-| Unit Tests A | 4 | 76 | 2,340 | Default complement shard |
+| Unit Tests A | 4 | 77 | 2,340 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
 | Unit Tests C | 4 | 16 | 2,483 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 68 | 2,367 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
@@ -8819,9 +8833,11 @@ four runner cores via `heavy-build.lock`, while lighter unit benches backfill
 beside them within the 11.5 GB ceiling (leaving ample headroom for host OS,
 Docker and the hosted runner agent on 16 GB runners). In
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json),
-`toplevel_memory_peak_bytes` records measured peaks for all 204 unit toplevels
-(203 measured locally under Clang in hosted run 51719284497 and `vec_unit`
-retaining its 2.0 GB measured local build peak). `case_memory_peak_bytes`
+`toplevel_memory_peak_bytes` lists 208 unit tops. Of these, 204 have
+measurements in `memory_peak_measurements` and four have estimated
+reservations. The 1.4 GB reservation for `lq_coherence_port` includes
+headroom over a 1.10 GB local peak RSS with toggle coverage.
+`case_memory_peak_bytes`
 records bench-specific reservations for the 9 vector full-core builds
 (6.5-7.0 GB), the two failed `coherent_zero_c0*` benches (8.1 GB conservative
 prior ceiling) and the two Unit Tests J benches (3.8 GB). Benches without either
@@ -9723,7 +9739,7 @@ coverage across every architecture:
   scalar BRAM + DDR programs plus all non-empty BRAM unit shards (`81` Verilator
   rows when `supports_vector=False`, omitting all-vector unit shards such as
   `Unit Tests J` and rewriting mixed-shard `pytest_filter` expressions to
-  preserve all `483` scalar unit tests across the remaining `9` unit shards;
+  preserve all `484` scalar unit tests across the remaining `9` unit shards;
   `84` rows including all `10` unit shards when `supports_vector=True`), PA
   boundary checks, scalar architecture compliance
   (`10` rows when `supports_vector=False`, `11` with `Zfa_H` when

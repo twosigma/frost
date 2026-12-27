@@ -146,6 +146,7 @@ tomasulo/store_queue/test_store_wbuf.py 6
 tomasulo/tomasulo_wrapper/test_cl_product_wakeup.py 1
 tomasulo/tomasulo_wrapper/test_coherent_stream_order.py 6
 tomasulo/tomasulo_wrapper/test_hitpath_probe_order.py 1
+tomasulo/tomasulo_wrapper/test_lq_coherence_port.py 1
 tomasulo/tomasulo_wrapper/test_store_buffer.py 2
 tomasulo/tomasulo_wrapper/test_tomasulo_perf_counters.py 1
 tomasulo/tomasulo_wrapper/test_tomasulo_wrapper.py 1
