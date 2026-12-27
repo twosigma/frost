@@ -253,6 +253,29 @@ run benefits from loading the eight words together.
 | 8 packed | 1.703 | 1.886 | 1.541 | 1.426 |
 | 32 packed | 5.480 | 5.257 | 2.982 | 3.051 |
 
+### Attention and vector reductions
+
+`vec_decode` checks a 48-feature attention head with FP16 or FP32 key
+and value storage. Four dot products share a tree of pairwise additions.
+FP16 storage supports both FP32 inputs and queries and probabilities
+rounded to FP16. The sums use FP32. The checks cover a partial group,
+non-unit row padding, masked softmax, layer and RMS normalization, rotary
+pairs and first-maximum greedy selection. They compare with scalar results
+and print `<<PASS>>` or `<<FAIL>>`.
+
+Use round-to-nearest with ties to even. Softmax subtracts the maximum
+before applying the scale and discards exponential terms below exp(−87).
+The kernels assume finite, in-range inputs except for masked scores.
+Floating-point addition order can affect results. See
+[`decode.h`](apps/vec_decode/decode.h) for the argument conventions.
+Run at VLEN 256 or substitute 512.
+
+```bash
+./scripts/frost.py run make -C hw/sim/native run APP=vec_decode \
+    ASSERTIONS=1 RUNTIME_DDR=1 FROST_VERILATOR_EXTRA_ARGS="-GVECTOR=1 -GVLEN=256" \
+    MAX_CYCLES=3500000
+```
+
 ### Memory configuration
 
 The cached-DDR atomic self-test checks sign-extended word load reservations
@@ -664,6 +687,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `vec_dot4_q4_bench/` | Packed 4-bit matrix-vector kernels at VLEN 256 and 512. The benchmark checks every FP32 word, the FP flags and the vector CSRs against a scalar reference for one to four blocks of 32 columns in all five rounding modes. It times two matrices. [`FROST_Q4_KERNEL`](#packed-4-bit-kernels) selects the kernel to time |
 | `vec_dot_macs/` | [Useful MACs per cycle](#useful-macs-per-cycle) for Q4_0 and Q8_0 matrix-vector and matrix-matrix products at VLEN 256 and 512 |
 | `vec_dot_rows/` | [Short row groups](#short-row-groups) for Q4_0 and Q8_0 with widening multiplies and packed dots |
+| `vec_decode/` | [Attention and vector reductions](#attention-and-vector-reductions) with FP16 and FP32 inputs |
 | `fs_off_test/` | F, D, Zfh and Zfa instructions with `mstatus.FS` Off: illegal-instruction ahead of access and misaligned faults, no device read by a trapping FP load, and `mstatus.FS` writes, through `mstatus` or `sstatus`, that apply from the next instruction; FP dirty state for every half-precision instruction, halfword store forwarding, Zcd denials and, with FS enabled, FCLASS.H, reserved half-precision encodings and FCVTMOD rounding controls |
 | `full_line_test/` | Full-line cached-DDR stores without fill and overlapping store-queue writes: gapped, unaligned and partial memset and copy streams, stores squashed inside a gathered line by a mispredicted branch or a faulting load, ordering after overlapped stores (store-to-load forwarding, `fence`, `fence.i`, `cbo.clean`/`flush`/`inval`/`zero`, LR/SC), and DMA reads and writes racing the no-fill window |
 | `hello_world/` | Prints a numbered greeting and the cycle-count delta once a second by default. The opt-in periodic simulation uses a shorter period. This is the initial BRAM program (VCU118 boots `bootrom`) |
