@@ -12,9 +12,19 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c decode.c
+SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c decode.c build/heads.c
 INCLUDE_DIR := ../vec_common
 FROST_MARCH_EXTENSIONS := imafdcv_zicsr_zicntr_zifencei_zfhmin_zvfh_zvl256b
 APP_TUNE_FLAGS := -fno-tree-vectorize
 UNROLL_LOOPS :=
 include ../../common/common.mk
+
+build/heads.c: generate.py
+	mkdir -p build
+	python3 $< > $@.tmp
+	mv $@.tmp $@
+
+clean: clean-heads
+.PHONY: clean-heads
+clean-heads:
+	rm -f build/heads.c build/heads.c.tmp

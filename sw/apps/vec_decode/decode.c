@@ -44,12 +44,14 @@ finish(float *out, size_t count, vfloat32m2_t a, vfloat32m2_t b, vfloat32m2_t c,
         v = __riscv_vset_v_f32m2_f32m8(v, 2, c);
         v = __riscv_vset_v_f32m2_f32m8(v, 3, d);
     } else {
-        vfloat32m4_t ab = __riscv_vslideup_vx_f32m4(
-            __riscv_vlmul_ext_v_f32m2_f32m4(a), __riscv_vlmul_ext_v_f32m2_f32m4(b), 16, 32);
-        vfloat32m4_t cd = __riscv_vslideup_vx_f32m4(
-            __riscv_vlmul_ext_v_f32m2_f32m4(c), __riscv_vlmul_ext_v_f32m2_f32m4(d), 16, 32);
-        v = __riscv_vslideup_vx_f32m8(
-            __riscv_vlmul_ext_v_f32m4_f32m8(ab), __riscv_vlmul_ext_v_f32m4_f32m8(cd), 32, 64);
+        /* Each partial occupies the first register of a pair at VLEN 512.
+         * Concatenate those registers before reducing 64 adjacent lanes. */
+        vfloat32m4_t packed = __riscv_vundefined_f32m4();
+        packed = __riscv_vset_v_f32m1_f32m4(packed, 0, __riscv_vget_v_f32m2_f32m1(a, 0));
+        packed = __riscv_vset_v_f32m1_f32m4(packed, 1, __riscv_vget_v_f32m2_f32m1(b, 0));
+        packed = __riscv_vset_v_f32m1_f32m4(packed, 2, __riscv_vget_v_f32m2_f32m1(c, 0));
+        packed = __riscv_vset_v_f32m1_f32m4(packed, 3, __riscv_vget_v_f32m2_f32m1(d, 0));
+        v = __riscv_vlmul_ext_v_f32m4_f32m8(packed);
     }
     vfloat32m4_t p = PAIRS(m8, m4, v, 32);
     vfloat32m2_t q = PAIRS(m4, m2, p, 16);
@@ -163,9 +165,16 @@ static vfloat32m2_t exponential(vfloat32m2_t x, size_t n)
 {
     vbool16_t tiny = __riscv_vmflt_vf_f32m2_b16(x, -87, n);
     x = __riscv_vfmax_vf_f32m2(x, -87, n);
-    vint32m2_t power = __riscv_vfcvt_x_f_v_i32m2(__riscv_vfmul_vf_f32m2(x, 0x1.715476p0f, n), n);
+    /* At 1.5 * 2^23 the FP32 spacing is one. A single fused operation
+     * rounds x / log(2) to that grid. The bias is divisible by 512,
+     * so only the rounded integer contributes to the low nine bits.
+     * For x in [-87, 0] its value lies in [-126, 0]. */
+    const float bias = 0x1.8p23f;
+    vfloat32m2_t grid =
+        __riscv_vfmacc_vf_f32m2(__riscv_vfmv_v_f_f32m2(bias, n), 0x1.715476p0f, x, n);
+    vint32m2_t power = __riscv_vreinterpret_v_f32m2_i32m2(grid);
     vfloat32m2_t r =
-        __riscv_vfnmsac_vf_f32m2(x, 0x1.62e43p-1f, __riscv_vfcvt_f_x_v_f32m2(power, n), n);
+        __riscv_vfnmsac_vf_f32m2(x, 0x1.62e43p-1f, __riscv_vfsub_vf_f32m2(grid, bias, n), n);
     vfloat32m2_t y = __riscv_vfmv_v_f_f32m2(1.0f / 5040, n);
     static const float coeff[] = {1.0f / 720, 1.0f / 120, 1.0f / 24, 1.0f / 6, 0.5f, 1, 1};
     for (unsigned i = 0; i < sizeof coeff / sizeof *coeff; ++i)
@@ -177,26 +186,31 @@ static vfloat32m2_t exponential(vfloat32m2_t x, size_t n)
 
 int normalize_scores(float *scores, size_t n, float scale)
 {
-    float max = -__builtin_inff();
-    for (size_t i = 0; i < n;) {
+    if (!n)
+        return 0;
+    /* Keep the maxima and partial sums in lanes across all chunks.
+     * Preserve earlier lanes when the final chunk is shorter. */
+    size_t lanes = __riscv_vsetvl_e32m2(n);
+    vfloat32m2_t maxima = __riscv_vle32_v_f32m2(scores, lanes);
+    for (size_t i = lanes; i < n;) {
         size_t vl = __riscv_vsetvl_e32m2(n - i);
-        float m = maximum(__riscv_vle32_v_f32m2(scores + i, vl), vl);
-        if (m > max)
-            max = m;
+        vfloat32m2_t x = __riscv_vle32_v_f32m2(scores + i, vl);
+        maxima = __riscv_vfmax_vv_f32m2_tu(maxima, maxima, x, vl);
         i += vl;
     }
+    float max = maximum(maxima, lanes);
     if (max == -__builtin_inff())
         return 0;
-    float sum = 0;
+    vfloat32m2_t sums = __riscv_vfmv_v_f_f32m2(0, lanes);
     for (size_t i = 0; i < n;) {
         size_t vl = __riscv_vsetvl_e32m2(n - i);
         vfloat32m2_t z = __riscv_vfsub_vf_f32m2(__riscv_vle32_v_f32m2(scores + i, vl), max, vl);
         vfloat32m2_t e = exponential(__riscv_vfmul_vf_f32m2(z, scale, vl), vl);
         __riscv_vse32_v_f32m2(scores + i, e, vl);
-        sum += sum_lanes(e, vl);
+        sums = __riscv_vfadd_vv_f32m2_tu(sums, sums, e, vl);
         i += vl;
     }
-    float inv = 1 / sum;
+    float inv = 1 / sum_lanes(sums, lanes);
     for (size_t i = 0; i < n;) {
         size_t vl = __riscv_vsetvl_e32m2(n - i);
         vfloat32m2_t x = __riscv_vle32_v_f32m2(scores + i, vl);

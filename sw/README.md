@@ -258,16 +258,30 @@ run benefits from loading the eight words together.
 `vec_decode` checks a 48-feature attention head with FP16 or FP32 key
 and value storage. Four dot products share a tree of pairwise additions.
 FP16 storage supports both FP32 inputs and queries and probabilities
-rounded to FP16. The sums use FP32. The checks cover a partial group,
+rounded to FP16. The sums use FP32. At VLEN 512 only the first
+register of each key subtotal is live. Concatenating those four registers
+avoids slides of partially filled groups. The checks cover a partial group,
 non-unit row padding, masked softmax, layer and RMS normalization, rotary
 pairs and first-maximum greedy selection. They compare with scalar results
 and print `<<PASS>>` or `<<FAIL>>`.
 
 Use round-to-nearest with ties to even. Softmax subtracts the maximum
 before applying the scale and discards exponential terms below exp(−87).
+It keeps maxima and exponential sums in lanes until the last chunk.
+Each pass ends with one reduction over the first chunk's lane count.
 The kernels assume finite, in-range inputs except for masked scores.
 Floating-point addition order can affect results. See
 [`decode.h`](apps/vec_decode/decode.h) for the argument conventions.
+Each `HEAD` line reports the mode, repeat flag and simulated cycles for
+key products, softmax, value accumulation and their sum. Mode 0 uses FP16
+storage with FP32 queries and probabilities. Mode 1 also rounds those two
+inputs to FP16. Mode 2 uses FP32 throughout. The driver times 128 live
+positions at stride 288 with a warm query, separate key and value arrays
+per mode and a shared score row and output in cached DDR. Each first
+pass is followed by a repeat on the same arrays. Stage times include a
+vector drain, fence and clock read. Every result is checked against a
+double-precision reference after timing.
+
 Run at VLEN 256 or substitute 512.
 
 ```bash
@@ -687,7 +701,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `vec_dot4_q4_bench/` | Packed 4-bit matrix-vector kernels at VLEN 256 and 512. The benchmark checks every FP32 word, the FP flags and the vector CSRs against a scalar reference for one to four blocks of 32 columns in all five rounding modes. It times two matrices. [`FROST_Q4_KERNEL`](#packed-4-bit-kernels) selects the kernel to time |
 | `vec_dot_macs/` | [Useful MACs per cycle](#useful-macs-per-cycle) for Q4_0 and Q8_0 matrix-vector and matrix-matrix products at VLEN 256 and 512 |
 | `vec_dot_rows/` | [Short row groups](#short-row-groups) for Q4_0 and Q8_0 with widening multiplies and packed dots |
-| `vec_decode/` | [Attention and vector reductions](#attention-and-vector-reductions) with FP16 and FP32 inputs |
+| `vec_decode/` | [Attention and vector reductions](#attention-and-vector-reductions) with FP16 and FP32 inputs and per-stage cycle counts |
 | `fs_off_test/` | F, D, Zfh and Zfa instructions with `mstatus.FS` Off: illegal-instruction ahead of access and misaligned faults, no device read by a trapping FP load, and `mstatus.FS` writes, through `mstatus` or `sstatus`, that apply from the next instruction; FP dirty state for every half-precision instruction, halfword store forwarding, Zcd denials and, with FS enabled, FCLASS.H, reserved half-precision encodings and FCVTMOD rounding controls |
 | `full_line_test/` | Full-line cached-DDR stores without fill and overlapping store-queue writes: gapped, unaligned and partial memset and copy streams, stores squashed inside a gathered line by a mispredicted branch or a faulting load, ordering after overlapped stores (store-to-load forwarding, `fence`, `fence.i`, `cbo.clean`/`flush`/`inval`/`zero`, LR/SC), and DMA reads and writes racing the no-fill window |
 | `hello_world/` | Prints a numbered greeting and the cycle-count delta once a second by default. The opt-in periodic simulation uses a shorter period. This is the initial BRAM program (VCU118 boots `bootrom`) |

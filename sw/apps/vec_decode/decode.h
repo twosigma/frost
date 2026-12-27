@@ -19,7 +19,7 @@
 
 #include <stddef.h>
 
-/* RV64 V + Zvfh, VLEN >= 256. Use round-to-nearest, ties to even.
+/* RV64 V + Zvfh, VLEN 256 or 512. Use round-to-nearest, ties to even.
  * Arguments have natural alignment and
  * finite inputs in the ordinary range of the indicated arithmetic.
  * The head contains 48 features. Strides count samples per position,
