@@ -4409,7 +4409,7 @@ def _main() -> int:
     parser.add_argument(
         "--coremark-baseline",
         type=Path,
-        help="Complete CoreMark record for this board and CPU clock",
+        help="Complete measured CoreMark reference for this board and CPU clock",
     )
     parser.add_argument(
         "--keep-going",
@@ -4667,6 +4667,11 @@ def _main() -> int:
             parser.error(
                 f"CoreMark setup: {error}\nFix the configuration or pass --skip-coremark"
             )
+        print(
+            f"CoreMark checkout is at FROST revision {record.commit}. "
+            f"The measured reference uses {baseline.commit}.",
+            flush=True,
+        )
 
     # The debug and ECC stages use JTAG only; the UART check matters to the rest.
     uses_uart = any(stage not in (DEBUG_STAGE, ECC_STAGE) for stage in selected)
