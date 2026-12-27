@@ -16,6 +16,7 @@
 
 // Pointwise capture, release, allocation and launch with arbitrary current state.
 module lq_capture_equiv #(
+    parameter bit STORE_STRB_PMA_CHECKED = 1'b0,
     parameter bit CACHE_NORMAL_MEMORY = 1'b0,
     parameter int unsigned DEPTH = riscv_pkg::LqDepth,
     parameter bit ENABLE_L0_FAST_PATH = 1'b1,
@@ -34,6 +35,9 @@ module lq_capture_equiv #(
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes
 ) (
+    input logic i_cache_invalidate_block,
+    input logic i_coherent_atomic_live,
+    input logic i_coherent_store_push,
     input logic i_coherent_cut_hold,
     input logic [riscv_pkg::XLEN-1:0] i_coherent_cut_addr,
     input logic [7:0] i_coherent_block_valid,
@@ -98,6 +102,7 @@ module lq_capture_equiv #(
   (* anyseq *) logic [riscv_pkg::XLEN-1:0] p_stage_address;
   riscv_pkg::fu_complete_t p_fu_complete;
   load_queue #(
+      .STORE_STRB_PMA_CHECKED(STORE_STRB_PMA_CHECKED),
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
       .DEPTH(DEPTH),
       .ENABLE_L0_FAST_PATH(ENABLE_L0_FAST_PATH),
@@ -113,6 +118,9 @@ module lq_capture_equiv #(
       .CACHED_BASE(CACHED_BASE),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES)
   ) dut (
+      .i_cache_invalidate_block(i_cache_invalidate_block),
+      .i_coherent_atomic_live(i_coherent_atomic_live),
+      .i_coherent_store_push(i_coherent_store_push),
       .i_coherent_cut_hold(i_coherent_cut_hold),
       .i_coherent_cut_addr(i_coherent_cut_addr),
       .i_coherent_cut_capture_addr(i_coherent_cut_addr),
@@ -197,6 +205,11 @@ module lq_capture_equiv #(
   (* anyseq *) logic p_stage_misaligned;
   (* anyseq *) logic [1:0] p_stage_size;
   (* anyseq *) logic p_sector_hold;
+  (* anyseq *) logic p_park_hold;
+  (* anyseq *) logic p_group;
+  (* anyseq *) logic p_group_d;
+  (* anyseq *) logic p_region;
+  (* anyseq *) logic p_inval2;
   (* anyseq *) logic p_older_amo;
   (* anyseq *) logic p_resp_bypass_ok;
   (* anyseq *) logic p_cdb_available;
@@ -265,6 +278,25 @@ module lq_capture_equiv #(
   (* anyseq *) logic p_phase2_d;
   (* anyseq *) logic [DEPTH-1:0] p_inflight_d;
 
+  // The first push after an empty set starts the group. A disqualified
+  // group stays disqualified across combines until an empty set is seen.
+  wire holders = |i_coherent_block_valid;
+  wire plain = i_cache_invalidate_valid && |i_cache_store_strb &&
+      !i_cache_invalidate_block && !i_coherent_cut_hold;
+  if (STORE_STRB_PMA_CHECKED) begin : gen_group
+    wire qualified = i_coherent_store_push ? plain : holders;
+    always_comb begin
+      p_group_next :
+      assert (p_group_d == (i_rst_n && !i_coherent_atomic_live &&
+          qualified && (!holders || p_group)));
+    end
+  end
+  wire allow_local = STORE_STRB_PMA_CHECKED && p_group && !i_coherent_atomic_live &&
+      p_region && !p_stage_misaligned && !p_is_lr && !p_is_amo && !p_is_mmio &&
+      !p_address_fault && !i_coh_admit_pulse && !(|i_coh_block_valid) &&
+      !i_coh_inval_valid && !p_inval2 && !(i_cache_invalidate_valid && i_cache_invalidate_block);
+  wire reference_park = p_sector_hold && !allow_local;
+
   wire reference_ordinary = !p_is_lr && !p_is_amo && !p_hold;
   wire reference_head = !p_hold && !((p_is_lr || p_is_amo) && (i_coh_admit_pulse || !p_hold_valid));
   wire reference_disambiguated = p_no_older || i_sq_empty ||
@@ -280,7 +312,7 @@ module lq_capture_equiv #(
       !i_sq_empty && i_sq_all_older_addrs_known && i_sq_forward.can_forward &&
       !p_is_mmio && !p_is_lr && !p_is_amo;
   wire reference_memory = reference_release &&
-      ((!i_mem_bus_busy && !p_cached_hold) ||
+      ((!p_sector_hold && !i_mem_bus_busy && !p_cached_hold) ||
        (ENABLE_L0_FAST_PATH && p_cacheable && (!i_mem_bus_busy || i_l0_hit_allowed) &&
         p_hit && !p_is_mmio && !p_is_lr && !p_is_amo));
   wire reference_clear_choice = reference_forward ||
@@ -289,8 +321,8 @@ module lq_capture_equiv #(
       !i_coherent_cut_hold && reference_clear_choice;
   wire reference_fault = !p_local_hold && !p_resp_bypass_ok && reference_eligible &&
       p_address_fault && !i_flush_en && p_cdb_available && !p_issue_cdb_fire;
-  wire reference_for_take = reference_ready || p_sector_hold || p_older_amo || reference_fault;
-  wire reference_for_clear = (!p_sector_hold && reference_ready) || p_older_amo || reference_fault;
+  wire reference_for_take = reference_ready || reference_park || p_older_amo || reference_fault;
+  wire reference_for_clear = (!reference_park && reference_ready) || p_older_amo || reference_fault;
   wire reference_clear = p_pending && reference_for_clear;
   wire [3:0] pending_copies = {p_pending_copy, p_pending};
   logic [3:0] reference_take;
@@ -332,7 +364,9 @@ module lq_capture_equiv #(
     assign reference_launch_choice[drained] = !i_flush_en && !i_flush_all &&
         p_issue_by_drain[drained] && !p_cached_hold && p_entry_valid && !p_older_amo;
   end
-  wire reference_launch = !p_local_hold && reference_launch_choice[i_sq_committed_empty];
+  // Local completion may use the relaxed permission. Every read uses the raw conflict.
+  wire reference_launch = !i_coherent_cut_hold && !p_sector_hold &&
+      reference_launch_choice[i_sq_committed_empty];
   wire reference_issue_fire = p_cdb_available && p_issue_cdb_found && !i_flush_en;
   wire reference_response_fire = p_cdb_available && !reference_issue_fire &&
       !i_flush_all && p_response_bypass && !i_flush_en;
@@ -367,6 +401,8 @@ module lq_capture_equiv #(
     assert (p_bypass_fire == reference_bypass_fire);
     assert (p_free_entry == reference_free_entry);
     assert (p_sector_hold == reference_sector_hold);
+    assert (p_park_hold == reference_park);
+    assert (p_local_hold == (i_coherent_cut_hold || reference_park));
     assert (((p_take_basis[2] & ~p_take_basis[0]) == 0) &&
         ((p_take_basis[0] & ~p_take_basis[1]) == 0) &&
         (!p_clear_basis[2] || p_clear_basis[0]) &&
