@@ -8581,9 +8581,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.lib.test_dc_fifo",
         hdl_toplevel_module="dc_fifo",
         description=(
-            "UART transmit FIFO bursts, pointer wrap, full drain, reset and status across two clocks"
+            "UART transmit FIFO bursts, pointer wrap, full drain, reset, "
+            "write-side clear and status across two clocks"
         ),
-        verilator_extra_args=("-GDEPTH=128", "-GALMOST_FULL_MARGIN=64"),
+        verilator_extra_args=(
+            "-GDEPTH=128",
+            "-GALMOST_FULL_MARGIN=64",
+            "-GCLEAR_FROM_WRITE=1",
+        ),
     ),
     **{
         name: CocotbRunConfig(
@@ -8599,7 +8604,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "uart_rx_backpressure": CocotbRunConfig(
         python_test_module="cocotb_tests.test_uart_rx_backpressure",
         hdl_toplevel_module="uart_rx",
-        description="UART RX phase and baud offsets, framing, backpressure, break duration, clear and recovery",
+        description=(
+            "UART RX phase and baud offsets, framing, backpressure, break duration, "
+            "clear and ready at frame publication, and reset recovery"
+        ),
         unit_shard="g",
         verilator_extra_args=("-GCLK_FREQ_HZ=1843200",),
     ),
