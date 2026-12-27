@@ -1466,7 +1466,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_mixed_mac", "w16_mixed_bmc"): 180,
     ("vec_mixed_mac", "w16_mixed_cover"): 180,
     ("vec_mixed_mac", "w32_mixed_bmc"): 180,
-    ("vec_mixed_mac", "w32_mixed_cover"): 180,
+    ("vec_mixed_mac", "w32_mixed_cover"): 240,
     ("vec_fp_lane_dead_ff_equiv", "general_cover"): 2640,
     ("coherent_cpu", "coh_lq_reg_sector_prove"): 2640,
 }

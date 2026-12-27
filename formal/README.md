@@ -5400,10 +5400,12 @@ registered write port at 12 and 13. The 24 frames include ten more idle
 clocks, a full read-to-write latency, through cycle 23. The port must
 hold the final address, enables and data with write disabled. Each
 20-frame cover task witnesses both destination writes for all three forms.
-Adjacent vector elements +1 and −1 must produce +2 and −2, so repeating
-a scalar cannot witness the vector form. The six tasks run in Core and
-vector serial 1. Each 180-second limit exceeds 2.2 × 1.10 times the
-longest measured run of 34.272 CPU seconds including the runner.
+Multiplying unsigned `vs2` elements of 2 by adjacent signed `vs1` elements
++1 and −1 must produce +2 and −2, so repeating a scalar cannot witness the
+vector form. The six tasks run in Core and vector serial 1.
+The 32-bit cover allows 240 seconds for a run of 75.86 CPU seconds.
+The other five tasks allow 180 seconds each. These limits include the
+2.2 × 1.10 margin on the complete runner command.
 
 ### Integer writeback and packed arithmetic
 
@@ -5431,8 +5433,22 @@ shifts and signed fractional multiply from issue through the registered
 write. The high-half product lies in the signed 32-bit product interval.
 The other three partial products remain arbitrary.
 
+At VLEN 128 the packed multiplier indexes 16 activity bits. For SEW 8,
+widening uses slots 0 through 7 and ordinary products also use slots 8
+through 15. The unsigned byte index keeps the upper slots in range. The
+frozen `gold_vec_int_exec.sv` uses a three-bit index into eight activity
+bits. Its widening path needs index 7 to be unsigned. Ordinary products
+use the low eight byte enables.
+
+The script checks the four multiplier signals before substituting
+partial products in the width tasks. The product and division checks
+each cut seven unrelated result signals. The division check also
+verifies both lane outputs are present before supplying the response.
+
 The `div_bmc` task selects **all four** dividend widths at the common
-64-bit lane with free rounding inputs on every edge. It checks launch,
+64-bit lane with free rounding inputs on every edge. The scalar and
+vector second operands are independent. The request must select the
+operand named by the instruction form at cycle 6. It checks launch,
 argument extension, quotient/remainder selection, return, enabled
 bytes and idle with an arbitrary response word for every latency
 from two through 36 edges. In `div_prove` the
@@ -5889,7 +5905,7 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, isolated FP transactions in mixed streams, two-lane caller checks at both VRF latencies, integer and crypto control, and engine routing with shared completion and enabled writes. Caller and engine comparisons exclude estimates, divide and square root.
 - `fp16_fma_fold_equiv` — FP16 through the shared multiply-add pipeline versus `vec_fma`, FP16 in its scalar configuration versus the vector one, and unchanged FP32 and FP64 results in both.
 - `vec_f2f_widen_equiv` — One-stage FP16-to-FP32 and FP32-to-FP64 widening versus the `vec_f2f` converters.
-- `vec_ordered_sum_equiv` checks the shared ordered-sum conversion, request timing and invalid flag against one converter per format. For each of FP16, FP32 and FP64, two adders with unrelated initial state share reset and the first request. The result, flags and valid at its return age must agree even with independent later operands, rounding modes and valid inputs.
+- `vec_ordered_sum_equiv` checks the shared ordered-sum conversion, request timing and invalid flag against one converter per format. For each of FP16, FP32 and FP64, two adders with unrelated initial state share reset and the first request. The result, flags and valid at its return age must agree even with independent later operands, rounding modes and valid inputs. The FP16 ordered-adder tasks (`add16_*`, `fp16_pipe_*`) are local-only; FP32 and FP64 run in CI.
 
 The half FMA and widening comparisons rely on `fp16_fma_fold_equiv` and
 `vec_f2f_widen_equiv`. The frozen reference lane
