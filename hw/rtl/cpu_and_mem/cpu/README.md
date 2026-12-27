@@ -2291,8 +2291,10 @@ multiply process one 128-bit destination beat at VLEN 128 or one 256-bit
 beat at VLEN 256 and 512. Each enabled byte contributes to writeback
 and only enabled elements can set saturation. The fixed-point path
 drains before the next instruction can use the executor. Fractional
-multiply reuses the packed multiply lanes. Carry, borrow, extension and
-scalar insert use the element path.
+multiply reuses the packed multiply lanes. Carry, borrow and extension
+use the same beat size. A mask result accumulates a bit per element and
+writes once after the last beat. Extensions consume a fraction of a source
+register per beat. Only scalar insert retains its single-element sequence.
 
 Integer and widening-sum reductions use a pipelined tree with two 64-bit lanes
 at VLEN 128 or four at VLEN 256 and 512. Packed mask logical forms from

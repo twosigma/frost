@@ -1,16 +1,22 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_group_group128_cover]": {
-    "seconds": 105.750226,
-    "source": "local-vector-packed-cpu",
-    "memory_peak_bytes": 8046587904,
-    "memory_source": "local-vector-packed-cpu",
+    "memory_peak_bytes": 9350340608,
+    "memory_source": "local-vector-carry-extension",
     "observations": [
       {
         "seconds": 134,
         "source": "recorded-local",
         "memory_peak_bytes": 2004221543,
         "memory_source": "ci-51040281951"
+      },
+      {
+        "seconds": 105.750226,
+        "source": "local-vector-packed-cpu",
+        "memory_peak_bytes": 8046587904,
+        "memory_source": "local-vector-packed-cpu"
       }
-    ]
+    ],
+    "seconds": 121.818893,
+    "source": "local-vector-carry-extension"
   }
 }

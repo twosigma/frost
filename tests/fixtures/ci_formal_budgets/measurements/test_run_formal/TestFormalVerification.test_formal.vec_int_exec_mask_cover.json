@@ -1,9 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_int_exec_mask_cover]": {
-    "seconds": 123.410606,
-    "source": "local-vector-packed-cpu",
-    "memory_peak_bytes": 735535104,
-    "memory_source": "local-vector-packed-cpu",
+    "memory_peak_bytes": 9350340608,
+    "memory_source": "local-vector-carry-extension",
     "observations": [
       {
         "seconds": 81.0,
@@ -16,7 +14,15 @@
             "source": "recorded-local"
           }
         ]
+      },
+      {
+        "memory_peak_bytes": 9350340608,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 56.308618,
+        "source": "local-vector-carry-extension"
       }
-    ]
+    ],
+    "seconds": 123.410606,
+    "source": "local-vector-packed-cpu"
   }
 }

@@ -14,7 +14,7 @@
  *    limitations under the License.
  */
 
-// Follow every fixed-point transaction from a quiescent handoff. All
+// Follow every packed arithmetic transaction from a quiescent handoff. All
 // offered instructions, pair requests, grants, resets and read returns
 // remain free. The two-cycle VRF is checked at the request and response
 // pins, without assuming the registers retain their values between beats.
@@ -89,8 +89,17 @@ module vec_fixed_stream_formal #(
     logic [2:0] form;
     op   = word[31:26];
     form = word[14:12];
+    if (form == 2 && op == 18) begin
+      case (word[19:15])
+        6, 7: return sew >= 1;
+        4, 5: return sew >= 2;
+        2, 3: return sew == 3;
+        default: return 0;
+      endcase
+    end
     if (form == 2 || form == 6) return op >= 8 && op <= 11;
     if (form != 0 && form != 3 && form != 4) return 0;
+    if (op >= 16 && op <= 19) return (form != 3 || op < 18) && (op[0] || !word[25]);
     if (op == 39 || op == 34 || op == 35) return form != 3;
     return op == 32 || op == 33 || op == 42 || op == 43 || (sew != 3 && (op == 46 || op == 47));
   endfunction
@@ -124,6 +133,10 @@ module vec_fixed_stream_formal #(
   wire [4:0] vd = word[11:7];
   wire [4:0] src_a = word[24:20];
   wire [4:0] src_b = word[19:15];
+  wire extend_op = op == 18 && form == 2;
+  wire [1:0] ratio = src_b >= 6 ? 1 : src_b >= 4 ? 2 : 3;
+  wire carry = op >= 16 && op <= 19 && !extend_op;
+  wire mask_result = carry && op[0];
   wire [6:0] first_beat = 7'(start >> ($clog2(Bytes) - sew)) << Half;
   wire [6:0] last_beat = 7'((vl - 16'd1) >> ($clog2(Beat) - sew));
   logic feed, first, wrote, overflow;
@@ -135,7 +148,7 @@ module vec_fixed_stream_formal #(
   logic [VLEN-1:0] mask_q;
   logic [6:0] idx[10];
   logic [1:0] initial_read;
-  logic [Beat-1:0] act, bytes, active_q, enables[3:9];
+  logic [Beat-1:0] cin, act, bytes, active_q, enables[3:9];
   logic [4:0] addr_q;
   logic [Bytes-1:0] en_q;
   logic [VLEN-1:0] data_q;
@@ -151,11 +164,49 @@ module vec_fixed_stream_formal #(
     for (int e = 0; e < Beat; e++) begin
       logic [15:0] number;
       number = base + 16'(e);
+      cin[e] = carry && !word[25] && mask[$clog2(VLEN)'(number)];
       act[e] = (e << sew) < Beat && number >= start && number < vl &&
-          (word[25] || mask[$clog2(VLEN)'(number)]);
+          (carry || word[25] || mask[$clog2(VLEN)'(number)]);
     end
     for (int b = 0; b < Beat; b++) bytes[b] = active_q[b>>sew];
   end
+
+  // Model one mask bit per destination element, in absolute element
+  // order. Snapshot old vd before any update. At read age three, take
+  // the extra arithmetic bit from the last byte of each element. The
+  // arithmetic check proves those bits for every possible input beat.
+  logic [VLEN-1:0] merged, touched;
+  logic [Bytes-1:0] dirty;
+  logic snapshot;
+  wire [15:0] base2 = 16'(idx[2]) << ($clog2(Beat) - sew);
+  always @(posedge clk) begin
+    touched <= VLEN'(active_q) << base2;
+    if (rst || valid) snapshot <= 0;
+    else if (reads[1] && initial_read[1]) begin
+      snapshot <= 1;
+      merged <= rd[2];
+      dirty <= 0;
+    end else if (reads[3]) begin
+      for (int n = 0; n < VLEN; n++) begin
+        if (touched[n]) begin
+          merged[n]  <= dut.fx_hi_mid_q[(((n+1)<<sew)-1)%Beat];
+          dirty[n/8] <= 1;
+        end
+      end
+    end
+  end
+  always_comb
+    if (watch && mask_result) begin
+      if (feed && !first) assert (snapshot || |(reads[1:0] & initial_read));
+      if (reads[0] && !initial_read[0]) assert (snapshot || (reads[1] && initial_read[1]));
+      if (reads[1] && !initial_read[1]) assert (snapshot);
+      if (|reads[4:2] || wb) assert (snapshot);
+      if (snapshot) assert (dut.cm_data_q == merged && dut.cm_be_q == dirty);
+      for (int k = 0; k <= 2; k++) if (reads[k]) assert (idx[k] < (VLEN / Beat));
+      if (reads[2]) assert ((active_q >> (Beat >> sew)) == 0);
+      if (reads[2]) assert ({dut.cm_group_q, dut.cm_low_q} == $clog2(VLEN)'(base2));
+      if (reads[3]) assert (VLEN'(dut.cm_select_q) << (dut.cm_group_ex_q * Beat) == touched);
+    end
 
   // The last read is followed by seven clocks to the registered write,
   // eleven for vsmul. A masked beat consumes the same slot. The monitor
@@ -169,7 +220,7 @@ module vec_fixed_stream_formal #(
       {word, sew, rm, lm, vl, start} <= {insn, width, rounding, grouping, length, restart};
       arg <= scalar;
       if (insn[14:12] == 3)
-        arg <= {{59{(insn[31:26] == 32 || insn[31:26] == 33) && insn[19]}}, insn[19:15]};
+        arg <= {{59{(insn[31:26] inside {16, 17, 32, 33}) && insn[19]}}, insn[19:15]};
       feed <= 0;
       reads <= 0;
       ends <= 0;
@@ -193,7 +244,7 @@ module vec_fixed_stream_formal #(
       ends <= {ends[7:0], feed && last};
       wb <= reads[tap];
       final_beat <= ends[tap];
-      wrote <= wb && (|expected_be);
+      wrote <= wb && (mask_result ? final_beat : extend_op || (|expected_be));
       overflow <= wb && (|(expected_be & dut.fx_sat));
     end
     previous <= rd[1:0];
@@ -206,9 +257,9 @@ module vec_fixed_stream_formal #(
     enables[3] <= bytes;
     for (int k = 4; k <= 8; k++) enables[k] <= enables[k-1];
     enables[9] <= enables[tap];
-    addr_q <= dest;
-    en_q <= Bytes'(expected_be) << (upper ? Beat : 0);
-    data_q <= {(1 + Half) {dut.fx_result}};
+    addr_q <= mask_result ? vd : dest;
+    en_q <= mask_result ? dirty : Bytes'(expected_be) << (upper ? Beat : 0);
+    data_q <= mask_result ? merged : {(1 + Half) {dut.fx_result}};
   end
 
   // The second half uses the preceding response, except that narrowing
@@ -225,6 +276,8 @@ module vec_fixed_stream_formal #(
       assert ({dut.insn_q,dut.sew_q,dut.rm_q,dut.lmul_q,dut.vl_q,dut.vstart_q,dut.scalar_q} ==
               {word,sew,rm,lm,vl,start,arg});
       assert (dut.fx_op && dut.fractional == frac && dut.narrow == clip);
+      assert (dut.extend_op == extend_op && dut.carry_op == carry && dut.carry_mask == mask_result);
+      if (carry || extend_op) assert (!sat && dut.fx_sat == 0);
       assert (drained && !ready && !dut.o_final_read);
       assert (dut.state == (pre ? 1 : done ? 0 : feed ? 37 : 38));
       assert (dut.fx_read == feed && dut.fx_pipe_q == reads && dut.fx_valid_q == wb);
@@ -237,19 +290,23 @@ module vec_fixed_stream_formal #(
       if (feed) begin
         assert (beat <= last_beat && last_beat <= 15 && dut.rd_last_q == last_beat);
         assert (dut.rd_beat_q == beat && dut.rd_first_q == first);
-        assert (ra[0] == 5'(src_a + (clip ? (beat << (1 - Half)) : (beat >> Half))));
+        if (extend_op)
+          assert (ra[0] == 5'(src_a + ((beat >> Half) >> ratio)));
+          else assert (ra[0] == 5'(src_a + (clip ? (beat << (1 - Half)) : (beat >> Half))));
+        if (mask_result) assert (ra[2] == vd);
         assert (ra[1] == 5'(src_b + (beat >> Half)) && ra[3] == 0);
         if (clip && !Half) assert (ra[2] == ra[0] + 5'd1);
         if (Half && beat[0]) assert (reads[0] && !idx[0][0]);
       end
       if (Half && reads[0] && idx[0][0]) assert (reads[1] && !idx[1][0]);
       if (reads[0]) begin
+        if (extend_op) assert (dut.ext_slot_q == (3 + Half)'(idx[0]));
         assert (dut.r1_q.first == initial_read[0] && dut.r1_q.last == ends[0]);
         assert (dut.r1_q.vd == vd + 5'(idx[0] >> Half));
         assert (dut.r1_q.lane == LaneBits'(Half && idx[0][0]));
         assert (!dut.r1_q.wide && dut.r1_q.sew == sew);
         assert (dut.r1_q.base == 16'(idx[0]) << ($clog2(Beat) - sew));
-        assert ({dut.r1_q.start, dut.r1_q.vl, dut.r1_q.vm} == {start, vl, word[25]});
+        assert ({dut.r1_q.start, dut.r1_q.vl, dut.r1_q.vm} == {start, vl, word[25] || carry});
         assert (dut.r1_q.scalar_b == scalar_form && dut.r1_q.scalar == repeated);
         if (frac)
           assert (!dut.r1_q.swap_ac && !dut.r1_q.swap_ab && dut.r1_q.mul_op == vec_pkg::VM_MULH);
@@ -260,14 +317,18 @@ module vec_fixed_stream_formal #(
         assert (dut.ex_q.lane == LaneBits'(Half && idx[1][0]));
         assert (!dut.ex_q.wide && dut.ex_q.sew == sew);
         assert (dut.ex_q.base == 16'(idx[1]) << ($clog2(Beat) - sew));
-        assert ({dut.ex_q.start, dut.ex_q.vl, dut.ex_q.vm} == {start, vl, word[25]});
+        assert ({dut.ex_q.start, dut.ex_q.vl, dut.ex_q.vm} == {start, vl, word[25] || carry});
         assert (dut.ex_q.scalar_b == scalar_form && dut.ex_q.scalar == repeated);
         if (frac)
           assert (!dut.ex_q.swap_ac && !dut.ex_q.swap_ab && dut.ex_q.mul_op == vec_pkg::VM_MULH);
       end
       if (reads[1]) begin
         if (odd) assert (dut.regs_q[1:0] == previous);
-        assert (dut.beat_b == b);
+        assert (dut.beat_b == b && dut.fx_cin == cin);
+        if (extend_op) begin
+          assert (dut.ext_slot_ex_q == (3 + Half)'(idx[1]));
+          assert (dut.operands[0] == (odd ? previous[0] : rd[0]));
+        end
         if (clip)
           assert (dut.fx_src == wide);
           else assert (dut.beat_a == a && dut.fx_src[8*Beat-1:0] == a);
@@ -293,7 +354,9 @@ module vec_fixed_stream_formal #(
         assert (dut.fx_be_q == expected_be && dut.fx_last_q == final_beat);
         if (final_beat) assert (!feed && reads == 0);
       end
-      if (wrote) assert (wa == addr_q && be == en_q && |en_q && data == data_q);
+      if (wrote)
+        assert (wa == addr_q && be == en_q && (extend_op || mask_result || |en_q) &&
+                         data == data_q);
     end
   end
   always_comb

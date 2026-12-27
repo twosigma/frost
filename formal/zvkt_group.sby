@@ -46,7 +46,7 @@ opt_clean
 # An idle sibling may present any payload. Keep all of its valid,
 # enable and occupancy checks, including the real FP lane controls.
 prove: cutpoint w:*.dut.u_int_exec.o_wdata w:*.dut.u_fp_exec.o_wdata w:*.dut.u_crypto_exec.o_wdata
-prove: cutpoint w:*.dut.u_int_exec.fx_be_q w:*.dut.u_int_exec.div_run_done w:*.dut.u_int_exec.div_snap_pending w:*.dut.u_int_exec.write_element_q
+prove: cutpoint w:*.dut.u_int_exec.fx_be_q w:*.dut.u_int_exec.div_run_done w:*.dut.u_int_exec.div_snap_pending
 prove: cutpoint w:*.dut.u_int_exec.sl_s1_wbe_q w:*.dut.u_int_exec.ga_wb_act w:*.dut.u_int_exec.ga_sc_wbe w:*.dut.u_int_exec.cp_full w:*.dut.u_int_exec.cp_next_be w:*.dut.u_int_exec.ms_wb_byte_be
 prove: setattr -unset keep
 prove: opt_clean -purge

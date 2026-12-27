@@ -1,9 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_mul_div_equiv_w16_cover]": {
-    "seconds": 215.562278,
-    "source": "local-vector-packed-cpu",
-    "memory_peak_bytes": 6634599629,
-    "memory_source": "ci-50897768355",
+    "memory_peak_bytes": 11077222400,
+    "memory_source": "local-vector-carry-extension",
     "observations": [
       {
         "seconds": 160.514,
@@ -32,7 +30,15 @@
         "memory_peak_bytes": 5048401920,
         "memory_source": "local-vec-fixed-split",
         "superseded": "Measured on the executor before packed fixed-point writeback."
+      },
+      {
+        "seconds": 215.562278,
+        "source": "local-vector-packed-cpu",
+        "memory_peak_bytes": 6634599629,
+        "memory_source": "ci-50897768355"
       }
-    ]
+    ],
+    "seconds": 332.571587,
+    "source": "local-vector-carry-extension"
   }
 }

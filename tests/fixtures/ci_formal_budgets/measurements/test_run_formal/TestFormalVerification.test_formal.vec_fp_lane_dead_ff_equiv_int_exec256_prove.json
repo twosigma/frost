@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_int_exec256_prove]": {
-    "memory_peak_bytes": 8911425536,
-    "memory_source": "local-integer-transaction",
+    "memory_peak_bytes": 11058081792,
+    "memory_source": "local-vector-carry-extension",
     "observations": [
       {
         "seconds": 31.486,
@@ -52,6 +52,12 @@
         "memory_source": "local-integer-transaction",
         "seconds": 1069.547482,
         "source": "local-integer-transaction"
+      },
+      {
+        "memory_peak_bytes": 11058081792,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 1098.280285,
+        "source": "local-vector-carry-extension"
       }
     ],
     "seconds": 1169.497,

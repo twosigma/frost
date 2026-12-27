@@ -1,9 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_exclusive_prove]": {
-    "seconds": 42.722,
-    "source": "local-vec-fp-refill",
-    "memory_peak_bytes": 427708416,
-    "memory_source": "local-vec-fp-refill",
+    "memory_peak_bytes": 9350340608,
+    "memory_source": "local-vector-carry-extension",
     "observations": [
       {
         "seconds": 10.98,
@@ -21,7 +19,15 @@
         "source": "local-vec-fp-ownership",
         "memory_peak_bytes": 429162496,
         "memory_source": "local-vec-fp-ownership"
+      },
+      {
+        "memory_peak_bytes": 9350340608,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 41.91789,
+        "source": "local-vector-carry-extension"
       }
-    ]
+    ],
+    "seconds": 42.722,
+    "source": "local-vec-fp-refill"
   }
 }

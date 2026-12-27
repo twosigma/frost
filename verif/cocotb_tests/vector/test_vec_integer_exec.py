@@ -1179,6 +1179,126 @@ async def zvkt_arithmetic_latency(dut: Any) -> None:
 
 
 @cocotb.test()
+async def packed_carry_and_extension(dut: Any) -> None:
+    """Check all forms, exact write slots, byte enables and overlapping groups."""
+    vlen = len(dut.i_xw_data)
+    rng = random.Random(0xADC)
+    full = (1 << vlen) - 1
+    model = Model(vlen)
+    dut.i_xr_addr.value = dut.i_vxrm.value = dut.i_frm.value = 0
+    dut.i_xw_be.value = (1 << (vlen // 8)) - 1
+    await reset_engine(dut)
+    forms = 0
+    for name, f6, f3, code in SPECS:
+        ext = name.startswith(("sext", "zext"))
+        mask = name in {"madc", "msbc"}
+        if not (ext or mask or name in {"adc", "sbc"}):
+            continue
+        factor = int(name[4:]) if ext else 1
+        for sew in (8, 16, 32, 64):
+            if sew < 8 * factor:
+                continue
+            per_reg = vlen // sew
+            per_beat = min(vlen, 256) // sew
+            for vm in range(2 if mask or ext else 1):
+                forms += 1
+                # Disjoint and overlapping groups, including a source at the
+                # high end of vd and a mask destination at v0 or low vs2.
+                for lm, start, vl, vd, v0 in (
+                    (1, 0, per_reg, 16, full),
+                    (1, 0, per_reg, 16, 0),
+                    (1, 0, 0, 16, full),
+                    (1, 1, 1, 16, 0),
+                    (8, 3, 8 * per_reg - 1, 16 if ext else 8, full // 3),
+                    (8, 5 * per_reg + 1, 8 * per_reg, 0 if mask else 16, full // 5),
+                ):
+                    vs2 = vd + lm - lm // factor if ext and lm == 8 else 8
+                    vs1 = code if code is not None else 24
+                    field = 17 if f3 == 3 else vs1
+                    scalar = rng.getrandbits(64)
+                    key = (name, f3, vm, sew, lm, start, vl, vd, vs2)
+                    model.regs = [rng.getrandbits(vlen) for _ in range(32)]
+                    model.regs[0] = v0
+                    dut.i_xw_en.value = 1
+                    for r, data in enumerate(model.regs):
+                        dut.i_xw_addr.value = r
+                        dut.i_xw_data.value = data
+                        await FallingEdge(dut.i_clk)
+                    dut.i_xw_en.value = 0
+                    # Snapshot all sources before the first destination update.
+                    assert not execute(
+                        model,
+                        name,
+                        sew,
+                        lm,
+                        vl,
+                        vm,
+                        vd,
+                        vs1,
+                        vs2,
+                        signed(field, 5) if f3 == 3 else scalar,
+                        f3 in (3, 4),
+                        0,
+                        start,
+                    )
+                    first = start // per_reg * per_reg
+                    beats = len(range(first, vl, per_beat)) if start < vl else 0
+                    writes = []
+                    if beats and mask:
+                        enables = (1 << ((vl + 7) // 8)) - (1 << (start // 8))
+                        writes.append((8 + beats, vd, enables))
+                    elif beats:
+                        size = sew // 8
+                        for slot, base in enumerate(range(first, vl, per_beat), 9):
+                            enables = 0
+                            for i in range(max(base, start), min(vl, base + per_beat)):
+                                if not ext or vm or (v0 >> i) & 1:
+                                    enables |= ((1 << size) - 1) << (i % per_reg * size)
+                            writes.append((slot, vd + base // per_reg, enables))
+                    dut.i_insn.value = (
+                        f6 << 26
+                        | vm << 25
+                        | vs2 << 20
+                        | field << 15
+                        | f3 << 12
+                        | vd << 7
+                        | 0x57
+                    )
+                    dut.i_vlmul.value = lm.bit_length() - 1
+                    dut.i_vsew.value = sew.bit_length() - 4
+                    dut.i_vstart.value = start
+                    dut.i_vl.value = vl
+                    dut.i_rs1.value = scalar
+                    dut.i_valid.value = 1
+                    await FallingEdge(dut.i_clk)
+                    dut.i_valid.value = 0
+                    seen = []
+                    deadline = 9 + beats if beats else 2
+                    for cycle in range(1, deadline + 1):
+                        assert not dut.o_unsupported.value and not dut.o_sat.value, key
+                        assert bool(dut.o_idle.value) == (cycle == deadline), (
+                            key,
+                            cycle,
+                        )
+                        if dut.aux_we.value:
+                            seen.append(
+                                (
+                                    cycle,
+                                    int(dut.aux_waddr.value),
+                                    int(dut.aux_wbe.value),
+                                )
+                            )
+                        if cycle < deadline:
+                            await FallingEdge(dut.i_clk)
+                    assert seen == writes, (key, seen, writes)
+                    for r, data in enumerate(model.regs):
+                        dut.i_xr_addr.value = r
+                        await FallingEdge(dut.i_clk)
+                        assert int(dut.o_xr_data.value) == data, (key, r)
+    assert forms == 84
+
+
+@cocotb.test()
 async def packed_mask_logic(dut: Any) -> None:
     """Packed mask results, overlap, restart boundaries and one beat per cycle."""
     rng = random.Random(0xB17)

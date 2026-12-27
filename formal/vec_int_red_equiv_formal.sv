@@ -81,7 +81,6 @@ module vec_int_red_equiv_formal #(
     input logic [63:0] dead_mask_g,
     input logic [63:0] dead_mask_d,
     input logic [64:0] dead_fix_g,
-    input logic [64:0] dead_fix_d,
     input logic [63:0] dead_div_g,
     input logic [63:0] dead_div_d,
     input logic [191:0] dead_div_extra_d,
@@ -98,7 +97,6 @@ module vec_int_red_equiv_formal #(
     input logic [VLEN/8-1:0] dead_gmwbe_g,
     input logic [VLEN/8-1:0] dead_gmwbe_d,
     input logic [63:0] dead_misc_g,
-    input logic [63:0] dead_misc_d,
     input logic [((VLEN/64>=4)?4 : (VLEN/64))*8-1:0] dead_mul_act_d,
     input logic [((VLEN/64>=4)?4 : (VLEN/64))*8-1:0] dead_beat_be_d
 );
@@ -1444,7 +1442,6 @@ module vec_int_red_equiv_formal #(
         dut.u_red.gen_l4.se_valid
       };
     end
-    wire [4:0] d_fix_v = {dut.elem_valid_q};
     wire [2:0] d_msk_v = {dut.u_mask.o_valid, dut.u_mask.s1_valid, dut.u_mask.s0_valid};
 
     always_comb begin
@@ -1452,10 +1449,9 @@ module vec_int_red_equiv_formal #(
       d_stages = 3'd0;
       if (seen) begin
         assert (dut.gm_read_q == 2'd0 && dut.gm_valid_q == 7'd0 && dut.mul_rem_q == 4'd0);
-        assert (d_mul_v == 7'd0 && d_msk_v == 3'd0 && d_fix_v == 5'd0);
+        assert (d_mul_v == 7'd0 && d_msk_v == 3'd0);
         assert (!dut.u_div.busy_q && !dut.u_div.o_valid);
-        assert (!dut.mul_lane_valid && !dut.u_mask.i_valid &&
-                !dut.fixed_start && !dut.u_div.i_valid && !dut.o_sat);
+        assert (!dut.mul_lane_valid && !dut.u_mask.i_valid && !dut.u_div.i_valid && !dut.o_sat);
         assert (!dut.fx_read && !dut.fx_valid_q && !(|dut.fx_pipe_q));
         if (SIDE == 1) begin
           assert (int_age_q <= 2'd2);

@@ -24,11 +24,11 @@ cutpoint -blackbox
 # Only the bound checker consumes the executor. Remove output port
 # attributes so opt_clean can prune unused payload logic before prep.
 delete -output vec_int_exec/w:*
-# Check tag drain for every possible non-streaming byte mask, divider
-# readiness decision and element write enable. None schedules a product
-# or reduction. Keep the real masks and completions for witnesses.
+# Check tag drain for every possible non-streaming byte mask and
+# divider readiness decision. Neither schedules a product or
+# reduction. Keep the real masks and completions for witnesses.
 prove_tasks: cutpoint w:fx_be_q w:sl_s1_wbe_q w:ga_sc_wbe w:ga_wb_act w:cp_next_be w:cp_full
-prove_tasks: cutpoint w:ms_wb_byte_be w:write_element_q w:div_snap_pending w:div_run_done
+prove_tasks: cutpoint w:ms_wb_byte_be w:div_snap_pending w:div_run_done
 setattr -unset keep
 opt_clean -purge
 prep -top vec_int_exec -flatten

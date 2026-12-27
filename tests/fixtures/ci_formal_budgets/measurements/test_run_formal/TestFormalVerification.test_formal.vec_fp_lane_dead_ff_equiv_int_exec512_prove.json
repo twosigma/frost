@@ -48,6 +48,12 @@
         "memory_source": "local-integer-transaction",
         "seconds": 3026.691188,
         "source": "local-integer-transaction"
+      },
+      {
+        "memory_peak_bytes": 11058081792,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 2398.390582,
+        "source": "local-vector-carry-extension"
       }
     ],
     "seconds": 3026.691188,

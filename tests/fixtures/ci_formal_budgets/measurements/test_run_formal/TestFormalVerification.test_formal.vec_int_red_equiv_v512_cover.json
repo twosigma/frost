@@ -1,16 +1,22 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_int_red_equiv_v512_cover]": {
-    "seconds": 237.572445,
-    "source": "local-vector-packed-cpu",
-    "memory_peak_bytes": 8046587904,
-    "memory_source": "local-vector-packed-cpu",
+    "memory_peak_bytes": 9259511808,
+    "memory_source": "local-vector-carry-extension",
     "observations": [
       {
         "seconds": 51.611,
         "source": "recorded-local-vec-int-red-equiv",
         "memory_peak_bytes": 987721728,
         "memory_source": "recorded-local-vec-int-red-equiv"
+      },
+      {
+        "seconds": 237.572445,
+        "source": "local-vector-packed-cpu",
+        "memory_peak_bytes": 8046587904,
+        "memory_source": "local-vector-packed-cpu"
       }
-    ]
+    ],
+    "seconds": 273.557515,
+    "source": "local-vector-carry-extension"
   }
 }
