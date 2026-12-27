@@ -4986,6 +4986,10 @@ The divide-pool cases drive four consecutive launches with staggered radix-4
 step counts. They require all four lanes to return in the same cycle,
 track each result from its launch lane to the element selected as the
 buffers drain, and compare all registers with the element model.
+`reset_before_arithmetic_write` resets the pool with one to four held
+results, then cancels a saturating product. It checks a masked narrowing
+clip and an in-place fractional multiply. The clip of -257 shifted by one
+returns -128 in every rounding mode. Only RDN and ROD should saturate.
 
 The `vec_vrf` and `vec_vrf_3w` benches start with `unwritten_reads`.
 Every subset of two or more readers addresses the same unwritten entry
