@@ -534,6 +534,7 @@ def test_registered_programs_have_one_ci_shard(
         "rvfi_memory",
         "rvfi_memory_l1i32",
         "served_window_resteer_fetch_fuzz",
+        "split_fetch_stall_test",
         "vec_perf_bench_shapes_v128",
         "vec_perf_bench_shapes_v256",
         "vec_perf_bench_shapes_v512",

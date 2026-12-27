@@ -112,9 +112,10 @@ module fetch_store_checks #(
         assert (split == (cached0 != cached1 && !fetch_provider.ask_fault0_q &&
                           !fetch_provider.ask_fault1_q));
       // A split owner follows the live selection, so both providers hold its
-      // split request and owners[0] leads it. A single owner can hold a split
-      // request that it does not lead. This proof does not show word 0 right
-      // if IF accepts that reply.
+      // split request and owners[0] leads it. fetch_owner_lead separately
+      // proves under the core's translation-context and redirect rules that
+      // every non-faulting IF accept takes word 0 from a provider that leads
+      // its held request, closing the single-owner split-request case here.
       if (fetch_provider.ask_pa_valid_q && !reload && ^owners)
         p_held_split : assert (split && (lead == (owners[0] == fetch_provider.CACHED_PROVIDER)));
       if (fetch_provider.o_instr_valid) begin

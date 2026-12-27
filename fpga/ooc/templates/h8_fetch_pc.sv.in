@@ -450,8 +450,9 @@ module h8_fetch_pc (
   // (instruction_valid needs the live owner); otherwise the registered
   // reload would sample the following PC and discard the request F0 just
   // launched. During the reload, suppress any held response from the
-  // previous ask. An F1 window owed by a single provider keeps that owner
-  // and retires on its reply (instruction_f1_bypass); see frost_fetch_owner.
+  // previous ask. An F1 window launched under a single owner keeps that
+  // owner and retires on its reply (instruction_f1_bypass); see
+  // frost_fetch_owner.
   logic [1:0] provider_ctl_q, provider_btb_q;
   logic split_retarget_q;
   frost_fetch_owner u_fetch_owner (

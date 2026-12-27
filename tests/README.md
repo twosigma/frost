@@ -2629,8 +2629,9 @@ Block benches ignore this setting, and so do applications with a fixed
 layout, such as `opensbi_smoke`. In the DDR tier, pytest skips the programs
 in `DDR_TIER_EXCLUDE`: the DDR probes (`ddr_*`), which already target DDR,
 the fetch fuzzers (`*_fetch_fuzz`), which use their own build,
-`rvfi_memory`, `rvfi_memory_l1i32`, `hart_mixed_page_word1` and
-`presenter_mixed_page_word1`, which already run from DDR,
+`rvfi_memory`, `rvfi_memory_l1i32`, `hart_mixed_page_word1`,
+`presenter_mixed_page_word1` and `split_fetch_stall_test`, which already run
+from DDR,
 `vec_dot4_v256` and `vec_dot4_disabled_v256`, which select their own layouts,
 `vec_string_<part>_v*` correctness sweeps, which CI runs in the BRAM tier,
 `fencei_jit_bench`, whose generated code already runs in DDR,
@@ -2892,6 +2893,7 @@ reset the CPU themselves for each case.
 | --- | --- |
 | `ddr_walk` | The zero sweep must precede all DDR writes. CPU reset retains the patterns from the first boot. |
 | `hart_mixed_page_word1`, `presenter_mixed_page_word1` | One boot of the fixed DDR image exercises both crossing directions and four same-page loops. The bench checks each retirement sequence through the final trap. |
+| `split_fetch_stall_test` | One boot of the fixed DDR image sweeps the full-queue stop across the page end in both directions |
 | `vec_arch_test_v256`, `vec_arch_test_v128` | One BRAM signature and timer sweep at each width. |
 | `vec_util_matrix` | Checks vector HPM pulses and useful work at VLEN 256 with fixed cached DDR. Runs once on the BRAM axis. |
 | `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512`, `vec_perf_bench_shapes_v128`, `vec_perf_bench_shapes_v256`, `vec_perf_bench_shapes_v512` | One application boot with warmed scalar and vector measurements. Each width forces cached DDR and skips the duplicate tier. |
@@ -5651,6 +5653,13 @@ memory-error benches cover that policy.
 check split instruction bytes in each direction between BRAM and DDR and
 count eight iterations of each same-page loop at a mixed boundary. Each
 configuration runs once on the BRAM axis of CI with a fixed DDR driver.
+`split_fetch_stall_test` crosses the same kind of boundary with a full fetch
+queue, which makes F0 launch the page's last window after both of its replies
+have arrived. The bench requires a reply for every such window in each
+direction and at least one F1 window that retires on its registered owner after
+the live translation has selected another; simulation assertions in
+`frost_hart.sv` check the six core-level assumptions of `fetch_owner_lead`
+outside reset in every simulation of the full hart that runs with assertions.
 
 ```bash
 ./scripts/frost.py run make -C tests clean
