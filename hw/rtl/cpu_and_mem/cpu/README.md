@@ -919,6 +919,11 @@ optional instruction-memory metadata banks used by component tests.
 
 ### Operation encoding
 
+FROST traps on the reserved SLLIW, SRLIW and SRAIW encodings with `imm[5]` set.
+
+Compressed HINTs execute as their base instruction expansions. In particular,
+`C.NTL` expands to `ADD x0, x0, rs2` and leaves a live LR reservation intact.
+
 `id_stage/instr_decoder.sv` maps each instruction to an eight-bit
 `riscv_pkg::instr_op_e` value, while `id_stage/instr_operand_classifier.sv`
 extracts its reservation station, register-operand flags and serialization
@@ -1355,6 +1360,9 @@ transport. Inside the CPU the work is divided like this:
 | ROB | Runs `dret` through the MRET path, and raises illegal-instruction for `dret` or a debug CSR outside Debug Mode |
 | `cpu_ooo.sv` | The single-step engine, and the status the debug module reads (`o_debug_mode`, `o_dbg_parked`, `o_dbg_cmd_err`). BRAM stores reach the debug module from the memory side, where they are accepted |
 
+When `EBREAK` or `C.EBREAK` traps to M or S mode, FROST records the
+instruction PC in both `xepc` and `xtval`.
+
 Reset seeds the interrupt resume PC with `i_boot_addr`. A halt request
 at reset release therefore saves the boot address in `dpc` before the
 first instruction executes. A `dret` without a debugger edit resumes at
@@ -1643,9 +1651,11 @@ later CSR access or full flush discards the prediction before reloading the
 architectural state. The ownership bit adds no dispatch wait, including after
 immediate configuration instructions. Most arithmetic rejects nonzero `vstart`,
 which the specification permits. Whole-register moves, carry-less
-multiply and packed dots honor the start index. A packed dot checks the
-architectural index when the tracker predicts a nonzero start. An index
-at or above VLMAX traps, while an index in the tail leaves `vd` unchanged. Cryptographic element groups restart at multiples of four.
+multiply and packed dots honor the start index.
+`vmv<nr>r.v` traps with `vill`. On an otherwise valid move, FROST writes no elements for the reserved case `vstart >= nr * VLEN / SEW`.
+A packed dot checks the architectural index when the tracker predicts a
+nonzero start. An index at or above VLMAX traps, while an index in the tail
+leaves `vd` unchanged. Cryptographic element groups restart at multiples of four.
 AES, SHA-2 and GHASH use four-element groups. The registered geometry check
 requires room for a complete group even when `vl` is zero. SHA-512 at VLEN 128
 uses LMUL 2 or larger. A scalar AES key occupies the first group of its
@@ -2124,6 +2134,7 @@ registered commit, memory instructions at the head, `vcpop.m` and `vfirst.m`
 off the head once the load retires, and `vsetvli x0, x0` at its commit); a
 vector arithmetic instruction right behind the load reads it on the next edge,
 with no cycle to spare.
+FROST preserves `vl` when a fault-only-first load completes without a fault.
 
 The X3 configuration and the opt-in VCU118 `--vector` build use `VECTOR=1`,
 `VLEN=256` and `VECTOR_ADVERTISE=1`, so `misa.V` reads one. Their device trees

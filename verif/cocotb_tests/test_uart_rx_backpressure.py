@@ -198,3 +198,66 @@ async def frame_timing(dut: Any) -> None:
     await send(0x7E, 4900, 2800, ready=False)
     await send(0x42, 9300, 0)
     assert delivered == expected == [0x96, 0x55, 0x69] * 4 + [0x81, 0x42]
+
+
+@cocotb.test()
+async def replace_stalled_frame(dut: Any) -> None:
+    """Move FIFO acceptance and clear across normal and BREAK publication."""
+    bit = await _reset(dut)
+
+    def samples(data: int, tag: int) -> list[int]:
+        if tag:
+            return [0] * (10 * bit + 1) + [1] * bit
+        levels = [0, *((data >> n) & 1 for n in range(8)), 1]
+        return [level for level in levels for _ in range(bit)]
+
+    async def drive(level: int) -> None:
+        dut.i_uart.value = level
+        await RisingEdge(dut.i_clk)
+        await FallingEdge(dut.i_clk)
+
+    normal, brk = (0x96, 0), (0, 1)
+    for old, new in ((normal, brk), (brk, normal)):
+        for action in ("ready", "clear"):
+            for delta in (-1, 0, 1):
+                for level in samples(*old):
+                    await drive(level)
+                # Two input synchronizer edges, then the stop midpoint
+                # or the first low sample beyond the complete frame.
+                publish = 2 + (10 * bit if new[1] else 9 * bit + bit // 2)
+                held: tuple[int, int] | None = old
+                for cycle, level in enumerate(samples(*new)):
+                    assert bool(dut.o_valid.value) == (held is not None)
+                    if held is not None:
+                        assert (int(dut.o_data.value), int(dut.o_break.value)) == held
+                    remove = cycle == publish + delta
+                    dut.i_ready.value = int(remove and action == "ready")
+                    dut.i_clear.value = int(remove and action == "clear")
+                    if remove:
+                        held = None
+                    if cycle == publish and held is None:
+                        held = new
+                    await drive(level)
+                assert bool(dut.o_valid.value) == (delta <= 0)
+                dut.i_ready.value = 1
+                await drive(1)
+                dut.i_ready.value = 0
+                assert not int(dut.o_valid.value)
+
+    # Reset with a pending byte and another frame halfway through its
+    # data. Hold mark through release so only the fresh start can qualify.
+    for level in samples(*normal) + samples(0xCC, 0)[: 5 * bit]:
+        await drive(level)
+    assert int(dut.o_valid.value)
+    dut.i_rst.value = 1
+    for _ in range(3):
+        await drive(1)
+        assert not int(dut.o_valid.value)
+    dut.i_rst.value = 0
+    for _ in range(10 * bit):
+        await drive(1)
+        assert not int(dut.o_valid.value)
+    for level in samples(0x43, 0):
+        await drive(level)
+    assert int(dut.o_valid.value) and not int(dut.o_break.value)
+    assert int(dut.o_data.value) == 0x43

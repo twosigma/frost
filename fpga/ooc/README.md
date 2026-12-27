@@ -203,6 +203,11 @@ pairs little-endian dwords and regenerates each parity image, checking
 depth, padding and 20/22-digit sideband words. Only the two width-dependent
 sideband files may differ on an approved width change.
 
+The receipt test compares all 24 copied files with the inputs and
+reconstructs the first 32,768 instruction words from the even and odd
+cold and frontend hot banks. Its sparse program includes the last
+instruction row and data-only rows that must stay out of these banks.
+
 Each 32-bit program word must contain eight hex digits, including the last
 word of a section. If the final compressed instruction leaves a half-word
 such as `BF7D`, supply an ELF with zero padding in the unoccupied upper
