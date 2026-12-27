@@ -1697,7 +1697,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="fs_off_test",
         nic_mac_clocks=False,
         description=(
-            "F/D, Zcd, Zfh and Zfa FS legality, enabled reserved words, dirty state and halfword forwarding"
+            "F/D, Zcd, Zfh and Zfa FS legality, state retained across Off and Initial, "
+            "enabled reserved words, dirty state and halfword forwarding"
         ),
     ),
     "zicbop_test": CocotbRunConfig(

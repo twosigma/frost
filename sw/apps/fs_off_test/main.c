@@ -21,7 +21,8 @@
  * mtval the instruction's bits) before it touches memory: an FP load reads
  * no device register, and no address fault takes the place of the
  * illegal-instruction cause. A write to mstatus.FS applies to the next
- * instruction.
+ * instruction. Switching FS from Dirty to Off to Initial via the two
+ * status registers preserves both ft0 and fcsr.
  *
  * The mtvec handler records mcause, mepc and mtval for the first trap and
  * returns to the continuation in mscratch. An ecall follows each trigger,
@@ -195,6 +196,39 @@ static int illegal_at(const char *trigger)
                    ((cause) == 11 ? g_epc == g_extension_pc + 4                                    \
                                   : illegal_at((const char *) g_extension_pc)));                   \
     } while (0)
+
+/* Changing FS gates access to floating-point state without clearing it.
+ * Use a NaN payload to check every bit of the register without rounding. */
+static void check_fs_retention(void)
+{
+    const unsigned long bits = 0x7FF8ABCDEF012345ul;
+    const unsigned long control = 0x95; /* RMM and flags NV, OF and NX */
+    unsigned long off, initial, value, flags;
+    reset_records();
+    __asm__ volatile("la t0, 1f\n"
+                     "csrw mscratch, t0\n"
+                     "li t0, 0x6000\n"
+                     "csrs mstatus, t0\n"
+                     "csrrw t5, fcsr, %5\n"
+                     "fmv.d.x ft0, %4\n"
+                     "csrc sstatus, t0\n"
+                     "csrr %0, mstatus\n"
+                     "li t0, 0x2000\n"
+                     "csrs mstatus, t0\n"
+                     "csrr %1, sstatus\n"
+                     "csrr %3, fcsr\n"
+                     "fmv.x.d %2, ft0\n"
+                     "ecall\n"
+                     "1: li t0, 0x6000\n"
+                     "csrs mstatus, t0\n"
+                     "csrw fcsr, t5\n"
+                     : "=r"(off), "=r"(initial), "=r"(value), "=r"(flags)
+                     : "r"(bits), "r"(control)
+                     : "t0", "t1", "t2", "t3", "t4", "t5", "ft0", "memory");
+    report("FS Off to Initial preserves ft0 and fcsr",
+           g_cause == 11u && (off & MSTATUS_FS) == MSTATUS_FS_OFF &&
+               (initial & MSTATUS_FS) == MSTATUS_FS_INITIAL && value == bits && flags == control);
+}
 
 static void check_half_forwarding(void)
 {
@@ -483,6 +517,7 @@ int main(void)
     ENABLED_WORD("FS enabled FCVTMOD RTZ", 0xc28092d3, 1, 11);
     ENABLED_WORD("FS enabled FCVTMOD rm5", 0xc280d2d3, 0x1234, 2);
     check_half_forwarding();
+    check_fs_retention();
 
     uart_printf(g_ok ? "<<PASS>>\n" : "<<FAIL>>\n");
     for (;;) {
