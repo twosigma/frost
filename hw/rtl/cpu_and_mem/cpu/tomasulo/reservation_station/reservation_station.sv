@@ -2292,47 +2292,20 @@ module reservation_station #(
 
   if (AGE_BRANCH_SCHED) begin : gen_age_branch_sched
     if (PREPARE_ISSUE_CONTROLS) begin : gen_cofac
-      (* keep = "true" *) logic [DEPTH-1:0] r_br_choice[4];
-      (* keep = "true" *) logic [DEPTH-1:0] r_alu0_choice[4];
+      // The four readiness masks share one branch class and age order.
+      // Resolve the pairwise priorities in parallel with the wakeup matches.
       for (genvar valids = 0; valids < 4; valids++) begin : gen_valid_choice
-        localparam bit Valid0 = (valids & 1) != 0;
-        localparam bit Valid1 = (valids & 2) != 0;
-        for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_split
-          wire base = rs_valid[entry] && !(rs_is_divide[entry] && divide_blocked);
-          wire src1_cdb_v = (Valid0 && Valid1) ? src1_cdb_both[entry] :
-              Valid0 ? src1_cdb0_match[entry] :
-              Valid1 ? src1_cdb1_match[entry] : 1'b0;
-          wire src2_cdb_v = (Valid0 && Valid1) ? src2_cdb_both[entry] :
-              Valid0 ? src2_cdb0_match[entry] :
-              Valid1 ? src2_cdb1_match[entry] : 1'b0;
-          wire src1_rep = ISSUE_REPAIR_BYPASS && !ALLOC_INDEXED_REPAIR &&
-              (src1_repair_sel[entry] != 3'd0);
-          wire src2_rep = ISSUE_REPAIR_BYPASS && !ALLOC_INDEXED_REPAIR &&
-              (src2_repair_sel[entry] != 3'd0);
-          wire src3_ok = !HAS_SRC3 || rs_src3_ready[entry] || (src3_repair_sel[entry] != 3'd0) ||
-              (Valid0 && !rs_src3_ready[entry] && !src3_cdb_pend[entry] &&
-               rs_src3_tag[entry] == entry_cdb_tag[entry]) ||
-              (LANE1_ISSUE_BYPASS && Valid1 &&
-               !rs_src3_ready[entry] && !src3_cdb_pend[entry] &&
-               rs_src3_tag[entry] == entry_cdb_2_tag[entry]);
-          assign r_br_choice[valids][entry] = base && rs_is_branch_class[entry] &&
-              (src1_b2b_or_ready[entry] || src1_rep || src1_cdb_v) &&
-              (src2_b2b_or_ready[entry] || src2_rep || src2_cdb_v) && src3_ok;
-          assign r_alu0_choice[valids][entry] = base && !rs_is_branch_class[entry] &&
-              (src1_b2b_or_ready[entry] || src1_rep || src1_cdb_v) &&
-              (src2_b2b_or_ready[entry] || src2_rep || src2_cdb_v) && src3_ok;
-        end
         rs_age_branch_selector #(
             .DEPTH(DEPTH),
             .B2B_PORT1(B2B_PORT1),
             .USE_POP1(1'b1),
             .FAST_VALID(1'b1),
-            .PRE_SPLIT(1'b1)
+            .PRE_SPLIT(1'b0)
         ) u_age_br_sel (
             .i_ready_p0(issue_ready_choice_b2b[valids]),
             .i_ready_p1(issue_ready_choice[valids]),
-            .i_r_br_pre(r_br_choice[valids]),
-            .i_r_alu0_pre(r_alu0_choice[valids]),
+            .i_r_br_pre('0),
+            .i_r_alu0_pre('0),
             .i_branch_class(rs_is_branch_class),
             .i_age_tri(age_tri),
             .o_p0_oh(age_p0_oh_choice[valids]),
@@ -2419,11 +2392,11 @@ module reservation_station #(
       end
     end
     wire f_age_tri_transitive = &f_age_pair_trans_ok;
-    // formal/rs_age_branch_selector.sby (sel_equiv_d16_presplit_prove +
-    // sel_p1_d16_presplit_prove) proves unconditionally from f_age_tri_transitive
-    // alone (zero extra assumes) that o_p0_valid == |o_p0_oh and o_p1_valid ==
-    // |o_p1_oh for every subset of rs_valid. Conjoining those discharged
-    // consequences inside this single assume keeps the exact 560-triple contract
+    // The D16 sel_equiv and sel_p1 tasks in rs_age_branch_selector.sby
+    // prove both B2B_PORT1 settings from f_age_tri_transitive alone. For
+    // every subset of rs_valid, o_p0_valid == |o_p0_oh and o_p1_valid ==
+    // |o_p1_oh. Including these consequences in this single assumption
+    // keeps the exact 560-triple contract
     // without forcing unreset local proofs to re-prove GT_16.
     wire f_age_selector_valid_conseq =
         (!PREPARE_ISSUE_CONTROLS ||
@@ -2583,18 +2556,37 @@ module reservation_station #(
             assign pick_choice[valids][2*g+:2] = g_pick;
           end
           assign group_any_choice[valids][g] = |ready_bits;
-          assign group_b2b_choice[valids][4*g+:4] = {
-            g_s2_b1[pick_choice[valids][2*g+:2]],
-            g_s2_b0[pick_choice[valids][2*g+:2]],
-            g_s1_b1[pick_choice[valids][2*g+:2]],
-            g_s1_b0[pick_choice[valids][2*g+:2]]
-          };
-          assign group_bypass_choice[valids][4*g+:4] = {
-            g_s2_c1[pick_choice[valids][2*g+:2]],
-            g_s2_c0[pick_choice[valids][2*g+:2]],
-            g_s1_c1[pick_choice[valids][2*g+:2]],
-            g_s1_c0[pick_choice[valids][2*g+:2]]
-          };
+          if (AGE_BRANCH_SCHED) begin : gen_grant
+            // The rank output is one-hot or empty even if the age
+            // relation contains a cycle. Preserve the encoded selector's
+            // row-zero fallback whenever no bit wins.
+            wire [3:0] grant = ready_bits | {3'b0, (g == 0) && !(|age_p0_oh_choice[valids])};
+            assign group_b2b_choice[valids][4*g+:4] = {
+              |(g_s2_b1 & grant),
+              |(g_s2_b0 & grant),
+              |(g_s1_b1 & grant),
+              |(g_s1_b0 & grant)
+            };
+            assign group_bypass_choice[valids][4*g+:4] = {
+              |(g_s2_c1 & grant),
+              |(g_s2_c0 & grant),
+              |(g_s1_c1 & grant),
+              |(g_s1_c0 & grant)
+            };
+          end else begin : gen_picked
+            assign group_b2b_choice[valids][4*g+:4] = {
+              g_s2_b1[pick_choice[valids][2*g+:2]],
+              g_s2_b0[pick_choice[valids][2*g+:2]],
+              g_s1_b1[pick_choice[valids][2*g+:2]],
+              g_s1_b0[pick_choice[valids][2*g+:2]]
+            };
+            assign group_bypass_choice[valids][4*g+:4] = {
+              g_s2_c1[pick_choice[valids][2*g+:2]],
+              g_s2_c0[pick_choice[valids][2*g+:2]],
+              g_s1_c1[pick_choice[valids][2*g+:2]],
+              g_s1_c0[pick_choice[valids][2*g+:2]]
+            };
+          end
         end
         if (AGE_BRANCH_SCHED) begin : gen_age_group_idx
           assign any_ready_choice[valids] = age_p0_valid_choice[valids];
@@ -2603,10 +2595,8 @@ module reservation_station #(
             win_b2b_choice[valids] = '0;
             win_bypass_choice[valids] = '0;
             for (int g = 0; g < int'(NumGroupSlots); g++) begin
-              if (group_idx_choice[valids] == GroupIdxWidth'(g)) begin
-                win_b2b_choice[valids] = group_b2b_choice[valids][4*g+:4];
-                win_bypass_choice[valids] = group_bypass_choice[valids][4*g+:4];
-              end
+              win_b2b_choice[valids] |= group_b2b_choice[valids][4*g+:4];
+              win_bypass_choice[valids] |= group_bypass_choice[valids][4*g+:4];
             end
           end
         end else begin : gen_lowest_group_idx
@@ -3571,8 +3561,8 @@ module reservation_station #(
           logic f_age_p0_valid_unused;
           logic [AgeNumGroups*2-1:0] f_age_p0_pick_unused;
           logic [AgeGroupIdxWidth-1:0] f_age_p0_gidx_unused;
-          // Compare the 4-way CDB-cofactored PRE_SPLIT=1 selector against a
-          // live-readiness PRE_SPLIT=0 instance; formal/rs_age_branch_selector.sby
+          // Compare the four prepared masks with a live-readiness instance
+          // using separate branch and ALU ranks. formal/rs_age_branch_selector.sby
           // separately proves USE_POP1=1, FAST_VALID=1, PRE_SPLIT=0/1 against
           // the textbook golden reference under exhaustive transitivity.
           rs_age_branch_selector #(
@@ -3580,12 +3570,12 @@ module reservation_station #(
               .B2B_PORT1(B2B_PORT1),
               .USE_POP1(1'b1),
               .FAST_VALID(1'b1),
-              .PRE_SPLIT(1'b0)
+              .PRE_SPLIT(1'b1)
           ) formal_selector (
               .i_ready_p0(entry_ready_unranked),
               .i_ready_p1(entry_ready_port1),
-              .i_r_br_pre('0),
-              .i_r_alu0_pre('0),
+              .i_r_br_pre(entry_ready_unranked & rs_is_branch_class),
+              .i_r_alu0_pre(entry_ready_unranked & ~rs_is_branch_class),
               .i_branch_class(rs_is_branch_class),
               .i_age_tri(age_tri),
               .o_p0_oh(f_age_p0_oh_unused),
@@ -3635,7 +3625,7 @@ module reservation_station #(
         if (AGE_BRANCH_SCHED) begin : gen_sim_age_ref
           logic [AgeIdxWidth-1:0] ref_age_idx;
           logic [DEPTH-1:0] ref_age_oh;
-          logic [DEPTH-1:0] ref_age_p0_oh_unused;
+          logic [DEPTH-1:0] ref_age_p0_oh;
           logic ref_age_p0_valid_unused;
           logic [AgeNumGroups*2-1:0] ref_age_p0_pick_unused;
           logic [AgeGroupIdxWidth-1:0] ref_age_p0_gidx_unused;
@@ -3644,15 +3634,15 @@ module reservation_station #(
               .B2B_PORT1(B2B_PORT1),
               .USE_POP1(1'b0),
               .FAST_VALID(1'b0),
-              .PRE_SPLIT(1'b0)
+              .PRE_SPLIT(1'b1)
           ) reference_selector (
               .i_ready_p0(entry_ready_unranked),
               .i_ready_p1(entry_ready_port1),
-              .i_r_br_pre('0),
-              .i_r_alu0_pre('0),
+              .i_r_br_pre(entry_ready_unranked & rs_is_branch_class),
+              .i_r_alu0_pre(entry_ready_unranked & ~rs_is_branch_class),
               .i_branch_class(rs_is_branch_class),
               .i_age_tri(age_tri),
-              .o_p0_oh(ref_age_p0_oh_unused),
+              .o_p0_oh(ref_age_p0_oh),
               .o_p0_valid(ref_age_p0_valid_unused),
               .o_p0_group_pick(ref_age_p0_pick_unused),
               .o_p0_group_idx(ref_age_p0_gidx_unused),
@@ -3662,6 +3652,15 @@ module reservation_station #(
           );
           assign reference_index  = $clog2(Issue2Window)'(ref_age_idx);
           assign reference_onehot = ref_age_oh[Issue2Window-1:0];
+
+          // Check branch priority and age against a selector that ranks
+          // the two ready classes separately, without the CDB case mux.
+          always @(posedge i_clk) begin
+            if (reset_seen_q && !$isunknown(
+                    {live_case, entry_ready_unranked, rs_is_branch_class, age_tri}
+                ))
+              p_primary_rank_exact : assert (age_p0_oh_live == ref_age_p0_oh);
+          end
         end else begin : gen_sim_lowest_ref
           rs_issue2_selector #(
               .DEPTH(Issue2Window),
