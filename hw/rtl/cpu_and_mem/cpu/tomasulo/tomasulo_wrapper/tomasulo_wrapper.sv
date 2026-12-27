@@ -7955,7 +7955,7 @@ module tomasulo_wrapper #(
     dbg_prev_adapter_tag     <= u_mem_adapter.held_result.tag;
   end
   always @(posedge i_clk) begin
-    if (i_rst_n && dbg_stale_logged < 16) begin
+    if (sc_check_armed && i_rst_n && dbg_stale_logged < 16) begin
       if (cdb_bus_valid && !u_rob.rob_valid[cdb_bus.tag] && !dbg_recently_committed(
               cdb_bus.tag
           )) begin
@@ -7982,7 +7982,7 @@ module tomasulo_wrapper #(
   // A stale tag at cdb_stage capture points to the LQ issue or bypass path.
   // If capture is live but delivery is stale, check the kill before grant.
   always @(posedge i_clk) begin
-    if (i_rst_n && dbg_stale_logged < 16) begin
+    if (sc_check_armed && i_rst_n && dbg_stale_logged < 16) begin
       if (u_lq.issue_cdb_fire && !u_rob.rob_valid[u_lq.issue_cdb_result.tag]) begin
         $warning("tomasulo_wrapper: LQ captured DEAD tag=%0d via issue path (idx=%0d)",
                  u_lq.issue_cdb_result.tag, u_lq.issue_cdb_idx);
