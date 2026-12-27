@@ -379,7 +379,8 @@ that core. Add these arguments to the Verilator build:
 The simulation then writes the log to the file that `+frost_smp_trace=<path>`
 names, and nothing without that argument. `FROST_SMP_TRACE_HART` gives each
 L1D's hart number as an expression in the scope of `coherence_l1d`, such as the
-name of a parameter. The default is 0.
+name of a parameter. The default is 0. L1Ds in the same log need distinct
+hart numbers. The checker names both instances when two open as the same hart.
 
 A store gets its version when it becomes visible: an L1D store when its array
 write commits, and a write through the home when the home takes the write's

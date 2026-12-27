@@ -285,6 +285,9 @@ control checks the same retirement boundary.
 
 ## Fast checks
 
+[test_smp_order.py](test_smp_order.py) checks RVWMO litmus outcomes and
+memory-order traces using the [SMP litmus guide](../verif/smp/litmus/README.md).
+
 The "RVA23 privilege properties" CI selection runs `rva23_priv_test`,
 `rva23_vm_test`, the [userspace programs](#rva23u64-userspace-execution),
 [`parcel_publish_16_32`](#rva23s64-system-publication),

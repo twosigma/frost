@@ -401,7 +401,14 @@ def replay(model: Path, packets: Sequence[Packet]) -> dict[int, str]:
             if refused.cycle in {p.cycle for p in chosen if p.number in late_grants}:
                 reason += "; the cbo's G is taken after the rest, as its U comes later"
             reason = f"64-byte line {line * 64:#x}, {reason}{newline}{allowed}"
-            errors.append(LogError(refused.number, reason))
+            # The model can split a cycle. Point to its start in the original
+            # log, even if projection omitted or moved that first packet.
+            first = min(
+                p.number
+                for p in packets
+                if p.cycle == refused.cycle and p.line in (line, None)
+            )
+            errors.append(LogError(first, reason))
         elif result.returncode:
             raise RuntimeError(f"{model} failed: {result.stdout}{result.stderr}")
         summaries[line] = result.stdout.strip()

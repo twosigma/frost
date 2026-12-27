@@ -572,8 +572,13 @@ def test_replay_takes_a_cbo_release_and_a_later_grant_in_one_cycle(
         records = log(*cbo_clean(), request, [probe, reply, *order], *rest)
         assert replay.refused(model, records) == "", [p["packet"] for p in order]
     # With the U in a later cycle, no order of the cycle serves the request.
-    for order in itertools.permutations((grant, CBO_G, CBO_C)):
-        records = log(*cbo_clean(), request, [probe, reply, *order], CBO_U, *rest)
+    orders = [
+        [probe, reply, *order]
+        for order in itertools.permutations((grant, CBO_G, CBO_C))
+    ]
+    orders.append([CBO_G, probe, reply, grant, CBO_C])
+    for order in orders:
+        records = log(*cbo_clean(), request, order, CBO_U, *rest)
         reason = replay.refused(model, records)
         assert reason.startswith("line 11: "), [p["packet"] for p in order]
         assert "the cbo's G is taken after the rest" in reason

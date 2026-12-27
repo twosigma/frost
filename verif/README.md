@@ -11,6 +11,9 @@ The runners in [`tests/`](../tests/README.md) build the RTL with Verilator and
 launch these benches; that README covers commands, memory tiers, the ISA
 suites, and CI.
 
+The [SMP litmus guide](smp/litmus/README.md) explains the memory-order model
+and simulator trace checks exercised by [test_smp_order.py](../tests/test_smp_order.py).
+
 ## Non-H RVA23 target
 
 [`targets/rva23_non_h.json`](targets/rva23_non_h.json) records the default X3
