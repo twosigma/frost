@@ -67,6 +67,12 @@ streaming, stalls and reset clearing across all five channels, and
 address handshakes before reset, one OKAY response with all eight bytes zero,
 and a successful readback after reset.
 
+`soc_vcu118` checks both NIC windows, flash transfers and executable SRAM.
+It drives all five interrupt sources through the SoC, including each input
+to shared source 2 and a stalled DDR error. It checks direct claims in the
+supervisor APLIC, switches to MSI with the same five active levels, and
+checks identities, order and selective rearming.
+
 `soc_axil` and its asynchronous variants check byte and halfword timer
 stores across the CLINT and native aliases, tick and compare timing, and
 narrow stores to the local, memory-error, DMA and NIC registers. The

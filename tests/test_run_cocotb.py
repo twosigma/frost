@@ -9487,7 +9487,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GUSE_BEHAVIORAL_DDR=0",
             "-GENABLE_1G_ETH=1",
         ),
-        description="VCU118 NIC, SPI flash and executable SRAM peripherals",
+        description=(
+            "VCU118 NICs, SPI flash, executable SRAM and all five SoC interrupt "
+            "sources in delegated direct and MSI modes"
+        ),
     ),
     "soc_axil": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_soc_axil",
