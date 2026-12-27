@@ -98,42 +98,50 @@ DISCARD_REASONS = (
 def _assert_challenge_accounting(
     monkeypatch: pytest.MonkeyPatch, run_challenge: Callable[[], int]
 ) -> None:
-    """Independently spy on reject and require 6 publish + 4 discard checks per tuple (180 total)."""
+    """Require ten rejections on each tuple's own publish and discard cases."""
     real_reject = ev.reject
     real_publish = ev.check_publish
     real_discard = ev.check_discard
     in_reject = False
-    active_tuple: tuple[int, str, str] | None = None
-    active_kinds: list[str] = []
+    active_case: ev.Case | None = None
+    rejected_calls: list[tuple[str, ev.Case]] = []
     observed: dict[tuple[str, tuple[int, str, str]], list[str]] = defaultdict(list)
 
-    def spy_publish(case: ev.Case, obs: ev.Observation) -> None:
-        nonlocal active_tuple
+    def observe_check(kind: str, case: ev.Case) -> None:
+        nonlocal active_case
         if in_reject:
-            active_kinds.append("publish")
+            rejected_calls.append((kind, case))
         else:
-            active_tuple = (case.level, case.end, case.client)
+            active_case = case
+
+    def spy_publish(case: ev.Case, obs: ev.Observation) -> None:
+        observe_check("publish", case)
         real_publish(case, obs)
 
     def spy_discard(case: ev.Case, obs: ev.Observation) -> str:
-        nonlocal active_tuple
-        if in_reject:
-            active_kinds.append("discard")
-        else:
-            active_tuple = (case.level, case.end, case.client)
+        observe_check("discard", case)
         return real_discard(case, obs)
 
     def spy_reject(check: Callable[[], object], reason: str) -> str:
         nonlocal in_reject
         assert not in_reject
         in_reject = True
-        active_kinds.clear()
+        rejected_calls.clear()
         try:
             message = real_reject(check, reason)
         finally:
             in_reject = False
-        assert active_tuple is not None and len(active_kinds) == 1
-        observed[(active_kinds[0], active_tuple)].append(reason)
+        assert active_case is not None
+        expected = active_case
+        if reason == "entry line":
+            # The deliberate exchange changes only the end of the aperture.
+            other_end = "last" if active_case.end == "first" else "first"
+            expected = replace(active_case, end=other_end)
+        assert rejected_calls == [(active_case.kind, expected)], (
+            f"{reason}: rejection ran on {rejected_calls}, expected {expected.key}"
+        )
+        source_tuple = (active_case.level, active_case.end, active_case.client)
+        observed[(active_case.kind, source_tuple)].append(reason)
         return message
 
     monkeypatch.setattr(ev, "check_publish", spy_publish)
