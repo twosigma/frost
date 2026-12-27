@@ -2317,6 +2317,8 @@ def _make_mini_repo(tmp_path: Path) -> Path:
         ("tests/coverage_toggle.py", "# toggle\n"),
         ("tests/coverage_toggle.json", "{}\n"),
         ("tests/rvv_simulator.py", "# rvv sim\n"),
+        ("tests/rvv_sum_operands.py", "# generated sum operands\n"),
+        ("tests/suite_guard.py", "BASE_RVV_ARGS = ('-DFROST_VECTOR_ZVVM_STATE=0',)\n"),
         ("tests/test_riscv_vector_tests.py", "# rvv tests\n"),
         ("docs/unrelated.md", "# docs\n"),
         ("hw/README.md", "# RTL\n"),
@@ -2325,6 +2327,39 @@ def _make_mini_repo(tmp_path: Path) -> Path:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
     return repo
+
+
+@pytest.mark.parametrize(
+    ("path", "new_source"),
+    [
+        ("tests/rvv_simulator.py", "# updated simulator launcher\n"),
+        ("tests/rvv_sum_operands.py", "# updated sum operands\n"),
+        ("tests/test_riscv_vector_tests.py", "# updated suite driver\n"),
+        ("tests/suite_guard.py", "BASE_RVV_ARGS = ('-DFROST_VECTOR_ZVVM_STATE=1',)\n"),
+    ],
+)
+def test_rvv_build_files_only_key_bundles_with_an_rvv_model(
+    tmp_path: Path, path: str, new_source: str
+) -> None:
+    """Only the generated-vector recipe loads the generated-vector inputs."""
+    repo = _make_mini_repo(tmp_path)
+    cocotb = {"key": "cocotb", "config": {"TOPLEVEL": "frost"}}
+    native = {"key": "native", "native": {"verilator_extra_args": ""}}
+    rvv = {"key": "rvv-128", "vlen": 128}
+    bundles: list[list[dict[str, Any]]] = [[cocotb], [native], [rvv], [cocotb, rvv]]
+
+    def keys() -> list[str]:
+        return [
+            models.bundle_cache_key("sim", bundle, "tool-image", env={}, root=repo)
+            for bundle in bundles
+        ]
+
+    before = keys()
+    (repo / path).write_text(new_source)
+    after = keys()
+    assert before[:2] == after[:2]
+    assert before[2] != after[2]
+    assert before[3] != after[3]
 
 
 @pytest.mark.parametrize(
