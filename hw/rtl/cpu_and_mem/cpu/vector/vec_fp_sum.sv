@@ -16,8 +16,10 @@
 
 // One FP16, FP32 or FP64 sum reduction, run beside the FP lanes. The executor
 // opens the unit, hands over the source elements LANES at a time in index order
-// and is then free for its next instruction. Beats wait in a queue for the
-// adder; one that finds the queue empty goes straight to the operand register.
+// and can admit its next instruction when the FP context permits overlap.
+// Same-width FP16 sums keep that context until completion. Beats wait in a
+// queue for the adder. A beat that finds the queue empty goes straight to the
+// operand register.
 //
 // On i_open, i_last selects ordered (0) or unordered (1) evaluation.
 // On a data beat, i_last marks the final beat.

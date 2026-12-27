@@ -2376,7 +2376,9 @@ aligned element index and active slots. Returned elements pack into one write
 through the existing VRF port. Two instruction contexts retain register masks,
 pending writes and accumulated flags through ordered completion. A single
 operand producer releases its snapshots after its final launch, so a register-
-independent FP instruction can enter while older results drain. Admission checks
+independent FP instruction can enter while older results drain when the context
+permits overlap. Same-width FP16 sums retain exclusive ownership through
+completion. Admission checks
 RAW, WAW and WAR against both contexts through each context's conflict with the
 VIQ head. Each live owner registers its conflict on allocation, on FP issue
 and on insertion into an empty queue. All other issue paths require an idle

@@ -1431,8 +1431,10 @@ async def cmp_and_redminmax_corners(dut: Any) -> None:
                 )
                 checked += 1
 
-    # 3. Randomized differential stress across SEW=16/32/64, LMUL=1/8..8,
-    #    arbitrary masks, vstart (for compares), and special+random FP values.
+    # 3. Randomized differential stress across SEW=16/32/64 and LMUL settings
+    # supported by each width. The vector length stays within its chosen
+    # group. Nonzero compare starts and high-register overlaps stress the
+    # executor directly.
     for trial in range(120):
         sew = rng.choice((16, 32, 64))
         lm = rng.choice((0.125, 0.25, 0.5, 1, 2, 4, 8))
@@ -1440,6 +1442,10 @@ async def cmp_and_redminmax_corners(dut: Any) -> None:
             lm = 1
         vlmax = int(vlen // sew * lm)
         vl = rng.choice((0, 1, 2, 3, vlmax, rng.randrange(vlmax + 1)))
+        vl = min(vl, vlmax)
+        assert 0 <= vl <= vlmax, (
+            f"vector length outside selected group: {sew=} {lm=} {vl=} {vlmax=}"
+        )
         vm = rng.randrange(2)
         specials = _special_fp_values(sew)
         for r in range(32):
