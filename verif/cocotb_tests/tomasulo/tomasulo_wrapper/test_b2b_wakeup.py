@@ -38,6 +38,7 @@ from cocotb_tests.directed import CheckedBins, integer_edges
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
     unpack_cdb_broadcast,
 )
+from cocotb_tests.tomasulo.fu_shims.fp_shim_interface import unpack_fu_complete
 from cocotb_tests.tomasulo.fu_shims.int_muldiv_shim_interface import mul_low_latency
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
     AllocationRequest,
@@ -45,6 +46,8 @@ from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
 )
 
 from .test_tomasulo_wrapper import (
+    FU_ALU,
+    FU_ALU2,
     FU_DIV,
     FU_MEM,
     FU_MUL,
@@ -1689,3 +1692,574 @@ async def test_wrap_recovery_wakeup(dut: Any) -> None:
             ],
         )
     bins.finish()
+
+
+@cocotb.test()
+async def test_decoupled_stage_admission_both_adapters_pending(dut: Any) -> None:
+    """Empty stage-2 refill, pure conditional branch issue, same-cycle refill, and B2B hold.
+
+    With both ALU result adapters pending behind MUL/MEM CDB contention:
+    - Empty stage-2 slots on both ports refill without emitting a spurious issue.
+    - A staged pure conditional branch (BEQ) issues on port 0 without touching
+      either pending adapter and refills stage 2 with the next ready ALU op on
+      the same clock edge.
+    - A staged writer on port 0 holds until adapter capacity frees while port 1
+      refills its empty slot and B2B wakeup supplies the held writer's consumer.
+    """
+    iface, _ = await setup_test(dut)
+    iface.set_commit_hold(True)
+    iface.set_fu_ready(RS_INT, False)
+
+    blockers = [await iface.dispatch(make_int_req(rd=2)) for _ in range(10)]
+    blocker_pairs = iter(zip(blockers[0::2], blockers[1::2], strict=True))
+    p0_old = await iface.dispatch(make_int_req(rd=3))
+    p1_old = await iface.dispatch(make_int_req(rd=4))
+    br_cond = await iface.dispatch(
+        make_branch_req(pc=0x2000, predicted_taken=True, predicted_target=0x2040)
+    )
+    w0 = await iface.dispatch(make_int_req(rd=5))
+    w1 = await iface.dispatch(make_int_req(rd=6))
+    dep_w0 = await iface.dispatch(make_int_req(rd=7))
+
+    # Stage p0_old on port 0 and p1_old on port 1, while dep_w0 waits in INT_RS
+    # for w0 so it can wake from held w0's B2B lane later.
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=p0_old,
+        op=OPS["ADD"],
+        src1_ready=True,
+        src1_value=0x1000,
+        src2_ready=True,
+        src2_value=0x11,
+        src3_ready=True,
+    )
+    await iface.step()
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=p1_old,
+        op=OPS["XOR"],
+        src1_ready=True,
+        src1_value=0x2000,
+        src2_ready=True,
+        src2_value=0x22,
+        src3_ready=True,
+    )
+    await iface.step()
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=dep_w0,
+        op=OPS["ADD"],
+        src1_ready=False,
+        src1_tag=w0,
+        src2_ready=True,
+        src2_value=0x7,
+        src3_ready=True,
+    )
+    await iface.step()
+    iface.clear_rs_dispatch()
+    iface.set_fu_ready(RS_INT, True)
+    await iface.step()
+
+    # Cycle T: p0_old and p1_old issue and lose both CDB lanes to MUL+MEM.
+    # Dispatch ready BEQ into INT_RS on the same cycle.
+    mul_t, mem_t = next(blocker_pairs)
+    iface.drive_fu_complete(FU_MUL, mul_t, value=0xB001)
+    iface.drive_fu_complete(FU_MEM, mem_t, value=0xB002)
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=br_cond,
+        op=OPS["BEQ"],
+        src1_ready=True,
+        src1_value=0x42,
+        src2_ready=True,
+        src2_value=0x42,
+        src3_ready=True,
+        imm=0x2040,
+        predicted_taken=True,
+        predicted_target=0x2040,
+        predicted_target_ok=True,
+    )
+    await Timer(1, unit="ps")
+    assert iface.read_rs_issue()["valid"] and iface.read_rs_issue()["rob_tag"] == p0_old
+    assert (
+        iface.read_int_rs_issue_2()["valid"]
+        and iface.read_int_rs_issue_2()["rob_tag"] == p1_old
+    )
+    assert not (iface.read_cdb_grant() & ((1 << FU_ALU) | (1 << FU_ALU2)))
+    await iface.step()
+    iface.clear_rs_dispatch()
+    iface.clear_all_fu_completes()
+
+    # Cycle T+1: both adapters pending, both stage-2 slots empty -> both refill
+    # without emitting valid issue packets or touching either pending adapter.
+    mul_t, mem_t = next(blocker_pairs)
+    iface.drive_fu_complete(FU_MUL, mul_t, value=0xB003)
+    iface.drive_fu_complete(FU_MEM, mem_t, value=0xB004)
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=w0,
+        op=OPS["ADD"],
+        src1_ready=True,
+        src1_value=0x3000,
+        src2_ready=True,
+        src2_value=0x33,
+        src3_ready=True,
+    )
+    await Timer(1, unit="ps")
+    assert int(dut.alu_adapter_result_pending.value) == 1
+    assert int(dut.alu2_adapter_result_pending.value) == 1
+    assert int(dut.int_rs_issue_staged.value) == 0
+    assert int(dut.int_rs_issue_2_staged.value) == 0
+    assert int(dut.int_rs_fu_ready.value) == 1
+    assert int(dut.int_rs_fu_ready_2.value) == 1
+    assert not iface.read_rs_issue()["valid"]
+    assert not iface.read_int_rs_issue_2()["valid"]
+    assert not unpack_fu_complete(int(dut.alu_adapter_in.value))["valid"]
+    assert not unpack_fu_complete(int(dut.alu2_adapter_in.value))["valid"]
+    await iface.step()
+    iface.clear_rs_dispatch()
+    iface.clear_all_fu_completes()
+
+    # Cycle T+2: BEQ is staged on port 0 while both adapters remain pending.
+    # Port 0 issues BEQ and refills w0 into stage 2 on the same clock edge.
+    mul_t, mem_t = next(blocker_pairs)
+    iface.drive_fu_complete(FU_MUL, mul_t, value=0xB005)
+    iface.drive_fu_complete(FU_MEM, mem_t, value=0xB006)
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=w1,
+        op=OPS["XOR"],
+        src1_ready=True,
+        src1_value=0x4000,
+        src2_ready=True,
+        src2_value=0x44,
+        src3_ready=True,
+    )
+    await Timer(1, unit="ps")
+    assert int(dut.alu_adapter_result_pending.value) == 1
+    assert int(dut.alu2_adapter_result_pending.value) == 1
+    assert int(dut.int_rs_issue_staged.value) == 1
+    assert int(dut.int_rs_issue_writes_cdb_hint.value) == 0
+    assert int(dut.int_rs_issue_is_jalr.value) == 0
+    assert int(dut.int_rs_fu_ready.value) == 1
+    p0 = iface.read_rs_issue()
+    assert p0["valid"] and p0["rob_tag"] == br_cond
+    assert p0["src1_value"] == 0x42 and p0["src2_value"] == 0x42
+    assert not unpack_fu_complete(int(dut.alu_adapter_in.value))["valid"]
+    assert not unpack_fu_complete(int(dut.alu2_adapter_in.value))["valid"]
+    await iface.step()
+    iface.clear_rs_dispatch()
+    iface.clear_all_fu_completes()
+
+    # Cycle T+3: w0 refilled stage 2 on the same edge BEQ consumed. Both
+    # adapters remain pending: port 0 holds writer w0 (whose B2B lane wakes
+    # dep_w0 in INT_RS) while empty port 1 refills w1 alongside dep_w0.
+    mul_t, mem_t = next(blocker_pairs)
+    iface.drive_fu_complete(FU_MUL, mul_t, value=0xB007)
+    iface.drive_fu_complete(FU_MEM, mem_t, value=0xB008)
+    await Timer(1, unit="ps")
+    assert int(dut.alu_adapter_result_pending.value) == 1
+    assert int(dut.alu2_adapter_result_pending.value) == 1
+    assert int(dut.int_rs_issue_staged.value) == 1
+    assert iface.read_rs_issue()["rob_tag"] == w0
+    assert int(dut.int_rs_issue_writes_cdb_hint.value) == 1
+    assert int(dut.int_rs_issue_2_staged.value) == 0
+    assert int(dut.int_rs_fu_ready.value) == 0
+    assert int(dut.int_rs_fu_ready_2.value) == 1
+    assert not iface.read_rs_issue()["valid"]
+    assert not iface.read_int_rs_issue_2()["valid"]
+    await iface.step()
+    iface.clear_all_fu_completes()
+
+    # Cycle T+4: w0 staged on port 0 and the second ready op staged on port 1;
+    # both ports hold while both adapters remain pending.
+    mul_t, mem_t = next(blocker_pairs)
+    iface.drive_fu_complete(FU_MUL, mul_t, value=0xB009)
+    iface.drive_fu_complete(FU_MEM, mem_t, value=0xB00A)
+    await Timer(1, unit="ps")
+    assert int(dut.int_rs_issue_staged.value) == 1
+    assert int(dut.int_rs_issue_2_staged.value) == 1
+    assert int(dut.int_rs_fu_ready.value) == 0
+    assert int(dut.int_rs_fu_ready_2.value) == 0
+    assert not iface.read_rs_issue()["valid"]
+    assert not iface.read_int_rs_issue_2()["valid"]
+    await iface.step()
+    iface.clear_all_fu_completes()
+
+    # Release contention and collect all CDB broadcasts and dependent issue.
+    watched = {p0_old, p1_old, br_cond, w0, w1, dep_w0}
+    broadcasts: dict[int, list[int]] = {tag: [] for tag in watched}
+    dep_operands: list[tuple[int, int]] = []
+    for _ in range(12):
+        await Timer(1, unit="ps")
+        for issue in (iface.read_rs_issue(), iface.read_int_rs_issue_2()):
+            if issue["valid"] and issue["rob_tag"] == dep_w0:
+                dep_operands.append((issue["src1_value"], issue["src2_value"]))
+        for sig in (dut.o_cdb, dut.o_cdb_2):
+            pkt = unpack_cdb_broadcast(int(sig.value))
+            if pkt.valid and pkt.tag in watched:
+                assert not pkt.exception
+                broadcasts[pkt.tag].append(pkt.value)
+        await iface.step()
+
+    assert broadcasts[p0_old] == [0x1011], broadcasts
+    assert broadcasts[p1_old] == [0x2022], broadcasts
+    assert broadcasts[br_cond] == [], broadcasts
+    assert broadcasts[w0] == [0x3033], broadcasts
+    assert broadcasts[w1] == [0x4044], broadcasts
+    assert broadcasts[dep_w0] == [0x303A], broadcasts
+    assert dep_operands == [(0x3033, 0x7)], dep_operands
+
+
+@cocotb.test()
+async def test_decoupled_jalr_excluded_and_recovery_hold(dut: Any) -> None:
+    """JALR stays held behind a pending ALU adapter, and recovery hold blocks refill/issue."""
+    iface, _ = await setup_test(dut)
+    iface.set_commit_hold(True)
+    iface.set_fu_ready(RS_INT, False)
+
+    # Part 1: JALR refills empty stage 2 while ALU adapter is pending, then stays
+    # held even though ALU2 is idle and port 1 is empty, and finally uses FU_ALU.
+    blockers = [await iface.dispatch(make_int_req(rd=2)) for _ in range(4)]
+    p0_old = await iface.dispatch(make_int_req(rd=3))
+    jalr_tag = await iface.dispatch(
+        AllocationRequest(
+            pc=0x4000,
+            is_branch=True,
+            is_jalr=True,
+            predicted_taken=True,
+            predicted_target=0x8000,
+            dest_valid=True,
+            dest_reg=1,
+        )
+    )
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=p0_old,
+        op=OPS["ADD"],
+        src1_ready=True,
+        src1_value=0x100,
+        src2_ready=True,
+        src2_value=0x5,
+        src3_ready=True,
+    )
+    await iface.step()
+    iface.clear_rs_dispatch()
+    iface.set_fu_ready(RS_INT, True)
+    await iface.step()
+
+    # p0_old loses to MUL+MEM; dispatch ready JALR into INT_RS.
+    iface.drive_fu_complete(FU_MUL, blockers[0], value=0x11)
+    iface.drive_fu_complete(FU_MEM, blockers[1], value=0x22)
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=jalr_tag,
+        op=OPS["JALR"],
+        src1_ready=True,
+        src1_value=0x8000,
+        src2_ready=True,
+        src3_ready=True,
+        imm=0x4004,
+        predicted_taken=True,
+        predicted_target=0x8000,
+        predicted_target_ok=True,
+        pc=0x4000,
+        link_addr=0x4004,
+    )
+    await iface.step()
+    iface.clear_rs_dispatch()
+    iface.clear_all_fu_completes()
+
+    # Keep ALU adapter pending for one more cycle while empty stage 2 refills JALR.
+    iface.drive_fu_complete(FU_MUL, blockers[2], value=0x33)
+    iface.drive_fu_complete(FU_MEM, blockers[3], value=0x44)
+    await Timer(1, unit="ps")
+    assert int(dut.alu_adapter_result_pending.value) == 1
+    assert int(dut.alu2_adapter_result_pending.value) == 0
+    assert int(dut.int_rs_issue_staged.value) == 0
+    assert int(dut.int_rs_fu_ready.value) == 1
+    await iface.step()
+    iface.clear_all_fu_completes()
+
+    # JALR is staged on port 0 while ALU adapter holds p0_old; ALU2 and port 1 are idle.
+    # JALR must remain held (no spill through ALU2).
+    await Timer(1, unit="ps")
+    assert int(dut.alu_adapter_result_pending.value) == 1
+    assert int(dut.alu2_adapter_result_pending.value) == 0
+    assert int(dut.int_rs_issue_staged.value) == 1
+    assert int(dut.int_rs_issue_2_staged.value) == 0
+    assert int(dut.int_rs_issue_is_jalr.value) == 1
+    assert int(dut.alu_result_via_alu2.value) == 0
+    assert int(dut.int_rs_fu_ready.value) == 0
+    assert not iface.read_rs_issue()["valid"]
+    assert not unpack_fu_complete(int(dut.alu2_adapter_in.value))["valid"]
+
+    seen: list[tuple[int, int, int]] = []
+    for _ in range(6):
+        await Timer(1, unit="ps")
+        for sig in (dut.o_cdb, dut.o_cdb_2):
+            pkt = unpack_cdb_broadcast(int(sig.value))
+            if pkt.valid and pkt.tag in (p0_old, jalr_tag):
+                seen.append((pkt.fu_type, pkt.tag, pkt.value))
+        await iface.step()
+    assert seen == [(FU_ALU, p0_old, 0x105), (FU_ALU, jalr_tag, 0x4004)], seen
+
+    # Part 2: recovery hold blocks both empty-slot refill and staged pure conditional issue.
+    await iface.reset_dut()
+    iface.set_commit_hold(True)
+    iface.set_fu_ready(RS_INT, False)
+    br_hold = await iface.dispatch(
+        make_branch_req(pc=0x5000, predicted_taken=True, predicted_target=0x5040)
+    )
+    alu_hold = await iface.dispatch(make_int_req(rd=4))
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=br_hold,
+        op=OPS["BEQ"],
+        src1_ready=True,
+        src1_value=0x11,
+        src2_ready=True,
+        src2_value=0x11,
+        src3_ready=True,
+        imm=0x5040,
+        predicted_taken=True,
+        predicted_target=0x5040,
+        predicted_target_ok=True,
+    )
+    await iface.step()
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=alu_hold,
+        op=OPS["ADD"],
+        src1_ready=True,
+        src1_value=0x200,
+        src2_ready=True,
+        src2_value=0x3,
+        src3_ready=True,
+    )
+    await iface.step()
+    iface.clear_rs_dispatch()
+
+    # Assert recovery hold with empty stage-2 slots and i_fu_ready=1: refill must stay blocked.
+    iface.set_fu_ready(RS_INT, True)
+    dut.i_backend_recovery_hold.value = 1
+    dut.i_station_backend_recovery_hold.value = 0xF
+    await Timer(1, unit="ps")
+    assert int(dut.int_rs_fu_ready.value) == 0
+    assert int(dut.int_rs_fu_ready_2.value) == 0
+    assert not iface.read_rs_issue()["valid"]
+    assert not iface.read_int_rs_issue_2()["valid"]
+    await iface.step()
+    assert int(dut.int_rs_issue_staged.value) == 0
+    assert int(dut.int_rs_issue_2_staged.value) == 0
+
+    # Release recovery hold for one edge so BEQ enters stage 2 and ADD enters stage 2b.
+    dut.i_backend_recovery_hold.value = 0
+    dut.i_station_backend_recovery_hold.value = 0
+    await iface.step()
+    assert int(dut.int_rs_issue_staged.value) == 1
+    assert int(dut.int_rs_issue_2_staged.value) == 1
+
+    # Re-assert recovery hold while pure conditional BEQ is staged: both ports must hold.
+    dut.i_backend_recovery_hold.value = 1
+    dut.i_station_backend_recovery_hold.value = 0xF
+    await Timer(1, unit="ps")
+    assert int(dut.int_rs_issue_writes_cdb_hint.value) == 0
+    assert int(dut.int_rs_fu_ready.value) == 0
+    assert int(dut.int_rs_fu_ready_2.value) == 0
+    assert not iface.read_rs_issue()["valid"]
+    assert not iface.read_int_rs_issue_2()["valid"]
+    await iface.step()
+    assert int(dut.int_rs_issue_staged.value) == 1
+    assert int(dut.int_rs_issue_2_staged.value) == 1
+
+    # Drop recovery hold: BEQ and ADD issue immediately and ADD broadcasts once.
+    dut.i_backend_recovery_hold.value = 0
+    dut.i_station_backend_recovery_hold.value = 0
+    await Timer(1, unit="ps")
+    assert (
+        iface.read_rs_issue()["valid"] and iface.read_rs_issue()["rob_tag"] == br_hold
+    )
+    assert (
+        iface.read_int_rs_issue_2()["valid"]
+        and iface.read_int_rs_issue_2()["rob_tag"] == alu_hold
+    )
+    got: list[int] = []
+    for _ in range(5):
+        await Timer(1, unit="ps")
+        for sig in (dut.o_cdb, dut.o_cdb_2):
+            pkt = unpack_cdb_broadcast(int(sig.value))
+            if pkt.valid and pkt.tag == alu_hold:
+                got.append(pkt.value)
+        await iface.step()
+    assert got == [0x203], got
+
+
+@cocotb.test()
+async def test_decoupled_flush_ages_across_wrap(dut: Any) -> None:
+    """Partial flush across ROB tag wrap preserves older held ALU result and kills younger ones."""
+    iface, _ = await setup_test(dut)
+    # Advance ROB head to tag 24 so blockers (24..29), surviving ADD (30), and
+    # flush branch (31) sit before the wrap while killed entries wrap to 0, 1, 2.
+    for tag in range(24):
+        assert (
+            await iface.dispatch(AllocationRequest(pc=0x1000 + 4 * tag, is_fence=True))
+            == tag
+        )
+    for _ in range(3):
+        await iface.step()
+    assert iface.rob_empty and iface.head_tag == 24
+
+    iface.set_commit_hold(True)
+    iface.set_fu_ready(RS_INT, False)
+    blockers = [await iface.dispatch(make_int_req(rd=2)) for _ in range(6)]
+    assert blockers == [24, 25, 26, 27, 28, 29]
+    p_surv = await iface.dispatch(make_int_req(rd=3))
+    cp = iface.checkpoint_alloc_id
+    br_cut = await iface.dispatch(
+        make_branch_req(pc=0x5000, predicted_taken=False), checkpoint_save=True
+    )
+    p_kill0 = await iface.dispatch(make_int_req(rd=4))
+    br_kill1 = await iface.dispatch(
+        make_branch_req(pc=0x5008, predicted_taken=True, predicted_target=0x5080)
+    )
+    p_kill2 = await iface.dispatch(make_int_req(rd=5))
+    assert (p_surv, br_cut, p_kill0, br_kill1, p_kill2) == (30, 31, 0, 1, 2)
+
+    # Stage p_surv (30) on port 0 and p_kill0 (0) on port 1.
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=p_surv,
+        op=OPS["ADD"],
+        src1_ready=True,
+        src1_value=0x500,
+        src2_ready=True,
+        src2_value=0x5,
+        src3_ready=True,
+    )
+    await iface.step()
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=p_kill0,
+        op=OPS["ADD"],
+        src1_ready=True,
+        src1_value=0x600,
+        src2_ready=True,
+        src2_value=0x6,
+        src3_ready=True,
+    )
+    await iface.step()
+    iface.clear_rs_dispatch()
+    iface.set_fu_ready(RS_INT, True)
+    await iface.step()
+
+    # Cycle T: p_surv (30) and p_kill0 (0) lose CDB to older blockers 24/25;
+    # dispatch younger wrapped BEQ (tag 1).
+    iface.drive_fu_complete(FU_MUL, blockers[0], value=0x101)
+    iface.drive_fu_complete(FU_MEM, blockers[1], value=0x102)
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=br_kill1,
+        op=OPS["BEQ"],
+        src1_ready=True,
+        src1_value=0x9,
+        src2_ready=True,
+        src2_value=0x9,
+        src3_ready=True,
+        imm=0x5080,
+        predicted_taken=True,
+        predicted_target=0x5080,
+        predicted_target_ok=True,
+    )
+    await iface.step()
+    iface.clear_rs_dispatch()
+    iface.clear_all_fu_completes()
+
+    # Cycle T+1: both adapters pending; br_kill1 refills empty stage 2 while
+    # younger wrapped p_kill2 (tag 2) dispatches into INT_RS.
+    iface.drive_fu_complete(FU_MUL, blockers[2], value=0x103)
+    iface.drive_fu_complete(FU_MEM, blockers[3], value=0x104)
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=p_kill2,
+        op=OPS["ADD"],
+        src1_ready=True,
+        src1_value=0x700,
+        src2_ready=True,
+        src2_value=0x7,
+        src3_ready=True,
+    )
+    await Timer(1, unit="ps")
+    assert int(dut.alu_adapter_result_pending.value) == 1
+    assert int(dut.alu2_adapter_result_pending.value) == 1
+    await iface.step()
+    iface.clear_rs_dispatch()
+    iface.clear_all_fu_completes()
+
+    # Cycle T+2: partial flush at tag 31 across the 31->0 wrap while older
+    # blockers 28/29 keep both ALU adapters pending across the flush edge.
+    iface.drive_fu_complete(FU_MUL, blockers[4], value=0x105)
+    iface.drive_fu_complete(FU_MEM, blockers[5], value=0x106)
+    iface.drive_flush_en(br_cut)
+    iface.drive_checkpoint_restore(cp)
+    await iface.step()
+    iface.clear_flush_en()
+    iface.clear_checkpoint_restore()
+    iface.clear_all_fu_completes()
+
+    # Older surviving tag 30 stays in ALU adapter; younger wrapped tag 0 (ALU2),
+    # tag 1 (stage 2), and tag 2 (RS/stage 2b) are all flushed.
+    await Timer(1, unit="ps")
+    assert int(dut.alu_adapter_result_pending.value) == 1
+    assert int(dut.alu2_adapter_result_pending.value) == 0
+    assert int(dut.int_rs_issue_staged.value) == 0
+    assert int(dut.int_rs_issue_2_staged.value) == 0
+    assert iface.rs_count == 0
+
+    # Surviving tag 30 broadcasts once; flushed tags 0/1/2 never broadcast.
+    seen_before_reuse: dict[int, list[int]] = {t: [] for t in (30, 0, 1, 2)}
+    for _ in range(5):
+        await Timer(1, unit="ps")
+        for sig in (dut.o_cdb, dut.o_cdb_2):
+            pkt = unpack_cdb_broadcast(int(sig.value))
+            if pkt.valid and pkt.tag in seen_before_reuse:
+                seen_before_reuse[pkt.tag].append(pkt.value)
+        await iface.step()
+    assert seen_before_reuse == {30: [0x505], 0: [], 1: [], 2: []}, seen_before_reuse
+
+    # Reallocate wrapped tags 0 and 1 and verify both execute cleanly.
+    re0 = await iface.dispatch(make_int_req(pc=0x6000, rd=6))
+    re1 = await iface.dispatch(make_int_req(pc=0x6004, rd=7))
+    assert (re0, re1) == (0, 1)
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=re0,
+        op=OPS["ADD"],
+        src1_ready=True,
+        src1_value=0xA00,
+        src2_ready=True,
+        src2_value=0xA,
+        src3_ready=True,
+    )
+    await iface.step()
+    iface.drive_rs_dispatch(
+        RS_INT,
+        rob_tag=re1,
+        op=OPS["XOR"],
+        src1_ready=True,
+        src1_value=0xB00,
+        src2_ready=True,
+        src2_value=0xB,
+        src3_ready=True,
+    )
+    await iface.step()
+    iface.clear_rs_dispatch()
+    seen_after_reuse: dict[int, list[int]] = {0: [], 1: []}
+    for _ in range(6):
+        await Timer(1, unit="ps")
+        for sig in (dut.o_cdb, dut.o_cdb_2):
+            pkt = unpack_cdb_broadcast(int(sig.value))
+            if pkt.valid and pkt.tag in seen_after_reuse:
+                seen_after_reuse[pkt.tag].append(pkt.value)
+        await iface.step()
+    assert seen_after_reuse == {0: [0xA0A], 1: [0xB0B]}, seen_after_reuse

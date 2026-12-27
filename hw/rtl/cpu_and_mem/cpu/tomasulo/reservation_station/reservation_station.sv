@@ -5281,11 +5281,9 @@ module reservation_station #(
   // after it load on every i_fu_ready cycle instead (see the comment there).
   // These keep the issue_fire load, so they hold the last issued packet's
   // value while stage 2 is empty:
-  //   - stage2_is_jalr, and stage2_op in the station built with
-  //     DIVIDE_ISSUE_GATE: their outputs are read without stage2_valid;
-  //   - stage2_is_sc and the branch tag copies (stage2_branch_predicate_tag,
-  //     stage2_branch_payload_tag): read only under stage2_valid, and left
-  //     on issue_fire.
+  //   - The divider issue gate reads stage2_op even while the stage is empty.
+  //   - The wrapper qualifies stage2_is_jalr with stage2_valid, as it does
+  //     for stage2_is_sc and the branch predicate and payload tag copies.
 
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
@@ -5482,9 +5480,8 @@ module reservation_station #(
     end
   endgenerate
 
-  // o_issue_is_jalr reaches int_rs_fu_ready without a stage2_valid gate in
-  // tomasulo_wrapper (alu_result_via_alu2), so this bit keeps the issue_fire
-  // load: its value while stage2 is empty is the last issued packet's.
+  // Keep the JALR bit with the issued packet. The wrapper checks it only
+  // for a staged instruction when deciding whether ALU2 may take a writer.
   always_ff @(posedge i_clk) begin
     if (i_rst_n && issue_fire) stage2_is_jalr <= pl_is_jalr;
   end

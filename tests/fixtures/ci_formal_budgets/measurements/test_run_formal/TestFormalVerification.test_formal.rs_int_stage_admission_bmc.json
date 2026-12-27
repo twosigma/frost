@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_int_stage_admission_bmc]": {
+    "seconds": 474.626,
+    "source": "local-rs-int-admission-one",
+    "memory_peak_bytes": 367599616,
+    "memory_source": "local-rs-int-admission-one"
+  }
+}

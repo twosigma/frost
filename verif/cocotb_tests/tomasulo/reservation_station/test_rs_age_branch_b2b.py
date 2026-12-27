@@ -18,6 +18,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.triggers import Timer
 
 from .rs_interface import RSInterface, unpack_rs_issue
 from ..fu_shims.fp_shim_interface import _parse_instr_op_enum
@@ -452,3 +453,98 @@ async def test_port1_b2b_wakeup_both_lanes_src1_src2_and_shifts(dut: Any) -> Non
                 exp_shamt,
             )
         assert iface.empty
+
+
+@cocotb.test()
+async def test_stage_admission_empty_refill_and_branch_hint(dut: Any) -> None:
+    """Empty stage-2 slots refill without emitting, and stage-2 reports branch vs JALR hints."""
+    iface = await setup_rs(dut)
+    dut.i_fu_ready.value = 0
+    dut.i_fu_ready_2.value = 0
+
+    # Dispatch a pure conditional branch (BEQ), a JALR, and an ADD.
+    iface.drive_dispatch(
+        rob_tag=1,
+        op=OPS["BEQ"],
+        src1_ready=True,
+        src1_value=0x1234,
+        src2_ready=True,
+        src2_value=0x1234,
+        imm=0x200,
+    )
+    iface.drive_dispatch_2(
+        intent_1=True,
+        rob_tag=2,
+        op=OPS["ADD"],
+        src1_ready=True,
+        src1_value=0x10,
+        src2_ready=True,
+        src2_value=0x20,
+    )
+    await iface.step()
+    iface.clear_dispatch()
+    iface.clear_dispatch_2()
+
+    iface.drive_dispatch(
+        rob_tag=3,
+        op=OPS["JALR"],
+        src1_ready=True,
+        src1_value=0x8000,
+        src2_ready=True,
+        imm=0x4004,
+        pc=0x4000,
+        link_addr=0x4004,
+    )
+    await iface.step()
+    iface.clear_dispatch()
+    assert iface.count == 3
+    assert int(dut.o_issue_staged.value) == 0
+    assert int(dut.o_issue_2_staged.value) == 0
+
+    # Empty stage2/stage2b refill when i_fu_ready/i_fu_ready_2 are high:
+    # neither port emits o_issue.valid on the refill cycle itself.
+    dut.i_fu_ready.value = 1
+    dut.i_fu_ready_2.value = 1
+    await iface.step()
+    assert int(dut.o_issue_staged.value) == 1
+    assert int(dut.o_issue_2_staged.value) == 1
+    # Port 0 took BEQ (non-writing, non-JALR); port 1 took ADD (writer).
+    assert int(dut.o_issue_writes_cdb_hint.value) == 0
+    assert int(dut.o_issue_is_jalr.value) == 0
+    assert int(dut.o_issue_writes_cdb_hint_2.value) == 1
+
+    # Hold port 1 while port 0 consumes BEQ and refills JALR on the same cycle.
+    dut.i_fu_ready.value = 1
+    dut.i_fu_ready_2.value = 0
+    await Timer(1, unit="ps")
+    p0 = iface.read_issue()
+    p1 = read_issue2(dut)
+    assert p0["valid"] and p0["rob_tag"] == 1 and p0["op"] == OPS["BEQ"], p0
+    assert not p1["valid"], p1
+    await iface.step()
+
+    # JALR is staged on port 0 (writes_cdb_hint=1, is_jalr=1); ADD remains held on port 1.
+    assert int(dut.o_issue_staged.value) == 1
+    assert int(dut.o_issue_2_staged.value) == 1
+    assert int(dut.o_issue_writes_cdb_hint.value) == 1
+    assert int(dut.o_issue_is_jalr.value) == 1
+
+    # Hold port 0 (e.g., pending ALU adapter) and release port 1 to consume ADD.
+    dut.i_fu_ready.value = 0
+    dut.i_fu_ready_2.value = 1
+    await iface.step()
+    assert int(dut.o_issue_staged.value) == 1
+    assert int(dut.o_issue_2_staged.value) == 0
+    assert int(dut.o_issue_is_jalr.value) == 1
+
+    # Release port 0: JALR issues once and drains the station.
+    dut.i_fu_ready.value = 1
+    await Timer(1, unit="ps")
+    p0_jalr = iface.read_issue()
+    assert (
+        p0_jalr["valid"] and p0_jalr["rob_tag"] == 3 and p0_jalr["op"] == OPS["JALR"]
+    ), p0_jalr
+    await iface.step()
+    assert int(dut.o_issue_staged.value) == 0
+    assert int(dut.o_issue_2_staged.value) == 0
+    assert iface.empty

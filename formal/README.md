@@ -193,13 +193,13 @@ allocation, and reuse of a removed row.
 The existing ALU-connected `rs_b2b_wakeup` tasks retain their integration checks.
 Both `rs_int_equiv` tasks run in the parallel `test-formal` matrix of
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Complete Docker
-invocations after opening the comparison adapters measured 559 seconds for
-`prove` and 249 seconds for `cover` (including model preparation and the
-runner's undefined-opening and compiled-model audits);
+invocations measured 559 seconds for
+`prove` and 403.127 CPU seconds for `cover` (including model preparation and the
+runner's undefined-opening and compiled-model audits). The
 current parallel-calibrated allowances and shard budgets live in
 `formal/rs_int_equiv.sby`, `tests/test_run_formal.py`, and
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/),
-enforced at least 2.2 times each measurement under parallel load.
+set to at least 2.42 times each measurement for two workers.
 
 The script adds output observations with `add -output` and connects them to
 existing nets without replacing any functional driver. The runner pins both
@@ -2964,6 +2964,8 @@ a halt or interrupt take armed cannot seed PC+4, even when another hold
 would allow a waiting WFI to do so. A cover reaches a raw WFI seed with
 both the atomic and drain holds active, no higher-priority resume source
 and the WFI arm suppressed. The saved PC must still point to the WFI.
+The seven-step `cover` has a 240-second allowance. The full run used
+81.617 CPU seconds before the two-worker contention and margin factors.
 
 The resume covers also exercise the two atomic admission branches directly.
 `c_wfi_admitted_atomic_retained` keeps an admitted head's shield set and its
@@ -2975,8 +2977,8 @@ model abstracts trap decisions and the registered commit pipeline.
 
 #### Armed interrupts and deferred atomics
 
-The `armed_prove` task uses induction at depth 7 with a 120 s timeout.
-`armed_cover` runs to depth 16 with a 360 s timeout and writes Yosys
+The `armed_prove` task uses induction at depth 7 with a 180 s timeout.
+`armed_cover` runs to depth 16 with a 540 s timeout and writes Yosys
 witnesses. The model retains the CPU's ROB, commit pipeline, request
 router, coherent guard, misaligned-access engine, trap unit and interrupt
 shields. The vector head MMU's sequencing and payload registers are free
@@ -3108,12 +3110,13 @@ runner allowances are 3,000 seconds, retaining the same 100-cycle bound.
 | `rs_stage2_payload_equiv` | Unbounded induction across the INT (both legacy lowest-index and oldest-first branch-first `int_age_prove`/`int_age_cover` with `AGE_BRANCH_SCHED=1`, `B2B_PORT1=1`, full 16-entry window), MUL and MEM (each with back-to-back wakeup, INT with dual issue) and FP station configurations: whenever `stage2_valid` or `stage2b_valid` holds, the FU-ready-loaded payload registers equal an `issue_fire`/`issue_fire_2`-gated reference across stalls, partial and full flushes, back-to-back issues, and mid-run resets, with `o_issue_is_jalr` and `MUL_RS` `o_issue.op` hold checks and reachability covers. The six-entry FP configuration checks each forward select, each operand's next-cycle value on a forward without a matching CDB lane, operand stability while held, and each resident source's deferred capture |
 | `store_completion_cofactor` | Unbounded proof of the direct ROB store-completion assertion from `tomasulo_wrapper` and the live `coherent_store_pm_select` equations. The runner extracts the named cone from the staged production wrapper. Translation mode, issue qualifiers, CMO flags, DMMU address, RS base and immediate, PMM mode, the shared PMA verdict, both memory flags and the 64-bit cached base and size are free. The effective address uses the wrapper's pointer mask and sum. The proof selects the split or full completion body using the production width rule and checks the assertion with zero assumptions. A depth-9 cover uses the DMMU and DTLB with a held MEM_RS stage and matching walk responses. It reaches completion, deferral, faults, stalls, kills, and overlapping RS issue and DMMU return. |
 | `rs_primary_payload` | INT_RS's grouped port-0 payload read, address, and entry clear equal indexed selection at depths 4, 8, and 16; an unbounded proof compares grouped payload RAMs, opcode registers, and a single-bit register copy with a single RAM, including simultaneous writes to the same row |
-| `rs_issue_clear` | The second issue port's one-hot entry clear equals the indexed clear, for single and dual issue at several depths, with the legacy eight-entry window, and with the full 16-entry `AGE_BRANCH_SCHED=1`/`B2B_PORT1=1` INT configuration (`bmc16_age`, 120 s timeout, assuming exhaustive all-triples `age_tri` transitivity discharged by `rs_age_branch_selector`) |
+| `rs_issue_clear` | The second issue port's one-hot entry clear equals the indexed clear, for single and dual issue at several depths, with the legacy eight-entry window, and with the full 16-entry `AGE_BRANCH_SCHED=1`/`B2B_PORT1=1` INT configuration (`bmc16_age`, 240 s timeout, assuming exhaustive all-triples `age_tri` transitivity discharged by `rs_age_branch_selector`) |
 | `rs_pretag_cofactor` | The pre-issue ROB tag, computed for each combination of the two CDB valid bits, equals the reference priority select in two station configurations; the export tasks also check the candidate ready vectors |
 | `rs_mem_onehot` | Seven tasks for the eight-entry MEM station with `ONEHOT_INDEX_ISSUE=1`: an unbounded check that the masked ready vector is one-hot and matches the lowest-index ready entry; three depth-1 raw-wakeup candidate/export checks without assumptions; unbounded held-payload equivalence; and depth-6 early-lane value checks and covers with free early-wakeup admission. |
 | `rs_raw_pretag` | With the real early-wakeup merger and free back-to-back lanes, the MEM station's look-ahead candidates and ready vectors agree with its issue winner |
 | `rs_lq_prematch` | Bounded and unbounded checks connect MEM_RS and the LQ through the wakeup merger and the translation and hold selects. Every candidate match and the registered selected match equal a direct tag CAM. A surviving load repeats its tag through a bare stage-2 hold |
 | `rs_issue_tag_banks` | With `ISSUE2_WINDOW=8`, `AGE_BRANCH_SCHED=0` and `B2B_WAKEUP=0`, INT_RS with four issue-tag copies (`ISSUE_CDB_TAG_BANKS=4`), each bank input driven by its lane's tag, equals INT_RS with the single tags: every output and every next state are the same for any register state and input. `int_equiv` compares the portable builds and `int_equiv_prims` the Xilinx-primitive builds. Both forms open undefined values with `free_undefined.ys`, preserve matching compiled RAM initializers, flatten as in the primitive twins, verify matching compiled ports and initial values in `twin_ports.json`, and cut every flop so its readers take a free input in its place (the state) and its output is compared (the next state). `equiv_make` pairs ports and nets by name, `equiv_struct -icells` adds a point for each pair of matching cells, and unrestricted `equiv_simple` and `equiv_status -assert` must prove every point. A sat check in each build confirms that one entry of each quarter compares against its lane's tag. Each copy equals its tag after one clock edge, which `rs_issue_tag_copies` proves, and a station whose state equals the single-tag station's, with bank inputs equal to the tags, has the same outputs and next state. The two builds therefore behave alike from reset or any corresponding initial state under those options |
+| `rs_int_stage_admission` | Decoupled INT stage-2 admission and CDB-adapter handoff. `prove` (unbounded, zero assumptions) checks exact equivalence against adapter-coupled readiness when both ALU adapters are idle, port-0/1 valid identities, empty-stage quietness, recovery-hold blocking, JALR exclusion from pending bypass and ALU2 spill, pure conditional bypass without adapter writes, and adapter no-overwrite/spill coherence. `bmc` (depth 8) and `cover` (depth 10) wire the four-entry `AGE_BRANCH_SCHED=1`/`B2B_PORT1=1` INT station, both `int_alu_shim` instances, and both `fu_cdb_adapter` instances (`ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0`) with the decoupled ready/spill equations to check two-stage conservation over a symbolic watched ROB tag, mutual exclusion across RS/stage2/stage2b/adapters, B2B lane consistency, and precomputed partial-flush age, while covering empty-stage refills and conditional bypass under dual pending, concurrent conditional port-0 and writer port-1 issue, JALR hold under an active ready base, a watched consumer dispatched unready on `src1` (with no prior CDB/repair/B2B wake) waking via B2B from the blocked port-0 producer with a distinct forwarded value into empty port 1 under dual pending, and wrap-around partial flush |
 | `rs_b2b_wakeup` | Back-to-back wakeup. `bmc` and `cover` (legacy port-0-only B2B) and `bmc_age_p1` and `cover_age_p1` (`AGE_BRANCH_SCHED=1`, `B2B_PORT1=1`, full-depth second-issue window): INT_RS with four issue-tag banks and two exported lane copies, beside the two `int_alu_shim` copies that compute its forwarded results, connected as `tomasulo_wrapper` connects them. Early-wakeup admission is a free input in every task, so the same assertions cover transitions to and from CDB-only wakeup. The station's standalone assumptions hold, and the environment keeps a live stage-2 tag off both CDB lanes and out of allocation; the wrapper checks both rules in simulation. `bmc` (four entries, the lower two in the second-issue window, depth 8) checks the `RS_B2B_WAKEUP_PROOF` assertions: each lane's register copies equal the stage-2 state they copy, a source a lane wakes matches no other lane or CDB lane, port 1 issues no entry on a lane, each port-0 issue edge captures the woken result in both operands, and a watched producer whose result a consumer took stays in its stage-2 register, with the packet its ALU read, until the unit takes it or a flush removes it. `bmc_age_p1` (four entries, full window, depth 8) checks the same lane-copy, exclusion, and held-producer invariants plus port-1 lane-0 and lane-1 operand capture on both sources (`p_b2b_port1_src1/2_lane0/1`). `cover` (eight entries, a four-entry window, depth 8) reaches a port-0 issue on each lane, a capture from a held producer and a chain of three; `cover_age_p1` (eight entries, full window, depth 8) additionally reaches port-1 issues woken from both ALU lanes (`c_b2b_port1_lane0/1`). `mem_bmc` and `mem_cover` (eight MEM_RS entries) and `mul_bmc` and `mul_cover` (four MUL_RS entries), depth 6, read the lanes and their words from free inputs with distinct tags off the CDB lanes: a source a lane wakes matches no other lane or CDB lane, an entry issued on a lane presents that lane's word, and the covers reach an issue on each lane and one with a source on each. The `reservation_station` tagged tasks check the station's own assertions in the INT configuration |
 | `rs_issue_tag_copies` | Each of `tomasulo_wrapper`'s INT_RS issue-tag copies equals its tag after one clock edge, from any initial state: the wrapper is read as `tomasulo_wrapper` reads it, the eight copy assertions (the wrapper's only checks gated by `$initstate`) are kept, every other assertion, every assumption and every cover is removed, the outputs are deleted and the two next-tag nets are cut to free values; induction of depth 2 |
 | `tomasulo_wrapper` | The back end together (ROB, RAT, four stations, CDB arbiter, and memory queues): a full flush or reset empties every structure, each station's copy of the CDB matches the bus, and the stations' ROB-tag rule holds with the real ROB allocator. See below |
@@ -3300,7 +3303,7 @@ acknowledgement. Full flush is driven by the fence flush pulse or an external
 flush request. The model keeps partial recovery, checkpoints, direct store
 completion, memory replay, and the ALU held-result path idle.
 
-The `cover` task limits CSR requests to CSRRW writes to `satp` to guide the
+Both cover tasks limit CSR requests to CSRRW writes to `satp` to guide the
 delayed flush search. BMC retains the full CSR address and operation space.
 The covers reach all seven RAT assertion enables. The INT and FP
 slot-2 clear covers observe two commits to the same register, with slot 2
@@ -3308,10 +3311,13 @@ matching and clearing the mapping. The FP mismatch cover observes two
 commits to the same register that leave a younger mapping and its tag
 intact. Covers also reach both rename priorities, a younger retirement
 that hides a mapping in the lookup before it clears, FENCE.I, SFENCE.VMA,
-and a `satp` write followed by its delayed flush. Both tasks run in the
-parallel `test-formal` matrix (limits in `formal/tomasulo_wrapper_commit_bus.sby`
-and `tests/test_run_formal.py`). BMC uses ABC and replays failures with Boolector to report
-the failing assertion.
+and a `satp` write followed by its delayed flush. The `cover_translation` task
+checks the delayed flush independently. The `cover` task keeps the other
+twelve goals at the same depth and with the same assumptions. All three
+tasks run in the parallel `test-formal` matrix. See
+`formal/tomasulo_wrapper_commit_bus.sby` and `tests/test_run_formal.py` for
+the limits. BMC uses ABC and replays failures with Boolector to report the
+failing assertion.
 
 #### Write buffer and deferred L0 stores
 

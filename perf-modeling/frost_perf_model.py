@@ -5075,7 +5075,14 @@ class FrostPipeline:
         # tomasulo_wrapper.alu_result_via_alu2: port 0 may borrow an idle
         # second adapter when port 1 has no packet. JALR cannot spill.
         spill = held is not None and held2 is None and second is None and not jalr
-        self.alu_ready = (held is None or spill, held2 is None)
+        # Stage admission is independent of the next packet's needs. An
+        # empty port can refill under pressure. A resident branch without
+        # a link does not need a result slot.
+        no_result = first is not None and first.op.kind == "branch" and not jalr
+        self.alu_ready = (
+            first is None or held is None or no_result or spill,
+            second is None or held2 is None,
+        )
         self._alu_wakeups.clear()
         if self.loop.cycle < self.recovery_hold_until:
             return
