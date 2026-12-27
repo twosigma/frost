@@ -1,8 +1,10 @@
 # CoreMark®
 
-[EEMBC® CoreMark®](https://github.com/eembc/coremark), unmodified in `coremark/`,
-with FROST's bare-metal port in `core_portme.c` and `core_portme.h` or the
-upstream POSIX port on Linux.
+[EEMBC® CoreMark® v1.02](https://github.com/eembc/coremark/tree/v1.02) lives in
+`coremark/` at upstream commit `96a71e474305e2ba177bcc5427a46f5429582bc8`.
+FROST uses `core_portme.c` and `core_portme.h` for bare metal and the
+upstream POSIX port for Linux. The `CoreMark 1.0` result label follows the
+upstream reporting rules.
 
 ## Build
 
@@ -21,6 +23,9 @@ CoreMark's UART report lists the common RISC-V flags, including the
 architecture and ABI, along with the tuning and debug flags. The build
 command also includes `EXTRA_CFLAGS`. Retain the compiler and linker
 command lines for the run defines, any extra C flags and the linker options.
+Both builds verify the release's `coremark.md5` list and all six files it
+names. Use `make -C sw/apps/coremark COREMARK_PGO=0 check-sources` to run
+just the source check.
 The build fails if GCC refuses a branch profile, including one from an
 incompatible compiler version. See the [profile training guide](iss/README.md).
 
@@ -55,9 +60,9 @@ From the repository root, `make -C sw/apps/coremark linux` builds a static
 Set `RISCV_PREFIX` to the Linux toolchain prefix. Select `COREMARK_PGO=0` or
 `COREMARK_PLAIN=1` as for bare metal. Add `COREMARK_COMPRESSED=1` to the
 plain build to enable the C extension. Both plain builds use
-`-mcmodel=medany`. The POSIX entry point takes arguments,
-so GCC reports a source location mismatch for `main` with branch profiles.
-The build rejects profile mismatches in the timed functions.
+`-mcmodel=medany`. The POSIX entry point takes arguments. The profile guard
+allows GCC's source-location warning for that entry point and rejects
+profile mismatches in the timed functions.
 
 Run the following commands on Debian in the directory containing the executable.
 The first three arguments select the seeds. The fourth sets the iteration
@@ -77,9 +82,11 @@ and the CPU frequency for normalization.
 
 ## Measuring
 
-Run both standard data sets for at least ten seconds each and retain both
-UART logs showing successful validation and the expected seed, list, matrix
-and state CRCs. Use the performance run's throughput for the score. Divide
+Run both standard data sets for at least ten seconds each. Use a 2,000-byte
+buffer with seeds `0,0,0x66` for performance and
+`0x3415,0x3415,0x66` for validation. Retain both logs with successful
+validation, the seed and algorithm CRCs and the iteration-dependent final
+CRC. Use the performance run's throughput for the score. Divide
 that score by the CPU clock in MHz for CoreMark/MHz. The CPU-facing code and
 data BRAM ports run at the same clock as the CPU (1:1). Use a hardware build
 without the optional profiling counters.
@@ -138,10 +145,11 @@ confirm that the full run just wrote the complete file, then run
 
 `scripts/coremark_sweep.py` runs and archives cycle-exact simulations across
 seed sets, link orders, compressed code and memory tiers. Each simulation
-uses one iteration and a synthetic timer. The sweep compares the cycle
-counts of validated runs. These diagnostics are ineligible for benchmark
-scoring. By default, `--pgo 0` keeps the tuned optimization flags and omits
-branch profiles. If you use `--tune-flags`, check the recorded flags to see
+uses one iteration and a synthetic timer. The sweep archives the sources
+and the upstream checksum list with each set of simulated cycle counts.
+These diagnostics are ineligible for benchmark scoring. The sweep uses
+branch profiles by default. `--pgo 0` keeps the tuning flags and omits
+the profiles. If you use `--tune-flags`, check the recorded flags to see
 which options were active.
 
 The native simulator and demo require the UART log to open with the port's
@@ -152,8 +160,9 @@ precede the terminal `<<PASS>>` line.
 ## Benchmark results
 
 The [CoreMark® 1.0 record](scores.json) covers one complete run of the
-CoreMark group on the X3 (Alveo X3522PV). All 13 builds use the same hardware
-without the optional profiling counters, one benchmark thread and GCC 16.2.0.
+CoreMark group at FROST revision `767a48ea4ede` on the X3 (Alveo X3522PV).
+All 13 builds use the same hardware without the optional profiling
+counters, one benchmark thread and GCC 16.2.0.
 The table sorts the scores by throughput on the performance data, divided by
 the CPU clock in MHz. The last column gives the validation throughput on the
 same scale. Each run lasts at least ten seconds and passes validation.
@@ -178,8 +187,7 @@ How it is compiled. Only the row marked "compressed instructions" enables
 the C extension for the benchmark sources.
 
 - **Tuned flags and a CoreMark profile:** the tuning flags of the default build
-  described above. GCC uses the same training profile for the Linux build and
-  warns that the source locations for `main` changed.
+  described above. Both ports use the same training profile.
 - **Tuned flags, no profile:** the same optimization and CPU tuning options
   without `-fbranch-probabilities`, `-fprofile-correction` and
   `-Wno-missing-profile`. The Linux build also drops
@@ -239,7 +247,7 @@ CoreMark/MHz 1.0 : 5.17 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_
 
 CoreMark is a registered trademark of the Standard Performance Evaluation
 Corporation (SPEC). The results follow the benchmark's
-[run and reporting rules](https://github.com/eembc/coremark#run-rules).
+[run and reporting rules](https://github.com/eembc/coremark/tree/v1.02#run-rules).
 
 ### The default build in on-chip memory in detail
 
