@@ -46,6 +46,7 @@ from test_yosys_equivalence import (  # noqa: E402
     paired_transition,
     run_yosys,
 )
+from test_run_yosys import _blank_strings_and_comments  # noqa: E402
 from slang_frontend import top_cases, UNROLL_LIMIT  # noqa: E402
 
 
@@ -61,13 +62,15 @@ def check_reference_interface(root=ROOT):
         raise RuntimeError(
             f"pinned reference commit {REFERENCE} is not present in git history"
         )
-    ref_if = subprocess.check_output(
-        ["git", "show", f"{REFERENCE}:{IF}"], cwd=root
-    ).decode()
-    fetch_pc_text = (root / FETCH_PC).read_text()
-    if re.search(r"\.i_span_btb_fire\s*\(", ref_if) and not re.search(
-        r"\bi_span_btb_fire\b", fetch_pc_text
-    ):
+    ref_if = _blank_strings_and_comments(
+        subprocess.check_output(["git", "show", f"{REFERENCE}:{IF}"], cwd=root).decode()
+    )
+    fetch_pc_text = _blank_strings_and_comments((root / FETCH_PC).read_text())
+    header = re.search(r"\bmodule\s+fetch_pc_decoupled\b[^;]*;", fetch_pc_text)
+    has_legacy_port = header is not None and re.search(
+        r"\binput\b[^,;()]*\bi_span_btb_fire\s*(?:=|,|\))", header[0]
+    )
+    if re.search(r"\.i_span_btb_fire\s*\(", ref_if) and not has_legacy_port:
         raise RuntimeError(
             f"pinned reference {REFERENCE[:9]} ({IF}) connects .i_span_btb_fire "
             f"on fetch_pc_decoupled, which is absent in {FETCH_PC} "

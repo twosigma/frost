@@ -3006,7 +3006,8 @@ internal-fold setting. `--fast-btb-index-bits` gives both sides one fast BTB
 size, as above. The comparison last passed at `8f9188a5f`, before `067ef4871`
 split `fetch_pc_decoupled`'s `i_span_btb_fire` input into separate live and
 collapsed spanning requests that the pinned reference does not connect.
-`prove()` now calls `check_reference_interface(ROOT)` ahead of elaboration and
+`prove()` now checks the pinned connection against the declared input in the
+current module header ahead of elaboration and
 fails fast with a `RuntimeError` on current checkouts; the active fetch-owner
 check is `check_fetch_provider_equivalence.py` against `frost_fetch_owner.sv`.
 
