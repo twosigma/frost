@@ -19,6 +19,7 @@ from __future__ import annotations
 import configparser
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -535,6 +536,101 @@ def _plans(
 def _fixture() -> dict[str, Any]:
     fixture: dict[str, Any] = json.loads(STARTUP_FLOOR_FILE.read_text())
     return fixture
+
+
+def test_startup_job_drops_stale_scratch_and_restores_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reusing a job's temporary directory and caller must be safe."""
+    import ci_sim_plan
+    import random_start_sweep
+
+    monkeypatch.setattr(ci_sim_plan, "registry_tests", lambda _row: ["nic_loopback"])
+    monkeypatch.setenv("FROST_STARTUP_SEEDS", "11")
+    row: dict[str, Any] = {"shard": {"workers": 1}}
+    plan_path = tmp_path / "startup_sweep/plan.json"
+    plan_path.parent.mkdir()
+    plan_path.write_text('{"count": 1}')
+    assert ci_startup_plan.plan_job(row, {}, tmp_path, monkeypatch) == {
+        "nic_loopback": 0
+    }
+    assert not plan_path.exists()
+
+    module_file = random_start_sweep.__file__
+    settings = {"FROST_STARTUP_SWEEP": "1", "FROST_STARTUP_SEEDS": "7"}
+    expected = {"nic_loopback": 7}
+    assert ci_startup_plan.plan_job(row, settings, tmp_path, monkeypatch) == expected
+    assert os.environ["FROST_STARTUP_SEEDS"] == "11"
+    assert random_start_sweep.__file__ == module_file
+    plan_path.write_text('{"count": 1}')
+    assert ci_startup_plan.plan_job(row, settings, tmp_path, monkeypatch) == expected
+    assert not plan_path.exists()
+
+
+def test_startup_job_cache_accounts_for_control_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reserving one more control costs a seed even on a repeated job."""
+    import ci_sim_plan
+    import random_start_sweep
+
+    monkeypatch.setattr(ci_sim_plan, "registry_tests", lambda _row: ["nic_loopback"])
+    row: dict[str, Any] = {"shard": {"workers": 1}}
+    settings = {"FROST_STARTUP_SWEEP": "1", "FROST_COVERAGE": "0"}
+    first = ci_startup_plan.plan_job(row, settings, tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        random_start_sweep, "CONTROL_STARTS", random_start_sweep.CONTROL_STARTS + 1
+    )
+    second = ci_startup_plan.plan_job(row, settings, tmp_path, monkeypatch)
+    assert first == {"nic_loopback": 69}
+    assert second == {"nic_loopback": 68}
+
+
+@pytest.mark.parametrize("value", ["", "false", "2"])
+def test_startup_job_excludes_nonrunning_models_from_shared_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """A disabled model must leave every startup sample to the active model."""
+    from dataclasses import replace
+
+    import ci_sim_plan
+    from test_run_cocotb import TEST_REGISTRY
+
+    names = ["nic_loopback", "ddr_reset_distribution"]
+    monkeypatch.setattr(ci_sim_plan, "registry_tests", lambda _row: names)
+    config = TEST_REGISTRY[names[1]]
+    monkeypatch.setitem(
+        TEST_REGISTRY,
+        names[1],
+        replace(config, extra_env=(*config.extra_env, ("FROST_STARTUP_SWEEP", value))),
+    )
+    row: dict[str, Any] = {"shard": {"workers": 1}}
+    settings = {"FROST_STARTUP_SWEEP": "1", "FROST_COVERAGE": "0"}
+    assert ci_startup_plan.plan_job(row, settings, tmp_path, monkeypatch) == {
+        "nic_loopback": 69,
+        "ddr_reset_distribution": 0,
+    }
+
+
+def test_startup_job_cache_accounts_for_waveform_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Waveforms add Cocotb startup controls to this native-only job."""
+    import ci_sim_plan
+
+    program = "cbo_zero_bench"
+    monkeypatch.setattr(ci_sim_plan, "registry_tests", lambda _row: [program])
+    row: dict[str, Any] = {"shard": {"workers": 1}}
+    settings = {
+        "FROST_STARTUP_SWEEP": "1",
+        "FROST_COVERAGE": "0",
+        "FROST_NATIVE_BENCHMARKS": "1",
+    }
+    monkeypatch.setenv("WAVES", "0")
+    native = ci_startup_plan.plan_job(row, settings, tmp_path, monkeypatch)
+    monkeypatch.setenv("WAVES", "1")
+    with_waves = ci_startup_plan.plan_job(row, settings, tmp_path, monkeypatch)
+    assert 0 < with_waves[program] < native[program]
 
 
 def test_no_job_plans_fewer_startup_samples_than_its_programs_had(

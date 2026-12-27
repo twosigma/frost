@@ -32,6 +32,61 @@ from test_run_cocotb import TEST_REGISTRY, CocotbRunner
 from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config, wfi
 
 
+@pytest.mark.parametrize(
+    "parameter_name", ["REAL_PROGRAM_TEST_PARAMS", "UNIT_TEST_PARAMS"]
+)
+def test_collection_cache_detects_in_place_parameter_changes(
+    parameter_name: str,
+) -> None:
+    """A second selection must see additions even when the list identity stays fixed."""
+    name = "synthetic_collection_case"
+    row = {
+        "mem_config": "bram",
+        "shard": {"pytest_mark": "cocotb", "pytest_filter": name},
+    }
+    assert ci_sim_plan.registry_tests(row) == []
+    params = getattr(ci_sim_plan, parameter_name)
+    params.append(pytest.param(name, id=name))
+    try:
+        assert ci_sim_plan.registry_tests(row) == [name]
+    finally:
+        params.pop()
+    assert ci_sim_plan.registry_tests(row) == []
+
+
+def test_collection_cache_detects_in_place_ddr_exclusion() -> None:
+    """Changing DDR eligibility invalidates a cached selection."""
+    row = {
+        "mem_config": "ddr",
+        "shard": {"pytest_mark": "cocotb", "pytest_filter": "[hello_world]"},
+    }
+    assert ci_sim_plan.registry_tests(row) == ["hello_world"]
+    ci_sim_plan.DDR_TIER_EXCLUDE.add("hello_world")
+    try:
+        assert ci_sim_plan.registry_tests(row) == []
+    finally:
+        ci_sim_plan.DDR_TIER_EXCLUDE.remove("hello_world")
+    assert ci_sim_plan.registry_tests(row) == ["hello_world"]
+
+
+def test_collection_cache_does_not_share_mark_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller's mark edits belong to that one selection."""
+    row = {
+        "mem_config": "bram",
+        "shard": {
+            "pytest_mark": "cocotb_real_program",
+            "pytest_filter": "[hello_world]",
+        },
+    }
+    (first,) = ci_sim_plan.collected_cases(row)
+    (_, _, kwargs), *_ = first.marks
+    monkeypatch.setitem(kwargs, "changed_by_caller", True)
+    (second,) = ci_sim_plan.collected_cases(row)
+    assert all("changed_by_caller" not in kwargs for _, _, kwargs in second.marks)
+
+
 def _synthetic_stage1_profiles(
     *, supports_vector: bool = False
 ) -> tuple[ci_config.ConfigProfile, ...]:

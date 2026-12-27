@@ -3401,16 +3401,20 @@ share its completed check. By default the planner divides an estimated
 180-second job budget across configurations. It uses the effective build
 settings, including the capped Verilator thread count, along with runtime
 DDR timing and startup base. It fixes the seed count before the checks run.
+An explicit startup override must be exactly `1` to include a build in
+the allocation. The CI plan comparison uses each job's own environment
+and clears an old scratch plan before evaluating that job.
 SRAM and large-cache models use their own per-seed cost estimates.
 Mixed jobs size the seed count from the cocotb builds. Native-only jobs
 use the same geometry estimates for seed selection. The reported estimate
 adds 0.25 seconds for each native start, including controls, per model,
 seed base and set of runtime DDR plusargs. In mixed jobs the estimate
 can exceed the seed allocation. The cumulative limit covers both backends.
-The allocation reserves three starts per cached-tier model: two assertion
-controls that must fail after reset with their original diagnostics, and
-one that must complete with arming deliberately withheld. BRAM-tier models
-reserve no control starts. The runner adds up the wall time of the sweeps
+Each cached-tier model runs three controls: two assertion cases that must
+fail after reset with their original diagnostics and one that must complete
+with arming deliberately withheld. Cocotb controls are reserved before
+allocating seeds. Native controls are included in the reported estimate.
+BRAM-tier models run no controls. The runner adds up the wall time of the sweeps
 across a job's models, including time spent competing with other builds and
 simulations. With neither an explicit seed count nor a timeout override, the
 hard limit is 300 seconds per active worker, up to 1,200 seconds. All workers

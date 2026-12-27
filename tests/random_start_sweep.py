@@ -165,7 +165,11 @@ def startup_count(cost: float, control_cost: float | None = None) -> int:
 def plan_startup_sweeps(
     test_names: list[str], *, parallel_workers: int | None = None
 ) -> None:
-    """Share the job budget across distinct model and startup configurations."""
+    """Share the job budget across configurations enabled for startup sweeps.
+
+    An explicit planning call can leave the startup switch unset. An
+    overridden value must enable the sweep exactly as the runtime does.
+    """
     from native_benchmark_runner import native_model_key, native_model_spec
     from test_run_cocotb import CocotbRunner
 
@@ -177,7 +181,7 @@ def plan_startup_sweeps(
             if runner.hdl_toplevel_module != "frost":
                 continue
             environment = runner.setup_environment()
-            if environment.get("FROST_STARTUP_SWEEP") == "0":
+            if environment.get("FROST_STARTUP_SWEEP", "1") != "1":
                 continue
             if runner.uses_native_benchmark(environment):
                 spec = native_model_spec(environment)
