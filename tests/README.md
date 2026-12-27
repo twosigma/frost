@@ -2486,6 +2486,35 @@ old entry, with no fast-BTB hit. The JAL must shift in 0 for either value of
 bit 2 of the old target. When the old jump was a return, it must do so for
 either value of bit 2 of the top return address.
 
+The [mixed-width program](../verif/cocotb_tests/integration/frontend_stream.py)
+runs under Spike and on `cpu_top_boundary`. It places each of the four
+adjacent width combinations at every halfword offset within a 64-byte
+line. The bench checks both commit PCs and integer results in program
+order through back-to-back dependencies, alternating indirect targets and
+wrong-path recovery. Each `instret` read must return its instruction index,
+since this CPU starts at the first instruction of the program. The test
+checks the delayed CSR write separately from ordinary ROB values.
+
+The bench also predicts each bimodal update from the retiring PCs and the
+successor in the Spike trace. Slot 1 has priority. A deferred slot 2
+precedes a fresh slot 2, and two retiring branches can replace the
+deferred update. The test checks the index, direction and valid bit at
+fetch, including cycles without a retiring instruction.
+
+For each update to the fast branch target buffer, the
+[target checker](../verif/cocotb_tests/integration/frontend_targets.py)
+checks the instruction width, jump and stack hints, and the displacement
+of a direct branch or jump. A late update must describe a PC and successor
+seen in the retiring program. Early recovery can train a younger instruction
+that is later discarded. The checker applies the retiring calls, returns
+and swaps in order to a list and checks the retired stack depth and top.
+
+Two [seeded loops](../verif/cocotb_tests/integration/frontend_random.py)
+use the same checks. They alternate calls through the two link registers,
+re-enter a coroutine, and visit branches 2 KiB apart with opposite
+outcomes at one direction index. The generator bounds each loop and
+initializes every register it reads.
+
 `cpu_top_writethrough` checks device-read acceptance at the router. Its
 [fetch tests](../verif/cocotb_tests/test_real_program.py) drive the AXI port
 of `cpu_top` with Normal read caching enabled. They return a second-page
@@ -8528,7 +8557,7 @@ shard checks require each unit bench to appear once.
 
 | Shard | Workers | Benches | Planned seconds (`shard_planned_seconds`) | Notes |
 | --- | ---: | ---: | ---: | --- |
-| Unit Tests A | 4 | 77 | 2,340 | Default complement shard |
+| Unit Tests A | 4 | 77 | 2,422 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
 | Unit Tests C | 4 | 16 | 2,483 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 68 | 2,367 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
