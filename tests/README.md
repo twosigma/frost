@@ -1940,7 +1940,20 @@ It also checks abstract transfers to absent trigger CSRs, precise
 program-buffer termination on a trigger CSR read, and single-step stops at
 the probe and its illegal-instruction trap handler. A running probe waits
 for an older cached store to drain, and a probe allocated on a squashed
-branch path leaves the trap state intact.
+branch path leaves the trap state intact. In each of M, S and U, stepping
+an EBREAK checks its own `dcsr` enable against the other two enables.
+Only resuming in M retains MPRV across the breakpoint step. A separate
+test steps MRET to S, SRET to U and one user instruction with a delegated
+software interrupt pending. It checks the restored privilege and status
+after each return, then takes the interrupt with stepping disabled.
+With the matching bit clear, the step stops at the trap handler before
+its first instruction, including on a delegated breakpoint. Stepping a
+jump to an unmapped page defers the fetch fault to the next step. A U-mode
+step to a tagged PC checks that pointer masking leaves the instruction
+address, trap value and handler address intact. The program buffer also
+checks `dcsr` write masks and observes `mcycle` and `minstret`
+across WFI and both WRS instructions with counting enabled and inhibited.
+Single steps also check one retirement for each wait instruction.
 
 Both `debug_test` and the OpenOCD session in `debug_openocd_test` require
 a waiting WFI at `park_forever` when HALTREQ arrives, a saved PC four bytes

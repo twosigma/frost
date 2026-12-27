@@ -3583,7 +3583,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="debug_target",
         description=(
             "JTAG debug control, register and memory access, stepping (including "
-            "branch pairs, misaligned accesses and U pointer masking), absent trigger CSRs, precise halts "
+            "branch pairs, waits, tagged PCs, fetch faults, misalignment, U pointer masking and M/S/U EBREAK "
+            "routing, MRET and SRET with a pending interrupt), program-buffer wait and counter "
+            "behavior, absent trigger CSRs, precise halts "
             "(including a pending ebreak and a stalled device read), WFI halt and resume, "
             "a resume ended by the DRET of a program a deactivation left running, "
             "and reset during debug operations"
