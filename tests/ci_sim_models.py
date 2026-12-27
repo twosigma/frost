@@ -83,10 +83,14 @@ CACHE_BUILD_FILES = (
     "tests/coverage_toggle.json",
     "tests/native_benchmark_runner.py",
     "tests/native_result.py",
-    "tests/rvv_simulator.py",
-    "tests/test_riscv_vector_tests.py",
 )
 CACHE_NATIVE_BUILD_FILES = ("verif/ddr_timing.py",)
+CACHE_RVV_BUILD_FILES = (
+    "tests/rvv_simulator.py",
+    "tests/rvv_sum_operands.py",
+    "tests/suite_guard.py",
+    "tests/test_riscv_vector_tests.py",
+)
 # Exported for ci_sim_reuse.py (whole-tree static inputs for simulation reuse).
 CACHE_FULL_TREES = ("hw", "asic/sram")
 CACHE_SUFFIX_TREES = ("boards", "tests/fixtures")
@@ -1481,15 +1485,16 @@ def verilator_cache_inputs(
     if need_fixtures:
         walk(repo / "tests/fixtures", suffix_filter=SOURCE_SUFFIXES)
 
-    for rel_file in CACHE_BUILD_FILES:
+    build_files = list(CACHE_BUILD_FILES)
+    if any("native" in model for model in models):
+        build_files.extend(CACHE_NATIVE_BUILD_FILES)
+    # Only the generated-vector model builder invokes the RVV suite's CLI.
+    if not models or any("vlen" in model for model in models):
+        build_files.extend(CACHE_RVV_BUILD_FILES)
+    for rel_file in build_files:
         path = (repo / rel_file).resolve()
         if path.is_file():
             files.add(path)
-    if any("native" in model for model in models):
-        for rel_file in CACHE_NATIVE_BUILD_FILES:
-            path = (repo / rel_file).resolve()
-            if path.is_file():
-                files.add(path)
 
     return sorted(files)
 

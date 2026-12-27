@@ -7791,7 +7791,10 @@ five non-`frost.f` shared harnesses hash their exact `.f` manifests and headers
 and native `rvv-*` builds hash `hw/`, explicit `FROST_VERILATOR_EXTRA_ARGS`
 sources and file lists are hashed directly, and `boards/`, `tests/fixtures/`,
 and `asic/sram/` enter the key only when selected by the toplevel or
-`FROST_SRAM_MACROS`.
+`FROST_SRAM_MACROS`. The generated-vector CLI, simulator launcher, operand
+generator and shared RVV build flags enter the binary key for builds that
+invoke that CLI. A generated vector test result continues to depend on the
+full suite inputs.
 
 Tier 0, Tier 1 and sweep producers restore the slots before transferring the
 image. When every requested slot is an exact hit for a normalized cocotb
