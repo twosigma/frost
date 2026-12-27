@@ -1,0 +1,5 @@
+{
+  "local-scalar-regression-elapsed": {
+    "description": "Full scalar proof tasks in the project image. Seconds are elapsed pytest call times from the JUnit results, including local solver contention. Memory remains attributed to its original measurement."
+  }
+}

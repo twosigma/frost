@@ -120,6 +120,10 @@ module if_stage #(
     input logic [XLEN-1:0] i_pd_redirect_ras_link,
     input logic i_pd_backing_refresh,
     input logic [XLEN-1:0] i_pd_backing_refresh_pc,
+    input logic i_pd_accept = 1'b0,
+    input logic i_pd_redirect_slot2 = 1'b0,
+    input logic [1:0] i_pd_q_cond_branch = 2'b00,
+    output logic [1:0] o_tage_base_taken,
     output logic [XLEN-1:0] o_pc,
     output logic o_fetch_replay_consume,
     output logic o_fetch_live_claim,
@@ -197,6 +201,9 @@ module if_stage #(
   );
   localparam int unsigned BackingTargetBits = riscv_pkg::PhysAddrBits - 1;
   localparam int unsigned RasPtrBits = riscv_pkg::RasPtrBits;
+  localparam int unsigned F0GhrIdxBits = riscv_pkg::BpDirIdxBits - 2;
+  localparam int unsigned F0GhrTagBits = 6;
+  localparam int unsigned F0TrainPcBits = riscv_pkg::BpDirIdxBits + F0GhrTagBits;
 
   // At both sizes a bank's row index fits in the even direction index, so
   // fetch_pc_decoupled takes the even row from it without another adder.
@@ -215,6 +222,7 @@ module if_stage #(
     logic [2:0] rvc_rs1_rest;
     logic [22:0] rvc_extra;
     logic [1:0] hw_in_win;  // bit 1: word_in_win (0=W, 1=W+1), bit 0: PC[1]
+    logic base_taken;
     logic fault;
     logic fault_page;
     logic bp_dir_taken;
@@ -226,7 +234,7 @@ module if_stage #(
   } parcel_t;
 
   // Explicit bit width for Yosys parameter-override compatibility (checked below).
-  localparam int unsigned ParcelBits = 16 + 4 + 2 + 5 + 3 + 23 + 2 + 2 + 2 + 3 + BackingTargetBits;
+  localparam int unsigned ParcelBits = 16 + 4 + 2 + 5 + 3 + 23 + 2 + 2 + 3 + 3 + BackingTargetBits;
 
   // Halfwords of a word that have their own tagged direction result. With
   // one, every instruction start uses the word's.
@@ -261,12 +269,15 @@ module if_stage #(
     riscv_pkg::itt_lookup_t itt_w1;
     logic [1:0] itt_hit;
     logic [1:0][BackingTargetBits-1:0] itt_target;
+    logic [F0GhrIdxBits-1:0] f0_ghr_idx_fold;
+    logic [F0GhrTagBits-1:0] f0_ghr_tag_fold;
     logic [riscv_pkg::TageHistBits-1:0] itt_hist;
   } meta_t;
 
   localparam int unsigned MetaBits = (2 * (XLEN - 2)) + (XLEN - 1) +
       RasPtrBits + (RasPtrBits + 1) + XLEN + 2 + (2 * TageWordBits) +
-      (2 * riscv_pkg::IttLookupBits) + 2 + (2 * BackingTargetBits) + riscv_pkg::TageHistBits;
+      (2 * riscv_pkg::IttLookupBits) + 2 + (2 * BackingTargetBits) + riscv_pkg::TageHistBits +
+      F0GhrIdxBits + F0GhrTagBits;
 
   typedef struct packed {
     logic [XLEN-1:0] pc;
@@ -295,6 +306,11 @@ module if_stage #(
     logic [RasPtrBits:0] ras_ckpt_cnt;
     logic [XLEN-1:0] ras_ckpt_top;
     logic ras_ckpt_from_live;
+    logic [F0GhrIdxBits-1:0] f0_ghr_idx_fold;
+    logic [F0GhrTagBits-1:0] f0_ghr_tag_fold;
+    logic base_taken;
+    logic [1:0] base_pos;
+    logic base_comp;
   } f1_req_t;
 
   typedef struct packed {
@@ -436,6 +452,31 @@ module if_stage #(
   logic [RasPtrBits:0] pd_ras_ckpt_cnt_q;
   logic [XLEN-1:0] pd_ras_ckpt_top_q;
   logic pd_ras_restore;
+  logic pd_ghr_accept_q;
+  logic [F0TrainPcBits:1] pd_s1_pc_lo_q;
+  logic [F0TrainPcBits:1] pd_s2_pc_lo_q;
+  logic [F0GhrIdxBits-1:0] pd_s1_ghr_idx_q;
+  logic [F0GhrTagBits-1:0] pd_s1_ghr_tag_q;
+  logic [F0GhrIdxBits-1:0] pd_s2_ghr_idx_q;
+  logic [F0GhrTagBits-1:0] pd_s2_ghr_tag_q;
+  logic pd_s1_tage_valid_q;
+  logic pd_s1_tage_taken_q;
+  logic pd_s1_bp_dir_taken_q;
+  logic pd_s2_tage_valid_q;
+  logic pd_s2_tage_taken_q;
+  logic pd_s2_bp_dir_taken_q;
+  logic [F0GhrIdxBits-1:0] f0_ghr_idx_fold;
+  logic [F0GhrTagBits-1:0] f0_ghr_tag_fold;
+  logic f0_ghr_cond_redir_s0;
+  logic f0_ghr_cond_redir_s1;
+  logic f0_ghr_slot1_live;
+  logic f0_ghr_train_valid;
+  logic f0_ghr_train_slot;
+  logic [F0TrainPcBits:1] f0_ghr_train_pc;
+  logic [F0GhrIdxBits-1:0] f0_ghr_train_idx_fold;
+  logic [F0GhrTagBits-1:0] f0_ghr_train_tag_fold;
+  logic f0_ghr_train_taken;
+  logic f0_ghr_train_alloc;
 
   // ===========================================================================
   // F0: Fast-BTB (2-Bank Even/Odd) & 4-Bank Bimodal Direction Predictor
@@ -562,6 +603,9 @@ module if_stage #(
   logic btb_is_call_raw;
   logic btb_is_return_raw;
   logic btb_strong;
+  logic btb_base_taken;
+  logic [1:0] btb_base_pos;
+  logic btb_base_comp;
   logic btb_is_jump;
   logic btb_target_halfword;
   logic btb_is_span;
@@ -594,6 +638,16 @@ module if_stage #(
       .i_ras_top(eff_ras_top),
       .i_ras_page_cross(ras_page_cross),
       .i_ras_even_dir_idx(ras_even_dir_idx),
+      .i_pc_even_dir_idx(pc_even_dir_idx),
+      .i_ghr_hist_lo(i_tage_hist[23:0]),
+      .o_ghr_idx_fold(f0_ghr_idx_fold),
+      .o_ghr_tag_fold(f0_ghr_tag_fold),
+      .i_ghr_train_valid(f0_ghr_train_valid),
+      .i_ghr_train_pc(f0_ghr_train_pc),
+      .i_ghr_train_idx_fold(f0_ghr_train_idx_fold),
+      .i_ghr_train_tag_fold(f0_ghr_train_tag_fold),
+      .i_ghr_train_taken(f0_ghr_train_taken),
+      .i_ghr_train_alloc(f0_ghr_train_alloc),
       .o_taken(btb_taken_raw),
       .o_taken_steer(btb_steer_raw),
       .o_taken_pos(btb_taken_pos),
@@ -607,6 +661,9 @@ module if_stage #(
       .o_is_return_raw(btb_is_return_raw),
       .o_is_jump(btb_is_jump),
       .o_strong(btb_strong),
+      .o_base_taken(btb_base_taken),
+      .o_base_pos(btb_base_pos),
+      .o_base_compressed(btb_base_comp),
       .o_target_halfword(btb_target_halfword),
       .o_is_span(btb_is_span),
       .o_need_word1(btb_need_word1),
@@ -1666,18 +1723,38 @@ module if_stage #(
       (f1_req_q.btb_veto && !f1_full_pred) ||
       (i_instr_fault1 && (f1_btb_pos[1] || (f1_btb_pos == 2'd1 && !hw_comp[1])));
 
-  always_comb begin
+  function automatic logic is_start(input logic [1:0] pos,
+                                    input logic start_at_1, input logic [2:0] compressed);
     logic vs1_nf;
     logic vs2_nf;
-    vs1_nf = f1_start_at_1 || hw_comp[0];
-    vs2_nf = vs1_nf ? hw_comp[1] : 1'b1;
-    unique case (f1_btb_pos)
-      2'd0:    f1_btb_valid_start = !f1_start_at_1;
-      2'd1:    f1_btb_valid_start = vs1_nf;
-      2'd2:    f1_btb_valid_start = vs2_nf;
-      default: f1_btb_valid_start = (vs1_nf && !hw_comp[1]) || (vs2_nf && hw_comp[2]);
+    vs1_nf = start_at_1 || compressed[0];
+    vs2_nf = vs1_nf ? compressed[1] : 1'b1;
+    unique case (pos)
+      2'd0:    is_start = !start_at_1;
+      2'd1:    is_start = vs1_nf;
+      2'd2:    is_start = vs2_nf;
+      default: is_start = (vs1_nf && !compressed[1]) || (vs2_nf && compressed[2]);
     endcase
-  end
+  endfunction
+
+  assign f1_btb_valid_start = is_start(f1_btb_pos, f1_start_at_1, hw_comp[2:0]);
+
+  // Validate the PC-only winner at its own position. A short request can
+  // supply word 1 only for a launched, non-spanning prediction with a
+  // complete response. A fault on a later span tail is checked at drain.
+  logic [1:0] base_pos;
+  logic base_needs_word1;
+  logic base_full;
+  logic f1_base_taken;
+  assign base_pos = f1_req_q.base_pos;
+  assign base_needs_word1 = base_pos[1] || (base_pos == 2'd1 && !f1_req_q.base_comp);
+  assign base_full = !f1_req_q.short_win || (f1_req_valid_q && i_instr_word1_ready &&
+      !(base_pos == 2'd3 && !f1_req_q.base_comp));
+  assign f1_base_taken = f1_req_q.base_taken && (f1_req_valid_q || f1_collapsed_btb_en) &&
+      !f1_is_span_tail && !f1_fault0_eff && (!base_needs_word1 || (base_full && !i_instr_fault1)) &&
+      is_start(base_pos, f1_start_at_1, hw_comp[2:0]) &&
+      (hw_comp[base_pos] == f1_req_q.base_comp) &&
+      hw_is_control[base_pos];
 
   // Validate the predicted position against the same predecode as the queue.
   assign btb_hw_comp = hw_comp[f1_btb_pos];
@@ -1799,6 +1876,7 @@ module if_stage #(
     res.fault_page = p_fault_page;
     res.bp_dir_taken = p_dir;
     res.btb_taken = p_btb_taken;
+    res.base_taken = f1_base_taken && (base_pos == p_hw_idx);
     res.backing_hit = p_bk_hit;
     res.backing_compressed = p_bk_comp;
     res.backing_return = p_bk_ret;
@@ -1956,6 +2034,8 @@ module if_stage #(
     f1_push_meta.itt_target[0] = f1_w0_odd ? f1_pred.itt_target[1] : f1_pred.itt_target[0];
     f1_push_meta.itt_target[1] = f1_w0_odd ? f1_pred.itt_target[0] : f1_pred.itt_target[1];
     f1_push_meta.itt_hist = f1_pred.itt_hist;
+    f1_push_meta.f0_ghr_idx_fold = f1_req_q.f0_ghr_idx_fold;
+    f1_push_meta.f0_ghr_tag_fold = f1_req_q.f0_ghr_tag_fold;
   end
 
   // Provider claim & replay handshakes (no stall replay in decoupled front end).
@@ -2051,6 +2131,7 @@ module if_stage #(
       f1_req_q.span_veto          <= 1'b0;
       f1_req_q.span_tail          <= 1'b0;
       f1_req_q.btb_taken          <= 1'b0;
+      f1_req_q.base_taken         <= 1'b0;
       f1_req_q.btb_is_span        <= 1'b0;
       f1_req_q.btb_is_call        <= 1'b0;
       f1_req_q.btb_is_return      <= 1'b0;
@@ -2063,6 +2144,7 @@ module if_stage #(
           (btb_taken_pos[1] || (btb_taken_pos == 2'd1 && !btb_compressed)));
       f1_req_q.span_tail <= i_instr_valid && f0_span_btb_fire;
       f1_req_q.btb_taken <= f0_btb_valid;
+      f1_req_q.base_taken <= f0_pred_en && btb_base_taken;
       f1_req_q.btb_is_span <= f0_btb_valid && btb_is_span;
       f1_req_q.btb_is_call <= btb_is_call;
       f1_req_q.btb_is_return <= btb_is_return;
@@ -2087,6 +2169,10 @@ module if_stage #(
       f1_req_q.ras_ckpt_tos     <= eff_ras_tos;
       f1_req_q.ras_ckpt_cnt     <= eff_ras_cnt;
       f1_req_q.ras_ckpt_top     <= eff_ras_top;
+      f1_req_q.f0_ghr_idx_fold  <= f0_ghr_idx_fold;
+      f1_req_q.f0_ghr_tag_fold  <= f0_ghr_tag_fold;
+      f1_req_q.base_pos         <= btb_base_pos;
+      f1_req_q.base_comp        <= btb_base_comp;
     end
   end
 
@@ -2665,15 +2751,57 @@ module if_stage #(
         {view2.parcel[12], s2_cmp_sum_p4[riscv_pkg::PdTargetSplit]};
   end
 
-  // Capture PD's accepted bundle RAS checkpoint for restoring on a PD redirect.
-  // Only consumed after an unstalled valid packet reaches PD; omit reset.
+  // PC-only base direction for TAGE usefulness accounting so F0 GHR
+  // overrides agreeing with TAGE do not mask TAGE's usefulness against the
+  // PC-only predictor.
+  logic s2_bp_dir_raw;
+  assign s2_bp_dir_raw = s1_comp ? view1.bp_dir_taken : view2.bp_dir_taken;
+  assign o_tage_base_taken[0] = (s1_valid && !s1_fault && s1_p.base_taken) || s1_p.bp_dir_taken;
+  assign o_tage_base_taken[1] = (s2_valid && s2_p.base_taken) ||
+      (SLOT2_BIMODAL && s2_bp_dir_raw);
+
+  // Capture PD's accepted bundle RAS checkpoint for restoring on a PD redirect,
+  // plus each slot's F0 GHR lookup fold and PD/TAGE direction signals for
+  // PD-stage training of the tagged F0 direction override table. Only consumed
+  // after an unstalled valid packet reaches PD; omit reset on data flops.
   always_ff @(posedge i_clk) begin
+    if (i_pipeline_ctrl.reset) pd_ghr_accept_q <= 1'b0;
+    else pd_ghr_accept_q <= i_pd_accept;
     if (!i_pipeline_ctrl.stall) begin
-      pd_ras_ckpt_tos_q <= s1_m.ras_ckpt_tos;
-      pd_ras_ckpt_cnt_q <= s1_m.ras_ckpt_cnt;
-      pd_ras_ckpt_top_q <= s1_m.ras_ckpt_top;
+      pd_ras_ckpt_tos_q    <= s1_m.ras_ckpt_tos;
+      pd_ras_ckpt_cnt_q    <= s1_m.ras_ckpt_cnt;
+      pd_ras_ckpt_top_q    <= s1_m.ras_ckpt_top;
+      pd_s1_pc_lo_q        <= s1_pc[F0TrainPcBits:1];
+      pd_s2_pc_lo_q        <= s2_pc[F0TrainPcBits:1];
+      pd_s1_ghr_idx_q      <= s1_m.f0_ghr_idx_fold;
+      pd_s1_ghr_tag_q      <= s1_m.f0_ghr_tag_fold;
+      pd_s2_ghr_idx_q      <= s2_m.f0_ghr_idx_fold;
+      pd_s2_ghr_tag_q      <= s2_m.f0_ghr_tag_fold;
+      pd_s1_tage_valid_q   <= o_from_if_to_pd.tage_valid;
+      pd_s1_tage_taken_q   <= o_from_if_to_pd.tage_taken;
+      pd_s1_bp_dir_taken_q <= o_from_if_to_pd.bp_dir_taken;
+      pd_s2_tage_valid_q   <= o_from_if_to_pd_2.tage_valid;
+      pd_s2_tage_taken_q   <= o_from_if_to_pd_2.tage_taken;
+      pd_s2_bp_dir_taken_q <= s2_bp_dir_raw;
     end
   end
+
+  assign f0_ghr_cond_redir_s0 = i_pd_redirect && !i_pd_redirect_slot2 &&
+      i_pd_q_cond_branch[0] && pd_s1_tage_valid_q;
+  assign f0_ghr_cond_redir_s1 = i_pd_redirect && i_pd_redirect_slot2 &&
+      i_pd_q_cond_branch[1] && pd_s2_tage_valid_q;
+  assign f0_ghr_slot1_live = i_pd_q_cond_branch[1] && !(i_pd_redirect && !i_pd_redirect_slot2);
+  assign f0_ghr_train_slot = f0_ghr_cond_redir_s1 || !i_pd_q_cond_branch[0];
+  assign f0_ghr_train_valid = pd_ghr_accept_q && !frontend_flush && !i_debug_mode &&
+      !i_disable_branch_prediction && !btb_invalidate_active &&
+      (i_pd_q_cond_branch[0] || f0_ghr_slot1_live);
+  assign f0_ghr_train_pc = f0_ghr_train_slot ? pd_s2_pc_lo_q : pd_s1_pc_lo_q;
+  assign f0_ghr_train_idx_fold = f0_ghr_train_slot ? pd_s2_ghr_idx_q : pd_s1_ghr_idx_q;
+  assign f0_ghr_train_tag_fold = f0_ghr_train_slot ? pd_s2_ghr_tag_q : pd_s1_ghr_tag_q;
+  assign f0_ghr_train_taken = f0_ghr_train_slot ?
+      (pd_s2_tage_valid_q ? pd_s2_tage_taken_q : pd_s2_bp_dir_taken_q) :
+      (pd_s1_tage_valid_q ? pd_s1_tage_taken_q : pd_s1_bp_dir_taken_q);
+  assign f0_ghr_train_alloc = f0_ghr_cond_redir_s0 || f0_ghr_cond_redir_s1;
 
   // Backing BTB outputs (keep slot-2 by-size contract for PD target muxing;
   // gate slot-2 hit on staying within slot 1's physical-address region by

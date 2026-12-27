@@ -1052,6 +1052,8 @@ module cpu_ooo #(
   logic [1:0] pd_q_itt_eligible;
   logic [1:0] pd_q_cf;
   logic [1:0] pd_q_pred_taken;
+  logic tage_pd_accept;
+  logic [1:0] if_tage_base_taken;
   logic [riscv_pkg::TageDirHistBits-1:0] tage_dir_hist;
   logic [riscv_pkg::TageTables-1:0][riscv_pkg::TageIndexBits-1:0] tage_dir_fold;
   logic itt_train_valid;
@@ -1158,6 +1160,10 @@ module cpu_ooo #(
       .i_pd_redirect_ras_link(pd_redirect_ras_link),
       .i_pd_backing_refresh(pd_backing_refresh),
       .i_pd_backing_refresh_pc(pd_backing_refresh_pc),
+      .i_pd_accept(tage_pd_accept),
+      .i_pd_redirect_slot2(pd_redirect_slot2),
+      .i_pd_q_cond_branch(pd_q_cond_branch),
+      .o_tage_base_taken(if_tage_base_taken),
       .o_pc,
       .o_from_if_to_pd(from_if_to_pd),
       .o_from_if_to_pd_2(from_if_to_pd_2),
@@ -4523,15 +4529,12 @@ module cpu_ooo #(
   // bubble). Lookup metadata is captured on tage_pd_accept; PD's registered-
   // packet decode outputs (pd_q_*) qualify the FTQ write and direction push
   // on the following cycle.
-  logic tage_pd_accept;
   logic [1:0] tage_slot_bank;
   logic [1:0] tage_base_taken;
   assign tage_pd_accept = !pipeline_ctrl.stall && !pipeline_ctrl.flush && !pd_redirect;
   assign tage_slot_bank[0] = from_if_to_pd.program_counter[2];
   assign tage_slot_bank[1] = from_if_to_pd_2.program_counter[2];
-  assign tage_base_taken[0] = from_if_to_pd.btb_predicted_taken || from_if_to_pd.bp_dir_taken;
-  assign tage_base_taken[1] = from_if_to_pd_2.btb_predicted_taken ||
-                              (riscv_pkg::Slot2BimodalFallback && from_if_to_pd_2.bp_dir_taken);
+  assign tage_base_taken = if_tage_base_taken;
 
   // Dispatch's tags and branch types, and its allocations registered.
   always_ff @(posedge i_clk) begin

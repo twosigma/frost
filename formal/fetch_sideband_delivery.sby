@@ -11,6 +11,7 @@ reach: mode cover
 reach: depth 14
 reach: vcd off
 timeout 180
+reach: timeout 300
 
 [engines]
 smtbmc boolector

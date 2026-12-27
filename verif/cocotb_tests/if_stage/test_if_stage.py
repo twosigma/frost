@@ -30,6 +30,7 @@ from cocotb_tests.cpu_structs import (
     FROM_EX_FIELDS,
     IF_TO_PD_FIELDS,
     PIPELINE_CTRL_FIELDS,
+    PTW_RESP_FIELDS,
     RAS_PTR_BITS,
     TAGE_LOOKUP_FIELDS,
 )
@@ -257,6 +258,9 @@ def _clear_inputs(dut: Any, *, boot_addr: int = BASE_PC) -> None:
     dut.i_pd_redirect_ras_link.value = 0
     dut.i_pd_backing_refresh.value = 0
     dut.i_pd_backing_refresh_pc.value = 0
+    dut.i_pd_accept.value = 0
+    dut.i_pd_redirect_slot2.value = 0
+    dut.i_pd_q_cond_branch.value = 0
     dut.i_tage_hist.value = 0
     dut.i_itt_hist.value = 0
     dut.i_tage_train_valid.value = 0
@@ -3586,6 +3590,9 @@ async def test_slot2_bimodal_bit_comes_from_its_own_halfword(dut: Any) -> None:
             assert slot2["bp_dir_idx"] == (slot2_pc >> 1) & idx_mask, label
             assert slot2["bp_dir_taken"] == (fallback and taken), label
             assert slot1["bp_dir_taken"] != taken, label
+            assert int(dut.o_tage_base_taken.value) == (
+                int(not taken) | (int(fallback and taken) << 1)
+            ), label
             await _step(dut)
             _drive_window(dut, word0=ADD_INSTR_A, valid=0)
 
@@ -6565,3 +6572,486 @@ async def test_slot_two_predicts_from_its_own_halfword(dut: Any) -> None:
                         own_entry = key and upper
                         assert _tage_matches(lookup) == ([2] if own_entry else [1])
                         assert lookup["taken"] == (lower_taken != own_entry)
+
+
+async def _ghr_setup(dut: Any) -> None:
+    """Map the test page, complete the scrub and clear both bimodal bits."""
+    await _reset_dut(dut, enable_bp=True)
+    dut.i_fetch_translation_active.value = 1
+    dut.i_walk_req_ready.value = 1
+    for _ in range(16):
+        await _settle()
+        if dut.o_walk_req_valid.value:
+            break
+        await _step(dut)
+    assert dut.o_walk_req_valid.value
+    vpn = int(dut.o_walk_vpn.value)
+    assert vpn == BASE_PC >> 12
+    await _step(dut)
+    dut.i_walk_resp.value = _pack_struct(
+        PTW_RESP_FIELDS, {"vpn": vpn, "ppn": vpn, "perm_r": 1, "perm_x": 1}
+    )
+    dut.i_walk_resp_valid.value = 1
+    await _step(dut)
+    dut.i_walk_resp_valid.value = 0
+    for _ in range(260):
+        await _step(dut)
+    assert dut.o_fetch_pa_valid.value and not dut.o_fetch_fault0.value
+    assert int(dut.o_fetch_pa0.value) == BASE_PC
+    dut.i_dir_update_valid.value = 1
+    for pc in (BASE_PC, BASE_PC + 4):
+        dut.i_dir_update_idx.value = (pc >> 1) & 0x3FF
+        for _ in range(4):
+            await _step(dut)
+    dut.i_dir_update_valid.value = 0
+    await _step(dut)
+
+
+async def _ghr_window(dut: Any, first: int, second: int) -> None:
+    """Launch an empty, translated window, then present its tagged response."""
+    _drive_window(dut, word0=NOP_INSTR, valid=0)
+    await _recover_to_complete_entry(dut, BASE_PC)
+    for _ in range(8):
+        if dut.o_fetch_pa_valid.value:
+            break
+        await _step(dut)
+    assert dut.o_fetch_pa_valid.value
+    await _launch_empty_fetch(dut, BASE_PC)
+    _drive_window(dut, word0=first, word1=second, served_pc=BASE_PC)
+    await _settle()
+
+
+# bne x0, x0, +16. Both the branch and its target are on the mapped page.
+_GHR_BRANCH = 0x00001863
+
+
+async def _ghr_train_opposite(dut: Any, slot: int, raw: bool) -> None:
+    """Hold the PC counter fixed across two opposite TAGE redirects."""
+    pc = BASE_PC + 4 * slot
+    await _train_btb(dut, pc=pc, target=pc + 16, repeats=2 if raw else 1)
+    if not raw:
+        await _train_btb(dut, pc=pc, target=pc + 16, taken=False, repeats=1)
+    keys = word_keys(pc_word(pc), 0)
+    for t in range(4):
+        storage = dut.u_tage_predictor.gen_bank[slot].gen_table[t]
+        idx = int(keys[f"index{t + 1}"])
+        entry = Row(1, int(keys["tag1"]), 2 if raw else 5, 0).pack() if t == 0 else 0
+        storage.u_lookup_copy.ram[idx].value = entry
+        storage.u_train_copy.ram[idx].value = entry
+
+    for _ in range(2):
+        await _ghr_window(
+            dut,
+            ADD_INSTR_A if slot else _GHR_BRANCH,
+            _GHR_BRANCH if slot else NOP_INSTR,
+        )
+        pkt = _read_packet(dut, slot2=bool(slot))
+        assert not pkt["sel_nop"] and pkt["program_counter"] == pc
+        assert pkt["tage_valid"] and pkt["tage_taken"] != raw
+        assert pkt["btb_predicted_taken"] == raw
+        assert int(dut.o_tage_base_taken.value) == int(raw) << slot
+        dut.i_pd_accept.value = 1
+        await _step(dut)
+        dut.i_pd_accept.value = 0
+        dut.i_pd_q_cond_branch.value = 1 << slot
+        dut.i_pd_redirect.value = 1
+        dut.i_pd_redirect_slot2.value = slot
+        dut.i_pd_redirect_taken.value = int(not raw)
+        dut.i_pd_redirect_target.value = pc + (4 if raw else 16)
+        _drive_window(dut, word0=NOP_INSTR, valid=0)
+        await _step(dut)
+        dut.i_pd_redirect.value = 0
+        dut.i_pd_redirect_slot2.value = 0
+        dut.i_pd_q_cond_branch.value = 0
+        for _ in range(3):
+            await _step(dut)
+
+
+@cocotb.test()
+@cocotb.parametrize(slot=(0, 1), raw=(False, True))
+async def test_ghr_pc_only_alternate_and_usefulness(
+    dut: Any, slot: int, raw: bool
+) -> None:
+    """Opposite steering must leave a lone correct provider useful in either slot."""
+    await _ghr_setup(dut)
+    await _ghr_train_opposite(dut, slot, raw)
+    pc = BASE_PC + 4 * slot
+    await _ghr_window(
+        dut, ADD_INSTR_A if slot else _GHR_BRANCH, _GHR_BRANCH if slot else NOP_INSTR
+    )
+    assert int(dut.o_pc.value) == (BASE_PC + 8 if raw else pc + 16)
+    _drive_pipeline_ctrl(dut, {"stall": 1})
+    for queued in (False, True):
+        await _settle()
+        assert bool(dut.f1_push_valid.value) != queued
+        pkt = _read_packet(dut, slot2=bool(slot))
+        assert not pkt["sel_nop"] and pkt["program_counter"] == pc
+        assert not pkt["bp_dir_taken"] and pkt["btb_predicted_taken"] != raw
+        assert int(dut.o_tage_base_taken.value) == int(raw) << slot
+        if not queued:
+            await _step(dut)
+            _drive_window(dut, word0=NOP_INSTR, valid=0)
+
+    # Replay the FTQ payload on IF's training pins. The history bench
+    # separately checks the real FTQ write, retirement and alternate mux.
+    assert int(dut.o_tage_slot_valid.value) & (1 << slot)
+    saved = int((dut.o_tage_slot_lookup_2 if slot else dut.o_tage_slot_lookup).value)
+    lookup = _unpack_struct(TAGE_LOOKUP_FIELDS, saved)
+    assert _tage_matches(lookup) == [1] and not lookup["alt_tagged"]
+    assert lookup["taken"] != raw
+    alternate = (int(dut.o_tage_base_taken.value) >> slot) & 1
+    _drive_pipeline_ctrl(dut, {})
+    await _step(dut)
+    dut.i_tage_train_lookup.value = saved
+    dut.i_tage_train_bank.value = slot
+    dut.i_tage_train_alt_taken.value = alternate
+    dut.i_tage_train_taken.value = int(not raw)
+    dut.i_tage_train_valid.value = 1
+    await _step(dut)
+    dut.i_tage_train_valid.value = 0
+    await _step(dut)
+    storage = dut.u_tage_predictor.gen_bank[slot].gen_table[0]
+    for copy in (storage.u_lookup_copy, storage.u_train_copy):
+        row = Row.unpack(int(copy.ram[int(lookup["index1"])].value))
+        assert row == Row(1, int(lookup["tag1"]), 1 if raw else 6, 1)
+
+
+@cocotb.test()
+async def test_ghr_suppressed_w0_keeps_priority_over_promoted_w1(dut: Any) -> None:
+    """W1 steers, but only W0 carries the PC-only prediction."""
+    await _ghr_setup(dut)
+    await _ghr_train_opposite(dut, 1, False)
+    await _ghr_train_opposite(dut, 0, True)
+    await _ghr_window(dut, _GHR_BRANCH, _GHR_BRANCH)
+    assert int(dut.o_pc.value) == BASE_PC + 4 + 16
+    assert int(dut.f1_btb_pos.value) == 2 and dut.f1_btb_taken_raw.value
+    assert int(dut.o_tage_base_taken.value) == 0b01
+    # Two controls drain separately. Check W1's bit again as a live start.
+    _check_fetch_slots(dut, (BASE_PC, _GHR_BRANCH))
+    assert not _read_packet(dut)["btb_predicted_taken"]
+    await _step(dut)
+    _drive_window(dut, word0=NOP_INSTR, valid=0)
+    await _settle()
+    _check_fetch_slots(dut, (BASE_PC + 4, _GHR_BRANCH))
+    assert _read_packet(dut)["btb_predicted_taken"]
+    assert not (int(dut.o_tage_base_taken.value) & 1)
+
+
+@cocotb.test()
+async def test_ghr_slot2_miss_uses_raw_bimodal(dut: Any) -> None:
+    """A slot-2 tag miss steps a matching entry even with PD fallback off."""
+    await _ghr_setup(dut)
+    await _ghr_train_opposite(dut, 1, True)
+    pc = BASE_PC + 4
+    storage = dut.u_tage_predictor.gen_bank[1].gen_table[0]
+    idx = int(word_keys(pc_word(pc), 0)["index1"])
+    storage.u_lookup_copy.ram[idx].value = 0
+    storage.u_train_copy.ram[idx].value = 0
+    dut.i_dir_update_valid.value = 1
+    dut.i_dir_update_idx.value = (pc >> 1) & 0x3FF
+    dut.i_dir_update_taken.value = 1
+    for _ in range(4):
+        await _step(dut)
+    dut.i_dir_update_valid.value = 0
+    await _step(dut)
+
+    await _ghr_window(dut, ADD_INSTR_A, _GHR_BRANCH)
+    pkt = _read_packet(dut, slot2=True)
+    assert not pkt["sel_nop"] and not pkt["tage_valid"]
+    assert not pkt["btb_predicted_taken"]
+    assert pkt["bp_dir_taken"] == bool(dut.SLOT2_BIMODAL.value)
+    dut.i_pd_accept.value = 1
+    await _step(dut)
+    dut.i_pd_accept.value = 0
+    dut.i_pd_q_cond_branch.value = 2
+    _drive_window(dut, word0=NOP_INSTR, valid=0)
+    await _step(dut)
+    dut.i_pd_q_cond_branch.value = 0
+    for _ in range(3):
+        await _step(dut)
+    # The raw T sample weakens the strong NT entry, so W1 steers again.
+    await _ghr_window(dut, ADD_INSTR_A, _GHR_BRANCH)
+    assert int(dut.o_pc.value) == pc + 16
+    assert _read_packet(dut, slot2=True)["btb_predicted_taken"]
+
+
+@cocotb.test()
+async def test_ghr_suppressed_base_validates_its_own_start(dut: Any) -> None:
+    """A rejected PC-only W0 blocks W1 and cannot mark a stale start."""
+    await _ghr_setup(dut)
+    await _ghr_train_opposite(dut, 0, True)
+    await _train_btb(dut, pc=BASE_PC + 4, target=BASE_PC + 20)
+    # W0 is suppressed. W1 steers and validates, but W0 was an ALU op.
+    await _ghr_window(dut, ADD_INSTR_A, _GHR_BRANCH)
+    assert _read_packet(dut, slot2=True)["btb_predicted_taken"]
+    assert int(dut.o_tage_base_taken.value) == 0
+    # Replace W0 with a compressed control while its BTB size stays native.
+    await _ghr_window(dut, _word(lo=COMPRESSED_BEQZ, hi=COMPRESSED_NOP), _GHR_BRANCH)
+    assert not _read_packet(dut)["sel_nop"]
+    assert not (int(dut.o_tage_base_taken.value) & 1)
+    await _ghr_window(dut, _GHR_BRANCH, _GHR_BRANCH)
+    _drive_window(
+        dut, word0=_GHR_BRANCH, word1=_GHR_BRANCH, served_pc=BASE_PC, fault0=1
+    )
+    await _settle()
+    assert _read_packet(dut)["fetch_fault"]
+    assert not (int(dut.o_tage_base_taken.value) & 1)
+
+
+@cocotb.test()
+async def test_f0_ghr_override_strong_confidence_and_pc_only_base_taken(
+    dut: Any,
+) -> None:
+    """F0 GHR override requires 2-sample confirmation, tracks GHR, and preserves PC-only base_taken."""
+    branch_pc = BASE_PC
+    hist_a = 0x00A5_3C1F
+    hist_b = 0x005A_C3E0
+
+    mem = _SimpleFetchMem(
+        {
+            branch_pc: BRANCH_INSTR,
+            branch_pc + 4: NOP_INSTR,
+            branch_pc + 8: NOP_INSTR,
+            BRANCH_TARGET: ADD_INSTR_A,
+            BRANCH_TARGET + 4: ADD_INSTR_B,
+        }
+    )
+    await _reset_dut(dut, boot_addr=branch_pc, enable_bp=True)
+
+    # Wait for the 256-cycle reset scrub of the F0 GHR override table to finish.
+    assert int(dut.u_fetch_btb_2w.ghr_scrub_active_q.value) == 1
+    for _ in range(260):
+        await _step(dut)
+    assert int(dut.u_fetch_btb_2w.ghr_scrub_active_q.value) == 0
+
+    # Train bimodal (fetch_dir_4b) down to StronglyNotTaken for branch_pc so
+    # the bimodal bit cannot mask the PC-only BTB result.
+    dut.i_dir_update_valid.value = 1
+    dut.i_dir_update_idx.value = (branch_pc >> 1) & 0x3FF
+    dut.i_dir_update_taken.value = 0
+    for _ in range(4):
+        await _step(dut)
+    dut.i_dir_update_valid.value = 0
+    await _step(dut)
+
+    # Install a conditional branch into the fast BTB, then step it down to
+    # WeaklyNotTaken (2'b01) so the PC-only BTB counter predicts not-taken.
+    await _train_btb(
+        dut, pc=branch_pc, target=BRANCH_TARGET, taken=True, jump=False, repeats=1
+    )
+    await _train_btb(
+        dut, pc=branch_pc, target=BRANCH_TARGET, taken=False, jump=False, repeats=1
+    )
+
+    # Helper to plant a TAGE Table-1 entry for (branch_pc, hist) predicting taken/not-taken.
+    def plant_tage_t1(hist: int, *, valid: int, taken: bool) -> None:
+        word = pc_word(branch_pc)
+        keys = word_keys(word, hist)
+        row = Row(valid, int(keys["tag1"]), 7 if taken else 0, 0)
+        storage = dut.u_tage_predictor.gen_bank[word & 1].gen_table[0]
+        idx = int(keys["index1"])
+        storage.u_lookup_copy.ram[idx].value = row.pack()
+        storage.u_train_copy.ram[idx].value = row.pack()
+        for t in (1, 2, 3):
+            st = dut.u_tage_predictor.gen_bank[word & 1].gen_table[t]
+            ti = int(keys[f"index{t + 1}"])
+            st.u_lookup_copy.ram[ti].value = 0
+            st.u_train_copy.ram[ti].value = 0
+
+    async def visit_branch(
+        hist: int, *, pd_redirect: bool, expect_f0_steer: bool, expect_base_taken: bool
+    ) -> None:
+        dut.i_tage_hist.value = hist
+        dut.i_itt_hist.value = hist
+        await _recover_to_complete_entry(dut, branch_pc)
+        # One extra cycle so u_fetch_btb_2w's local fold flops reflect hist.
+        dut.i_pd_accept.value = 0
+        dut.i_pd_redirect.value = 0
+        dut.i_pd_q_cond_branch.value = 0
+        _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=0)
+        await _step(dut)
+
+        # Launch F0 request at branch_pc (valid=1 lets F0 launch immediately).
+        _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
+        await _settle()
+        mem.capture_request(dut)
+        assert int(dut.o_pc.value) == branch_pc
+        await _step(dut)
+
+        # Next cycle: o_pc reflects F0 fast-BTB steering; present branch window at F1
+        # and accept into PD on this clock edge.
+        next_pc = int(dut.o_pc.value)
+        if expect_f0_steer:
+            assert next_pc == BRANCH_TARGET, f"expected F0 steer, got {next_pc:#x}"
+        else:
+            assert next_pc == branch_pc + 8, f"expected sequential +8, got {next_pc:#x}"
+
+        mem.present(dut, valid=1)
+        dut.i_pd_accept.value = 1
+        await _settle()
+        pkt = _read_packet(dut, slot2=False)
+        assert not pkt["sel_nop"] and pkt["program_counter"] == branch_pc
+        assert pkt["btb_predicted_taken"] is expect_f0_steer
+        assert bool(int(dut.o_tage_base_taken.value) & 1) is expect_base_taken
+        await _step(dut)
+
+        # Cycle after PD accept: drive PD decode outputs (and optional redirect)
+        # to train the tagged F0 GHR table.
+        dut.i_pd_accept.value = 0
+        dut.i_pd_q_cond_branch.value = 0b01
+        dut.i_pd_redirect.value = int(pd_redirect)
+        dut.i_pd_redirect_taken.value = 1
+        dut.i_pd_redirect_target.value = BRANCH_TARGET
+        dut.i_pd_redirect_slot2.value = 0
+        _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=0)
+        await _step(dut)
+
+        # Clear PD training inputs and let the 2-stage GHR training write commit.
+        dut.i_pd_redirect.value = 0
+        dut.i_pd_q_cond_branch.value = 0
+        for _ in range(3):
+            await _step(dut)
+
+    # 1. A PD redirect when tage_valid == 0 must NOT allocate a GHR entry.
+    plant_tage_t1(hist_a, valid=0, taken=True)
+    await visit_branch(
+        hist_a, pd_redirect=True, expect_f0_steer=False, expect_base_taken=False
+    )
+    await visit_branch(
+        hist_a, pd_redirect=True, expect_f0_steer=False, expect_base_taken=False
+    )
+
+    # 2. First TAGE-hit PD redirect under hist_a allocates WeaklyTaken (2'b10):
+    #    must NOT override F0 yet on the next visit.
+    plant_tage_t1(hist_a, valid=1, taken=True)
+    await visit_branch(
+        hist_a, pd_redirect=True, expect_f0_steer=False, expect_base_taken=False
+    )
+    # 3. Second visit confirms WeaklyTaken -> StronglyTaken (2'b11).
+    await visit_branch(
+        hist_a, pd_redirect=True, expect_f0_steer=False, expect_base_taken=False
+    )
+    # 4. Third visit under hist_a: strong entry overrides NT BTB counter to TAKEN,
+    #    while o_tage_base_taken stays 0 (PC-only!).
+    await visit_branch(
+        hist_a, pd_redirect=False, expect_f0_steer=True, expect_base_taken=False
+    )
+    # 5. Under distinct history hist_b, tag/index miss -> falls back to NT BTB counter.
+    plant_tage_t1(hist_b, valid=0, taken=False)
+    await visit_branch(
+        hist_b, pd_redirect=False, expect_f0_steer=False, expect_base_taken=False
+    )
+    # 6. One TAGE disagreement (taken=False) under hist_a steps 2'b11 -> 2'b10 and
+    #    immediately disarms the override on the following visit.
+    plant_tage_t1(hist_a, valid=1, taken=False)
+    await visit_branch(
+        hist_a, pd_redirect=True, expect_f0_steer=True, expect_base_taken=False
+    )
+    await visit_branch(
+        hist_a, pd_redirect=False, expect_f0_steer=False, expect_base_taken=False
+    )
+
+
+@cocotb.test()
+async def test_f0_ghr_override_invalidate_scrub_and_jump_protection(
+    dut: Any,
+) -> None:
+    """i_btb_invalidate arms the scrub sweep and jumps never accept GHR overrides."""
+    branch_pc = BASE_PC
+    hist = 0x0012_3456
+
+    mem = _SimpleFetchMem(
+        {
+            branch_pc: BRANCH_INSTR,
+            branch_pc + 4: NOP_INSTR,
+            BRANCH_TARGET: ADD_INSTR_A,
+            BRANCH_TARGET + 4: ADD_INSTR_B,
+        }
+    )
+    await _reset_dut(dut, boot_addr=branch_pc, enable_bp=True)
+    for _ in range(260):
+        await _step(dut)
+    assert int(dut.u_fetch_btb_2w.ghr_scrub_active_q.value) == 0
+
+    # Directly train a strong NT (2'b00) GHR entry for (branch_pc, hist) via
+    # a TAGE-hit NT conditional branch, then reinstall the same PC as a JAL
+    # jump and confirm the jump still steers taken.
+    await _train_btb(
+        dut, pc=branch_pc, target=BRANCH_TARGET, taken=True, jump=False, repeats=2
+    )
+    word = pc_word(branch_pc)
+    keys = word_keys(word, hist)
+    row_nt = Row(1, int(keys["tag1"]), 0, 0)
+    storage = dut.u_tage_predictor.gen_bank[word & 1].gen_table[0]
+    idx = int(keys["index1"])
+    storage.u_lookup_copy.ram[idx].value = row_nt.pack()
+    storage.u_train_copy.ram[idx].value = row_nt.pack()
+
+    dut.i_tage_hist.value = hist
+    dut.i_itt_hist.value = hist
+    for _ in range(2):
+        await _recover_to_complete_entry(dut, branch_pc)
+        _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=0)
+        await _step(dut)
+        _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
+        await _settle()
+        mem.capture_request(dut)
+        await _step(dut)
+        mem.present(dut, valid=1)
+        dut.i_pd_accept.value = 1
+        await _step(dut)
+        dut.i_pd_accept.value = 0
+        dut.i_pd_q_cond_branch.value = 0b01
+        dut.i_pd_redirect.value = 1
+        dut.i_pd_redirect_taken.value = 0
+        dut.i_pd_redirect_target.value = branch_pc + 4
+        _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=0)
+        await _step(dut)
+        dut.i_pd_redirect.value = 0
+        dut.i_pd_q_cond_branch.value = 0
+        for _ in range(3):
+            await _step(dut)
+
+    # Confirm the conditional branch is now overridden to NT (sequential +8).
+    await _recover_to_complete_entry(dut, branch_pc)
+    _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=0)
+    await _step(dut)
+    _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
+    await _settle()
+    await _step(dut)
+    assert int(dut.o_pc.value) == branch_pc + 8
+
+    # Overwrite the fast-BTB entry as a jump (is_jump=1): the strong NT GHR
+    # entry at the exact same PC+GHR must NOT suppress the jump's steering.
+    await _train_btb(
+        dut, pc=branch_pc, target=BRANCH_TARGET, taken=True, jump=True, repeats=2
+    )
+    await _recover_to_complete_entry(dut, branch_pc)
+    _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=0)
+    await _step(dut)
+    _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
+    await _settle()
+    await _step(dut)
+    assert int(dut.o_pc.value) == BRANCH_TARGET
+
+    # Trigger i_btb_invalidate: scrub must arm immediately and clear the entry.
+    dut.i_btb_invalidate.value = 1
+    await _step(dut)
+    dut.i_btb_invalidate.value = 0
+    await _step(dut)
+    assert int(dut.u_fetch_btb_2w.ghr_scrub_active_q.value) == 1
+    for _ in range(265):
+        await _step(dut)
+    assert int(dut.u_fetch_btb_2w.ghr_scrub_active_q.value) == 0
+
+    # Re-install conditional branch as taken: scrubbed GHR table must not override.
+    await _train_btb(
+        dut, pc=branch_pc, target=BRANCH_TARGET, taken=True, jump=False, repeats=2
+    )
+    await _recover_to_complete_entry(dut, branch_pc)
+    _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=0)
+    await _step(dut)
+    _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
+    await _settle()
+    await _step(dut)
+    assert int(dut.o_pc.value) == BRANCH_TARGET

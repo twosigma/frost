@@ -16,8 +16,8 @@
 
 // The two elaborations have independent state and the same fetch and retirement inputs.
 // The reference has no cold return redirect, so COLD_RETURN applies to the candidate.
-// SLOT2_BIMODAL sets the candidate's PD parameter, which the reference lacks. It also
-// adds slot 2's bimodal bit to the base direction, on both sides.
+// SLOT2_BIMODAL sets the candidate's PD parameter. Both histories take the
+// same IF base direction, which can disagree with the steered packet.
 module pd_history_twin_side #(
     parameter bit COLD_RETURN = 1'b0,
     parameter bit SLOT2_BIMODAL = 1'b0
@@ -110,10 +110,6 @@ module pd_history_twin_side #(
   // The packet acceptance, bank and base direction are the cpu_ooo connections.
   wire accept = !i.pipeline_ctrl.stall && !i.pipeline_ctrl.flush && !o.pd_redirect;
   wire [1:0] bank = {i.from_if_to_pd_2.program_counter[2], i.from_if_to_pd.program_counter[2]};
-  wire [1:0] base_taken = {
-    i.from_if_to_pd_2.btb_predicted_taken || (SLOT2_BIMODAL && i.from_if_to_pd_2.bp_dir_taken),
-    i.from_if_to_pd.btb_predicted_taken || i.from_if_to_pd.bp_dir_taken
-  };
   riscv_pkg::tage_lookup_t train_lookup;
   logic train_bank;
   logic train_alt_taken;
@@ -144,7 +140,7 @@ module pd_history_twin_side #(
       .i_rst(i.pipeline_ctrl.reset),
       .i_pd_accept(accept),
       .i_tage_slot_bank(bank),
-      .i_base_taken(base_taken),
+      .i_base_taken(i.if_tage_base_taken),
       .i_pd_redirect_taken(pd_redirect_taken),
 `ifdef PREDICTOR_TWIN_REFERENCE
       .i_pd_cond_branch(cond_branch & live_slot),

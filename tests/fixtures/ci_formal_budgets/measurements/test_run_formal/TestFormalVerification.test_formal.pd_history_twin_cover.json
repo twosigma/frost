@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[pd_history_twin_cover]": {
-    "seconds": 6.031,
-    "source": "ci-50307577876",
+    "seconds": 17.224,
+    "source": "local-scalar-regression-elapsed",
     "memory_peak_bytes": 1944693556,
     "memory_source": "ci-51040281951",
     "observations": [

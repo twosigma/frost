@@ -41,6 +41,10 @@ FRONTEND_REFERENCE = "9173f2a991a928cea75acc8d52ee9eb2a6076874"
 SCALAR_DRAIN_REFERENCE = "0ada53f595328d074d83c487d42dd1b1cb53c904"
 # Fast BTB index widths that if_stage accepts: 256 entries, the default, and 512.
 FAST_BTB_BITS = (8, 9)
+# if_stage parcel_t and meta_t with halfword TAGE and both F0 history folds.
+PARCEL_BITS = 94
+META_BITS = 698
+FAULT_BIT = 37  # BackingTargetBits + 6
 REFERENCE_BY_PATH = {
     IF: FRONTEND_REFERENCE,
     "hw/rtl/cpu_top/frost_hart.sv": FRONTEND_REFERENCE,
@@ -124,11 +128,26 @@ def check_fast_btb_geometry(modules, btb_bits):
     return measured
 
 
+def check_queue_widths(modules, prefix):
+    """Reject mismatched reference layouts before constructing the state relation."""
+    sizes = []
+    for module in modules:
+        wires = module["netnames"]
+        sizes.append(
+            (
+                len(wires[prefix + "i_push_parcels"]["bits"]),
+                len(wires[prefix + "i_push_meta"]["bits"]),
+            )
+        )
+    if sizes[0] != sizes[1] or sizes[0][0] != 4 * PARCEL_BITS or not sizes[0][1]:
+        raise ValueError(f"queue input widths differ or are invalid: {sizes}")
+
+
 def git_source(path, btb_bits=FAST_BTB_BITS[0]):
     """Read pinned RTL, retaining independent IF fixes in both representations.
 
-    The pinned IF fixes its fast BTB at 256 entries. btb_bits gives it the size
-    that the compared IF is built with.
+    For IF, use the current predictor interface around the pinned scalar
+    consumer. Both instances select the requested fast BTB size.
     """
     reference = REFERENCE_BY_PATH.get(path, REFERENCE)
     source = subprocess.check_output(
@@ -149,34 +168,38 @@ def git_source(path, btb_bits=FAST_BTB_BITS[0]):
                 + scalar[scalar.index(begin) : scalar.index(end)]
                 + source[source.index(end) :]
             )
-        # Both consumers take arbitrary memory predecode bits. rvc_predecode
-        # checks the encoding separately against the raw parcel decode.
-        a = source.index("  // Reuse predecoded hw_is_indirect")
-        b = source.index("  // Walk instruction boundaries", a)
-        source = (
-            source[:a]
-            + """  logic [3:0] cond_branch;
-  for (genvar h = 0; h < 4; h++) begin : gen_classes
-    localparam int Base = (h / 2) * riscv_pkg::ImemSidebandWidth + h % 2;
-    assign hw_is_control[h] = i_instr_sideband[Base+riscv_pkg::ImemSbIsControlLo];
-    assign cond_branch[h] = i_instr_sideband[Base+riscv_pkg::ImemSbCondBranchLo];
-  end
-"""
-            + source[b:]
-        )
-        source = source.replace("ImemSbSlot2StartValid", "ImemSbSlot2StartNonctrl")
+        # Share the fetch producer and prediction metadata, including both
+        # history folds, halfword selection and full indirect targets. Keep
+        # the reference queue instance, availability, raw parcel decoding,
+        # slot validity, faults and pop count independent of prepared drain.
+        live = (ROOT / IF).read_text()
+        start = "  logic [2:0] q_pop_count;"
+        source = live[: live.index(start)] + source[source.index(start) :]
+        for begin, end in (
+            (
+                "  logic [XLEN-1:0] s1_btb_target;",
+                "  logic [riscv_pkg::PdTargetSplit:0] s1_native_sum;",
+            ),
+            ("  logic s2_uses_meta1_p2;", "  assign s2_fault_p2 ="),
+            ("  assign s2_tage_valid_p2 =", "  logic [XLEN-1:0] s2_btb_target;"),
+            (
+                "  // Outputs to PD Stage & Predictor Metadata",
+                "  assign o_tage_lookup_hist =",
+            ),
+        ):
+            assert source.count(begin) == source.count(end) == 1
+            assert live.count(begin) == live.count(end) == 1
+            source = (
+                source[: source.index(begin)]
+                + live[live.index(begin) : live.index(end)]
+                + source[source.index(end) :]
+            )
+        helper = "  function automatic riscv_pkg::tage_lookup_t tage_start_lookup("
+        end = "  parcel_t s1_p;"
+        assert live.count(helper) == live.count(end) == source.count(end) == 1
+        source = source.replace(end, live[live.index(helper) : live.index(end)] + end)
         source = re.sub(r"\bslot2_start_valid\b", "slot2_start_nonctrl", source)
         edits = [
-            (
-                "(f1_src_btb_comp ? btb_ctrl_comp : btb_ctrl_nat)",
-                "hw_is_control[f1_btb_pos]",
-            ),
-            (
-                "res.allows_slot2_after = p_allows_s2;",
-                "res.allows_slot2_after = p_allows_s2 || "
-                "(riscv_pkg::PairBranchFallthrough && cond_branch[p_hw_idx] && "
-                "!(f1_req_q.btb_taken && f1_req_q.btb_pos == p_hw_idx));",
-            ),
             (
                 "s2_have_bytes && !s2_fault && s2_p.slot2_start_nonctrl;",
                 "s2_have_bytes && !s2_fault && (s2_p.slot2_start_nonctrl || s2_p.is_control) && "
@@ -203,15 +226,15 @@ def git_source(path, btb_bits=FAST_BTB_BITS[0]):
                 "!(s2_p.slot2_start_nonctrl || s2_p.is_control);",
             ),
             (
-                "localparam int unsigned BtbIndexBits = 8;",
-                f"localparam int unsigned BtbIndexBits = {btb_bits};",
+                "parameter int unsigned FAST_BTB_INDEX_BITS = 8,",
+                f"parameter int unsigned FAST_BTB_INDEX_BITS = {btb_bits},",
             ),
         ]
         for before, after in edits:
             assert source.count(before) == 1, before
             source = source.replace(before, after)
         # The BTB and the PC controller both take their size from that constant.
-        assert source.count(".BTB_INDEX_BITS(BtbIndexBits),") == 2
+        assert source.count(".BTB_INDEX_BITS(FAST_BTB_INDEX_BITS),") == 2
     return source
 
 
@@ -307,10 +330,6 @@ def elaborate(
         isource = (
             git_source(IF, btb_bits) if kind == "gold" else (ROOT / IF).read_text()
         )
-        if actual and kind == "gold":
-            # Extract the real reference instance, but the standalone proof
-            # below binds its original scalar counts through common inputs.
-            pass
         if integrated:
             # Observe the registered BTB tuple without changing its equations.
             (work / f"{kind}_if_source.sv").write_text(isource)
@@ -683,6 +702,8 @@ def prove(
             return
         assert mutation != "btb_geometry", "two fast BTB sizes were accepted"
     gold, gate = modules
+    if actual or integrated:
+        check_queue_widths(modules, "u_parcel_queue." if integrated else "")
     states = [flop_bits(m) for m in modules]
     paired = match_state(gold, gate, *states)
     free = [
@@ -691,7 +712,8 @@ def prove(
     ]
     prefix = "u_parcel_queue." if integrated else ""
     if actual or integrated:
-        width, meta, rawlow, fault, allows, start = 93, 668, 77, 37, 76, 75
+        width, meta = PARCEL_BITS, META_BITS
+        rawlow, fault, allows, start = width - 16, FAULT_BIT, width - 17, width - 18
     else:
         rawlow, fault, allows, start = 0, 2, 3, 3
     for m in modules:
@@ -721,7 +743,7 @@ def prove(
         allows,
         start,
         rawlow,
-        73 if actual or integrated else 3,
+        width - 20 if actual or integrated else 3,
     )
     if integrated:
         for when in ("q", "d"):

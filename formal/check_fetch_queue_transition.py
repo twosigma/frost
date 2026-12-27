@@ -28,6 +28,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "formal"))
 from check_fetch_queue_refinement import (  # noqa: E402
+    FAULT_BIT,
+    META_BITS,
+    PARCEL_BITS,
     QUEUE,
     esc,
     expose_transition,
@@ -42,12 +45,16 @@ def prove(reference, name, width, meta, actual, raw):
     work = ROOT / "sim_build/fetch_queue_transition" / name
     work.mkdir(parents=True, exist_ok=True)
     if actual:
-        width, meta = 93, 668
+        width, meta = PARCEL_BITS, META_BITS
     parameters = (
         f"-GPARCEL_WIDTH={width} -GMETA_WIDTH={meta} -GPREPARED_DRAIN={int(not raw)}"
     )
     if actual:
-        parameters += " -GSTOP_META_THRESH=7 -GCTL_RAW_LOW=77 -GCTL_FAULT=37 -GCTL_ALLOWS_SLOT2=76 -GCTL_SLOT2_START=75 -GCTL_CONTROL=73"
+        parameters += (
+            f" -GSTOP_META_THRESH=7 -GCTL_RAW_LOW={width - 16} -GCTL_FAULT={FAULT_BIT}"
+            f" -GCTL_ALLOWS_SLOT2={width - 17} -GCTL_SLOT2_START={width - 18}"
+            f" -GCTL_CONTROL={width - 20}"
+        )
     modules = []
     hashes = {}
     for kind, source in (("gold", reference), ("gate", ROOT / QUEUE)):
