@@ -7,32 +7,13 @@ The later sections give the detail.
 
 ## Current state
 
-The hardware described here is built with default feature switches. These
-include `FROST_ZFBFMIN=1`, `FROST_VECTOR_ZVFBFMIN=1`, `FROST_VECTOR_ZVFBFWMA=1`,
-`FROST_VECTOR_ZVFH=1`, hardware misaligned access on the VCU118 and the RTL
-setting `FROST_VECTOR_DOT4=1` for the packed dot products.
-
 FROST is a single-hart, two-wide out-of-order RV64GCB core with Sv39 virtual
-memory, machine, supervisor and user modes, and the RVV 1.0 vector extension.
-The [README](README.md#supported-risc-v-extensions) lists the supported
-extensions and the [profile strings](README.md#profile-strings).
-
-The X3 has VLEN 256 and can be built without the vector unit (`--no-vector`).
-The VCU118 is scalar by default, and its `--vector` build takes VLEN 128, 256
-or 512. Vector builds include `Zvfh`, `Zvbc`, the `Zvkng` and `Zvknc`
-cryptography suites and the draft `Zvdot4a8i` integer dot products (formerly
-`Zvqdotq`). The default vector device trees advertise both names.
-At VLEN 128 and 256 they also list the six extensions of the
-[Integrated Matrix Extension 0.9.0](https://github.com/riscv/integrated-matrix-extension/tree/v0.9.0).
-Tile transfers use the vector memory path. Integer and BF16 products
-accumulate in the vector register file.
-
-Misaligned loads and stores in cached memory run in hardware. The core
-implements the `Zicbom`, `Zicbop` and `Zicboz` cache-block extensions, scalar
-`Zfh`, `Zbc`, `Zbkb`, `Zbkc` and `Zbkx`, AIA (`Smaia`, `Ssaia`), state enables,
-`Sscofpmf`, pointer masking (`Ssnpm`, `Supm`), `Svpbmt` (with the VCU118's
-uncached DDR alias above 4 GiB) and `Svvptc`. BF16 (`Zfbfmin`, and on vector
-builds `Zvfbfmin` and `Zvfbfwma`) is on by default, with `=0` build opt-outs.
+memory. See the [ISA extensions](README.md#supported-risc-v-extensions)
+and [profile strings](README.md#profile-strings). The
+[FPGA build guide](fpga/README.md#vector-and-floating-point-switches) lists
+the scalar and vector configurations and their default switches.
+The [matrix guide](hw/rtl/cpu_and_mem/cpu/vector/README.md#integrated-matrix-extension-switches-and-vtype-state)
+describes the default Zvvm support at VLEN 128 and 256.
 
 The SoC has a coherent 10GbE NIC, and Debian 13 boots from an NFS root. A
 [standalone C++ Verilator runner](hw/sim/native/README.md) simulates the RTL
@@ -243,12 +224,10 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
    measured sustained DDR bandwidth to compare a wider single-core vector
    engine with the throughput gained from a second hart before prioritizing
    a second hart for AI workloads. VCU118 can use 512-bit registers.
-   Evaluate wider execution paths at that width and the [IME](#isa-alignment)
-   tile loads, stores and multiply-accumulates. The extended Zvvm `vtype`
-   state, tile transfers and integer and BF16 products support VLEN 128 and
-   256. Tile transfers use the vector memory path. Wait until RVY is integrated to
-   evaluate wider memory transfers in hardware. Keep tiles in the architectural
-   vector register file and use the vector memory path.
+   Evaluate wider execution paths at that width. Compare with the matrix
+   operations available at VLEN 128 and 256. Keep tiles in the architectural
+   vector register file and use the vector memory path. Evaluate wider
+   memory transfers in hardware after RVY is integrated.
    Compare inference throughput per unit area to balance scalar,
    vector/matrix and memory resources.
 
@@ -514,9 +493,8 @@ arithmetic in Linux workloads.
    PD. Measure the redirect cycles saved and keep the fetch loop within the
    target clock. Traces of dynamically linked Linux programs show repeated
    indirect jumps outside the fast BTB's 4 GiB region, including calls into
-   shared libraries. ITTAGE now predicts the full Sv39 target in PD.
-   Evaluate predicting these targets in the first-cycle BTB to save the
-   redirect bubbles without lengthening the fetch PC path.
+   shared libraries. Predecode's indirect predictor supplies full Sv39
+   targets. Evaluate steering first-cycle fetch to these targets.
 5. Floating point. Use workload traces to guide the next scalar
    floating-point changes.
 6. Integer multiply and divide. Use instruction traces to evaluate lower
