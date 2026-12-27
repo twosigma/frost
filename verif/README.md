@@ -391,6 +391,14 @@ environment override starts the MAC clocks in this bench.
 - In a whole-SoC bench that uses `start_clocks`, change inputs from
   clock-edge callbacks, not timers, and run the test under `takes_last_edge`
   (see [Application bench](#application-bench)).
+- Before the first wait in a unit bench, call `start_clock_low(dut, period_ns)`
+  from `cocotb_tests.clock_start` to hold `i_rst` high while starting `i_clk`
+  low. Drive idle inputs, wait for the required rising edges under reset,
+  then release reset. Pass the input levels by name for a different reset
+  pin or a resetless unit's write inhibits.
+  The fast clock startup check tracks direct `Clock` calls in cocotb benches.
+  Record direct calls in `tests/cocotb_clock_allowlist.txt` when a bench needs
+  a separate clock sequence.
 - Override `DUTSignalPaths` for hierarchy differences instead of hardcoding
   paths in test logic.
 - When a `frost`-toplevel bench reads or drives an internal RTL signal, list

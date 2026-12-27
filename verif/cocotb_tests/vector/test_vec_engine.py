@@ -28,9 +28,9 @@ from typing import Any
 from collections.abc import Callable
 
 import cocotb
-from cocotb.clock import Clock
-from cocotb.handle import Immediate
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+
+from cocotb_tests.clock_start import start_clock_low as start_clock_in_reset
 
 # funct6 -> (name, forms) for OPIVV (vv), OPIVX (vx), OPIVI (vi)
 OPS: dict[int, tuple[str, str]] = {
@@ -196,15 +196,6 @@ class Model:
         else:
             for i, v in results:
                 self.set_elem(vd, i, sew, v)
-
-
-def start_clock_in_reset(dut: Any, period_ns: int) -> None:
-    """Establish the external clock and synchronous reset before HDL evaluation."""
-    # A randomized high clock can trigger FP assertions before queued writes
-    # take effect. Drive the input pins immediately, then supply the first edge.
-    dut.i_clk.value = Immediate(0)
-    dut.i_rst.value = Immediate(1)
-    Clock(dut.i_clk, period_ns, unit="ns").start(start_high=False)
 
 
 @cocotb.test()

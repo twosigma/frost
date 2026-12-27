@@ -3301,8 +3301,10 @@ FROST_RANDOM_START_SEED=1 FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb 
 
 Drive every top-level input in a unit bench, including idle inputs.
 With random startup, an undriven input without a declared default can
-take a seeded random value. Sample outputs after the first clock edge
-with reset asserted.
+take a seeded random value. The `start_clock_low` helper drives the clock
+and reset with `Immediate` before the first HDL evaluation, then starts the
+clock low. A resetless bench can hold its write and clear enables inactive
+in the same way. Sample outputs after the first clock edge with reset asserted.
 
 The mode uses `--x-initial unique`, `--x-assign unique`, `--x-initial-edge`,
 and Verilator's seeded random reset. Initial edges let an asynchronous reset
@@ -5211,6 +5213,8 @@ clip and an in-place fractional multiply. The clip of -257 shifted by one
 returns -128 in every rounding mode. Only RDN and ROD should saturate.
 
 The `vec_vrf` and `vec_vrf_3w` benches start with `unwritten_reads`.
+The clock and write enables are driven low before HDL evaluation to keep
+the rows unwritten until the directed write.
 Every subset of two or more readers addresses the same unwritten entry
 for one cycle. The expected value comes from a separate read by the lowest
 numbered port in the subset. A final one-byte collision checks visibility
