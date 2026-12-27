@@ -1821,28 +1821,64 @@ def test_tier1_identity_fails_closed_on_unrecognized_or_mismatched_descriptors(
     native_key, native_spec = _sample_native_spec()
 
     # Unrecognized or malformed descriptors fail closed in both parser and elaborator.
-    bad_entries: list[object] = [
-        {"key": "rvv-256", "vlen": 256},
-        {"key": "unknown-1", "custom": {"a": "b"}},
-        {"key": "missing-payload"},
-        {"key": native_key, "config": {"TOPLEVEL": "frost"}, "native": native_spec},
-        {"key": "a" * 24, "config": {"TOPLEVEL": "frost"}, "extra": 1},
-        {"key": native_key, "native": native_spec, "extra": 1},
-        {"key": "wrong-native-key", "native": native_spec},
-        {"key": native_key, "native": {**native_spec, "unknown_field": 1}},
-        {
-            "key": native_key,
-            "native": {k: v for k, v in native_spec.items() if k != "cxx"},
-        },
-        {"key": native_key, "native": {**native_spec, "threads": 0}},
-        {"key": native_key, "native": {**native_spec, "assertions": True}},
-        {"key": native_key, "native": {**native_spec, "cxx": " clang++ "}},
+    bad_descriptor = "unsupported or malformed model descriptor"
+    bad_entries: list[tuple[dict[str, object], str]] = [
+        ({"key": "rvv-256", "vlen": 256}, bad_descriptor),
+        ({"key": "unknown-1", "custom": {"a": "b"}}, bad_descriptor),
+        ({"key": "missing-payload"}, bad_descriptor),
+        (
+            {"key": native_key, "config": {"TOPLEVEL": "frost"}, "native": native_spec},
+            bad_descriptor,
+        ),
+        (
+            {"key": "a" * 24, "config": {"TOPLEVEL": "frost"}, "extra": 1},
+            bad_descriptor,
+        ),
+        ({"key": native_key, "native": native_spec, "extra": 1}, bad_descriptor),
+        (
+            {"key": "wrong-native-key", "native": native_spec},
+            "native model key mismatch",
+        ),
+        (
+            {"key": native_key, "native": {**native_spec, "unknown_field": 1}},
+            "unexpected=['unknown_field']",
+        ),
+        (
+            {
+                "key": native_key,
+                "native": {k: v for k, v in native_spec.items() if k != "cxx"},
+            },
+            "missing=['cxx']",
+        ),
+        (
+            {"key": native_key, "native": {**native_spec, "threads": 0}},
+            "field 'threads' must be >= 1",
+        ),
+        (
+            {"key": native_key, "native": {**native_spec, "assertions": True}},
+            "field 'assertions' must be a non-negative int",
+        ),
+        (
+            {"key": native_key, "native": {**native_spec, "cxx": " clang++ "}},
+            "non-normalized cxx",
+        ),
     ]
-    for bad in bad_entries:
-        with pytest.raises(ValueError):
+    work = tmp_path / "work"
+    for bad, diagnostic in bad_entries:
+        with pytest.raises(ValueError, match=re.escape(diagnostic)):
             identity.parse_model_configs_payload([bad])
-        with pytest.raises(ValueError):
-            identity.elaborate_all_models([bad], tmp_path / "work")  # type: ignore[list-item]
+        with pytest.raises(ValueError, match=re.escape(diagnostic)):
+            identity.elaborate_all_models(
+                [bad],
+                work,
+                elaborator=lambda *_: pytest.fail(
+                    "invalid cocotb model reached elaboration"
+                ),
+                native_elaborator=lambda *_: pytest.fail(
+                    "invalid native model reached elaboration"
+                ),
+            )
+        assert not work.exists()
 
     # Unknown top-level keys and duplicate model keys fail closed.
     with pytest.raises(ValueError, match="top-level keys"):
