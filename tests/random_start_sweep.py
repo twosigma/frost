@@ -33,11 +33,11 @@ import subprocess
 import sys
 import time
 from typing import Any
-from xml.etree import ElementTree
 
 from cocotb_tools import config
 
 from ci_sim_models import group, settings
+import cocotb_report
 
 DEFAULT_BASE = "frost-startup"
 STARTUP_BUDGET_SECONDS = 180
@@ -262,6 +262,7 @@ def startup_fixture_digest() -> str:
     """Identify the runner and all Python code that controls the reset sample."""
     fixture = hashlib.sha256()
     fixture.update(Path(__file__).read_bytes())
+    fixture.update(Path(cocotb_report.__file__).read_bytes())
     for name in STARTUP_FIXTURE_FILES:
         path = Path(__file__).resolve().parents[1] / "verif/cocotb_tests" / name
         fixture.update(path.read_bytes())
@@ -711,19 +712,20 @@ def run_startup_sweep(
                 else captured
             ) + f"\nAssertionError: {reason}\n"
             returncode = 124
+        # The armed negative controls abort before writing a passing report.
+        # Every successful simulation must actually run the one smoke case.
+        report_ok = False
+        if returncode == 0 and (not control or withheld):
+            try:
+                cocotb_report.check_cocotb_report(report, required=("startup_smoke",))
+            except RuntimeError as exc:
+                transcript += f"\nAssertionError: {exc}\n"
+            else:
+                report_ok = True
         (output / f"{label}.log").write_text(transcript)
-        try:
-            cases = ElementTree.parse(report).findall(".//testcase")
-        except (OSError, ElementTree.ParseError):
-            cases = []
         passed = (
-            returncode == 0
+            report_ok
             and "STARTUP_SMOKE_PASS" in transcript
-            and bool(cases)
-            and not any(
-                case.find("failure") is not None or case.find("error") is not None
-                for case in cases
-            )
             and (baseline or "Simulation assertions armed after reset" in transcript)
         )
         if control and not withheld:
@@ -743,12 +745,7 @@ def run_startup_sweep(
             injected_at = transcript.find("STARTUP_ASSERTION_CONTROL bridge")
             completed_at = transcript.find("STARTUP_WITHHELD_ASSERTIONS_PASS")
             passed = (
-                returncode == 0
-                and bool(cases)
-                and not any(
-                    case.find("failure") is not None or case.find("error") is not None
-                    for case in cases
-                )
+                report_ok
                 and 0 <= held_at < injected_at < completed_at
                 and "STARTUP_SMOKE_PASS" in transcript
                 and "Simulation assertions armed after reset" not in transcript

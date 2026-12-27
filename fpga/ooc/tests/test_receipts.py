@@ -80,19 +80,37 @@ def test_program_word_alignment(tmp_path):
 
 
 def test_images(tmp_path):
-    """Verify all 24 files and reject substitutions preserving token counts."""
+    """Check all 24 copies, the instruction bank layout and same-size substitutions."""
     root = mf.HERE.parents[1]
     source = tmp_path / "source"
     source.mkdir()
     out = tmp_path / "out"
     out.mkdir()
-    (source / "sw.mem").write_text("@00000000\n12345678 abcdef01\n")
-    (source / "sw64.mem").write_text("@00000000\nabcdef0112345678\n")
+    # Doubleword addresses are row indices in each instruction bank.
+    # Include both sides of the high row bit and the data-only boundary.
+    rows = {
+        0: 0xABCDEF01_12345678,
+        **{i + 1: (1 << (i + 32)) | (1 << (31 - i)) for i in range(32)},
+        0x1FFF: 0x00000040_00000400,
+        0x2000: 0x80000080_00008000,
+        0x3FFF: 0xFFFFFFFF_55555555,
+        0x4000: 0x76543210_FEDCBA98,
+        0x7FFF: 0x01234567_89ABCDEF,
+    }
+    words = "".join(
+        f"@{2 * i:08x}\n{value & 0xFFFFFFFF:08x} {value >> 32:08x}\n"
+        for i, value in rows.items()
+    )
+    doubles = "".join(f"@{i:08x}\n{value:016x}\n" for i, value in rows.items())
+    (source / "sw.mem").write_text(words)
+    (source / "sw64.mem").write_text(doubles)
     cmd = [
         sys.executable,
         "-B",
         root / "sw/common/generate_imem_predecode_init.py",
         source / "sw.mem",
+        "--image-words",
+        "65536",
     ]
     for stem in mf.STEMS:
         for parity in ("even", "odd"):
@@ -104,13 +122,37 @@ def test_images(tmp_path):
             )
     subprocess.run(cmd, check=True)
     width = 86 if mf.capabilities(root)[0].has_pairing else 80
-    assert len(set(mf.images(root, source, out, width))) == 24
+    (out / "sw64.mem").write_text("@00000000\n0000000000000000\n")  # stale copy
+    names = mf.images(root, source, out, width)
+    expected = {p.name for p in source.iterdir()}
+    assert len(names) == len(expected) == 24
+    assert set(names) == {p.name for p in out.iterdir()} == expected
+    for name in names:
+        assert (out / name).read_bytes() == (source / name).read_bytes()
+
+    # The receiver regenerates the files with the same tool as the sender.
+    # Reassemble each word independently using the instruction port layout.
+    hot_bits = (6, 7, 10, 15)
+    cold_bits = [bit for bit in range(32) if bit not in hot_bits]
+    positions = (*cold_bits, *hot_bits)
+    for shift, bank in ((0, "even"), (32, "odd")):
+        cold = (out / f"sw_imem_{bank}_cold.mem").read_text().split()
+        hot = (out / f"sw_imem_{bank}_frontend_hot.mem").read_text().split()
+        assert len(cold) == len(hot) == 16384
+        for i, (c, h) in enumerate(zip(cold, hot, strict=True)):
+            value = int(c, 16) | (int(h, 16) << 28)
+            word = sum(((value >> j) & 1) << bit for j, bit in enumerate(positions))
+            assert word == (rows.get(i, 0) >> shift) & 0xFFFFFFFF, (bank, i, c, h)
+
     side = source / "sw_imem_even_sideband.mem"
     text = side.read_text()
     side.write_text(text[:-2] + ("0" if text[-2] != "0" else "1") + "\n")
     with pytest.raises(ValueError, match="reconstruction"):
         mf.images(root, source, out, width)
-    (source / "sw64.mem").write_text("12345678abcdef01\n")
+    side.write_text(text)
+    (source / "sw64.mem").write_text(
+        doubles.replace("abcdef0112345678", "12345678abcdef01")
+    )
     with pytest.raises(ValueError, match="byte order"):
         mf.images(root, source, out, width)
 

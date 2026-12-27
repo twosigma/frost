@@ -2824,3 +2824,116 @@ async def fixed_beat_stream(dut: Any) -> None:
     await issue("smul", 8, 0, 0, 0, 1, 0)
     await issue("smul", 8, 0, 0, 3, 1, 0)
     await readback()
+
+
+@cocotb.test()
+async def reset_before_arithmetic_write(dut: Any) -> None:
+    """Cancel held divides or a saturating product and reuse the destination."""
+    await start_integer(dut)
+    vlen = len(dut.i_xw_data)
+    row = vlen // 8
+    rng = random.Random(0xD17E + vlen)
+    unit = dut.u_int_exec
+    model = Model(vlen)
+
+    async def issue(
+        f6: int, f3: int, vs2: int, vs1: int, vl: int, start: int = 0, rm: int = 0
+    ) -> None:
+        assert dut.o_idle.value
+        dut.i_insn.value = (
+            f6 << 26
+            | int(start == 0) << 25
+            | vs2 << 20
+            | vs1 << 15
+            | f3 << 12
+            | 24 << 7
+            | 0x57
+        )
+        dut.i_vsew.value = 0
+        dut.i_vlmul.value = 1
+        dut.i_vl.value = vl
+        dut.i_vstart.value = start
+        dut.i_rs1.value = 0
+        dut.i_vxrm.value = rm
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+        assert not dut.o_idle.value
+
+    for rm in range(4):
+        model.regs = [rng.getrandbits(vlen) for _ in range(32)]
+        # Four launches, longest first, with a single coincident return.
+        for i, dividend in enumerate((128, 32, 8, 4)):
+            model.set_elem(8, i, 8, dividend)
+            model.set_elem(16, i, 8, 3)
+        # Only one lane in each register survives the restart and mask.
+        # -257 / 2 rounds back to -128 for RNU/RNE, but needs saturation
+        # for RDN/ROD. The other active lane is exact under all modes.
+        first, last = row - 1, 2 * row - 2
+        model.regs[0] = 1 | (1 << first) | (3 << last)
+        for i in range(2 * row):
+            model.set_elem(4, i, 16, 0x7FFF)
+            model.set_elem(12, i, 8, 0x80)
+        model.set_elem(4, first, 16, 10)
+        model.set_elem(4, last, 16, (-257) & 0xFFFF)
+        dut.i_xw_en.value = 1
+        for r, value in enumerate(model.regs):
+            dut.i_xw_addr.value = r
+            dut.i_xw_data.value = value
+            await FallingEdge(dut.i_clk)
+        dut.i_xw_en.value = 0
+
+        for product in (False, True):
+            if product:
+                await issue(0x27, 0, 12, 12, 2 * row)
+            else:
+                await issue(0x20, 2, 8, 16, 4)
+            for _ in range(40):
+                assert not dut.aux_we.value and not dut.o_sat.value
+                if product:
+                    if unit.fx_valid_q.value:
+                        break
+                elif int(unit.div_lane_done_q.value).bit_count() == 4 - rm:
+                    break
+                await FallingEdge(dut.i_clk)
+            else:
+                raise AssertionError((product, rm))
+            dut.i_rst.value = 1
+            await FallingEdge(dut.i_clk)
+            dut.i_rst.value = 0
+            assert not dut.aux_we.value and not dut.o_sat.value
+            assert not unit.div_lane_done_q.value
+
+        # Issue vnclip.wi on the first free edge. Check the pulse on the
+        # precise write that saturated, then consume the result in place.
+        for name, f6, f3, vs2, vs1 in (
+            ("nclip", 0x2F, 3, 4, 1),
+            ("smul", 0x27, 0, 24, 24),
+        ):
+            await issue(f6, f3, vs2, vs1, last + 1, first, rm)
+            sat = execute(
+                model, name, 8, 2, last + 1, 0, 24, vs1, vs2, 1, f3 == 3, rm, first
+            )
+            assert sat == (name == "smul" or rm >= 2)
+            writes = []
+            for _ in range(40):
+                assert not dut.o_unsupported.value
+                if dut.aux_we.value:
+                    addr = int(dut.aux_waddr.value)
+                    be = int(dut.aux_wbe.value)
+                    writes.append((addr, be, bool(dut.o_sat.value)))
+                    shift = 8 * (be.bit_length() - 1)
+                    got = int(dut.aux_wdata.value) >> shift & 255
+                    assert got == model.regs[addr] >> shift & 255, (name, rm, addr)
+                else:
+                    assert not dut.o_sat.value
+                if dut.o_idle.value:
+                    break
+                await FallingEdge(dut.i_clk)
+            else:
+                raise AssertionError((name, rm))
+            assert writes == [(24, 1 << first, False), (25, 1 << (last - row), sat)]
+        for reg in (24, 25):
+            dut.i_xr_addr.value = reg
+            await FallingEdge(dut.i_clk)
+            assert int(dut.o_xr_data.value) == model.regs[reg], (reg, rm)

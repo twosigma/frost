@@ -35,12 +35,21 @@ smoke = importlib.import_module("cocotb_tests.test_random_start_smoke")
 def test_seed_sets_rotate_and_keep_reproducible_prefixes() -> None:
     """Changing the job rotates seeds without changing a replayed prefix."""
     first = sweep.startup_seeds("run-job-a", 16)
+    assert len(first) == 16
     assert first == sweep.startup_seeds("run-job-a", 201)[:16]
     assert set(first).isdisjoint(sweep.startup_seeds("run-job-b", 16))
-    assert all(0 < seed < 2**31 for seed in first)
-    assert sweep.startup_seeds(sweep.DEFAULT_BASE, 16) == sweep.startup_seeds(
-        sweep.DEFAULT_BASE, 16
-    )
+
+    # Pin draws across the short sweep boundary and at the last full-sweep
+    # index. Reusing one seed for the whole job also gives a stable prefix.
+    for base, expected in (
+        ("run-job-a", [1172051788, 1936323545, 390878990, 127927553, 757716395]),
+        ("run-job-b", [987786092, 424111038, 1121629545, 1890431256, 129093857]),
+        (sweep.DEFAULT_BASE, [234030759, 264148630, 248317010, 1704594034, 377702611]),
+    ):
+        seeds = sweep.startup_seeds(base, 201)
+        assert len(seeds) == len(set(seeds)) == 201
+        assert all(0 < seed < 2**31 for seed in seeds)
+        assert [seeds[i] for i in (0, 1, 15, 16, 200)] == expected
 
 
 @pytest.mark.parametrize(
@@ -48,14 +57,31 @@ def test_seed_sets_rotate_and_keep_reproducible_prefixes() -> None:
     [
         (
             0,
-            "<testsuite><testcase/></testsuite>",
+            "<testsuite><testcase name='startup_smoke'/></testsuite>",
             "STARTUP_SMOKE_PASS\nSimulation assertions armed after reset",
             True,
         ),
-        (0, "<testsuite><testcase/></testsuite>", "STARTUP_SMOKE_PASS", False),
         (
             0,
-            "<testsuite><testcase><failure/></testcase></testsuite>",
+            "<testsuite><testcase name='startup_smoke'/></testsuite>",
+            "STARTUP_SMOKE_PASS",
+            False,
+        ),
+        (
+            0,
+            "<testsuite><testcase name='startup_smoke'><failure/></testcase></testsuite>",
+            "STARTUP_SMOKE_PASS\nSimulation assertions armed after reset",
+            False,
+        ),
+        (
+            0,
+            "<testsuite><testcase name='startup_smoke'><skipped/></testcase></testsuite>",
+            "STARTUP_SMOKE_PASS\nSimulation assertions armed after reset",
+            False,
+        ),
+        (
+            0,
+            "<testsuite><testcase name='other'/></testsuite>",
             "STARTUP_SMOKE_PASS\nSimulation assertions armed after reset",
             False,
         ),
@@ -79,7 +105,7 @@ def test_startup_requires_fresh_report_and_arming(
     output = tmp_path / "output"
     output.mkdir()
     report = output / "seed_7.xml"
-    report.write_text("<testsuite><testcase/></testsuite>")
+    report.write_text("<testsuite><testcase name='startup_smoke'/></testsuite>")
     monkeypatch.setattr(
         sweep.subprocess, "check_output", lambda *a, **kw: "/lib/libpython.so"
     )
@@ -316,7 +342,8 @@ def test_startup_images_respect_code_region_capacity(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "outcome", ("fires", "disabled", "wrong_check", "pre_reset", "timeout")
+    "outcome",
+    ("fires", "disabled", "wrong_check", "pre_reset", "timeout", "withheld_skip"),
 )
 def test_assertion_controls_require_original_post_reset_failures(
     tmp_path: Path,
@@ -342,7 +369,7 @@ def test_assertion_controls_require_original_post_reset_failures(
                 arg.startswith("+frost_startup_assertion_control=") for arg in command
             )
             Path(env["COCOTB_RESULTS_FILE"]).write_text(
-                "<testsuite><testcase/></testsuite>"
+                "<testsuite><testcase name='startup_smoke'/></testsuite>"
             )
             return subprocess.CompletedProcess(command, 0, armed + "STARTUP_SMOKE_PASS")
         assert f"+frost_startup_assertion_control={control}" in command
@@ -350,8 +377,9 @@ def test_assertion_controls_require_original_post_reset_failures(
         if env.get("FROST_STARTUP_WITHHOLD_ASSERTIONS") == "1":
             assert control == "bridge"
             assert "+frost_startup_withhold_assertions=1" in command
+            result = "<skipped/>" if outcome == "withheld_skip" else ""
             Path(env["COCOTB_RESULTS_FILE"]).write_text(
-                "<testsuite><testcase/></testsuite>"
+                f"<testsuite><testcase name='startup_smoke'>{result}</testcase></testsuite>"
             )
             return subprocess.CompletedProcess(
                 command,
@@ -382,11 +410,16 @@ def test_assertion_controls_require_original_post_reset_failures(
     )
     assert calls == [None, "bridge", "nic_reset", "bridge"]
     results = json.loads((output / "results.json").read_text())
-    assert all(row["passed"] is (outcome == "fires") for row in results["controls"])
+    assert all(
+        row["passed"] is (outcome in ("fires", "withheld_skip"))
+        for row in results["controls"]
+    )
     if outcome == "timeout":
         for row in results["controls"]:
             assert "startup process exceeded 120s" in row["errors"][0]
-    assert all(row["passed"] for row in results["withheld_controls"])
+    assert [row["passed"] for row in results["withheld_controls"]] == [
+        outcome != "withheld_skip"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -540,7 +573,7 @@ def test_job_deadline_limits_controls_too(
         calls.append(command)
         assert kwargs["timeout"] == 2
         Path(kwargs["env"]["COCOTB_RESULTS_FILE"]).write_text(
-            "<testsuite><testcase/></testsuite>"
+            "<testsuite><testcase name='startup_smoke'/></testsuite>"
         )
         clock[0] = 2
         return subprocess.CompletedProcess(
@@ -583,7 +616,7 @@ def test_job_deadline_applies_after_successful_seed(
     def simulate(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         assert kwargs["timeout"] == 2
         Path(kwargs["env"]["COCOTB_RESULTS_FILE"]).write_text(
-            "<testsuite><testcase/></testsuite>"
+            "<testsuite><testcase name='startup_smoke'/></testsuite>"
         )
         clock[0] = elapsed
         return subprocess.CompletedProcess(
@@ -642,7 +675,7 @@ def test_job_deadline_can_expire_during_withheld_control(
                 + sweep.ASSERTION_CONTROLS[control],
             )
         Path(env["COCOTB_RESULTS_FILE"]).write_text(
-            "<testsuite><testcase/></testsuite>"
+            "<testsuite><testcase name='startup_smoke'/></testsuite>"
         )
         return subprocess.CompletedProcess(command, 0, armed + "STARTUP_SMOKE_PASS")
 
@@ -702,7 +735,7 @@ def test_withheld_control_requires_a_real_completed_violation(
     def simulate(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         env = kwargs["env"]
         Path(env["COCOTB_RESULTS_FILE"]).write_text(
-            "<testsuite><testcase/></testsuite>"
+            "<testsuite><testcase name='startup_smoke'/></testsuite>"
         )
         if env.get("FROST_STARTUP_WITHHOLD_ASSERTIONS"):
             return subprocess.CompletedProcess(command, code, transcript)
