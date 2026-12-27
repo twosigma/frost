@@ -4010,6 +4010,14 @@ checks the last writer's bytes for every sector.
 The VLEN 256 memory and ordering programs run in the Vector programs, memory and strides CI shard.
 `FROST_VEC_ORDER_CHECK_WAITS=0` disables only the observer's wait assertions
 for negative tests; the program still checks all three architectural results.
+
+The `vec_vmu_v*` benches time the first request from an idle unit. They
+expect two cycles after acceptance for a retired 16- or 32-byte contiguous
+load with a nonempty mask that starts at element zero, begins at a 16-byte
+boundary and stays within a sector. A short tail, restart, sector crossing
+or page crossing still takes four cycles in the directed cases. The byte
+model also checks the reply.
+
 The `vec_vmu_v*` and `vec_head_mmu_v*` unit benches check sector byte masks,
 response reordering, backpressure, stalled VRF read grants, optional mask-read
 suppression, fatal errors on retired and partial spans, two-page translation,
@@ -4393,9 +4401,12 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself.
-The list contains 27 exceptions (14/8/5). Enabling early retired loads, single-span
-stride-8 word loads, and one-cycle-faster VMU context turnaround by default
-recovers 14 additional pairs from the prior 48 (18/17/13) count. Continuous integer multiply and reduction
+The list contains 24 exceptions (12/7/5). Starting short aligned loads
+in the allocation stage recovers `dot_f32_ord_n64` and `dot_f32_fma_n64`
+at VLEN 128 and `dot_i32_vwmacc_n64` at VLEN 256. Enabling early retired
+loads, single-span stride-8 word loads and faster VMU context turnaround
+by default recovers 14 pairs from the prior count of 48 (18/17/13).
+Continuous integer multiply and reduction
 feed recovers `dot_i32_wrap_n64` and `dot_i32_vmacc_n64` at VLEN 128
 and 256. Whole-register bursts recover
 `layernorm_f32_n64` at VLEN 512. Reusing ordinary decode across aligned

@@ -12,6 +12,12 @@
       {
         "seconds": 352,
         "source": "local-vector-early-loads"
+      },
+      {
+        "seconds": 350.283,
+        "source": "local-vector-short-load",
+        "memory_peak_bytes": 8084701184,
+        "memory_source": "local-vector-short-load"
       }
     ]
   }

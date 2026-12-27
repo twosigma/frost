@@ -2155,6 +2155,53 @@ jobs:
             timeout_minutes: 360
             pytest_filter: >-
               test_formal[coherence_l1d_coh_l1d_multi_store_acq_bmc]
+          - shard: Vector and floating-point 4
+            memory_index: 32
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[bf16_mac_
+              or test_formal[vec_dot_
+              or test_formal[vec_fixed_owner_
+              or test_formal[vec_crypto_bypass_v256_waw_bmc]
+              or test_formal[vec_fp_ordered_
+              or test_formal[fp_forward_wake_bmc]
+              or test_formal[vec_ordered_sum_equiv_
+              or test_formal[vec_pmu_prove]
+              or test_formal[vec_scalar_
+              or test_formal[vec_unit_csr_
+              or test_formal[vec_unit_prepare_admit_metadata_prove]
+              or test_formal[vec_unit_prepare_admit_owner_prove]
+              or test_formal[vec_unit_prepare_admit_queue_prove]
+              or test_formal[vec_unit_prepare_arith_
+              or test_formal[vec_unit_prepare_store_walk_assert_cover]
+              or test_formal[vec_unit_prepare_store_walk_bmc]
+              or test_formal[vec_unit_prepare_store_walk_inputs_prove]
+              or test_formal[vec_unit_prepare_store_walk_serial_inputs_prove]
+              or test_formal[vec_unit_prepare_store_walk_uncached_cover]
+              or test_formal[vec_unit_prepare_store_walk_uncached_inputs_prove]
+              or test_formal[vec_unit_prepare_write_port_cover]
+              or test_formal[vec_vmt_
+              or test_formal[vec_vmu_bmc]
+              or test_formal[vec_vmu_cover]
+              or test_formal[vec_vmu_cover_bmc]
+              or test_formal[vec_vmu_ctx_ctx_cover]
+              or test_formal[vec_vmu_ctx_ctx_fast_cover]
+              or test_formal[vec_vmu_ctx_early_cover]
+              or test_formal[vec_vmu_ctx_err_cover]
+              or test_formal[vec_vmu_ctx_route_bmc]
+              or test_formal[vec_vmu_ctx_v512_cover]
+              or test_formal[vec_vmu_fwd_
+              or test_formal[vec_vrf_read_arbiter_port4_bmc_v128]
+              or test_formal[vec_vrf_read_arbiter_port4_bmc_v256]
+              or test_formal[vec_vrf_read_arbiter_port4_control_prove]
+              or test_formal[vec_vrf_read_arbiter_port4_cover_
+              or test_formal[vec_vtype_
+              or test_formal[vmu_
+              or test_formal[zkt_
+              or (test_formal[zvkt_ and not test_formal[zvkt_exec_int512_cover]
+              and not test_formal[zvkt_group_)
           - shard: Vector and floating-point 3
             memory_index: 31
             workers: 2
@@ -2351,53 +2398,6 @@ jobs:
               or test_vec_vmu_pipe_mutations
               or test_vec_vrf_read_arbiter_mutations
               )
-          - shard: Vector and floating-point 4
-            memory_index: 32
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[bf16_mac_
-              or test_formal[vec_dot_
-              or test_formal[vec_fixed_owner_
-              or test_formal[vec_crypto_bypass_v256_waw_bmc]
-              or test_formal[vec_fp_ordered_
-              or test_formal[fp_forward_wake_bmc]
-              or test_formal[vec_ordered_sum_equiv_
-              or test_formal[vec_pmu_prove]
-              or test_formal[vec_scalar_
-              or test_formal[vec_unit_csr_
-              or test_formal[vec_unit_prepare_admit_metadata_prove]
-              or test_formal[vec_unit_prepare_admit_owner_prove]
-              or test_formal[vec_unit_prepare_admit_queue_prove]
-              or test_formal[vec_unit_prepare_arith_
-              or test_formal[vec_unit_prepare_store_walk_assert_cover]
-              or test_formal[vec_unit_prepare_store_walk_bmc]
-              or test_formal[vec_unit_prepare_store_walk_inputs_prove]
-              or test_formal[vec_unit_prepare_store_walk_serial_inputs_prove]
-              or test_formal[vec_unit_prepare_store_walk_uncached_cover]
-              or test_formal[vec_unit_prepare_store_walk_uncached_inputs_prove]
-              or test_formal[vec_unit_prepare_write_port_cover]
-              or test_formal[vec_vmt_
-              or test_formal[vec_vmu_bmc]
-              or test_formal[vec_vmu_cover]
-              or test_formal[vec_vmu_cover_bmc]
-              or test_formal[vec_vmu_ctx_ctx_cover]
-              or test_formal[vec_vmu_ctx_ctx_fast_cover]
-              or test_formal[vec_vmu_ctx_early_cover]
-              or test_formal[vec_vmu_ctx_err_cover]
-              or test_formal[vec_vmu_ctx_route_bmc]
-              or test_formal[vec_vmu_ctx_v512_cover]
-              or test_formal[vec_vmu_fwd_
-              or test_formal[vec_vrf_read_arbiter_port4_bmc_v128]
-              or test_formal[vec_vrf_read_arbiter_port4_bmc_v256]
-              or test_formal[vec_vrf_read_arbiter_port4_control_prove]
-              or test_formal[vec_vrf_read_arbiter_port4_cover_
-              or test_formal[vec_vtype_
-              or test_formal[vmu_
-              or test_formal[zkt_
-              or (test_formal[zvkt_ and not test_formal[zvkt_exec_int512_cover]
-              and not test_formal[zvkt_group_)
           - shard: Coherence system 11
             memory_index: 22
             workers: 2
@@ -3079,6 +3079,103 @@ jobs:
               test_formal[coherence_l1d_coh_l1d_multi_acquire_bmc]
               or test_formal[coherence_l1d_grant_line_hit_cover]
               or test_formal[coherence_l1d_coh_l1d_multi_data2_bmc]
+          - shard: Vector and floating-point 1
+            memory_index: 29
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_admission_rejects_planted_bug[armed_flush_kept]
+              or test_admission_rejects_planted_bug[stale_clear]
+              or test_admission_rejects_planted_bug[stolen_credit]
+              or test_formal[dispatch_vfp_
+              or test_formal[fp_div_
+              or test_formal[fp_engine_
+              or test_formal[fp_forward_wake_bmc_cover]
+              or test_formal[fp_forward_wake_credit_
+              or test_formal[fp_forward_wake_delivery_cover]
+              or test_formal[fp_forward_wake_fifo_
+              or test_formal[fp_forward_wake_route_
+              or test_formal[fp_launch_
+              or test_formal[fp_leaf_ieee_equiv_div16_
+              or test_formal[fp_leaf_ieee_equiv_div32_
+              or test_formal[fp_leaf_ieee_equiv_div64_
+              or test_formal[fp_leaf_ieee_equiv_estimate16_
+              or test_formal[fp_leaf_ieee_equiv_estimate32_
+              or test_formal[fp_leaf_ieee_equiv_estimate64_
+              or test_formal[fp_leaf_ieee_equiv_f16f32_
+              or test_formal[fp_leaf_ieee_equiv_f16i16_
+              or test_formal[fp_leaf_ieee_equiv_f16i32_
+              or test_formal[fp_leaf_ieee_equiv_f16i8_
+              or test_formal[fp_leaf_ieee_equiv_f32f16_
+              or test_formal[fp_leaf_ieee_equiv_f32f64_
+              or test_formal[fp_leaf_ieee_equiv_f32i16_
+              or test_formal[fp_leaf_ieee_equiv_f32i32_
+              or test_formal[fp_leaf_ieee_equiv_f32i64_
+              or test_formal[fp_leaf_ieee_equiv_f64f32_
+              or test_formal[fp_leaf_ieee_equiv_f64i32_
+              or test_formal[fp_leaf_ieee_equiv_f64i64_
+              or test_formal[fp_leaf_ieee_equiv_i16f16_
+              or test_formal[fp_leaf_ieee_equiv_i16f32_
+              or test_formal[fp_leaf_ieee_equiv_i32f16_
+              or test_formal[fp_leaf_ieee_equiv_i32f32_
+              or test_formal[fp_leaf_ieee_equiv_i32f64_
+              or test_formal[fp_leaf_ieee_equiv_i64f32_
+              or test_formal[fp_leaf_ieee_equiv_i64f64_
+              or test_formal[fp_leaf_ieee_equiv_i8f16_
+              or test_formal[fp_leaf_ieee_equiv_scalar16_
+              or test_formal[fp_leaf_ieee_equiv_scalar32_
+              or test_formal[fp_leaf_ieee_equiv_scalar64_cover]
+              or test_formal[fp_leaf_ieee_equiv_sqrt16_
+              or test_formal[fp_leaf_ieee_equiv_sqrt32_
+              or test_formal[fp_pipe_
+              or test_formal[fp_shim_
+              or test_formal[fp_store_gather_gather_cover]
+              or test_formal[restart_
+              or test_formal[vec_vmu_short_
+              or test_fp_forward_wake_mutations
+              or test_queue_overlap_rejects_planted_bug[newest_entry_checked]
+              or test_queue_overlap_rejects_planted_bug[tail_load_summary]
+              or test_queue_overlap_rejects_planted_bug[tail_store_summary]
+              or test_vec_head_mmu_lemma_mutations
+              or test_vec_head_mmu_reuse_mutations
+              or test_vec_head_mmu_run_hold_mutations
+              or test_vec_head_prepare_mutations
+              or test_vec_scalar_boundary_mutations
+              or test_vec_store_walk_mutations
+              or test_vec_unit_arith_rejects_planted_bug[aux_release]
+              or test_vec_unit_csr_memory_mutations
+              or test_vec_vmt_rejects_dropped_completion
+              or test_vec_vmu_fwd_rejects_planted_bug[beat_window_ignored]
+              or test_vec_vmu_fwd_rejects_planted_bug[beat_window_of_other_identity]
+              or test_vec_vmu_fwd_rejects_planted_bug[fatal_gather]
+              or test_vec_vmu_fwd_rejects_planted_bug[fatal_record_release]
+              or test_vec_vmu_fwd_rejects_planted_bug[idle_record_valid]
+              or test_vec_vmu_fwd_rejects_planted_bug[move_keeps_identity_owner]
+              or test_vec_vmu_fwd_rejects_planted_bug[move_keeps_request_owner]
+              or test_vec_vmu_fwd_rejects_planted_bug[move_pulses_done]
+              or test_vec_vmu_fwd_rejects_planted_bug[next_load_before_capture]
+              or test_vec_vmu_fwd_rejects_planted_bug[owner_without_record]
+              or test_vec_vmu_fwd_rejects_planted_bug[pending_after_response]
+              or test_vec_vmu_fwd_rejects_planted_bug[pending_until_response]
+              or test_vec_vmu_fwd_rejects_planted_bug[record_drops_completion]
+              or test_vec_vmu_fwd_rejects_planted_bug[record_first_ack]
+              or test_vec_vmu_fwd_rejects_planted_bug[record_not_busy]
+              or test_vec_vmu_fwd_rejects_planted_bug[record_not_in_empty]
+              or test_vec_vmu_fwd_rejects_planted_bug[record_not_in_idle]
+              or test_vec_vmu_fwd_rejects_planted_bug[record_overwrites_completion]
+              or test_vec_vmu_fwd_rejects_planted_bug[record_segments_ignored]
+              or test_vec_vmu_fwd_rejects_planted_bug[relative_range]
+              or test_vec_vmu_fwd_rejects_planted_bug[serial_producer_forwards]
+              or test_vec_vmu_fwd_rejects_planted_bug[serial_store_moves]
+              or test_vec_vmu_fwd_rejects_planted_bug[stale_next_reg]
+              or test_vec_vmu_fwd_rejects_planted_bug[stale_next_reg_route]
+              or test_vec_vmu_fwd_rejects_planted_bug[store_identity_pending]
+              or test_vec_vmu_fwd_rejects_planted_bug[wb_beat_term]
+              or test_vec_vmu_fwd_rejects_planted_bug[wb_beat_term_route]
+              or test_vec_vmu_fwd_rejects_planted_bug[window_ignored]
+              or test_vec_vmu_fwd_rejects_planted_bug[window_kept_across_sectors]
+              or test_vec_vmu_fwd_rejects_planted_bug[window_one_sided]
           - shard: Core and vector serial 7
             memory_index: 73
             workers: 2
@@ -3158,102 +3255,6 @@ jobs:
               or test_formal[fp_leaf_ieee_equiv_sqrt64_
               or test_formal[bf16_walk_v256_
               or test_formal[vec_pair_bf16_
-          - shard: Vector and floating-point 1
-            memory_index: 29
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_admission_rejects_planted_bug[armed_flush_kept]
-              or test_admission_rejects_planted_bug[stale_clear]
-              or test_admission_rejects_planted_bug[stolen_credit]
-              or test_formal[dispatch_vfp_
-              or test_formal[fp_div_
-              or test_formal[fp_engine_
-              or test_formal[fp_forward_wake_bmc_cover]
-              or test_formal[fp_forward_wake_credit_
-              or test_formal[fp_forward_wake_delivery_cover]
-              or test_formal[fp_forward_wake_fifo_
-              or test_formal[fp_forward_wake_route_
-              or test_formal[fp_launch_
-              or test_formal[fp_leaf_ieee_equiv_div16_
-              or test_formal[fp_leaf_ieee_equiv_div32_
-              or test_formal[fp_leaf_ieee_equiv_div64_
-              or test_formal[fp_leaf_ieee_equiv_estimate16_
-              or test_formal[fp_leaf_ieee_equiv_estimate32_
-              or test_formal[fp_leaf_ieee_equiv_estimate64_
-              or test_formal[fp_leaf_ieee_equiv_f16f32_
-              or test_formal[fp_leaf_ieee_equiv_f16i16_
-              or test_formal[fp_leaf_ieee_equiv_f16i32_
-              or test_formal[fp_leaf_ieee_equiv_f16i8_
-              or test_formal[fp_leaf_ieee_equiv_f32f16_
-              or test_formal[fp_leaf_ieee_equiv_f32f64_
-              or test_formal[fp_leaf_ieee_equiv_f32i16_
-              or test_formal[fp_leaf_ieee_equiv_f32i32_
-              or test_formal[fp_leaf_ieee_equiv_f32i64_
-              or test_formal[fp_leaf_ieee_equiv_f64f32_
-              or test_formal[fp_leaf_ieee_equiv_f64i32_
-              or test_formal[fp_leaf_ieee_equiv_f64i64_
-              or test_formal[fp_leaf_ieee_equiv_i16f16_
-              or test_formal[fp_leaf_ieee_equiv_i16f32_
-              or test_formal[fp_leaf_ieee_equiv_i32f16_
-              or test_formal[fp_leaf_ieee_equiv_i32f32_
-              or test_formal[fp_leaf_ieee_equiv_i32f64_
-              or test_formal[fp_leaf_ieee_equiv_i64f32_
-              or test_formal[fp_leaf_ieee_equiv_i64f64_
-              or test_formal[fp_leaf_ieee_equiv_i8f16_
-              or test_formal[fp_leaf_ieee_equiv_scalar16_
-              or test_formal[fp_leaf_ieee_equiv_scalar32_
-              or test_formal[fp_leaf_ieee_equiv_scalar64_cover]
-              or test_formal[fp_leaf_ieee_equiv_sqrt16_
-              or test_formal[fp_leaf_ieee_equiv_sqrt32_
-              or test_formal[fp_pipe_
-              or test_formal[fp_shim_
-              or test_formal[fp_store_gather_gather_cover]
-              or test_formal[restart_
-              or test_fp_forward_wake_mutations
-              or test_queue_overlap_rejects_planted_bug[newest_entry_checked]
-              or test_queue_overlap_rejects_planted_bug[tail_load_summary]
-              or test_queue_overlap_rejects_planted_bug[tail_store_summary]
-              or test_vec_head_mmu_lemma_mutations
-              or test_vec_head_mmu_reuse_mutations
-              or test_vec_head_mmu_run_hold_mutations
-              or test_vec_head_prepare_mutations
-              or test_vec_scalar_boundary_mutations
-              or test_vec_store_walk_mutations
-              or test_vec_unit_arith_rejects_planted_bug[aux_release]
-              or test_vec_unit_csr_memory_mutations
-              or test_vec_vmt_rejects_dropped_completion
-              or test_vec_vmu_fwd_rejects_planted_bug[beat_window_ignored]
-              or test_vec_vmu_fwd_rejects_planted_bug[beat_window_of_other_identity]
-              or test_vec_vmu_fwd_rejects_planted_bug[fatal_gather]
-              or test_vec_vmu_fwd_rejects_planted_bug[fatal_record_release]
-              or test_vec_vmu_fwd_rejects_planted_bug[idle_record_valid]
-              or test_vec_vmu_fwd_rejects_planted_bug[move_keeps_identity_owner]
-              or test_vec_vmu_fwd_rejects_planted_bug[move_keeps_request_owner]
-              or test_vec_vmu_fwd_rejects_planted_bug[move_pulses_done]
-              or test_vec_vmu_fwd_rejects_planted_bug[next_load_before_capture]
-              or test_vec_vmu_fwd_rejects_planted_bug[owner_without_record]
-              or test_vec_vmu_fwd_rejects_planted_bug[pending_after_response]
-              or test_vec_vmu_fwd_rejects_planted_bug[pending_until_response]
-              or test_vec_vmu_fwd_rejects_planted_bug[record_drops_completion]
-              or test_vec_vmu_fwd_rejects_planted_bug[record_first_ack]
-              or test_vec_vmu_fwd_rejects_planted_bug[record_not_busy]
-              or test_vec_vmu_fwd_rejects_planted_bug[record_not_in_empty]
-              or test_vec_vmu_fwd_rejects_planted_bug[record_not_in_idle]
-              or test_vec_vmu_fwd_rejects_planted_bug[record_overwrites_completion]
-              or test_vec_vmu_fwd_rejects_planted_bug[record_segments_ignored]
-              or test_vec_vmu_fwd_rejects_planted_bug[relative_range]
-              or test_vec_vmu_fwd_rejects_planted_bug[serial_producer_forwards]
-              or test_vec_vmu_fwd_rejects_planted_bug[serial_store_moves]
-              or test_vec_vmu_fwd_rejects_planted_bug[stale_next_reg]
-              or test_vec_vmu_fwd_rejects_planted_bug[stale_next_reg_route]
-              or test_vec_vmu_fwd_rejects_planted_bug[store_identity_pending]
-              or test_vec_vmu_fwd_rejects_planted_bug[wb_beat_term]
-              or test_vec_vmu_fwd_rejects_planted_bug[wb_beat_term_route]
-              or test_vec_vmu_fwd_rejects_planted_bug[window_ignored]
-              or test_vec_vmu_fwd_rejects_planted_bug[window_kept_across_sectors]
-              or test_vec_vmu_fwd_rejects_planted_bug[window_one_sided]
           - shard: Core and vector serial 8
             memory_index: 74
             workers: 2

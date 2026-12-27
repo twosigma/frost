@@ -629,8 +629,8 @@
     "vec_unit_offhead_v512": 28,
     "vec_vmt": 17,
     "vec_vmu_v128": 51,
-    "vec_vmu_v256": 29,
-    "vec_vmu_v512": 42,
+    "vec_vmu_v256": 52,
+    "vec_vmu_v512": 46,
     "vec_vrf": 28,
     "vec_vrf_3w": 34,
     "vec_vrf_read_arbiter": 24,
@@ -3499,6 +3499,24 @@
       },
       "additional_simulation_seconds": {
         "cpu_top_boundary": 39.65
+      }
+    },
+    {
+      "base_commit": "c33f12a62e694ea6e6fead31141204c5ed6203c5",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean Clang builds and complete VMU simulations with first-request checks for short loads in frost. CPU seconds include runner and children. Keep the larger existing or measured allowance. Memory uses the shared container peak at completion.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_vmu.py": "e00527e371f6aa1f780b494548cb7824336c06125e4a63e6eac63290f9c5b82e"
+      },
+      "measured_seconds": {
+        "vec_vmu_v128": 44.519,
+        "vec_vmu_v256": 51.055,
+        "vec_vmu_v512": 45.802
+      },
+      "container_memory_peak_bytes": {
+        "vec_vmu_v128": 10644738048,
+        "vec_vmu_v256": 10644738048,
+        "vec_vmu_v512": 10644738048
       }
     }
   ],

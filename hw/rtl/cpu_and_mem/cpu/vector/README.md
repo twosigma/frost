@@ -252,6 +252,16 @@ keeps request order. Responses select the saved destination, byte mask
 and context by ID, including when a later sector finishes first. Clearing
 `ANY_FREE` selects strict rotation.
 
+A retired contiguous load of exactly 16 or 32 bytes may start at the
+allocation stage (L). Its first element must be zero, its address must be
+16-byte aligned and the bytes must fit in one sector. These conditions
+fix the address and register range at acceptance. The unit expands the
+element mask in parallel. It skips an empty sector in L. From idle, with
+a nonempty mask, it offers the first request two cycles after acceptance.
+Loads outside this case still start at the address stage (A), as do stores
+and checked sector runs. Allocation, backpressure, context ordering and
+writeback are shared by both paths.
+
 # Segment accesses to devices
 
 The vector unit checks translation, permissions and alignment for the

@@ -53,7 +53,10 @@
   completes. One four-stage pipelined issue datapath (address A, mask M,
   allocation L and streaming store gather G) forms, gathers and queues the
   sectors of one command at a time, in instruction order, into a two-entry
-  request queue: loads allocate up to one sector per cycle, and stores stream
+  request queue. A retired 16- or 32-byte contiguous load at element zero
+  can start in L if it is 16-byte aligned and fits a sector. This saves
+  two cycles before allocation, including for a partly masked load.
+  Loads allocate up to one sector per cycle, and stores stream
   VRF reads across beats of a sector and overlap the next sector's word-0 read
   with the previous sector's final capture once that sector has spent a cycle
   in stage L (back-to-back across multi-word sectors at VLEN 128; two cycles
@@ -429,6 +432,40 @@ module vec_vmu #(
   // The integrated unit captures this mask with the other descriptor fields.
   // Standalone users can retain the local byte-span decoder.
   assign cmd_reg_mask = PREDECODED_MASK ? i_reg_mask : cmd_decoded_mask;
+
+  // Only a retired contiguous load of 16 or 32 bytes that fits one
+  // sector can start in L. Its register window starts at byte zero.
+  // The sector starts there too, or 16 bytes below for the upper half.
+  // Decide from geometry alone. Even a fully masked sector reaches L.
+  logic short_load, short_half, short_full, short_two_regs;
+  logic [31:0] short_active, short_mask;
+  logic short_empty;
+  logic signed [14:0] short_base;
+  logic signed [15:0] short_abs;
+  assign short_half = i_last_elem == (16'd15 >> i_eew_log2);
+  assign short_full = i_last_elem == (16'd31 >> i_eew_log2);
+  assign short_load = !i_is_store && i_free_vmt_on_done && !i_run_sector && !i_stride2 &&
+      i_first_elem == 0 && i_page_offset[3:0] == 0 &&
+      (short_half || (short_full && !i_page_offset[4]));
+  for (genvar b = 0; b < 32; b++) begin : gen_short_load
+    assign short_active[b] = i_active_mask[$clog2(VLEN)'(b)>>i_eew_log2];
+  end
+  assign short_mask = i_page_offset[4] ? {short_active[15:0], 16'b0} :
+      short_half ? {16'b0, short_active[15:0]} : short_active;
+  // The final element number is 1, 3, 7, 15 or 31. Reduce the
+  // selected prefix directly, in parallel with byte replication.
+  assign short_empty = !(|i_active_mask[1:0] ||
+      (i_last_elem[1] && |i_active_mask[3:2]) ||
+      (i_last_elem[2] && |i_active_mask[7:4]) ||
+      (i_last_elem[3] && |i_active_mask[15:8]) ||
+      (i_last_elem[4] && |i_active_mask[31:16]));
+  assign short_two_regs = (VLEN == 128) && short_full;
+  assign short_base = i_page_offset[4] ? -15'sd16 : 15'sd0;
+  assign short_abs = $signed(
+      {11'd0, i_vd_vs3} << Log2VlenBytes
+  ) + $signed(
+      {short_base[14], short_base}
+  );
 
   logic signed [14:0] prep_vrf_base_d, prep_vrf_end_d;
   logic [12:0] prep_vrf_lo_d, prep_vrf_hi_d;
@@ -1082,8 +1119,22 @@ module vec_vmu #(
             ctx_store_report_q[alloc_ctx] <= i_is_store;
             cur_sec_q                     <= cmd_p0_start[13:5];
             end_sec_q                     <= cmd_p0_end[13:5];
-            a_valid_q                     <= 1'b1;
+            a_valid_q                     <= !short_load;
             issue_state_q                 <= VMU_ACTIVE;
+            if (short_load) begin
+              l_valid_q <= 1'b1;
+              l_last_q <= 1'b1;
+              l_vrf_base_q <= short_base;
+              l_abs_base_q <= short_abs;
+              l_reg_lo_q <= '0;
+              l_reg_hi_q <= 3'(short_two_regs);
+              l_abs_lo_q <= i_vd_vs3;
+              l_abs_hi_q <= i_vd_vs3 + 5'(short_two_regs);
+              l_pa_q <= {i_ppn0, i_page_offset[11:5], 5'b00000};
+              l_byte_mask_q <= short_mask;
+              l_empty_q <= short_empty;
+              // The remaining L fields feed only store gather.
+            end
           end
         end else if (issue_state_q == VMU_ACTIVE) begin
           // A full pool can leave the pointer on an occupied ID. Retry the
@@ -1275,7 +1326,7 @@ module vec_vmu #(
   end
 
   // Registered forwarding verdicts and writeback beat register. A newly
-  // loaded stage L sector starts with l_fwd_ready_q clear (when Fwd is set)
+  // loaded stage L store starts with l_fwd_ready_q clear (when Fwd is set)
   // and picks up its verdict on the following cycle, so a streaming hand-off
   // read never sees a prior sector's verdict.
   always_ff @(posedge i_clk) begin
@@ -1560,7 +1611,8 @@ module vec_vmu #(
       if (i_cmd_valid) f_started <= 1'b1;
       if (f_started && (f_since_accept != 4'd15)) f_since_accept <= f_since_accept + 4'd1;
       if (a_adv) f_m_sec_q <= cur_sec_q;
-      if (m_adv) f_l_sec_q <= f_m_sec_q;
+      if (cmd_accept && short_load) f_l_sec_q <= cmd_p0_start[13:5];
+      else if (m_adv) f_l_sec_q <= f_m_sec_q;
       if (i_lc_resp_valid) f_pending[i_lc_resp_id-2] <= 1'b0;
       if (o_lc_req_valid && i_lc_req_ready) begin
         p_identity_range : assert (o_lc_req_id >= 2 && o_lc_req_id < 8);
@@ -1584,8 +1636,8 @@ module vec_vmu #(
           )) begin
         p_free_after_stall : assert (!buf_valid_any[alloc_ptr_q]);
       end
-      // First load request queues on the third edge after acceptance (visible
-      // four cycles after the accepting edge).
+      // This 193-byte load starts in A. Its first request is visible
+      // four cycles after the accepting edge.
       if (f_started && (f_since_accept == 4'd3)) begin
         p_first_req_latency : assert (o_lc_req_valid);
       end

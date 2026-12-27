@@ -806,7 +806,8 @@ module vec_vmu_ctx_formal #(
     end else begin
       if (!f_err_q && !err_now) begin
         if (dut.a_adv) f_m_sec_q <= dut.cur_sec_q;
-        if (dut.m_adv) f_l_sec_q <= f_m_sec_q;
+        if (accept && dut.short_load) f_l_sec_q <= dut.cmd_p0_start[13:5];
+        else if (dut.m_adv) f_l_sec_q <= f_m_sec_q;
         if (dut.l_handoff) f_g_sec_q <= f_l_sec_q;
       end
       if (accept) begin

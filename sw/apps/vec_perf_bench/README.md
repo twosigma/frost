@@ -59,6 +59,11 @@ The [baseline](baseline.json) retains the 53 original workloads and the
 snapshot. The [known-slower list](known_slower.json) gives the current
 exceptions at each VLEN. The list can only shrink against that baseline.
 Remove an exception in the change that makes the vector workload beat scalar.
+Starting short aligned loads at allocation recovers three pairs. In warmed
+simulation at VLEN 128, `dot_f32_ord_n64` takes 455 vector cycles against
+487 scalar and `dot_f32_fma_n64` takes 476 against 480. At VLEN 256,
+`dot_i32_vwmacc_n64` takes 285 against 289.
+
 With the vector floating-point datapath and the vector memory changes
 (overlapped admission, load-to-store forwarding, and pipelined sector
 production with streaming store gather), cached-sector runs recovered

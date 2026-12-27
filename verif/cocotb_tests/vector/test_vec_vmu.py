@@ -377,6 +377,7 @@ async def run_program(
     spans: list[int],
     *,
     split: tuple[Bins, tuple] | None = None,
+    first_latency: int | None = None,
 ) -> dict[str, int]:
     """Run commands through the unit against an in-order byte model."""
     vlen = len(dut.i_active_mask)
@@ -461,6 +462,7 @@ async def run_program(
     cur_vmt: int | None = None
     xr = 0
     drained = False
+    first_accept: int | None = None
     overlapping: set[int] = set()
     blocked: set[int] = set()
     # With EARLY_LOAD the caller may hold back a retired load's register
@@ -528,6 +530,8 @@ async def run_program(
                 blocked.add(nxt)
         if inputs["cmd_valid"] and int(dut.o_ready.value):
             c = cmds[nxt]
+            if nxt == 0 and first_latency is not None:
+                first_accept = cycle
             if live:
                 stats["overlapped"] += 1
                 if any(cmds[i]["store"] for i in live.values()):
@@ -565,6 +569,9 @@ async def run_program(
         # A live store whose source registers are already free for writers.
         if int(dut.o_store_busy.value) and int(dut.o_store_mask.value) == 0:
             stats["store_released"] += 1
+        if first_accept is not None and int(dut.o_lc_req_valid.value):
+            assert cycle - first_accept == first_latency, cmds[0]
+            first_accept = None
         req = service.offer(dut, bool(inputs["lc_req_ready"]), cycle)
         if inputs["lc_resp_valid"]:
             service.response(inputs["lc_resp_id"], inputs["lc_resp_data"], cycle)
@@ -696,6 +703,26 @@ async def run_program(
                 (*split[1], cmd.generation), len(cmd.returned), len(cmd.sectors)
             )
     return stats
+
+
+@cocotb.test()
+async def test_short_load_first_request(dut: Any) -> None:
+    """Time an uncontended first offer and check every enabled byte."""
+    rng = random.Random(0x16_20)
+    ppnbits = len(dut.i_seg0) - 15
+    for eew in range(4):
+        for offset, size in ((0, 16), (4080, 16), (4064, 32)):
+            # The high half of a sector can map below the start of v0.
+            # Disable element zero and leave elements beyond the end live.
+            load = command(1, ppnbits, 0, 0, size, offset, 0)
+            load.update(eew=eew, active=(1 << len(dut.i_active_mask)) - 2)
+            await run_program(dut, rng, [load], [1], first_latency=2)
+    # A short tail, a sector crossing, a restart and a page crossing
+    # still use the general address and byte selection stages.
+    for offset, size, first in ((0, 15, 0), (16, 32, 0), (0, 15, 1), (4088, 16, 0)):
+        load = command(1, ppnbits, 0, 8, size, offset, 0)
+        load.update(eew=0, first=first)
+        await run_program(dut, rng, [load], [1], first_latency=4)
 
 
 @cocotb.test()
