@@ -345,7 +345,7 @@ module vec_head_mmu #(
     HM_RUN_SETTLE,
     HM_RUN_LAUNCH,
     HM_RUN_WAIT,
-    // An indexed element's index: the VRF read, capture, then address add
+    // First active index in a register needs a read, capture and address add.
     HM_RUN_IDX,
     HM_RUN_IDX_CAP,
     HM_RUN_IDX_ADD,
@@ -833,10 +833,22 @@ module vec_head_mmu #(
 
   // An indexed element's index: byte offset i * EEW_index into the index
   // group, the register it lies in, its 64-bit word (an index never crosses
-  // one), and the zero-extended value from the VRF read of the cycle before.
+  // one), and the zero-extended value from the captured register. Each
+  // attempt reads its first active index even at nonzero vstart. Once a
+  // descriptor has launched, run_started_q qualifies the most recent
+  // capture until the attempt ends. Compare all three register-offset bits
+  // because masked elements can skip a register boundary.
+  //
+  // No other instruction can change this operand during a run. A legal
+  // overlapping load only writes bytes of this or earlier indices. Keeping
+  // the original register also preserves the indices above those bytes.
+  // An interrupt restarts with run_started_q clear and reads the VRF again.
   localparam int unsigned Log2VlenBytes = $clog2(VlenBytes);
   logic [15:0] idx_byte;
   logic [ 4:0] idx_reg;
+  logic [2:0] idx_group, idx_group_q;
+  logic idx_reuse;
+  logic [XLEN-1:0] idx_addr;
   logic [63:0] idx_word, idx_shifted;
   logic [XLEN-1:0] idx_value;
   // The same mask decision drives the 64-bit step and all of the
@@ -844,7 +856,10 @@ module vec_head_mmu #(
   logic run_active;
   assign run_active = active_mask_q[run_elem_q[ElemIdxW-1:0]];
   assign idx_byte = run_elem_q << ieew_log2_q;
-  assign idx_reg = vs2_q + {2'b00, idx_byte[Log2VlenBytes+:3]};
+  assign idx_group = idx_byte[Log2VlenBytes+:3];
+  assign idx_reg = vs2_q + {2'b00, idx_group};
+  assign idx_reuse = run_started_q && (idx_group == idx_group_q);
+  assign idx_addr = rs1_q + idx_value;
   always_comb begin
     idx_word = '0;
     for (int w = 0; w < VLEN / 64; w++) begin
@@ -2087,8 +2102,8 @@ module vec_head_mmu #(
             end
           end
 
-          // Element run. Skip elements that are not active; an indexed
-          // element reads its index first.
+          // Reuse the same adder as HM_RUN_IDX_ADD on a register hit.
+          // Inactive elements neither read nor replace the snapshot.
           HM_RUN_SEEK: begin
             if (tile_span_ok) begin
               state_q <= HM_TILE_RESTART;
@@ -2101,7 +2116,8 @@ module vec_head_mmu #(
               preparing_q <= 1'b0;
               if (!midrun_mismatch_hold) begin
                 if (run_active) begin
-                  state_q <= idx_q ? HM_RUN_IDX : HM_RUN_ADDR;
+                  if (idx_q && idx_reuse) run_addr_q <= idx_addr;
+                  state_q <= (idx_q && !idx_reuse) ? HM_RUN_IDX : HM_RUN_ADDR;
                 end else begin
                   run_elem_q <= run_elem_q + 16'd1;
                   if (!ZvvmEnabled[0]) run_addr_q <= next_element_addr;
@@ -2287,7 +2303,7 @@ module vec_head_mmu #(
 
           HM_RUN_IDX_ADD: begin
             if (!midrun_mismatch_hold) begin
-              run_addr_q <= rs1_q + idx_value;
+              run_addr_q <= idx_addr;
               state_q    <= HM_RUN_ADDR;
             end
           end
@@ -2430,6 +2446,7 @@ module vec_head_mmu #(
   // so holding HM_RUN_IDX_CAP on a mid-run head mismatch retains the response.
   always_ff @(posedge i_clk) begin
     if ((state_q == HM_RUN_IDX_CAP) && !idx_vrf_cap_q) idx_vrf_q <= i_vrf_read_data;
+    if ((state_q == HM_RUN_IDX_CAP) && !idx_vrf_cap_q) idx_group_q <= idx_group;
   end
 
   // Zvvm 0.9.0 tile load/store state, single-adder walk recurrence, and
@@ -3193,7 +3210,7 @@ module vec_head_mmu #(
   // elements are at 0x400ffe (pages 0x400 and 0x401), 0x4017fe (0x401) and
   // 0x401ffe (0x401 and 0x402). One page may fault. The indexed variant,
   // vluxei32.v or vloxei32.v (or the stores) with v16 = {0, 0x800, 0x1000},
-  // reaches the same elements through its index reads. The walker accepts every
+  // reaches the same elements through one index register. The walker accepts every
   // request and answers in the next cycle, and the memory unit completes an
   // element in the cycle after its launch. Any completion can signal a bus
   // error, including on either sector of a split element. The order, translation,
@@ -3699,8 +3716,12 @@ module vec_head_mmu #(
       if (state_q == HM_RUN_IDX_CAP) begin
         `VHM_LEMMA(l_index_addr, f_vrf_addr_q == 5'd16)
       end
-      if (state_q == HM_RUN_IDX_ADD) begin
-        `VHM_LEMMA(l_index_data, idx_vrf_q == VLEN'(96'h00001000_00000800_00000000))
+      // All three offsets occupy v16. Prove that the first capture survives
+      // the checks and launches, including the seek for the next element.
+      if ((state_q == HM_RUN_IDX_ADD) ||
+          (f_indexed && ((state_q == HM_RUN_ADDR) || f_l_addressed || run_started_q))) begin
+        `VHM_LEMMA(l_index_data,
+            (idx_group_q == 3'd0) && (idx_vrf_q == VLEN'(96'h00001000_00000800_00000000)))
       end
       if (f_l_addressed) begin
         `VHM_LEMMA(l_address,
@@ -4581,12 +4602,14 @@ module vec_head_mmu #(
 `ifdef VEC_HEAD_MMU_RUN_HOLD_COVER_PROOF
   // Unit-level reachability witnesses from reset for mid-run head-mismatch
   // holds, already-issued response consumption during a mismatch, resume to
-  // completion, and flush cancellation during a hold. Drives a 2-element
-  // translated indexed load (vloxei32.v v8, (x10), v16; vl=2, rs1=0x400000,
-  // v16={0x1000,0x0}) with i_head_safe completely unconstrained (no assumption
-  // keeping the head matched) and an optional single flush pulse on any cycle.
-  localparam logic [VLEN-1:0] FcIdxValid = VLEN'(64'h0000_1000_0000_0000);
-  localparam logic [VLEN-1:0] FcIdxStale = VLEN'(64'h0000_9000_0000_9000);
+  // completion, and flush cancellation during a hold. Use the final index
+  // of v16 and first of v17 so the second element must request a new read.
+  // The translated vloxei32.v v8, (x10), v16 uses e32,m2 and rs1=0x400000.
+  // i_head_safe remains unconstrained. One optional flush can occur anywhere.
+  localparam logic [15:0] FcSecond = 16'(VLEN / 32);
+  localparam logic [15:0] FcFirst = FcSecond - 16'd1;
+  localparam logic [VLEN-1:0] FcIdxValid = VLEN'(32'h0000_1000);
+  localparam logic [VLEN-1:0] FcIdxStale = {VLEN / 32{32'h0000_9000}};
   logic fc_past_valid = 1'b0;
   logic fc_issue_win_q = 1'b0;
   logic fc_vrf_rd_en_q = 1'b0;
@@ -4596,8 +4619,8 @@ module vec_head_mmu #(
   logic fc_vmu_busy_q = 1'b0;
   logic [2:0] fc_launches_q = '0;
   logic [2:0] fc_dones_q = '0;
-  logic fc_elem0_ok_q = 1'b0;
-  logic fc_elem1_ok_q = 1'b0;
+  logic fc_first_ok_q = 1'b0;
+  logic fc_second_ok_q = 1'b0;
   logic fc_cdb_done_ok_q = 1'b0;
   logic fc_cdb_registered_q = 1'b0;
   logic fc_retired_q = 1'b0;
@@ -4623,14 +4646,15 @@ module vec_head_mmu #(
     assume (!fc_ever_flushed_q || !i_flush_all);
     assume (i_head_insn == 32'h0f05_6407 && i_head_vmt_idx == '0);
     assume (i_vec_idle && !i_csr_wb_pending && i_sq_committed_empty);
-    assume (i_vl == 16'd2 && i_vtype == 9'h10 && i_vstart == 16'd0);
+    assume (i_vl == FcSecond + 16'd1 && i_vtype == 9'h11 && i_vstart == FcFirst);
     assume (i_rf_read_data == ((o_rf_read_addr == 5'd10) ? 64'h400000 : 64'h0));
     // Model a 1-cycle synchronous VRF read port that drives a distinct stale
     // value whenever no read was issued on the previous cycle, so holding in
     // HM_RUN_IDX_CAP must rely on idx_vrf_cap_q to retain the captured index.
     assume (i_vrf_read_data ==
             (!fc_vrf_rd_en_q ? FcIdxStale :
-             (fc_vrf_rd_addr_q == 5'd16) ? FcIdxValid : '1));
+             (fc_vrf_rd_addr_q == 5'd16) ? '0 :
+             (fc_vrf_rd_addr_q == 5'd17) ? FcIdxValid : '1));
     assume (i_translate && !i_eff_priv_u && !i_sum && !i_mxr &&
             (i_pm_mode == riscv_pkg::EnvcfgPmmOff));
     assume (i_unc_port_ready && !i_unc_resp_valid && !i_unc_resp_error && (i_unc_resp_data == '0));
@@ -4657,8 +4681,8 @@ module vec_head_mmu #(
       fc_vmu_busy_q                <= 1'b0;
       fc_launches_q                <= '0;
       fc_dones_q                   <= '0;
-      fc_elem0_ok_q                <= 1'b0;
-      fc_elem1_ok_q                <= 1'b0;
+      fc_first_ok_q                <= 1'b0;
+      fc_second_ok_q               <= 1'b0;
       fc_cdb_done_ok_q             <= 1'b0;
       fc_cdb_registered_q          <= 1'b0;
       fc_retired_q                 <= 1'b0;
@@ -4686,13 +4710,13 @@ module vec_head_mmu #(
       if (o_desc_valid) begin
         fc_launches_q <= fc_launches_q + 3'd1;
         fc_vmu_busy_q <= 1'b1;
-        if ((fc_launches_q == 3'd0) && (o_desc_first_elem == 16'd0) &&
-            (o_desc_last_elem == 16'd0) && (o_desc_ppn0 == 20'h83000)) begin
-          fc_elem0_ok_q <= 1'b1;
+        if ((fc_launches_q == 3'd0) && (o_desc_first_elem == FcFirst) &&
+            (o_desc_last_elem == FcFirst) && (o_desc_ppn0 == 20'h83000)) begin
+          fc_first_ok_q <= 1'b1;
         end
-        if ((fc_launches_q == 3'd1) && (o_desc_first_elem == 16'd1) &&
-            (o_desc_last_elem == 16'd1) && (o_desc_ppn0 == 20'h83100)) begin
-          fc_elem1_ok_q <= 1'b1;
+        if ((fc_launches_q == 3'd1) && (o_desc_first_elem == FcSecond) &&
+            (o_desc_last_elem == FcSecond) && (o_desc_ppn0 == 20'h83100)) begin
+          fc_second_ok_q <= 1'b1;
         end
       end else if (i_vmu_done) begin
         fc_vmu_busy_q <= 1'b0;
@@ -4755,7 +4779,7 @@ module vec_head_mmu #(
       // The second index is requested after a real first element. Lose the
       // head for one cycle, regain it without a grant, then service the read.
       c_witness_idx_resume :
-      cover (!fc_ever_flushed_q && fc_elem0_ok_q && !flush_q && !fatal_q &&
+      cover (!fc_ever_flushed_q && fc_first_ok_q && !flush_q && !fatal_q &&
              state_q == HM_RUN_IDX && head_matches_q && o_vrf_read_req && i_vrf_read_grant &&
              $past(
           !i_rst && !flush_q && !fatal_q && state_q == HM_RUN_IDX &&
@@ -4767,27 +4791,27 @@ module vec_head_mmu #(
       ));
 `endif
       c_hold_launch_resume_complete :
-      cover (fc_held_launch_q && !fc_ever_flushed_q && fc_elem0_ok_q && fc_elem1_ok_q &&
+      cover (fc_held_launch_q && !fc_ever_flushed_q && fc_first_ok_q && fc_second_ok_q &&
              (fc_launches_q == 3'd2) && (fc_dones_q == 3'd2) && fc_cdb_done_ok_q && commit_hit);
       c_hold_check_p0_resume_complete :
-      cover (fc_held_check_p0_q && !fc_ever_flushed_q && fc_elem0_ok_q && fc_elem1_ok_q &&
+      cover (fc_held_check_p0_q && !fc_ever_flushed_q && fc_first_ok_q && fc_second_ok_q &&
              (fc_launches_q == 3'd2) && (fc_dones_q == 3'd2) && fc_cdb_done_ok_q && commit_hit);
       c_hold_idx_cap_retain_resume_complete :
-      cover (fc_held_idx_cap_retain_q && !fc_ever_flushed_q && fc_elem0_ok_q && fc_elem1_ok_q &&
+      cover (fc_held_idx_cap_retain_q && !fc_ever_flushed_q && fc_first_ok_q && fc_second_ok_q &&
              (fc_launches_q == 3'd2) && (fc_dones_q == 3'd2) && fc_cdb_done_ok_q && commit_hit);
       c_resp_walk_during_mismatch_resume_complete :
-      cover (fc_walk_resp_mismatch_q && !fc_ever_flushed_q && fc_elem0_ok_q && fc_elem1_ok_q &&
+      cover (fc_walk_resp_mismatch_q && !fc_ever_flushed_q && fc_first_ok_q && fc_second_ok_q &&
              (fc_launches_q == 3'd2) && (fc_dones_q == 3'd2) && fc_cdb_done_ok_q && commit_hit);
       c_resp_vmu_during_mismatch_resume_complete :
-      cover (fc_vmu_resp_mismatch_q && !fc_ever_flushed_q && fc_elem0_ok_q && fc_elem1_ok_q &&
+      cover (fc_vmu_resp_mismatch_q && !fc_ever_flushed_q && fc_first_ok_q && fc_second_ok_q &&
              (fc_launches_q == 3'd2) && (fc_dones_q == 3'd2) && fc_cdb_done_ok_q && commit_hit);
       c_hold_flush_cancel :
-      cover (fc_past_valid && fc_elem0_ok_q && $past(
+      cover (fc_past_valid && fc_first_ok_q && $past(
           fc_held_any_q && f_is_run_hold_state(state_q) && midrun_mismatch_hold && flush_q
       ) && (state_q == HM_IDLE) && !run_started_q && !shield_q && !fault_pending_q &&
           !idx_vrf_cap_q && !o_desc_valid && !o_walk_req_valid && !o_vhead_complete.valid);
       c_hold_idx_cap_flush_cancel :
-      cover (fc_past_valid && fc_elem0_ok_q && $past(
+      cover (fc_past_valid && fc_first_ok_q && $past(
           (state_q == HM_RUN_IDX_CAP) && idx_vrf_cap_q && midrun_mismatch_hold &&
                    flush_q && (fc_dones_q >= 3'd1)
       ) && (state_q == HM_IDLE) && !run_started_q && !shield_q && !fault_pending_q &&

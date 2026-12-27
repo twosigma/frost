@@ -63,13 +63,13 @@ BUGS = {
         # Page 1 of the third element held a copy from slot zero.
         # Read the slot again after page 0 of that element replaces it.
         "= ent_data_q[0][DataBits-1:2];",
-        # c_reuse_evicted_copy first reaches the third launch at step 51.
+        # c_reuse_evicted_copy first reaches the third launch at step 45.
         # Keep the reset and the full command history, but ask the solver
         # for the bad frame starting there. The unmodified proof checks
         # every step.
         {
             "reuse_evict_bmc: depth 58": "reuse_evict_bmc: depth 58\n"
-            "reuse_evict_bmc: skip 51",
+            "reuse_evict_bmc: skip 45",
         },
         "p_reuse_frames",
     ),

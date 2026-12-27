@@ -1,7 +1,7 @@
 {
   "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[stale_hold]": {
-    "seconds": 8.71,
-    "source": "local-vector-translation-retention",
+    "seconds": 10.4,
+    "source": "local-indexed-register-capture",
     "memory_peak_bytes": 2661912986,
     "memory_source": "ci-51040281951",
     "previous_measurements": [
@@ -25,6 +25,15 @@
         "seconds": 8.71,
         "source": "local-vector-translation-retention",
         "memory_peak_bytes": 673202176
+      },
+      {
+        "seconds": 8.71,
+        "source": "local-vector-translation-retention"
+      },
+      {
+        "seconds": 10.4,
+        "source": "local-indexed-register-capture",
+        "memory_peak_bytes": 595488768
       }
     ]
   }

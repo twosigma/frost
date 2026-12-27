@@ -65,7 +65,7 @@
       "Unit Tests A": 2426,
       "Unit Tests B": 7017,
       "Unit Tests C": 2483,
-      "Unit Tests D": 2373,
+      "Unit Tests D": 2374,
       "Unit Tests E": 3369,
       "Unit Tests F": 6660,
       "Unit Tests G": 2410,
@@ -154,8 +154,8 @@
     "Coherence system serial 13": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 7825.01560 s.",
     "Coherence system serial 16": "No hosted sample of this selection. The ci_formal_budgets plan with 3 workers and 600 s for setup totals 5346.5472 s.",
     "Core and vector serial 7": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 8105.80470 s.",
-    "Vector and floating-point 1": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 8260.35320 s.",
-    "Vector and floating-point 3": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 7507.84873240 s.",
+    "Vector and floating-point 1": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 8261.52250 s.",
+    "Vector and floating-point 3": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 7509.34680390790 s.",
     "Coherence system 8": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 9339.3213 s.",
     "Coherence system 11": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 9305.77370 s.",
     "Coherence system 9": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 8995.5085 s.",
@@ -212,9 +212,9 @@
     "Memory management and interrupts": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 7596.28600 s.",
     "Load and store queues 2": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 8222.14133670 s.",
     "Scheduling and commit 1": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 7622.94907504830 s.",
-    "Payload twin and retire": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 5249.06200 s.",
+    "Payload twin and retire": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 5251.81640 s.",
     "Coherence L1D serial 7": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 8423.6048 s.",
-    "Vector and floating-point 5": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 7567.649088 s."
+    "Vector and floating-point 5": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 7568.709088 s."
   },
   "formal": {
     "Coherence L1D serial 1": 9812,
@@ -229,8 +229,8 @@
     "Coherence system serial 13": 7826,
     "Coherence system serial 16": 5347,
     "Core and vector serial 7": 8106,
-    "Vector and floating-point 1": 8261,
-    "Vector and floating-point 3": 7508,
+    "Vector and floating-point 1": 8262,
+    "Vector and floating-point 3": 7510,
     "Coherence system 8": 9340,
     "Coherence system 11": 9306,
     "Coherence system 9": 8996,
@@ -287,9 +287,9 @@
     "Memory management and interrupts": 7597,
     "Load and store queues 2": 8223,
     "Scheduling and commit 1": 7623,
-    "Payload twin and retire": 5250,
+    "Payload twin and retire": 5252,
     "Coherence L1D serial 7": 8424,
-    "Vector and floating-point 5": 7568
+    "Vector and floating-point 5": 7569
   },
   "source": "Hosted job seconds including setup. Cocotb uses the median of successful jobs in main runs 48847619461, 48930055604, 48957806028 and 48973327847, rounded up. FP load squash uses main run 49905458299. Unit Tests A through I use four-worker Clang parallel plans derived from main run 51719284497 until measured separately. The Debug program buffer rows use the ordinary wall-time plans until a hosted run measures them. The three BRAM Fetch and branch prediction jobs and the DDR walk use planned seconds until measured separately. Formal ordering uses the ci_formal_budgets plan of each job including setup, rounded up, until hosted runs measure the jobs. The estimated entries give each plan."
 }

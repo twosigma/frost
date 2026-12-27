@@ -2066,8 +2066,14 @@ Strided and indexed loads and stores run their active elements in order at
 the ROB head, except the stride-8 word loads that `FROST_VEC_STRIDE_SPAN=1`
 turns into spans. A strided form reads its stride `rs2` through the same extra read
 port after `rs1` and forms element `i`'s address as `rs1 + i * rs2` by a running
-sum; an indexed form reads element `i` of the index group `vs2` through the VRF
-read port and adds it, zero-extended, to `rs1`. For each element the unit
+sum. An indexed run reads a register of `vs2` when its first active index
+is needed. The head keeps that register and its three-bit position in the
+index group. Later active indices in the same register use the saved bytes
+in `HM_RUN_SEEK`, skipping the read, capture and separate add states. Each
+address still adds one zero-extended index to `rs1`. Only a started run can
+reuse a register. A restart reads the first required register again, even
+at nonzero `vstart`. A legal overlapping load preserves all future indices.
+For each element the unit
 applies pointer masking, translates the one or two pages of the element's
 bytes, and then either gives `vec_vmu` a descriptor for the element or its eligible
 sector group (for cached DDR) or issues a single-beat request on the head uncached data port (for

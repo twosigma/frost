@@ -6326,7 +6326,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
-            "mid-run interrupts, segment device prechecks and replay, uncached runs (all forms, "
+            "index register reuse across mask gaps, mid-run interrupts, segment device prechecks "
+            "and replay, uncached runs (all forms, "
             "mask and whole-register restarts, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
             "across instructions (permissions, clears, superpage frames, canonicality and invalidation), "
@@ -6341,7 +6342,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
-            "mid-run interrupts, segment device prechecks and replay, uncached runs (all forms, "
+            "index register reuse across mask gaps, mid-run interrupts, segment device prechecks "
+            "and replay, uncached runs (all forms, "
             "mask and whole-register restarts, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
             "across instructions (permissions, clears, superpage frames, canonicality and invalidation), "
@@ -6356,7 +6358,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
-            "mid-run interrupts, segment device prechecks and replay, uncached runs (all forms, "
+            "index register reuse across mask gaps, mid-run interrupts, segment device prechecks "
+            "and replay, uncached runs (all forms, "
             "mask and whole-register restarts, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
             "across instructions (permissions, clears, superpage frames, canonicality and invalidation), "

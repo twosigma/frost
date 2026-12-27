@@ -4043,7 +4043,9 @@ suppression, fatal errors on retired and partial spans, two-page translation,
 split element responses in both orders across sectors, lines and pages,
 cached field faults and partial-fault descriptors, including an enabled suffix whose first element straddles the faulting page.
 For strided, indexed and segment runs, they check descriptor order (one per
-checked sector, individual cached element or segment field), index reads,
+checked sector, individual cached element or segment field), one VRF read
+per index register needed through the first fault (including masked gaps
+and nonzero `vstart`),
 precise faults with the faulting element's `vstart` and failing-part address, pointer
 masking and the VS-dirty report. `FROST_VEC_STRIDE_SPAN=1` turns some of the
 strided runs into spans, as described below.
@@ -8683,7 +8685,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests A | 4 | 77 | 2,426 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
 | Unit Tests C | 4 | 16 | 2,483 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
-| Unit Tests D | 4 | 68 | 2,373 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
+| Unit Tests D | 4 | 68 | 2,374 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
 | Unit Tests E | 4 | 45 | 3,369 | Includes `dmmu_pa56`, tile and matrix tests |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,410 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |

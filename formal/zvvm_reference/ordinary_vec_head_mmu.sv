@@ -802,8 +802,9 @@ module ordinary_vec_head_mmu #(
 
   // An indexed element's index: byte offset i * EEW_index into the index
   // group, the register it lies in, its 64-bit word (an index never crosses
-  // one), and the zero-extended value from the VRF read of the cycle before.
+  // one), and the zero-extended value from the captured register.
   localparam int unsigned Log2VlenBytes = $clog2(VlenBytes);
+  logic [ 2:0] idx_group_q;
   logic [15:0] idx_byte;
   logic [ 4:0] idx_reg;
   logic [63:0] idx_word, idx_shifted;
@@ -1975,7 +1976,12 @@ module ordinary_vec_head_mmu #(
               preparing_q <= 1'b0;
               if (!midrun_mismatch_hold) begin
                 if (active_mask_q[run_elem_q[ElemIdxW-1:0]]) begin
-                  state_q <= idx_q ? HM_RUN_IDX : HM_RUN_ADDR;
+                  if (idx_q && (!run_started_q || idx_byte[Log2VlenBytes+:3] != idx_group_q)) begin
+                    state_q <= HM_RUN_IDX;
+                  end else begin
+                    if (idx_q) run_addr_q <= rs1_q + idx_value;
+                    state_q <= HM_RUN_ADDR;
+                  end
                 end else begin
                   run_elem_q <= run_elem_q + 16'd1;
                   run_addr_q <= run_addr_q + stride_q;
@@ -2294,7 +2300,10 @@ module ordinary_vec_head_mmu #(
   // 64-bit base addition (reset-free). Capture once on entry to HM_RUN_IDX_CAP
   // so holding HM_RUN_IDX_CAP on a mid-run head mismatch retains the response.
   always_ff @(posedge i_clk) begin
-    if ((state_q == HM_RUN_IDX_CAP) && !idx_vrf_cap_q) idx_vrf_q <= i_vrf_read_data;
+    if ((state_q == HM_RUN_IDX_CAP) && !idx_vrf_cap_q) begin
+      idx_vrf_q   <= i_vrf_read_data;
+      idx_group_q <= idx_byte[Log2VlenBytes+:3];
+    end
   end
 
   // --------------------------------------------------------------------------

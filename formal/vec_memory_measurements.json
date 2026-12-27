@@ -826,10 +826,10 @@
     {
       "target": "vec_head_mmu",
       "task": "run_hold_prove",
-      "seconds": 17.36,
-      "reference_seconds": 15.0,
-      "rerun_seconds": 17.36,
-      "source": "local-vector-translation-retention"
+      "seconds": 17.45,
+      "reference_seconds": 17.36,
+      "rerun_seconds": 17.45,
+      "source": "local-indexed-register-capture"
     },
     {
       "target": "vec_head_mmu",
@@ -859,10 +859,10 @@
     {
       "target": "vec_head_mmu",
       "task": "index_lemma_prove",
-      "seconds": 28.34,
-      "reference_seconds": 21.0,
-      "rerun_seconds": 28.34,
-      "source": "local-vector-translation-retention"
+      "seconds": 30.19,
+      "reference_seconds": 28.34,
+      "rerun_seconds": 30.19,
+      "source": "local-indexed-register-capture"
     },
     {
       "target": "vec_head_mmu",
@@ -891,10 +891,10 @@
     {
       "target": "vec_head_mmu",
       "task": "reuse_evict_cover",
-      "seconds": 103.41,
-      "reference_seconds": 44.0,
-      "rerun_seconds": 103.41,
-      "source": "local-vector-translation-retention"
+      "seconds": 108.29,
+      "reference_seconds": 103.41,
+      "rerun_seconds": 108.29,
+      "source": "local-indexed-register-capture"
     },
     {
       "target": "vec_head_mmu",
@@ -916,9 +916,9 @@
       "target": "vec_head_mmu",
       "task": "reuse_rules_prove",
       "seconds": 17.6,
-      "reference_seconds": 10.0,
-      "rerun_seconds": 17.6,
-      "source": "local-vector-translation-retention"
+      "reference_seconds": 17.6,
+      "rerun_seconds": 12.87,
+      "source": "local-indexed-register-capture"
     },
     {
       "target": "vec_head_mmu_pm",
@@ -1412,8 +1412,10 @@
     {
       "target": "zvvm_off_equiv",
       "task": "zvvm_vhead_off_v128_prove",
-      "seconds": 24.355,
-      "source": "local-zvvm-default"
+      "seconds": 24.66,
+      "source": "local-indexed-register-capture",
+      "reference_seconds": 24.355,
+      "rerun_seconds": 24.66
     },
     {
       "target": "zvvm_off_equiv",
@@ -1436,8 +1438,10 @@
     {
       "target": "zvvm_off_equiv",
       "task": "zvvm_vhead_on_v256_stride_prove",
-      "seconds": 57.213,
-      "source": "local-zvvm-default"
+      "seconds": 74.68,
+      "source": "local-indexed-register-capture",
+      "reference_seconds": 57.213,
+      "rerun_seconds": 74.68
     },
     {
       "target": "vec_fp_roll_csr",
@@ -1521,31 +1525,31 @@
     },
     {
       "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[invalidation_ignored]",
-      "seconds": 10.68,
-      "reference_seconds": 10.38,
-      "rerun_seconds": 10.68,
-      "source": "local-vector-translation-retention"
+      "seconds": 11.19,
+      "reference_seconds": 10.68,
+      "rerun_seconds": 11.19,
+      "source": "local-indexed-register-capture"
     },
     {
       "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[noncanonical_page1_hit]",
       "seconds": 11.09,
-      "reference_seconds": 9.61,
-      "rerun_seconds": 11.09,
-      "source": "local-vector-translation-retention"
+      "reference_seconds": 11.09,
+      "rerun_seconds": 10.93,
+      "source": "local-indexed-register-capture"
     },
     {
       "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[page1_slot_reference]",
       "seconds": 151.43,
       "reference_seconds": 151.43,
-      "rerun_seconds": 62.3,
-      "source": "local-vector-translation-retention"
+      "rerun_seconds": 60.46,
+      "source": "local-indexed-register-capture"
     },
     {
       "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[stale_hold]",
-      "seconds": 8.71,
-      "reference_seconds": 8.47,
-      "rerun_seconds": 8.71,
-      "source": "local-vector-translation-retention"
+      "seconds": 10.4,
+      "reference_seconds": 8.71,
+      "rerun_seconds": 10.4,
+      "source": "local-indexed-register-capture"
     },
     {
       "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[index_recapture]",
