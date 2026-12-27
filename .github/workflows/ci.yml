@@ -3651,31 +3651,12 @@ jobs:
           [[ "$tools_id" =~ ^image-[0-9a-f]{64}$ ]]
           test "$tools_id" = "$FROST_REUSE_TOOLS_ID"
 
-      - name: Record the selected tests
-        if: steps.plan.outputs.need_image != 'false'
-        run: |
-          ./scripts/frost.py --image frost-dev:latest run pytest tests/test_run_formal.py \
-            tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
-            tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
-            tests/test_coherence_l1d_path_mutations.py tests/test_coherence_l1d_progress_mutations.py \
-            tests/test_coherence_l1d_lemma_mutations.py \
-            tests/test_vec_head_mmu_run_hold_mutations.py tests/test_vec_head_mmu_lemma_mutations.py \
-            tests/test_vec_head_mmu_reuse_mutations.py \
-            tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
-            tests/test_vec_sector_mutations.py tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py tests/test_vec_store_walk_mutations.py \
-            tests/test_vec_mem_admit_mutations.py tests/test_vec_fp_mem_overlap_mutations.py tests/test_vec_fp_options_mutations.py \
-            tests/test_vec_vmu_fwd_mutations.py tests/test_vec_vmu_pipe_mutations.py \
-            -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
-            && status=0 || status=$?
-          python3 tests/ci_reuse.py formal-record --dir "$FROST_REUSE_DIR" \
-            --expression "$PYTEST_FILTER" --tools-id "$FROST_REUSE_TOOLS_ID" \
-            --collected ci-reuse-collected.txt --collect-status "$status"
-
       - name: Run formal verification
         if: steps.plan.outputs.need_image != 'false'
         run: |
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/ci_parallel.py formal --workers "$FORMAL_WORKERS" \
+            --record-selection "$PYTEST_FILTER" \
             --report-json formal-queue.json --memory-records formal-memory-records.jsonl -- \
             pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \

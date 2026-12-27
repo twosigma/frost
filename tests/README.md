@@ -8749,6 +8749,8 @@ verifies its cached selection against the independently budgeted node IDs
 for the shard. It requires a nonempty, duplicate-free selection for the
 same `-k` expression, test modules, workflow and image, with a reusable
 marker for every task and no canaries. Invalid records force collection.
+The formal queue records the same live collection it gives to its workers.
+A failed collection clears the previous selection record.
 Each fresh formal pass must have a memory record. A skipped proof must
 have a matching reuse decision. Every job's summary lists each task as proved, reused
 (with a link to the run that proved it), proved again as a canary, or failed,
