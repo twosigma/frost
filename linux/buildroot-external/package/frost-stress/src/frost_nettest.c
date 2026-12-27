@@ -41,6 +41,8 @@
  * are opened before taking the link down, so reads do not traverse an NFS root.
  * FROST_NETTEST_EXPIRE_NFS_CACHE=1 holds the interface down for 65 seconds
  * before reading counters, exceeding NFS's default directory attribute lifetime.
+ * On a carrier timeout, collect diagnostics for another 30 seconds without
+ * changing the verdict.
  *
  * The kernel may send frames of its own while the interface is looped: on an
  * NFS root, ARP requests for the server, about one a second, which loop back
@@ -107,6 +109,7 @@
 #define RCVBUF_BYTES (8 << 20)
 #define STEP_MS 10000 /* sending and receiving one step's frames */
 #define CARRIER_MS 5000
+#define CARRIER_WATCH_MS 30000
 #define LOOPBACK_OFF_MS 2000
 #define SETTLE_MS 2000
 #define QUIET_MS 500
@@ -438,6 +441,114 @@ static int read_stats(struct net_stats *s)
     return 0;
 }
 
+/* Register dump v1 from frost_net10g. Read before teardown resets the
+ * counters and LINK. Diagnostics use the control socket and open sysfs
+ * files only, even with the NFS root disconnected. */
+static void dump_link(void)
+{
+    uint32_t words[7];
+    struct ethtool_regs *regs = calloc(1, sizeof(*regs) + sizeof(words));
+    if (!regs) {
+        progress("registers unavailable: out of memory");
+        return;
+    }
+    regs->cmd = ETHTOOL_GREGS;
+    regs->len = sizeof(words);
+    if (ethtool_ioctl(g_ifname, regs) != 0)
+        progress("ETHTOOL_GREGS: %s", strerror(errno));
+    else if (regs->version != 1 || regs->len != sizeof(words))
+        progress("unknown register dump version %u length %u", regs->version, regs->len);
+    else {
+        memcpy(words, regs->data, sizeof(words));
+        progress("LINK=0x%08x PHY_CTRL=0x%08x STATUS=0x%08x PHY_STATUS=0x%08x "
+                 "CTRL=0x%08x IRQ_STATUS=0x%08x IRQ_MASK=0x%08x",
+                 words[0],
+                 words[1],
+                 words[2],
+                 words[3],
+                 words[4],
+                 words[5],
+                 words[6]);
+    }
+    free(regs);
+}
+
+static void dump_rx_counters(void)
+{
+    struct ethtool_drvinfo info = {.cmd = ETHTOOL_GDRVINFO};
+    if (ethtool_ioctl(g_ifname, &info) != 0) {
+        progress("ETHTOOL_GDRVINFO: %s", strerror(errno));
+        return;
+    }
+    uint32_t count = info.n_stats;
+    if (!count || count > 1024) {
+        progress("unexpected statistics count %u", count);
+        return;
+    }
+    struct ethtool_gstrings *names = calloc(1, sizeof(*names) + count * ETH_GSTRING_LEN);
+    struct ethtool_stats *stats = calloc(1, sizeof(*stats) + count * sizeof(uint64_t));
+    if (!names || !stats) {
+        progress("receive counters unavailable: out of memory");
+        goto out;
+    }
+    names->cmd = ETHTOOL_GSTRINGS;
+    names->string_set = ETH_SS_STATS;
+    names->len = count;
+    stats->cmd = ETHTOOL_GSTATS;
+    stats->n_stats = count;
+    if (ethtool_ioctl(g_ifname, names) != 0 || ethtool_ioctl(g_ifname, stats) != 0) {
+        progress("receive counters unavailable: %s", strerror(errno));
+        goto out;
+    }
+    if (names->len != count || stats->n_stats != count) {
+        progress("receive counter count changed");
+        goto out;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        const char *name = (const char *) names->data + i * ETH_GSTRING_LEN;
+        if (strncmp(name, "rx_", 3) == 0)
+            progress("%.*s=%llu", ETH_GSTRING_LEN, name, (unsigned long long) stats->data[i]);
+    }
+out:
+    free(stats);
+    free(names);
+}
+
+/* The verdict is final. Observe late carrier without retrying the step. */
+static void watch_carrier(uint64_t start)
+{
+    uint64_t deadline = now_ms() + CARRIER_WATCH_MS;
+    int seen = 0, read_error = 0;
+    dump_link();
+    progress("%s: carrier timeout after %d ms, watching for %d ms",
+             g_ifname,
+             CARRIER_MS,
+             CARRIER_WATCH_MS);
+    dump_rx_counters();
+    for (;;) {
+        uint64_t carrier;
+        if (read_sysfs_u64(CARRIER, &carrier) != 0) {
+            if (!read_error)
+                progress("carrier observation error: %s", g_reason);
+            read_error = 1;
+        } else if (!seen && carrier == 1) {
+            progress("%s: late carrier after %llu ms",
+                     g_ifname,
+                     (unsigned long long) (now_ms() - start));
+            seen = 1;
+            dump_link();
+        }
+        uint64_t now = now_ms();
+        if (now >= deadline)
+            break;
+        sleep_ms(deadline - now < POLL_MS ? (unsigned) (deadline - now) : POLL_MS);
+    }
+    if (!seen)
+        progress("%s: no carrier observed during the extra %d ms", g_ifname, CARRIER_WATCH_MS);
+    dump_link();
+    dump_rx_counters();
+}
+
 /* The carrier must read 1 twice in a row. Reading it first runs the device's
  * pending link event (which activates the qdisc) and then samples the carrier,
  * so a carrier that NAPI raised in between reads 1 with the qdisc still
@@ -454,8 +565,10 @@ static int wait_carrier(uint64_t *elapsed_ms)
         ones = carrier == 1 ? ones + 1 : 0;
         if (ones == 2)
             return 0;
-        if (*elapsed_ms >= CARRIER_MS)
+        if (*elapsed_ms >= CARRIER_MS) {
+            watch_carrier(start);
             return fail("%s: no carrier within %d ms", g_ifname, CARRIER_MS);
+        }
         if (ones == 0)
             sleep_ms(POLL_MS);
     }
