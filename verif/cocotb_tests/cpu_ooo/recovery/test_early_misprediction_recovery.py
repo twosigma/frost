@@ -15,6 +15,7 @@
 """Unit tests for the CPU OOO early misprediction recovery FSM."""
 
 from collections.abc import Mapping
+from itertools import product
 from random import Random
 from typing import Any
 
@@ -172,7 +173,7 @@ def _assert_idle(dut: Any) -> None:
 
 @cocotb.test()
 async def test_backend_hold_preserves_fatal_recovery_reset_priority(dut: Any) -> None:
-    """The sampled fatal hold and early hold combine on the same edge."""
+    """The fatal and redirect requests hold all stations on the same edge."""
     await _setup_test(dut)
     # (branch resolution, fatal request, full flush, reset)
     cases = [
@@ -196,7 +197,16 @@ async def test_backend_hold_preserves_fatal_recovery_reset_priority(dut: Any) ->
         )
         for _ in range(256)
     ]
-    sampled_fatal = False
+    # Try every ordered pair from idle. Two quiet edges drain a redirect
+    # and its trailing backend flush, even after a pair ending in a launch.
+    quiet = (False, False, False, False)
+    bits = (False, True)
+    requests = product(bits, bits, bits, bits)
+    for first, second in product(requests, repeat=2):
+        cases.extend((quiet, quiet, first, second))
+
+    redirect = False
+    backend = False
     previous_hold = False
     for branch, fatal, flush, reset in cases:
         await FallingEdge(dut.i_clk)
@@ -209,13 +219,20 @@ async def test_backend_hold_preserves_fatal_recovery_reset_priority(dut: Any) ->
         await Timer(1, unit="ns")
         # Changing requests between edges must not change the sampled hold.
         assert bool(dut.o_backend_recovery_hold.value) == previous_hold
+        assert int(dut.o_station_backend_recovery_hold.value) == 0b1111 * previous_hold
+
+        # A redirect occupies two phases. The full-flush input cancels
+        # launch. Separate trap and fence inputs that cancel the trailing
+        # backend phase stay low throughout this test.
+        launch = branch and not (reset or flush or redirect or backend)
+        backend = redirect and not reset
+        redirect = launch
+        previous_hold = redirect or (fatal and not reset)
         await _settle_after_edge(dut)
-        sampled_fatal = fatal and not reset
-        early_hold = bool(dut.o_early_backend_recovery_hold.value)
-        if reset or flush:
-            assert not early_hold
-        previous_hold = early_hold or sampled_fatal
+        assert bool(dut.o_early_backend_recovery_hold.value) == redirect
+        assert bool(dut.o_early_backend_recovery_pending.value) == backend
         assert bool(dut.o_backend_recovery_hold.value) == previous_hold
+        assert int(dut.o_station_backend_recovery_hold.value) == 0b1111 * previous_hold
 
 
 @cocotb.test()

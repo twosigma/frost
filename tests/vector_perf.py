@@ -161,7 +161,7 @@ def parse_output(
     *,
     variant_counts: dict[Pair, Counts] | None = None,
 ) -> dict[Pair, Counts]:
-    """Reject missing, duplicated, malformed, incorrect or wrong-width rows."""
+    """Check row coverage, arithmetic and the final UART verdict."""
     if width not in WIDTHS:
         raise ValueError(f"unsupported vector length: {width}")
     variants = variants or set()
@@ -215,8 +215,28 @@ def parse_output(
         )
     if ids != set(range(1, len(expected) + len(variants) + 1)):
         raise ValueError("comparison row IDs must be consecutive from 1")
-    if "<<PASS>>" not in output:
+    # vt_finish emits a verdict on its own line. Saved UART captures can
+    # end before the final CRLF. An earlier or embedded marker cannot
+    # establish that this invocation completed successfully.
+    before, marker, after = output.partition("<<PASS>>")
+    if not marker:
         raise ValueError("missing successful program completion")
+    if (
+        "<<FAIL>>" in output
+        or after.strip("\r\n")
+        or (before and not before.endswith(("\r", "\n")))
+    ):
+        raise ValueError("expected a single terminal success marker and no failure")
+    # Standalone row fixtures omit the summary. A captured summary must
+    # also account for failures outside the timed rows, such as traps.
+    if any(
+        re.fullmatch(
+            r"vec_perf_bench(?:_shapes)?: [0-9]+ checks, [1-9][0-9]* failures",
+            line,
+        )
+        for line in before.splitlines()
+    ):
+        raise ValueError("benchmark reported failed checks")
     return result
 
 
