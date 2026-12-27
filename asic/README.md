@@ -1000,3 +1000,7 @@ arguments, the platform's power grid, the PDN warning that `check-pdn`
 matches and the netlist names that `place_synchronizers.tcl` matches, update
 `ORFS_IMAGE` and the guards in `tests/test_asic_flow.py` as needed, and run
 the whole flow.
+
+The debug slice writer's `restart_sync_q` name lets the placement hook find
+the two registers that sample the divided-clock reset. The ASIC tests check
+placement using the register name from the RTL.

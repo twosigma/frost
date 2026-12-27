@@ -3516,3 +3516,18 @@ def test_place_synchronizers_fails_without_a_chain(tmp_path: Path) -> None:
     result, _ = _run_place_synchronizers(netlist, tmp_path)
     assert result.returncode != 0
     assert "found no synchroniser chain" in result.stderr
+
+
+def test_debug_writer_restart_chain_is_placed(tmp_path: Path) -> None:
+    """The placement hook recognizes both stages under the writer's RTL name."""
+    writer = (
+        orfs.REPOSITORY_ROOT / "hw/rtl/cpu_and_mem/debug/debug_slice_writer.sv"
+    ).read_text(encoding="utf-8")
+    (name,) = re.findall(r'\(\* ASYNC_REG = "TRUE" \*\) logic \[1:0\] (\w+);', writer)
+    first = rf"writer.{name}\[0\]$_SDFF_PP1_"
+    second = rf"writer.{name}\[1\]$_SDFF_PP1_"
+    result, locations = _run_place_synchronizers(
+        [(first, True, 10, [second]), (second, True, 30, ["port"])], tmp_path
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert locations == {first: 30, second: 30}
