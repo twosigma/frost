@@ -12,7 +12,7 @@ smtbmc boolector
 [script]
 read -formal -sv riscv_pkg.sv ma_pkg.sv
 read -formal -D VEC_HEAD_MMU_PREPARE_PROOF -D VEC_HEAD_MMU_CANCEL_WITNESS -sv vec_head_mmu.sv
-chparam -set VLEN 128 vec_head_mmu
+chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
 hierarchy -top vec_head_mmu
 script free_undefined.ys
 prep -top vec_head_mmu -flatten

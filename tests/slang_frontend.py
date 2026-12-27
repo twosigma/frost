@@ -347,17 +347,24 @@ def simulation_module_cases() -> list[SlangCase]:
     return cases
 
 
-def formal_cases(root: Path = ROOT) -> list[SlangCase]:
+def formal_cases(
+    root: Path = ROOT, *, readers_of: frozenset[str] | None = None
+) -> list[SlangCase]:
     """Extract actual .sby read/define/top views; deduplicate identical inputs.
 
     Preserve per-read FORMAL/SYNTHESIS and persistent read/verilog_defines
     settings. Replay final-top chparam settings only. Secondary-module
     rewrites, deletes, renames, cutpoints, and solver commands are not replayed.
     Replay explicit typed blackboxes. Deleted child types use their real
-    interfaces as blackboxes.
+    interfaces as blackboxes. For focused audits, readers_of restricts the
+    scan to SBY files staging at least one of the given source basenames.
     """
     cases: dict[tuple[object, ...], SlangCase] = {}
     for sby in sorted((root / "formal").glob("*.sby")):
+        if readers_of is not None and readers_of.isdisjoint(
+            re.findall(r"[\w.]+\.sv\b", sby.read_text())
+        ):
+            continue
         source = sby_config.source(sby)
         for task in source.tasks:
             config = source.task(task)

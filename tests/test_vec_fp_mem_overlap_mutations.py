@@ -146,13 +146,18 @@ def test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask(tmp_path: Path) -> None
     # cannot represent all undefined memory bits in this composition.
     config = proof.read_text(encoding="utf-8")
     assert config.count("\nbmc: abc bmc3") == 1
-    assert config.count("\nbmc: timeout 1800") == 1
     count = "~queue: select -assert-count 10 t:$check r:FLAVOR=assert %i"
     assert config.count(count) == 1
     config = config.replace("\nbmc: abc bmc3", "\nbmc: smtbmc boolector")
-    config = config.replace(
-        "\nbmc: timeout 1800", f"\nbmc: timeout {DROPPED_MASK_TIMEOUT_S}"
+    # Match only this task. Its CI allowance can change independently of
+    # the shorter search for a witness of the planted bug.
+    config, replaced = re.subn(
+        r"^bmc: timeout [0-9]+$",
+        f"bmc: timeout {DROPPED_MASK_TIMEOUT_S}",
+        config,
+        flags=re.MULTILINE,
     )
+    assert replaced == 1
     config = config.replace(
         count,
         "~queue: select -assert-count 9 t:$check r:FLAVOR=assert %i",

@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_release_queue_cover_release]": {
+    "seconds": 517.257,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 1810452480,
+    "observations": [
+      {
+        "seconds": 420.851,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 3896324096
+      }
+    ]
+  }
+}

@@ -102,7 +102,7 @@ uncached_cover: timeout 1560
 run_hold_prove: timeout 60
 run_hold_cover: timeout 2460
 span_lemma_prove: timeout 60
-stride_lemma_prove: timeout 60
+stride_lemma_prove: timeout 180
 index_lemma_prove: timeout 120
 page_reuse_prove: mode prove
 page_reuse_prove: depth 3
@@ -156,41 +156,41 @@ run_hold_cover: read -formal -D VEC_HEAD_MMU_RUN_HOLD_PROOF -D VEC_HEAD_MMU_RUN_
 span_lemma_prove: read -formal -D VEC_HEAD_MMU_PROOF -D VEC_HEAD_MMU_SPAN_LEMMAS -D VEC_HEAD_MMU_LEMMA_PROVE -sv vec_head_mmu.sv
 stride_lemma_prove: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_LEMMA_PROVE -sv vec_head_mmu.sv
 index_lemma_prove: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_INDEXED -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_LEMMA_PROVE -sv vec_head_mmu.sv
-bmc: chparam -set VLEN 256 vec_head_mmu
-cover: chparam -set VLEN 256 vec_head_mmu
-stride_bmc: chparam -set VLEN 128 vec_head_mmu
-stride_fault_e0_bmc: chparam -set VLEN 128 vec_head_mmu
-stride_fault_e2_bmc: chparam -set VLEN 128 vec_head_mmu
-stride_cover: chparam -set VLEN 128 vec_head_mmu
-index_bmc: chparam -set VLEN 128 vec_head_mmu
-index_fault_e0_bmc: chparam -set VLEN 128 vec_head_mmu
-index_fault_e2_bmc: chparam -set VLEN 128 vec_head_mmu
-index_irq_bmc: chparam -set VLEN 128 vec_head_mmu
-index_irq_resume_bmc: chparam -set VLEN 128 vec_head_mmu
-index_cover: chparam -set VLEN 128 vec_head_mmu
-uncached_bmc: chparam -set VLEN 128 vec_head_mmu
-uncached_fault_bmc: chparam -set VLEN 128 vec_head_mmu
-uncached_irq_bmc: chparam -set VLEN 128 vec_head_mmu
-uncached_seg_bmc: chparam -set VLEN 128 vec_head_mmu
-uncached_seg_fault_bmc: chparam -set VLEN 128 vec_head_mmu
-uncached_seg_irq_bmc: chparam -set VLEN 128 vec_head_mmu
-uncached_cover: chparam -set VLEN 128 vec_head_mmu
-run_hold_prove: chparam -set VLEN 128 vec_head_mmu
-run_hold_cover: chparam -set VLEN 128 vec_head_mmu
-span_lemma_prove: chparam -set VLEN 256 vec_head_mmu
-stride_lemma_prove: chparam -set VLEN 128 vec_head_mmu
-index_lemma_prove: chparam -set VLEN 128 vec_head_mmu
+bmc: chparam -set VLEN 256 -set STRIDE_SPAN 1 vec_head_mmu
+cover: chparam -set VLEN 256 -set STRIDE_SPAN 1 vec_head_mmu
+stride_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+stride_fault_e0_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+stride_fault_e2_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+stride_cover: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+index_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+index_fault_e0_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+index_fault_e2_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+index_irq_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+index_irq_resume_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+index_cover: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+uncached_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+uncached_fault_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+uncached_irq_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+uncached_seg_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+uncached_seg_fault_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+uncached_seg_irq_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+uncached_cover: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+run_hold_prove: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+run_hold_cover: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+span_lemma_prove: chparam -set VLEN 256 -set STRIDE_SPAN 1 vec_head_mmu
+stride_lemma_prove: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+index_lemma_prove: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
 table: read -formal -D VEC_PAGE_REUSE_PROOF -sv vec_head_mmu.sv
 reuse_evict_bmc: read -formal -D VEC_HEAD_MMU_REUSE_PROOF -D VEC_HEAD_MMU_REUSE_EVICT -sv vec_head_mmu.sv
 reuse_evict_cover: read -formal -D VEC_HEAD_MMU_REUSE_PROOF -D VEC_HEAD_MMU_REUSE_EVICT -sv vec_head_mmu.sv
 reuse_inval_bmc: read -formal -D VEC_HEAD_MMU_REUSE_PROOF -sv vec_head_mmu.sv
 reuse_inval_cover: read -formal -D VEC_HEAD_MMU_REUSE_PROOF -sv vec_head_mmu.sv
 reuse_rules_prove: read -formal -D VEC_HEAD_MMU_REUSE_RULES_PROOF -sv vec_head_mmu.sv
-reuse_evict_bmc: chparam -set VLEN 128 vec_head_mmu
-reuse_evict_cover: chparam -set VLEN 128 vec_head_mmu
-reuse_inval_bmc: chparam -set VLEN 128 vec_head_mmu
-reuse_inval_cover: chparam -set VLEN 128 vec_head_mmu
-reuse_rules_prove: chparam -set VLEN 128 vec_head_mmu
+reuse_evict_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+reuse_evict_cover: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+reuse_inval_bmc: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+reuse_inval_cover: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+reuse_rules_prove: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
 ~table: hierarchy -top vec_head_mmu
 table: hierarchy -top vec_page_reuse
 script free_undefined.ys

@@ -63,35 +63,38 @@ MUTATIONS = {
 }
 
 
-# Hold the second load behind the first through a register conflict in
-# the disjoint-address trace. Early loads can occupy both contexts.
-ORDERED_LOAD_MUTATIONS = frozenset({"stolen_credit", "stale_clear"})
-
-
 def mutation_timeout_s(bug: str) -> int:
     """Only the retired_flush case runs with three workers."""
     assert bug in MUTATIONS
     return MUTATION_TIMEOUT_S if bug == "retired_flush" else 2580
 
 
-def full_mutation_script(
-    script: str, timeout_s: int, *, ordered_loads: bool = False
-) -> str:
-    """Use the concrete cover model, with its reachability restrictions removed."""
-    script = script.replace("admit_cover", "admit_bmc")
-    cover_replacement = " -DFROST_VEC_EARLY_LOAD=0" if ordered_loads else ""
-    replacements = {
-        "admit_bmc admit full cover": "admit_bmc admit full bmc",
-        "admit_bmc: depth 110": "admit_bmc: depth 85",
-        " -DVEC_UNIT_ADMIT_COVER": cover_replacement,
-        "[engines]": "[engines]\nadmit_bmc: smtbmc boolector",
-    }
+def mutation_model(script: str, bug: str) -> str:
+    """Build an 85-frame SMT witness from the queue or concrete model."""
+    # The queue partition admits arbitrary dequeue delays. Two entries
+    # can fill before the next retirement even if both loads could issue.
+    # Use SMT for a named failure and VCD directly from the failing model.
+    if bug == "stolen_credit":
+        script = script.replace("admit_queue_prove", "admit_bmc")
+        replacements = {
+            "admit_bmc admit abstract queue prove": "admit_bmc admit abstract queue bmc",
+            "admit_bmc: depth 1\n": "admit_bmc: depth 85\n",
+            "admit_bmc: abc pdr": "admit_bmc: smtbmc boolector",
+        }
+    else:
+        script = script.replace("admit_cover", "admit_bmc")
+        replacements = {
+            "admit_bmc admit full cover": "admit_bmc admit full bmc",
+            "admit_bmc: depth 110": "admit_bmc: depth 85",
+            " -DVEC_UNIT_ADMIT_COVER": "",
+            "[engines]": "[engines]\nadmit_bmc: smtbmc boolector",
+        }
     for old, new in replacements.items():
         assert script.count(old) == 1, old
         script = script.replace(old, new)
     script, count = re.subn(
         r"^admit_bmc: timeout \d+$",
-        f"admit_bmc: timeout {timeout_s}",
+        f"admit_bmc: timeout {mutation_timeout_s(bug)}",
         script,
         flags=re.MULTILINE,
     )
@@ -100,31 +103,30 @@ def full_mutation_script(
 
 
 @pytest.mark.parametrize("bug", sorted(MUTATIONS))
-def test_mutation_uses_full_admission_model(bug: str) -> None:
-    """Negative witnesses cannot inherit a positive proof's assumed lemmas."""
+def test_mutation_uses_admission_model(bug: str) -> None:
+    """The queue proof and concrete traces check credit without assuming it."""
     path = ROOT / "formal/vec_unit_prepare.sby"
-    timeout_s = mutation_timeout_s(bug)
-    ordered = bug in ORDERED_LOAD_MUTATIONS
-    assert ordered == (bug in {"stolen_credit", "stale_clear"})
-    for ordered_loads in (ordered, False) if bug == "stale_clear" else (ordered,):
-        script = full_mutation_script(
-            path.read_text(), timeout_s, ordered_loads=ordered_loads
-        )
-        config = read_source(path, script).task("admit_bmc")
-        assert config.options["timeout"] == str(timeout_s)
-        assert config.options["mode"] == "bmc"
-        assert config.options["depth"] == "85"
-        assert tuple(map(tuple, config.engines)) == (("smtbmc", "boolector"),)
-        commands = [" ".join(command.args) for command in config.parsed(path.parent)]
+    script = mutation_model(path.read_text(), bug)
+    config = read_source(path, script).task("admit_bmc")
+    assert config.options["timeout"] == str(mutation_timeout_s(bug))
+    assert config.options["mode"] == "bmc"
+    assert config.options["depth"] == "85"
+    assert tuple(map(tuple, config.engines)) == (("smtbmc", "boolector"),)
+    commands = [" ".join(command.args) for command in config.parsed(path.parent)]
+    defines = " ".join(commands)
+    assert "FROST_VEC_EARLY_LOAD" not in defines
+    assert "select -assert-count 14 t:$check r:FLAVOR=assert %i" in commands
+    assert "chformal -assert2assume" not in defines
+    if bug == "stolen_credit":
+        queue = sby_source(path).task("admit_queue_prove")
+        assert config.commands(path.parent) == queue.commands(path.parent)
+    else:
         assert not any(
             command.startswith(("connect ", "delete ", "chformal "))
             for command in commands
         )
-        defines = " ".join(commands)
         for flag in ("CONTRACT", "ABSTRACT", "QUEUE", "OWNER", "COVER"):
             assert f"-DVEC_UNIT_ADMIT_{flag}" not in defines
-        assert ("-DFROST_VEC_EARLY_LOAD=0" in defines) == ordered_loads
-        assert "select -assert-count 14 t:$check r:FLAVOR=assert %i" in commands
 
 
 def test_admission_dependency_graph() -> None:
@@ -261,20 +263,8 @@ def test_admission_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     if shutil.which("sby") is None:
         pytest.skip("SymbiYosys is unavailable")
     deadline = time.monotonic() + mutation_timeout_s(bug)
-    _reject_mutation(
-        tmp_path, bug, deadline, ordered_loads=bug in ORDERED_LOAD_MUTATIONS
-    )
-    if bug == "stale_clear":
-        _reject_mutation(tmp_path / "early", bug, deadline, ordered_loads=False)
-
-
-def _reject_mutation(
-    tmp_path: Path, bug: str, deadline: float, *, ordered_loads: bool
-) -> None:
     proof = stage_proof(ROOT / "formal/vec_unit_prepare.sby", ROOT, tmp_path)
-    script = proof.read_text(encoding="utf-8")
-    timeout_s = mutation_timeout_s(bug)
-    script = full_mutation_script(script, timeout_s, ordered_loads=ordered_loads)
+    script = mutation_model(proof.read_text(encoding="utf-8"), bug)
     proof.write_text(script, encoding="utf-8")
     filename, old, new, properties = MUTATIONS[bug]
     source = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector" / filename
@@ -289,12 +279,16 @@ def _reject_mutation(
         "    assume (!f_reply && !f_partial && !f_config && i_lc_req_ready);\n"
         f"    assume (f_same_reg_in == 1'b{int(bug != 'retired_flush')});"
     )
+    if bug == "stolen_credit":
+        # Stall the queue partition's free dequeue until both entries
+        # are occupied and a third command seeks the same credit.
+        witness += "\n    assume (!f_admit_dequeue && !f_flush);"
     harness = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv"
     original = harness.read_text(encoding="utf-8")
     assert original.count("assume (i_rst == !f_admit_past);") == 1
     original = original.replace("assume (i_rst == !f_admit_past);", witness)
     harness.write_text(original, encoding="utf-8")
-    if bug == "stale_clear" and not ordered_loads:
+    if bug == "stale_clear":
         # Alternate loads and stores at one address. The store conflicts
         # with the outstanding load even when early loads are enabled.
         # Match both the concrete port drivers and the DUT assumptions.

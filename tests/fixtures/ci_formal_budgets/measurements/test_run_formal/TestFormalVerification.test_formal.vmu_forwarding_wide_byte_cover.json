@@ -1,10 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vmu_forwarding_wide_byte_cover]": {
-    "seconds": 79.298765766,
+    "seconds": 217.824,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 3176550400,
     "sby_elapsed_whole_seconds": 78,
-    "memory_peak_bytes": 1642586112,
-    "source": "local-in-contract-witnesses-post1167",
-    "memory_source": "local-in-contract-witnesses-post1167",
     "observations": [
       {
         "seconds": 68.85736132,
@@ -17,6 +16,12 @@
         "sby_elapsed_whole_seconds": 78,
         "memory_peak_bytes": 1642586112,
         "source": "local-in-contract-witnesses-post1167"
+      },
+      {
+        "seconds": 79.298765766,
+        "memory_peak_bytes": 1642586112,
+        "source": "local-in-contract-witnesses-post1167",
+        "memory_source": "local-in-contract-witnesses-post1167"
       }
     ]
   }

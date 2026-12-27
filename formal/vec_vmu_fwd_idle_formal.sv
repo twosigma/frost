@@ -85,6 +85,9 @@ module vec_vmu_fwd_idle_formal #(
   vmu_out_t fwd, base;
 
   vec_vmu #(
+      .EARLY_LOAD(1'b1),
+      .FAST_TURN(1'b1),
+      .STRIDE_SPAN(1'b1),
       .VLEN(VLEN),
       .FORWARD(1'b1)
   ) u_fwd (
@@ -148,6 +151,9 @@ module vec_vmu_fwd_idle_formal #(
   );
 
   vec_vmu #(
+      .EARLY_LOAD(1'b1),
+      .FAST_TURN(1'b1),
+      .STRIDE_SPAN(1'b1),
       .VLEN(VLEN),
       .FORWARD(1'b0)
   ) u_base (

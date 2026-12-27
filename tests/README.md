@@ -6829,6 +6829,43 @@ only for matching inputs. The general task also checks the operation, tag
 and operand connections at issue. Run `python3 tests/rs_payload_twin_partition.py`
 in the formal image to inspect the compiled comparisons and run the cover.
 
+Run `./scripts/frost.py run python3 tests/vector_options.py` for the JSON
+inventory of vector options. It lists the top, task mode, CI status, top
+overrides, package values and direct switch bindings for each formal view
+and registered unit bench, including those available only by name.
+One proof may read more than one design. Compare
+`modules` with `shipped` to see which stand-alone defaults differ from
+the values passed by the core. `missing_ci_proof` lists uncovered RTL
+consumers and `missing_by_target` shows gaps at individual proof targets,
+including local checks. The list in `missing_by_target` is for information
+only. `gated` identifies FP options disabled by the
+width or interface. Check the task's assumptions for the instructions
+and schedules it exercises.
+
+`test_vector_options.py` checks that a CI safety task uses all shipped
+switch values together at each option-bearing boundary. It checks the
+eleven tracked package defaults separately because a proof that inherits a new value
+can need new invariants. The known-open set tracks local pairing and
+read-ahead proof targets and must shrink when they gain CI safety tasks.
+Unit benches and reachability tasks provide separate evidence.
+
+The memory checks include the stride-8 decoder, bare and translated
+loads, element runs and preparation in `vec_head_stride_span`.
+In `vec_vmu_ctx`, CI keeps the ordered routing and 512-bit checks, the
+ordered error and context covers, a cover with just early loads enabled
+and `ctx_fast_cover` with all three shipped options enabled. The local
+tasks `early_bmc`, `ctx_fast_bmc` and `err_fast_bmc` use the shipped
+settings with production grants, free grants and error responses
+respectively. Their commands are contiguous. The overwrite program checks
+byte routing with both loads owning one destination. Stride-8 data is
+checked in `vec_sector`. The early
+`vec_unit_prepare` arithmetic BMC checks one arithmetic instruction and
+one memory operation. The `vec_fp_release` memory checks allow a load
+to start while conflicting FP work is still queued. The `stale_clear`
+mutation uses alternating loads and stores at one address and
+`stolen_credit` stalls dequeue in the admission queue model. Both require
+a named assertion failure and a VCD with early loads enabled.
+
 In formal CI, `test_predictor_mutations.py` changes one
 expression, condition, or register assignment in a private copy of the RTL for
 John Goodacre's backing BTB and TAGE/ITTAGE predictor design. It corrupts the

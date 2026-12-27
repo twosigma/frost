@@ -634,7 +634,7 @@ MUTATIONS = {
         # The SMT engine names the failing assertion and writes the witness.
         config=(
             ("queue_bmc: abc bmc3", "queue_bmc: smtbmc boolector"),
-            ("queue_bmc: timeout 3960", f"queue_bmc: timeout {MUTATION_TIMEOUT_S}"),
+            ("queue_bmc: timeout 9600", f"queue_bmc: timeout {MUTATION_TIMEOUT_S}"),
         ),
     ),
     # Drop only the posted record's VMT ownership and distinctness terms.

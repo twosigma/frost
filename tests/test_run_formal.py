@@ -139,13 +139,13 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("array_held_hit", "hit_port_cover"): 600,
     ("bridge_requests", "reuse_cover"): 180,
     ("bridge_requests", "dma_write_cover"): 180,
-    ("fp_store_gather", "gather_cover"): 840,
+    ("fp_store_gather", "gather_cover"): 1260,
     ("vmu_forwarding", "byte_cover"): 600,
     ("vmu_forwarding", "wide_byte_cover"): 600,
     ("vmu_forwarding", "denied_cover"): 600,
     ("vmu_forwarding", "error_wait_cover"): 600,
     ("vmu_forwarding", "overwrite_program_cover"): 600,
-    ("vmu_forwarding", "overwrite_program_bmc"): 600,
+    ("vmu_forwarding", "overwrite_program_bmc"): 840,
     ("sdp_dist_ram", "prove"): 60,
     ("sdp_dist_ram", "cover"): 60,
     ("sdp_dist_ram", "ram_min_prove"): 60,
@@ -228,8 +228,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_release", "two256_cover"): 180,
     ("vec_fp_release", "two512_prove"): 60,
     ("vec_fp_release", "two512_cover"): 180,
-    ("vec_fp_release", "memory_bmc"): 5400,
+    ("vec_fp_release", "memory_bmc"): 9180,
     ("vec_fp_release", "memory_cover"): 1740,
+    ("vec_fp_release", "queue_cover_release"): 1440,
     ("vec_int_slot", "prove"): 1200,
     ("vec_int_slot", "cover"): 1200,
     ("vec_fp_pair", "convert_bmc"): 3600,
@@ -251,8 +252,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_pair_walk", "rolling_cover"): 7200,
     ("vec_pair_walk", "starve_bmc"): 7200,
     ("vec_pair_walk", "starve_cover"): 7200,
-    ("vec_head_stride_span", "span_bare_bmc"): 900,
-    ("vec_head_stride_span", "span_sv39_bmc"): 1800,
+    ("vec_head_stride_span", "span_bare_bmc"): 1140,
+    ("vec_head_stride_span", "span_sv39_bmc"): 2820,
     ("vec_head_stride_span", "element_run_bmc"): 900,
     ("vec_head_stride_span", "cover"): 900,
     ("vec_head_stride_span", "prepare_bmc"): 5400,
@@ -539,11 +540,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_pbmt", "cover"): 120,
     ("vec_head_mmu", "run_hold_prove"): 60,
     ("vec_head_mmu", "span_lemma_prove"): 60,
-    ("vec_head_mmu", "stride_lemma_prove"): 60,
+    ("vec_head_mmu", "stride_lemma_prove"): 180,
     ("vec_head_mmu", "index_lemma_prove"): 120,
     ("vec_head_mmu", "page_reuse_prove"): 60,
     ("vec_head_mmu", "page_reuse_cover"): 60,
     ("vec_head_mmu", "reuse_rules_prove"): 60,
+    ("vec_head_mmu_pm", "pm_span_cover"): 1140,
     ("vec_head_mmu_pm", "pm_unaligned_fault_bmc"): 420,
     ("vec_head_mmu_pm", "pm_unaligned_fault_cover"): 120,
     ("vec_head_prepare", "prepare_bmc"): 3780,
@@ -588,16 +590,16 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvvm_tile_equiv", "tile_walk_v256_prove"): 2760,
     ("vec_vmu_ctx", "ctx_grant_bmc"): 3900,
     ("vec_vmu_ctx", "ctx_cover"): 1200,
-    ("vec_vmu_ctx", "route_bmc"): 4200,
-    ("vec_vmu_ctx", "v512_bmc"): 4860,
+    ("vec_vmu_ctx", "route_bmc"): 8580,
+    ("vec_vmu_ctx", "v512_bmc"): 6120,
     ("vec_vmu_ctx", "v512_cover"): 900,
-    ("vec_vmu_ctx", "route_v512_bmc"): 4440,
+    ("vec_vmu_ctx", "route_v512_bmc"): 4740,
     ("vec_vmu_ctx", "err_bmc"): 4320,
     ("vec_vmu_ctx", "err_cover"): 300,
-    ("vec_vmu_ctx", "ctx_fast_bmc"): 3900,
-    ("vec_vmu_ctx", "ctx_fast_cover"): 1200,
-    ("vec_vmu_ctx", "err_fast_bmc"): 4200,
-    ("vec_vmu_ctx", "early_bmc"): 4200,
+    ("vec_vmu_ctx", "ctx_fast_bmc"): 19440,
+    ("vec_vmu_ctx", "ctx_fast_cover"): 2340,
+    ("vec_vmu_ctx", "err_fast_bmc"): 20040,
+    ("vec_vmu_ctx", "early_bmc"): 17340,
     ("vec_vmu_ctx", "early_cover"): 1200,
     ("vec_vmu_fwd_idle", "prove"): 300,
     ("vec_vmu_fwd_idle", "cover"): 120,
@@ -662,11 +664,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_due", "lanes2_prove"): 300,
     ("vec_fp_due", "lanes2_bf16_prove"): 300,
     ("vec_fp_due", "lanes2_bf16_cover"): 300,
-    ("vec_fp_mem_overlap", "bmc"): 1800,
+    ("vec_fp_mem_overlap", "bmc"): 2400,
     ("vec_fp_mem_overlap", "cover"): 300,
-    ("vec_fp_mem_overlap", "queue_bmc"): 3960,
-    ("vec_fp_mem_overlap", "queue_cover"): 900,
-    ("vec_fp_mem_overlap", "queue_cover_release"): 360,
+    ("vec_fp_mem_overlap", "queue_bmc"): 9600,
+    ("vec_fp_mem_overlap", "queue_cover"): 1140,
+    ("vec_fp_mem_overlap", "queue_cover_release"): 720,
     ("vec_ordered_add", "add16_bmc"): 600,
     ("vec_ordered_add", "add32_bmc"): 600,
     ("vec_ordered_add", "add64_bmc"): 3600,
@@ -3898,7 +3900,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_fp_release.sby",
         "With the FP sum unit, the executor reads no register for an instruction that "
-        "has released its sources, and no vector load writes one before that",
+        "has released its sources, and no vector load writes one before that, "
+        "including a load launched beside queued FP instructions",
         tasks=(
             "prove",
             "wire_prove",
@@ -3912,10 +3915,9 @@ FORMAL_TARGETS = [
             "two256_cover",
             "two512_prove",
             "two512_cover",
-        ),
-        local_tasks=(
             "memory_bmc",
             "memory_cover",
+            "queue_cover_release",
         ),
     ),
     FormalTarget(
@@ -4006,23 +4008,27 @@ FORMAL_TARGETS = [
         "Vector memory unit contexts and posted-store record: identity and owner "
         "conservation, command and sector order, completion once per command, register "
         "and memory order between live commands, load-to-store forwarding checked from "
-        "the interface, watched-byte load and forwarded-store routing, response "
-        "errors, and held register writes with EARLY_LOAD, at VLEN 128 and 512 under "
-        "arbitrary response order; the fast tasks check FAST_TURN at VLEN 128",
+        "the interface and watched-byte routing at VLEN 128 and 512 under "
+        "arbitrary response order. VLEN 128 also exercises response errors, "
+        "early loads and fast turnaround.",
         tasks=(
-            "ctx_bmc",
-            "ctx_grant_bmc",
             "ctx_cover",
             "route_bmc",
             "v512_bmc",
             "v512_cover",
             "route_v512_bmc",
-            "err_bmc",
             "err_cover",
             "ctx_fast_cover",
             "early_cover",
         ),
-        local_tasks=("ctx_fast_bmc", "err_fast_bmc", "early_bmc"),
+        local_tasks=(
+            "ctx_bmc",
+            "ctx_grant_bmc",
+            "err_bmc",
+            "early_bmc",
+            "ctx_fast_bmc",
+            "err_fast_bmc",
+        ),
     ),
     FormalTarget(
         "vec_vmu_fwd_idle.sby",
@@ -4180,15 +4186,12 @@ FORMAL_TARGETS = [
             "bounds_cover_v512",
         ),
     ),
-    # These check the option-on build, which CI does not run. Select them with
-    # --target; an empty tasks tuple keeps them out of the CI matrix.
     FormalTarget(
         "vec_head_stride_span.sby",
         "With STRIDE_SPAN, a page-local stride-8 word load prepares early and "
         "retires as one span, another nonempty strided load keeps its run and an "
         "empty one publishes two invalid segments",
-        tasks=(),
-        local_tasks=(
+        tasks=(
             "span_bare_bmc",
             "span_sv39_bmc",
             "element_run_bmc",
@@ -4214,7 +4217,7 @@ FORMAL_TARGETS = [
             "store_walk_serial_bmc",
             "store_walk_serial_inputs_prove",
             "store_walk_serial_cover",
-            "arith_bmc",
+            "arith_early_bmc",
             "arith_cover",
             "arith_early_cover",
             "admit_metadata_prove",
@@ -4223,7 +4226,7 @@ FORMAL_TARGETS = [
             "admit_owner_prove",
             "admit_cover",
         ),
-        local_tasks=("arith_early_bmc",),
+        local_tasks=("arith_bmc",),
     ),
     FormalTarget(
         "vec_vrf_read_arbiter.sby",
@@ -10285,15 +10288,15 @@ SBY_TASKS = [
     ),
     (
         "ctx_fast_bmc",
-        "Memory unit contexts and record with FAST_TURN, 18 frames.",
+        "Early loads and fast turnaround with a free read-port grant, 18 frames.",
     ),
     (
         "ctx_fast_cover",
-        "Memory unit reachability with FAST_TURN, 40 frames.",
+        "Memory unit reachability with all three memory options, 40 frames.",
     ),
     (
         "err_fast_bmc",
-        "Memory unit response errors with FAST_TURN, 18 frames.",
+        "Memory unit response errors with early loads and fast turnaround, 18 frames.",
     ),
     (
         "early_prove",
@@ -10301,9 +10304,12 @@ SBY_TASKS = [
     ),
     (
         "early_bmc",
-        "Memory unit contexts and record with early retired loads, 18 frames.",
+        "Early loads and fast turnaround with the read-port arbiter, 18 frames.",
     ),
-    ("early_cover", "Retired loads that enter before older vector work finishes."),
+    (
+        "early_cover",
+        "Retired loads that enter early with fast turnaround and stride spans off.",
+    ),
     (
         "arith_cover",
         "Memory unit beside a ghost arithmetic engine, both overlap directions.",
@@ -12421,6 +12427,7 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     # command clears the issue pipeline (step 14) and releases vmu_wb_hold three
     # cycles after f_finish (step 17). All transitions from reset remain active.
     ("vec_fp_mem_overlap", "queue_cover_release"): 17,
+    ("vec_fp_release", "queue_cover_release"): 17,
     # One reset clock and 512 backing set clears precede the first hit.
     ("predictor_fetch_contract", "cover_backing"): 513,
     # Minimum transaction latency before the target cover becomes reachable.
@@ -14228,8 +14235,8 @@ def test_vector_witness_inputs() -> None:
         ("fp_store_gather", "gather_cover", "vec_fp_mem_overlap", "queue_bmc"),
         ("vmu_forwarding", "byte_cover", "vec_vmu_ctx", "route_bmc"),
         ("vmu_forwarding", "wide_byte_cover", "vec_vmu_ctx", "route_v512_bmc"),
-        ("vmu_forwarding", "denied_cover", "vec_vmu_ctx", "ctx_grant_bmc"),
-        ("vmu_forwarding", "error_wait_cover", "vec_vmu_ctx", "err_bmc"),
+        ("vmu_forwarding", "denied_cover", "vec_vmu_ctx", "ctx_fast_bmc"),
+        ("vmu_forwarding", "error_wait_cover", "vec_vmu_ctx", "err_fast_bmc"),
         (
             "vmu_forwarding",
             "overwrite_program_cover",
@@ -15430,6 +15437,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "vec_fp_release",
         "vec_fp_sum",
         "vec_head_mmu_pm",
+        "vec_head_stride_span",
         "vec_hold_reuse",
         "vec_int_idle",
         "vec_sector",
@@ -32515,7 +32523,7 @@ def test_vector_memory_measured_allowances() -> None:
             for cmd in readers[key].parsed(root / "formal")
         )
     }
-    # Every task of these connected FP and stride-8 span checks reads the units.
+    # Every task of these connected FP checks reads the units.
     connected = {
         (target.name, task)
         for target in all_formal_targets()
@@ -32524,7 +32532,6 @@ def test_vector_memory_measured_allowances() -> None:
             "vec_fp_roll_unit",
             "vec_fp_roll_csr",
             "vec_pair_walk",
-            "vec_head_stride_span",
         }
         for task in target.tasks
         if (target.name, task) != ("vec_fp_roll_csr", "prove")
@@ -32548,19 +32555,26 @@ def test_vector_memory_measured_allowances() -> None:
         ("zvvm_tile_equiv", "tile_cover_redirects"),
         ("zvvm_tile_equiv", "tile_cover_run"),
     }
-    # The source release proof reads them in the two tasks beside memory.
-    connected |= {("vec_fp_release", f"memory_{mode}") for mode in ("bmc", "cover")}
     # Both local crypto covers drive the bypass through vec_unit.
     connected |= {
         ("vec_crypto_bypass", "v256_waw_cover"),
         ("vec_crypto_bypass", "v512_aes_cover"),
     }
-    # The two bounded checks with early retired loads run only when named.
-    early = {
-        ("vec_vmu_ctx", "early_bmc"),
-        ("vec_unit_prepare", "arith_early_bmc"),
+    # The ordered-load comparisons include the descriptor mutation models.
+    ordered = {
+        ("vec_vmu_ctx", "ctx_bmc"),
+        ("vec_vmu_ctx", "ctx_grant_bmc"),
+        ("vec_vmu_ctx", "err_bmc"),
+        ("vec_unit_prepare", "arith_bmc"),
     }
-    assert local_readers == connected | early | {
+    # These depth-18 checks use the shipped switches. Keep their full
+    # searches available without charging a hosted job for them.
+    shipped_long = {
+        ("vec_vmu_ctx", "early_bmc"),
+        ("vec_vmu_ctx", "ctx_fast_bmc"),
+        ("vec_vmu_ctx", "err_fast_bmc"),
+    }
+    assert local_readers == connected | ordered | shipped_long | {
         (target, f"bf16_{profile}_{mode}")
         for target, profile in (
             ("bf16_decode_equiv", "retire"),
@@ -32568,7 +32582,7 @@ def test_vector_memory_measured_allowances() -> None:
             ("bf16_owners_v256", "ports"),
         )
         for mode in ("bmc", "prove", "cover")
-    } | {("vec_vmu_ctx", "ctx_fast_bmc"), ("vec_vmu_ctx", "err_fast_bmc")}
+    }
     for key in local_readers:
         assert 0 < int(readers[key].options["timeout"]) <= formal_task_timeout_s(*key)
     readers = {key: cfg for key, cfg in readers.items() if key in registered}

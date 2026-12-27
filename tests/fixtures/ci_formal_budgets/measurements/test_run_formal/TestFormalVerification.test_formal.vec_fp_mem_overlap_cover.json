@@ -1,9 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_mem_overlap_cover]": {
-    "seconds": 50.0,
-    "source": "local-vector-sectors",
-    "memory_peak_bytes": 1030034228,
-    "memory_source": "ci-50661477473",
+    "seconds": 82.743,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 3361284096,
+    "observations": [
+      {
+        "seconds": 50.0,
+        "source": "local-vector-sectors",
+        "memory_peak_bytes": 1030034228,
+        "memory_source": "ci-50661477473"
+      }
+    ],
     "previous_measurements": [
       {
         "seconds": 31.28,

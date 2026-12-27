@@ -6,13 +6,16 @@
     "1dd791d1ca0ad8ee1e3a4a8e666f281fd89d8dbd",
     "0e9a904c42887db34ed3dc6c65423c5ac4750410"
   ],
-  "measurement_kind": "Maximum historical or fresh pinned-container duration, including proof setup; explicitly recorded interrupted-attempt floors are retained; pytest case time for mutations",
+  "measurement_kind": "Historical or fresh pinned-container duration, including proof setup; explicitly recorded interrupted-attempt floors are retained; pytest case time for mutations; local-vector-shipped and local-formal-cpu use user plus system CPU seconds for each complete runner invocation",
   "tasks": [
     {
       "target": "fp_store_gather",
       "task": "gather_cover",
-      "seconds": 69.545922646,
-      "source": "local-in-contract-witnesses-post1167"
+      "seconds": 368.602,
+      "source": "local-formal-cpu",
+      "reference_seconds": 502.192,
+      "rerun_seconds": 368.602,
+      "memory_peak_bytes": 1810452480
     },
     {
       "target": "fv118",
@@ -87,37 +90,46 @@
     {
       "target": "vec_fp_mem_overlap",
       "task": "bmc",
-      "seconds": 684.0,
+      "seconds": 969.232,
       "reference_seconds": 684.0,
-      "rerun_seconds": 531.5
+      "rerun_seconds": 969.232,
+      "source": "local-formal-cpu",
+      "previous_rerun_seconds": 771.189,
+      "memory_peak_bytes": 644960256
     },
     {
       "target": "vec_fp_mem_overlap",
       "task": "cover",
-      "seconds": 50.0,
+      "seconds": 82.743,
       "reference_seconds": 50.0,
-      "rerun_seconds": 42.03
+      "rerun_seconds": 82.743,
+      "source": "local-formal-cpu"
     },
     {
       "target": "vec_fp_mem_overlap",
       "task": "queue_bmc",
-      "seconds": 1402.1,
+      "seconds": 3086.15,
       "reference_seconds": 1402.1,
-      "rerun_seconds": 1402.1
+      "rerun_seconds": 3086.15,
+      "source": "local-formal-cpu",
+      "previous_rerun_seconds": 2263.932,
+      "memory_peak_bytes": 1264709632
     },
     {
       "target": "vec_fp_mem_overlap",
       "task": "queue_cover",
-      "seconds": 358.605503,
+      "seconds": 241.355,
       "reference_seconds": 145.09,
-      "rerun_seconds": 358.605503,
-      "source": "local-vector-integrated-tasks"
+      "rerun_seconds": 241.355,
+      "source": "local-formal-cpu",
+      "previous_rerun_seconds": 452.997,
+      "memory_peak_bytes": 1775747072
     },
     {
       "target": "vec_fp_mem_overlap",
       "task": "queue_cover_release",
-      "seconds": 130.41,
-      "source": "local-vector-perf-defaults"
+      "seconds": 292.848,
+      "source": "local-formal-cpu"
     },
     {
       "target": "vec_fixed_owner",
@@ -159,9 +171,12 @@
     {
       "target": "vec_sector",
       "task": "prove_lemmas_stride",
-      "seconds": 29,
+      "seconds": 58.28,
       "reference_seconds": 29,
-      "rerun_seconds": 26.74
+      "rerun_seconds": 58.28,
+      "source": "local-formal-cpu",
+      "previous_rerun_seconds": 26.74,
+      "memory_peak_bytes": 5644636160
     },
     {
       "target": "vec_sector",
@@ -222,14 +237,20 @@
     {
       "target": "vmu_forwarding",
       "task": "byte_cover",
-      "seconds": 31.913984489,
-      "source": "local-in-contract-witnesses-post1167"
+      "seconds": 50.305,
+      "source": "local-formal-cpu",
+      "reference_seconds": 31.913984489,
+      "rerun_seconds": 50.305,
+      "memory_peak_bytes": 1410854912
     },
     {
       "target": "vmu_forwarding",
       "task": "wide_byte_cover",
-      "seconds": 79.298765766,
-      "source": "local-in-contract-witnesses-post1167"
+      "seconds": 217.824,
+      "source": "local-formal-cpu",
+      "reference_seconds": 79.298765766,
+      "rerun_seconds": 217.824,
+      "memory_peak_bytes": 3176550400
     },
     {
       "target": "vmu_forwarding",
@@ -246,14 +267,22 @@
     {
       "target": "vmu_forwarding",
       "task": "overwrite_program_cover",
-      "seconds": 15.606313277,
-      "source": "local-in-contract-witnesses-post1167"
+      "seconds": 32.711,
+      "source": "local-formal-cpu",
+      "reference_seconds": 41.608,
+      "rerun_seconds": 32.711,
+      "memory_peak_bytes": 1166147584,
+      "previous_rerun_seconds": 40.38
     },
     {
       "target": "vmu_forwarding",
       "task": "overwrite_program_bmc",
-      "seconds": 18.485134244,
-      "source": "local-in-contract-witnesses-post1167"
+      "seconds": 297.51,
+      "source": "local-formal-cpu",
+      "reference_seconds": 305.046,
+      "rerun_seconds": 297.51,
+      "memory_peak_bytes": 3176550400,
+      "previous_rerun_seconds": 291.31
     },
     {
       "target": "wfi_commit_guard",
@@ -431,13 +460,6 @@
     },
     {
       "target": "vec_unit_prepare",
-      "task": "arith_bmc",
-      "seconds": 1092.0,
-      "reference_seconds": 1092.0,
-      "rerun_seconds": 1080.44
-    },
-    {
-      "target": "vec_unit_prepare",
       "task": "arith_cover",
       "seconds": 302.62,
       "reference_seconds": 302.62,
@@ -488,90 +510,82 @@
     },
     {
       "target": "vec_vmu_ctx",
-      "task": "ctx_bmc",
-      "seconds": 1646.09,
-      "reference_seconds": 1646.09,
-      "rerun_seconds": 1044.77,
-      "previous_rerun_seconds": 1646.09
-    },
-    {
-      "target": "vec_vmu_ctx",
-      "task": "ctx_grant_bmc",
-      "seconds": 1593.35,
-      "reference_seconds": 1593.35,
-      "rerun_seconds": 1044.15,
-      "previous_rerun_seconds": 1593.35
-    },
-    {
-      "target": "vec_vmu_ctx",
       "task": "ctx_cover",
-      "seconds": 403.359,
+      "seconds": 393.783,
       "reference_seconds": 153.0,
-      "rerun_seconds": 403.359,
-      "previous_rerun_seconds": 100.87,
-      "source": "local-vector-short-load"
+      "rerun_seconds": 393.783,
+      "previous_rerun_seconds": 403.359,
+      "source": "local-formal-cpu",
+      "memory_peak_bytes": 1561071616
     },
     {
       "target": "vec_vmu_ctx",
       "task": "ctx_fast_cover",
-      "seconds": 441.535,
-      "source": "local-vector-short-load"
+      "seconds": 635.454,
+      "source": "local-formal-cpu",
+      "reference_seconds": 441.535,
+      "rerun_seconds": 635.454,
+      "memory_peak_bytes": 3035844608,
+      "previous_rerun_seconds": 856.865
     },
     {
       "target": "vec_vmu_ctx",
       "task": "route_bmc",
-      "seconds": 1653.53,
+      "seconds": 3203.926,
       "reference_seconds": 1653.53,
-      "rerun_seconds": 830.33,
-      "previous_rerun_seconds": 1193.7
+      "rerun_seconds": 3203.926,
+      "previous_rerun_seconds": 830.33,
+      "source": "local-formal-cpu",
+      "memory_peak_bytes": 2816000000
     },
     {
       "target": "vec_vmu_ctx",
       "task": "v512_bmc",
-      "seconds": 2007.11,
+      "seconds": 2266.794,
       "reference_seconds": 2007.11,
-      "rerun_seconds": 1320.87,
-      "previous_rerun_seconds": 2007.11
+      "rerun_seconds": 2266.794,
+      "previous_rerun_seconds": 1320.87,
+      "source": "local-formal-cpu",
+      "memory_peak_bytes": 2816000000
     },
     {
       "target": "vec_vmu_ctx",
       "task": "v512_cover",
-      "seconds": 150.476,
+      "seconds": 134.976,
       "reference_seconds": 93.0,
-      "rerun_seconds": 150.476,
-      "previous_rerun_seconds": 74.41,
-      "source": "local-vector-short-select"
+      "rerun_seconds": 134.976,
+      "previous_rerun_seconds": 150.476,
+      "source": "local-formal-cpu",
+      "memory_peak_bytes": 1356787712
     },
     {
       "target": "vec_vmu_ctx",
       "task": "route_v512_bmc",
-      "seconds": 1557.75,
+      "seconds": 1498.448,
       "reference_seconds": 1557.75,
-      "rerun_seconds": 1005.84,
-      "previous_rerun_seconds": 1557.75
-    },
-    {
-      "target": "vec_vmu_ctx",
-      "task": "err_bmc",
-      "seconds": 1779.34,
-      "reference_seconds": 1779.34,
-      "rerun_seconds": 1038.68,
-      "previous_rerun_seconds": 1779.34
+      "rerun_seconds": 1498.448,
+      "previous_rerun_seconds": 1005.84,
+      "source": "local-formal-cpu",
+      "memory_peak_bytes": 3461341184
     },
     {
       "target": "vec_vmu_ctx",
       "task": "err_cover",
-      "seconds": 27.126,
+      "seconds": 18.454,
       "reference_seconds": 15.81,
-      "rerun_seconds": 27.126,
-      "previous_rerun_seconds": 15.81,
-      "source": "local-vector-short-load"
+      "rerun_seconds": 18.454,
+      "previous_rerun_seconds": 27.126,
+      "source": "local-formal-cpu",
+      "memory_peak_bytes": 823169024
     },
     {
       "target": "vec_vmu_ctx",
       "task": "early_cover",
-      "seconds": 446.773,
-      "source": "local-vector-early-loads-pinned"
+      "seconds": 305.339,
+      "source": "local-formal-cpu",
+      "reference_seconds": 446.773,
+      "rerun_seconds": 305.339,
+      "memory_peak_bytes": 3461341184
     },
     {
       "target": "vec_head_mmu",
@@ -730,9 +744,12 @@
     {
       "target": "vec_head_mmu",
       "task": "stride_lemma_prove",
-      "seconds": 18.0,
+      "seconds": 30.682,
       "reference_seconds": 18.0,
-      "rerun_seconds": 8.0
+      "rerun_seconds": 30.682,
+      "source": "local-formal-cpu",
+      "previous_rerun_seconds": 8.0,
+      "memory_peak_bytes": 1248124928
     },
     {
       "target": "vec_head_mmu",
@@ -793,14 +810,14 @@
     {
       "target": "vec_head_mmu_pm",
       "task": "pm_span_bmc",
-      "seconds": 456,
-      "source": "local-pointer-masking"
+      "seconds": 276.957,
+      "source": "local-formal-cpu"
     },
     {
       "target": "vec_head_mmu_pm",
       "task": "pm_span_cover",
-      "seconds": 218,
-      "source": "local-pointer-masking"
+      "seconds": 451.39,
+      "source": "local-formal-cpu"
     },
     {
       "target": "vec_head_mmu_pm",
@@ -1018,26 +1035,26 @@
     {
       "target": "vec_fp_release",
       "task": "prove",
-      "seconds": 2.87,
-      "source": "local-vec-fp-sum-release"
+      "seconds": 8.499,
+      "source": "local-formal-cpu"
     },
     {
       "target": "vec_fp_release",
       "task": "wire_prove",
-      "seconds": 2.74,
-      "source": "local-vec-fp-sum-release"
+      "seconds": 9.277,
+      "source": "local-formal-cpu"
     },
     {
       "target": "vec_fp_release",
       "task": "rolling_prove",
-      "seconds": 3.63,
-      "source": "local-vec-fp-sum-release"
+      "seconds": 14.304,
+      "source": "local-formal-cpu"
     },
     {
       "target": "vec_fp_release",
       "task": "pair_prove",
-      "seconds": 3.0,
-      "source": "local-vec-fp-sum-release"
+      "seconds": 13.453,
+      "source": "local-formal-cpu"
     },
     {
       "target": "vec_fp_release",
@@ -1048,20 +1065,20 @@
     {
       "target": "vec_fp_release",
       "task": "cover",
-      "seconds": 4.59,
-      "source": "local-vec-fp-sum-release"
+      "seconds": 16.527,
+      "source": "local-formal-cpu"
     },
     {
       "target": "vec_fp_release",
       "task": "rolling_cover",
-      "seconds": 8.66,
-      "source": "local-vec-fp-sum-release"
+      "seconds": 42.192,
+      "source": "local-formal-cpu"
     },
     {
       "target": "vec_fp_release",
       "task": "pair_cover",
-      "seconds": 7.65,
-      "source": "local-vec-fp-sum-release"
+      "seconds": 36.396,
+      "source": "local-formal-cpu"
     },
     {
       "target": "vec_fp_release",
@@ -1134,6 +1151,102 @@
       "task": "pair_last_cover",
       "seconds": 386.4,
       "source": "local-bf16-read-ahead"
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "arith_early_bmc",
+      "seconds": 1060.955,
+      "source": "local-formal-cpu",
+      "reference_seconds": 1126.396,
+      "rerun_seconds": 1060.955,
+      "memory_peak_bytes": 3373830144
+    },
+    {
+      "target": "vec_fp_release",
+      "task": "memory_bmc",
+      "seconds": 3423.352,
+      "source": "local-formal-cpu",
+      "reference_seconds": 2830.478,
+      "rerun_seconds": 3423.352,
+      "memory_peak_bytes": 1264709632
+    },
+    {
+      "target": "vec_fp_release",
+      "task": "memory_cover",
+      "seconds": 259.597,
+      "source": "local-formal-cpu"
+    },
+    {
+      "target": "vec_fp_release",
+      "task": "queue_cover_release",
+      "seconds": 517.257,
+      "source": "local-formal-cpu",
+      "reference_seconds": 420.851,
+      "rerun_seconds": 517.257,
+      "memory_peak_bytes": 1810452480
+    },
+    {
+      "target": "vec_head_stride_span",
+      "task": "decode_prove",
+      "seconds": 14.778,
+      "source": "local-formal-cpu",
+      "reference_seconds": 16.812,
+      "rerun_seconds": 14.778,
+      "memory_peak_bytes": 1388953600
+    },
+    {
+      "target": "vec_head_stride_span",
+      "task": "span_bare_bmc",
+      "seconds": 417.053,
+      "source": "local-formal-cpu",
+      "reference_seconds": 317.75,
+      "rerun_seconds": 417.053,
+      "memory_peak_bytes": 3617366016
+    },
+    {
+      "target": "vec_head_stride_span",
+      "task": "span_sv39_bmc",
+      "seconds": 1022.401,
+      "source": "local-formal-cpu",
+      "reference_seconds": 704.888,
+      "rerun_seconds": 1022.401,
+      "memory_peak_bytes": 3373830144
+    },
+    {
+      "target": "vec_head_stride_span",
+      "task": "element_run_bmc",
+      "seconds": 265.38,
+      "source": "local-formal-cpu",
+      "reference_seconds": 219.742,
+      "rerun_seconds": 265.38,
+      "memory_peak_bytes": 3617366016
+    },
+    {
+      "target": "vec_head_stride_span",
+      "task": "cover",
+      "seconds": 252.437,
+      "source": "local-formal-cpu",
+      "reference_seconds": 204.771,
+      "rerun_seconds": 252.437,
+      "memory_peak_bytes": 2482692096
+    },
+    {
+      "target": "vec_head_stride_span",
+      "task": "prepare_cover",
+      "seconds": 318.318,
+      "source": "local-formal-cpu",
+      "reference_seconds": 367.123,
+      "rerun_seconds": 318.318,
+      "memory_peak_bytes": 6319419392
+    },
+    {
+      "target": "vec_head_stride_span",
+      "task": "prepare_bmc",
+      "seconds": 1851.937,
+      "source": "local-formal-cpu",
+      "reference_seconds": 1398.287,
+      "rerun_seconds": 1851.937,
+      "memory_peak_bytes": 2389549056
     },
     {
       "target": "zvvm_tile_equiv",
@@ -1385,15 +1498,21 @@
     },
     {
       "case": "tests/test_vec_mem_admit_mutations.py::test_admission_rejects_planted_bug[stale_clear]",
-      "seconds": 52.42,
+      "seconds": 88.682,
       "reference_seconds": 52.42,
-      "rerun_seconds": 45.59
+      "rerun_seconds": 88.682,
+      "source": "local-formal-cpu",
+      "previous_rerun_seconds": 45.59,
+      "memory_peak_bytes": 6319419392
     },
     {
       "case": "tests/test_vec_mem_admit_mutations.py::test_admission_rejects_planted_bug[stolen_credit]",
-      "seconds": 299.3,
+      "seconds": 180.949,
       "reference_seconds": 299.3,
-      "rerun_seconds": 161.88
+      "rerun_seconds": 180.949,
+      "source": "local-formal-cpu",
+      "previous_rerun_seconds": 161.88,
+      "memory_peak_bytes": 5252378624
     },
     {
       "case": "tests/test_vec_sector_mutations.py::test_vec_sector_rejects_response_class_mutation",

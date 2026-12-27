@@ -16,7 +16,7 @@
 
 // The memory unit's two instruction contexts and its posted-store record
 // against a ghost of commands in program order (three, or two with NCMD = 2),
-// at VLEN 128 or 512. Each command is a byte-element load or store of a
+// at VLEN 128, 256 or 512. Each command is a byte-element load or store of a
 // group of one or two registers from v8..v15: a whole register, two
 // registers, a span with a nonzero first element, or one that starts in the
 // group's second register, under an arbitrary active mask, so sectors may be
@@ -74,8 +74,9 @@
 module vec_vmu_ctx_formal #(
     parameter int unsigned VLEN = 128,
     parameter int unsigned NCMD = 3,
-    parameter bit EARLY_LOAD = 1'b0,
-    parameter bit FAST_TURN = 1'b0
+    parameter bit EARLY_LOAD = 1'b1,
+    parameter bit FAST_TURN = 1'b1,
+    parameter bit STRIDE_SPAN = 1'b1
 ) (
     input logic i_clk
 );
@@ -84,7 +85,7 @@ module vec_vmu_ctx_formal #(
   localparam int unsigned LogB = $clog2(VlenB);
   localparam int unsigned GrpB = 2 * VlenB;
   localparam int unsigned GrpW = $clog2(GrpB);
-  // Sectors one command can span: 32 bytes at VLEN 128, 64 at VLEN 512.
+  // Sectors one command can span: 32 bytes at VLEN 128, up to 64 at 256 and 512.
   localparam int unsigned NSec = (VLEN > 128) ? 3 : 2;
   localparam int unsigned SegW = 1 + riscv_pkg::VmtPpnBits + 14;
   localparam int unsigned PaW = riscv_pkg::PhysAddrBits;
@@ -95,7 +96,8 @@ module vec_vmu_ctx_formal #(
   localparam logic StWbBeat = 1'b1;
 
   initial begin
-    if (VLEN != 128 && VLEN != 512) $fatal(1, "vec_vmu_ctx_formal: VLEN must be 128 or 512");
+    if (VLEN != 128 && VLEN != 256 && VLEN != 512)
+      $fatal(1, "vec_vmu_ctx_formal: VLEN must be 128, 256 or 512");
     if (NCMD != 2 && NCMD != 3) $fatal(1, "vec_vmu_ctx_formal: NCMD must be 2 or 3");
   end
 
@@ -188,6 +190,28 @@ module vec_vmu_ctx_formal #(
           default: begin
             c_fb[k] = 16'd11;
             c_lb[k] = 16'd27;
+          end
+        endcase
+      end else if (VLEN == 256) begin
+        // One aligned register has exactly one sector. Include the full
+        // two-register span, a split across registers, and a restart in
+        // the second register.
+        unique case (f_shape[k])
+          2'd0: begin
+            c_fb[k] = 16'd0;
+            c_lb[k] = 16'd31;
+          end
+          2'd1: begin
+            c_fb[k] = 16'd0;
+            c_lb[k] = 16'd63;
+          end
+          2'd2: begin
+            c_fb[k] = 16'd5;
+            c_lb[k] = 16'd46;
+          end
+          default: begin
+            c_fb[k] = 16'd35;
+            c_lb[k] = 16'd62;
           end
         endcase
       end else begin
@@ -324,7 +348,8 @@ module vec_vmu_ctx_formal #(
   vec_vmu #(
       .VLEN(VLEN),
       .EARLY_LOAD(EARLY_LOAD),
-      .FAST_TURN(FAST_TURN)
+      .FAST_TURN(FAST_TURN),
+      .STRIDE_SPAN(STRIDE_SPAN)
   ) dut (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -1093,11 +1118,20 @@ module vec_vmu_ctx_formal #(
         f_w_data_q <= f_resp_data[8*w_sec_byte+:8];
       end
       if (accept && (k == f_ws) && !f_w_data_valid_q) f_ws_early_q <= 1'b1;
-      if (dut_xw_en && dut_xw_be[w_reg_byte] && (dut_xw_addr == w_reg) && f_live_q[f_wk] &&
-          !f_store[f_wk]) begin
-        p_route_after_response : assert (f_w_data_valid_q);
-        p_route_data : assert (dut_xw_data[8*w_reg_byte+:8] == f_w_data_q);
-        f_w_written_q <= 1'b1;
+      // Early loads may both own this byte. Match the write context to
+      // the oldest owning command independently of which load we watch.
+      // With ordered loads the watched live load has exclusive ownership.
+      // The VRF above sees every write in either configuration.
+      if (dut_xw_en && dut_xw_be[w_reg_byte] && (dut_xw_addr == w_reg) &&
+          (EARLY_LOAD || f_live_q[f_wk]) && (EARLY_LOAD || !f_store[f_wk])) begin
+        if (EARLY_LOAD) begin
+          p_route_writer : assert (wr_found && wr_l == dut.ctx_vmt_idx_q[dut.xw_ctx_q]);
+        end
+        if (!EARLY_LOAD || wr_l == f_wk) begin
+          p_route_after_response : assert (f_w_data_valid_q);
+          p_route_data : assert (dut_xw_data[8*w_reg_byte+:8] == f_w_data_q);
+          f_w_written_q <= 1'b1;
+        end
       end
       if (dut_done && (dut_vmt_done_idx == f_wk) && !f_store[f_wk]) begin
         p_route_written : assert (f_w_written_q);

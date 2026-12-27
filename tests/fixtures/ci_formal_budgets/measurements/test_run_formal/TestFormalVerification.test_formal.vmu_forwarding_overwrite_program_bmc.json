@@ -1,10 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vmu_forwarding_overwrite_program_bmc]": {
-    "seconds": 18.485134244,
-    "sby_elapsed_whole_seconds": 17,
-    "memory_peak_bytes": 348966912,
-    "source": "local-in-contract-witnesses-post1167",
-    "memory_source": "local-in-contract-witnesses-post1167",
+    "seconds": 297.51,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 3176550400,
     "observations": [
       {
         "seconds": 17.598370709,
@@ -17,6 +15,23 @@
         "sby_elapsed_whole_seconds": 17,
         "memory_peak_bytes": 348966912,
         "source": "local-in-contract-witnesses-post1167"
+      },
+      {
+        "seconds": 18.485134244,
+        "sby_elapsed_whole_seconds": 17,
+        "memory_peak_bytes": 348966912,
+        "source": "local-in-contract-witnesses-post1167",
+        "memory_source": "local-in-contract-witnesses-post1167"
+      },
+      {
+        "seconds": 305.046,
+        "source": "local-vector-shipped",
+        "memory_peak_bytes": 1046515712
+      },
+      {
+        "seconds": 291.31,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 3617366016
       }
     ]
   }

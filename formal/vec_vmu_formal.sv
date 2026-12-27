@@ -28,6 +28,9 @@ module vec_vmu_formal (
     input logic [255:0] i_lc_resp_data
 );
   vec_vmu #(
+      .EARLY_LOAD(1'b1),
+      .FAST_TURN(1'b1),
+      .STRIDE_SPAN(1'b1),
       .VLEN(256)
   ) dut (
       .i_clk(i_clk),
