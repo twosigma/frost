@@ -971,10 +971,12 @@ its circular precedence with the other slots in groups of three. The index
 and address use balanced one-hot reductions; the buffered-address exclusion
 selects between the prepared results. Native LUTs preserve these bounded
 reductions and the selector's module boundary.
-The acquisition endpoint similarly prepares both grant-presence outcomes
-before selecting its update. An owed zero twin and a credited read turn hold
-that endpoint, and a returning twin lookup leaves it unchanged. Twin address
-selection stays ahead of grant selection.
+The controller prepares the two ordinary grant choices alongside the
+direct load endpoint. Both ordinary choices hold the previous endpoint
+in Lookup. The final selector keeps it on an adjacent read offer.
+An owed zero twin and a credited read turn also hold the endpoint, and a
+returning twin lookup leaves it unchanged. Twin address selection stays
+ahead of grant selection.
 Loads also have a hit path beside the controller. In the cycle after a load
 arrives, the L1D offers it to the array's hit port from registers, unless a
 probe is in service, an owner holds its slot, or a holder blocks the read.
