@@ -456,6 +456,12 @@ def _run_final_step(
             f"nic_1g_mac/u_cdc/g_events[{i}].u_count/sync_gray"
             for i in (0, 1, 2, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20)
         ]
+        crossings += [
+            f"{mac}/u_cdc/{fifo}/{pointer}"
+            for mac in ("nic_mac", "nic_1g_mac")
+            for fifo in ("u_tx_fifo", "u_rx_fifo", "u_tx_csum_fifo")
+            for pointer in ("sync_rptr", "sync_wptr")
+        ]
         period = "6.153" if case == "vector" else "5.000"
     for i, dest in enumerate(crossings, 3):
         if case in ("omitted", "coverage_gaps") and i == 4:
@@ -463,7 +469,10 @@ def _run_final_step(
         report = report.replace(
             "2. Bus Skew", f"{i} 10 source destination\n2. Bus Skew"
         )
-        report += f"Id: {i}\nset_bus_skew -from src -to {dest}/stage_q_reg[0] 3.000\n"
+        report += (
+            f"Id: {i}\nset_bus_skew -from [get_cells {{{dest}/gray_reg[0]}}] "
+            f"-to [get_cells {{{dest}/stage_q_reg[0][0]}}] 3.000\nEndpoints: 1\n"
+        )
         report += BUS_SKEW_REPORT.splitlines()[-1] + "\n"
     fixture = tmp_path / "skew_fixture.rpt"
     fixture.write_text(report)
