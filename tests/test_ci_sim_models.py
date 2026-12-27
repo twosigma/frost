@@ -2320,6 +2320,8 @@ def _make_mini_repo(tmp_path: Path) -> Path:
         ("tests/coverage_toggle.py", "# toggle\n"),
         ("tests/coverage_toggle.json", "{}\n"),
         ("tests/ci_transfers.py", "SIMULATOR_RETRY_DELAYS = (10, 30, 80)\n"),
+        ("tests/native_benchmark_runner.py", "# native runner\n"),
+        ("tests/native_result.py", "# native verdict\n"),
         ("tests/rvv_simulator.py", "# rvv sim\n"),
         ("tests/rvv_sum_operands.py", "# generated sum operands\n"),
         ("tests/suite_guard.py", "BASE_RVV_ARGS = ('-DFROST_VECTOR_ZVVM_STATE=0',)\n"),
@@ -2364,6 +2366,32 @@ def test_rvv_build_files_only_key_bundles_with_an_rvv_model(
     assert before[:2] == after[:2]
     assert before[2] != after[2]
     assert before[3] != after[3]
+
+
+@pytest.mark.parametrize(
+    "path", ["tests/native_benchmark_runner.py", "tests/native_result.py"]
+)
+def test_native_runner_files_only_key_bundles_with_a_native_model(
+    tmp_path: Path, path: str
+) -> None:
+    """Keep native launcher inputs in every native or mixed bundle."""
+    repo = _make_mini_repo(tmp_path)
+    cocotb = {"key": "cocotb", "config": {"TOPLEVEL": "frost"}}
+    native = {"key": "native", "native": {"verilator_extra_args": ""}}
+    rvv = {"key": "rvv-128", "vlen": 128}
+    bundles: list[list[dict[str, Any]]] = [[cocotb], [native], [rvv], [cocotb, native]]
+
+    def keys() -> list[str]:
+        return [
+            models.bundle_cache_key("sim", bundle, "tool-image", env={}, root=repo)
+            for bundle in bundles
+        ]
+
+    before = keys()
+    (repo / path).write_text("# modified native runner input\n")
+    after = keys()
+    assert before[0] == after[0]
+    assert all(old != new for old, new in zip(before[1:], after[1:], strict=True))
 
 
 @pytest.mark.parametrize(

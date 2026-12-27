@@ -7794,7 +7794,9 @@ and `asic/sram/` enter the key only when selected by the toplevel or
 `FROST_SRAM_MACROS`. The generated-vector CLI, simulator launcher, operand
 generator and shared RVV build flags enter the binary key for builds that
 invoke that CLI. A generated vector test result continues to depend on the
-full suite inputs.
+full suite inputs. Native benchmark and generated-vector builds also hash
+the native benchmark runner and verdict reader. Cocotb producers compile
+the normalized model configuration with `make`.
 
 Tier 0, Tier 1 and sweep producers restore the slots before transferring the
 image. When every requested slot is an exact hit for a normalized cocotb
