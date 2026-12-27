@@ -2340,6 +2340,11 @@ source 3 when a partial flush coincides with the forward wake or the
 following data word. A surviving entry can use the delayed CDB broadcast,
 and a discarded entry must stay absent after row reuse.
 
+The `cl_product_wakeup` bench checks the issue clock and result of integer
+consumers after a low product, word product and each of the three signedness
+combinations for a high product. Carry-less cases check both source positions,
+both issue ports and a dependent chain.
+
 The `tomasulo_wrapper` LR.W/SC.W cases check sign extension at broadcast
 and retirement and the exact store-queue transfers. A successful SC.W
 writes one word. After an intervening SW, only that SW may write.

@@ -45,6 +45,8 @@ from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
     BranchUpdate,
 )
 
+from models import alu_model
+
 from .test_tomasulo_wrapper import (
     FU_ALU,
     FU_ALU2,
@@ -71,6 +73,9 @@ STATION = {
     "LOAD": RS_MEM,
     "STORE": RS_MEM,
     "MUL": RS_MUL,
+    "MULH": RS_MUL,
+    "MULHSU": RS_MUL,
+    "MULHU": RS_MUL,
     "MULW": RS_MUL,
     "CLMUL": RS_MUL,
     "CLMULH": RS_MUL,
@@ -137,8 +142,8 @@ def evaluate(program: dict[str, Op], label: str) -> int:
         return a >> (b & 63)
     if op.name == "SLL":
         return (a << (b & 63)) & MASK
-    if op.name == "MUL":
-        return (a * b) & MASK
+    if op.name in ("MUL", "MULH", "MULHSU", "MULHU"):
+        return getattr(alu_model, op.name.lower())(a, b)
     if op.name == "MULW":
         low = (a * b) & 0xFFFF_FFFF
         return (low | (MASK ^ 0xFFFF_FFFF)) if low >> 31 else low
