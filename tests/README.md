@@ -2773,6 +2773,11 @@ programs run from BRAM in either tier. `device_shield_test` (with
 sweep; a program in DDR cannot start before the sweep ends, so it runs in
 the BRAM tier only.
 
+`zfh_test` compares all 26 saved words from a dense mixed-precision FP
+sequence with a sequence separated by flag reads. It initializes each
+result buffer with a different marker so an omitted store in either
+sequence fails before the two results are compared for equality.
+
 `./scripts/frost.py cocotb ddr_walk` starts a BRAM program with a 256 KiB
 DDR model. Its own regular-CI shard preserves the other DDR probes' startup
 sample counts. Its position uses a 1200-second estimate until a hosted
