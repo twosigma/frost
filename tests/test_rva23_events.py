@@ -114,6 +114,18 @@ def test_sites_are_aligned_inside_one_sector_and_page() -> None:
     assert ev.Site(0x3FFFF, 4092, 4).pc == 0xBFFF_FFFC
 
 
+@pytest.mark.parametrize("width", [2, 4])
+def test_site_offset_stays_within_its_page(width: int) -> None:
+    """A negative aligned offset can still land inside the physical aperture."""
+    for page in (0, 1, 0x3FFFF):
+        start = 0x8000_0000 + page * 4096
+        assert ev.Site(page, 0, width).pc == start
+        assert ev.Site(page, 4096 - width, width).pc == start + 4096 - width
+        for offset in (-width, -4096, 4096):
+            with pytest.raises(AssertionError, match="parcel offset outside page"):
+                ev.Site(page, offset, width)
+
+
 def test_every_site_image_is_distinguishable() -> None:
     """Old and new parcels differ in every byte lane, and neither mixture is either."""
     for site in FULL["sites"]:
