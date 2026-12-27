@@ -2435,10 +2435,10 @@ async def test_alloc_priv_fault_survives_nonexception_cdb(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_hpm_user_alias_allocation_masks(dut: Any) -> None:
-    """Each HPM alias uses its own allocation-time permission bit."""
+async def test_counter_user_alias_allocation_masks(dut: Any) -> None:
+    """Check CY, TM, IR, HPM permissions and access to zero-only aliases."""
     dut_if, _ = await setup_test(dut)
-    for counter in range(3, 11):
+    for counter in range(11):
         for priv in (0, 1, 3):
             for blocked, write_intent in ((False, False), (True, False), (False, True)):
                 await dut_if.reset_dut(RESET_CYCLES)
@@ -2477,7 +2477,7 @@ async def test_hpm_user_alias_allocation_masks(dut: Any) -> None:
                     assert dut_if.trap_cause == EXC_ILLEGAL_INSTR
                     assert dut_if.trap_pc == req.pc
 
-    for counter in (11, 31):
+    for counter in range(11, 32):
         for priv in (0, 1, 3):
             for write_intent in (False, True):
                 await dut_if.reset_dut(RESET_CYCLES)
@@ -2504,6 +2504,41 @@ async def test_hpm_user_alias_allocation_masks(dut: Any) -> None:
                 if fault:
                     assert dut_if.trap_cause == EXC_ILLEGAL_INSTR
                     assert dut_if.trap_pc == req.pc
+
+
+@cocotb.test()
+async def test_rv64_counter_high_halves_are_absent(dut: Any) -> None:
+    """RV32 upper-half addresses trap even for reads at machine privilege."""
+    dut_if, _ = await setup_test(dut)
+    # User aliases include timeh. There is no mtimeh CSR in the machine bank.
+    for base, indices in (
+        (0xC80, range(32)),
+        (0xB80, (0, *range(2, 32))),
+        (0x720, range(3, 32)),  # mhpmevent3h through mhpmevent31h
+    ):
+        for index in indices:
+            await dut_if.reset_dut(RESET_CYCLES)
+            dut.i_priv.value = PRIV_M
+            dut.i_priv_is_u.value = 0
+            dut.i_counter_blocked.value = 0
+            addr = base + index
+            req = AllocationRequest(
+                pc=0x2180,
+                dest_reg=5,
+                dest_valid=True,
+                is_csr=True,
+                csr_addr=addr,
+                csr_write_intent=False,
+                csr_op=0,
+            )
+            tag = await drive_single_alloc(dut_if, req)
+            dut_if.drive_cdb_write(CDBWrite(tag=tag, value=0))
+            await RisingEdge(dut_if.clock)
+            await FallingEdge(dut_if.clock)
+            dut_if.clear_cdb_write()
+            assert dut_if.trap_pending and not dut_if.csr_start, hex(addr)
+            assert dut_if.trap_cause == EXC_ILLEGAL_INSTR, hex(addr)
+            assert dut_if.trap_pc == req.pc, hex(addr)
 
 
 @cocotb.test()
