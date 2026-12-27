@@ -23,19 +23,23 @@ module vec_legality_reference #(
     input logic [15:0] i_vl,
     input logic [15:0] i_vstart,
     output logic [31:0] o_vlen,
+    output logic o_decode_illegal,
+    output logic o_load,
+    output logic o_store,
     output logic o_illegal
 );
   assign o_vlen = VLEN;
   riscv_pkg::instr_op_e op;
-  logic decode_illegal;
   instr_decoder #(
       .VECTOR(1'b1)
   ) decoder (
       .i_instr(riscv_pkg::instr_t'(i_insn)),
       .i_cbo_inval_flush(1'b0),
       .o_instr_op(op),
-      .o_illegal(decode_illegal)
+      .o_illegal(o_decode_illegal)
   );
+  assign o_load  = op == riscv_pkg::VLOAD;
+  assign o_store = op == riscv_pkg::VSTORE;
   logic arith_illegal;
   vec_arith_legality #(
       .VLEN(VLEN)
@@ -47,7 +51,7 @@ module vec_legality_reference #(
       .o_illegal(arith_illegal)
   );
   always_comb begin
-    o_illegal = decode_illegal;
+    o_illegal = o_decode_illegal;
     case (op)
       riscv_pkg::VARITH, riscv_pkg::VARITH_X, riscv_pkg::VARITH_F, riscv_pkg::VARITH_C,
       riscv_pkg::VTOF:

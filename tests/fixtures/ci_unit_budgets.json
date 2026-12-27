@@ -528,9 +528,9 @@
     "vec_aes_group": 34,
     "vec_bf16_mac": 60,
     "vec_bf16_widths": 47,
-    "vec_cfg_unit_v128": 10,
-    "vec_cfg_unit_v256": 13,
-    "vec_cfg_unit_v512": 11,
+    "vec_cfg_unit_v128": 13,
+    "vec_cfg_unit_v256": 18,
+    "vec_cfg_unit_v512": 16,
     "vec_clmul_lane": 16,
     "vec_crypto_exec_reg_v128": 40,
     "vec_crypto_exec_reg_v256": 51,
@@ -3378,6 +3378,15 @@
       "verif/cocotb_tests/vector/test_vec_fp_overlap.py": "308079c023afb426b5ba346fc8662a45807edfa2b037da6ff94c622803323719",
       "verif/cocotb_tests/vector/test_vec_fp_vmu.py": "2ed9d53c5b3a6439633b1e8ce44bde5e0c67bb14753db82935c432961eca1966"
     }
+  },
+  "vec_cfg_unit_avl": {
+    "description": "Keep the hosted build and simulation allowance and add 2.2 times the complete local simulation time for the expanded AVL sweep, rounded up. The RTL build is unchanged.",
+    "simulation_seconds": {
+      "vec_cfg_unit_v128": 1.31,
+      "vec_cfg_unit_v256": 1.96,
+      "vec_cfg_unit_v512": 2.22
+    },
+    "allowance_multiplier": 2.2
   },
   "shard_planned_seconds": {
     "Unit Tests A": 2340,
