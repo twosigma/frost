@@ -1,7 +1,9 @@
 # Copyright (c) 2026 John Goodacre.
 # fp_shim with PIPELINE=1: tracker, forward wake, result FIFO and credits.
-# The datapath and the engine are abstracted (arbitrary results, arbitrary
-# engine latency); fp_fma_pipe_equiv checks the arithmetic.
+# prove and cover abstract the datapath and engine results and latency.
+# real_prove and real_cover load the real engine. fp_fma_pipe_equiv checks
+# the FMA arithmetic.
+# The 16 credits can all be in use with 14 results queued and two in flight.
 [tasks]
 prove abs
 cover abs
