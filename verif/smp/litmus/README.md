@@ -53,7 +53,9 @@ suite adds the following operations, in the spelling that `program.py` lists.
 | A column `D<n>` | A device, which performs its accesses one at a time |
 
 After a `cbo.inval` with no later store, a load may return any value that the
-bytes held since the last clean or flush.
+bytes held since the last clean or flush. An LR can reserve a value restored
+by an earlier invalidation. A peer store after that coherent version still
+prevents a successful SC when it intervenes between the LR and the SC.
 
 ## Outcomes
 
