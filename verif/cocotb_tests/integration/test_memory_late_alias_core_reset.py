@@ -36,10 +36,11 @@ LIMIT = 4096
 ALIAS = 0xC000_0000
 TARGET = 0x8000_0000
 WORD64 = 0x0102_0304_0506_07A5
+SECTOR_BYTES = 32
+STORE_SECTORS = (0, SECTOR_BYTES)
 STORE_LINE = bytes([BYTE, NEIGHBOR, *WORD64.to_bytes(8, "little")[2:]]) + bytes(
     0x10 + i for i in range(8, 64)
 )
-STORE_WORD64 = int.from_bytes(STORE_LINE[:8], "little")
 STORE_FILL = int.from_bytes(STORE_LINE, "little")
 ResetPoint = Literal["none", "edge0", "active"]
 
@@ -63,7 +64,7 @@ async def _wait_for_alias_acceptance(
     dut: Any, *, write: bool = False
 ) -> AxiSlaveMemory:
     """Boot to the cycle before cpu_axi_master accepts the ID 32 alias access."""
-    image = _store_program() if write else _alias_dword_program()
+    image = _store_program(STORE_SECTORS) if write else _alias_dword_program()
     cold_line = STORE_LINE if write else WORD64.to_bytes(8, "little")
     ram = await _start_dma(dut, dut.i_clk, image=image, reset_ddr=True)
     ram.ready_bias = 1.0
@@ -356,7 +357,7 @@ async def _run_case(dut: Any, reset: ResetPoint, *, reset_cycles: int = 1) -> No
 async def _run_store_case(
     dut: Any, reset: ResetPoint, *, reset_cycles: int = 1
 ) -> None:
-    """Check one cold byte store and live readback with no second store."""
+    """Check one cold byte store and read back both sectors of its line."""
     assert reset_cycles >= 1
     ram = await _wait_for_alias_acceptance(dut, write=True)
     fabric = dut.cpu.cluster_memory.memory_fabric
@@ -366,11 +367,13 @@ async def _run_store_case(
 
     drain_old_alias = reset == "edge0" and reset_cycles == 1
     expect_abort = reset == "active" or (reset == "edge0" and reset_cycles >= 2)
-    expected_word = (STORE_WORD64 & ~0xFF) | (BYTE if expect_abort else STORED)
+    expected_line = STORE_LINE if expect_abort else bytes([STORED]) + STORE_LINE[1:]
     old_pending = reset == "edge0"
     active_reset_done = False
     active_reset_cycles = 0
     coherent: list[str] = []
+    read_sectors: list[int] = []
+    pending_sector: tuple[int, int] | None = None
     b_seen = False
     stale_retire_count = 0
     stale_retired_this_edge = False
@@ -380,6 +383,7 @@ async def _run_store_case(
     fill_returned = False
     read_addr = None
     publish = None
+    loads_issued = loads_published = 0
     marker_seen = False
     label = _case_label(reset, reset_cycles, write=True)
 
@@ -401,14 +405,33 @@ async def _run_store_case(
             assert not int(master.stale_q.value)
 
         if int(dut.coherent_req_valid.value) and int(dut.coherent_req_ready.value):
-            assert int(dut.coherent_req_addr.value) == TARGET
+            addr = int(dut.coherent_req_addr.value)
             write = int(dut.coherent_req_write.value)
             if write:
+                assert addr == TARGET
                 assert not coherent and not b_seen and not expect_abort
                 assert int(dut.coherent_req_wstrb.value) == 1
                 assert int(dut.coherent_req_wdata.value) & 0xFF == STORED
+            else:
+                assert pending_sector is None and len(read_sectors) < len(STORE_SECTORS)
+                assert addr == TARGET + STORE_SECTORS[len(read_sectors)]
+                pending_sector = (addr - TARGET, int(dut.coherent_req_id.value))
             coherent.append("write" if write else "read")
             dut._log.info("%s C%d coherent %s", label, cycle, coherent[-1])
+
+        if pending_sector is not None and int(dut.coherent_resp_valid.value):
+            offset, req_id = pending_sector
+            assert int(dut.coherent_resp_id.value) == req_id
+            assert not int(dut.coherent_resp_error.value)
+            expected = int.from_bytes(
+                expected_line[offset : offset + SECTOR_BYTES], "little"
+            )
+            actual = int(dut.coherent_resp_rdata.value)
+            assert actual == expected, (
+                f"{label}: alias sector at +{offset:#x} expected {expected:#066x}, got {actual:#066x}"
+            )
+            read_sectors.append(offset)
+            pending_sector = None
 
         if int(dut.axi_arvalid.value) and int(dut.axi_arready.value):
             ident = int(dut.axi_arid.value)
@@ -428,7 +451,10 @@ async def _run_store_case(
                 if addr == MARKER:
                     assert reset != "none" and not marker_seen
                 else:
-                    assert addr == ALIAS and int(dut.axi_arsize.value) == 1
+                    assert loads_issued < len(STORE_SECTORS)
+                    assert addr == ALIAS + STORE_SECTORS[loads_issued]
+                    loads_issued += 1
+                    assert int(dut.axi_arsize.value) == 1
                     assert not int(dut.axi_arlen.value)
                     assert marker_seen == (reset != "none")
                 read_addr = addr
@@ -468,8 +494,12 @@ async def _run_store_case(
             if ident == 32:
                 assert read_addr is not None and b_seen and not old_pending
                 assert publish is None and int(master.o_read_resp_capture.value)
-                if read_addr == ALIAS:
-                    word = int(dut.axi_rdata.value) & ((1 << 64) - 1)
+                if read_addr != MARKER:
+                    offset = read_addr - ALIAS
+                    word = (int(dut.axi_rdata.value) >> (offset * 8)) & ((1 << 64) - 1)
+                    expected_word = int.from_bytes(
+                        expected_line[offset : offset + 8], "little"
+                    )
                     assert word == expected_word, (
                         f"{label}: expected alias word {expected_word:#x}, got {word:#x}"
                     )
@@ -480,25 +510,37 @@ async def _run_store_case(
 
         if int(fabric.o_data_resp_valid.value):
             assert publish is not None and int(fabric.o_data_resp_ok.value)
-            data = int(fabric.o_data_resp_data.value) & 0xFFFF
+            # The fabric still carries the full AXI beat with the selected lane.
+            offset = STORE_SECTORS[loads_published] if publish == "load" else 0
+            data = (int(fabric.o_data_resp_data.value) >> (8 * offset)) & 0xFFFF
             dut._log.info("%s C%d published %s data=%#x", label, cycle, publish, data)
             if publish == "marker":
                 assert data & 0xFF == STORED
                 marker_seen = True
             elif publish == "load":
-                assert data == (expected_word & 0xFFFF)
-                assert fill_returned and not int(master.stale_q.value)
-                assert stale_retire_count == int(reset != "none")
-                assert not ram.violations and not ram.writes
-                assert coherent == (["read"] if expect_abort else ["write", "read"])
-                assert [addr for _, addr, *_ in ram.reads] == (
-                    [0x1000, 0, 0x1000]
-                    if drain_old_alias
-                    else [0x1000, 0x1000, 0]
-                    if expect_abort
-                    else [0x1000, 0]
+                assert data == int.from_bytes(
+                    expected_line[offset : offset + 2], "little"
                 )
-                return
+                loads_published += 1
+                if loads_published == len(STORE_SECTORS):
+                    assert (
+                        tuple(read_sectors) == STORE_SECTORS and pending_sector is None
+                    )
+                    assert fill_returned and not int(master.stale_q.value)
+                    assert stale_retire_count == int(reset != "none")
+                    assert not ram.violations and not ram.writes
+                    assert coherent == ([] if expect_abort else ["write"]) + [
+                        "read",
+                        "read",
+                    ]
+                    assert [addr for _, addr, *_ in ram.reads] == (
+                        [0x1000, 0, 0x1000]
+                        if drain_old_alias
+                        else [0x1000, 0x1000, 0]
+                        if expect_abort
+                        else [0x1000, 0]
+                    )
+                    return
             publish = None
 
         need_edge0_post = reset == "edge0" and (

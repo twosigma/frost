@@ -64,14 +64,26 @@ VSTART = 0x008
 async def _vector_pbmt_access(dut: Any, pbmt: int, write: bool) -> list:
     """Run one four-element e32 access of DATA_PA and return its transfers."""
     system = System(dut)
-    _put(system, DATA_PA, bytes(range(0xA0, 0xC0)))
+    data = bytes(range(0xA0, 0xC0))
+    _put(system, DATA_PA, data)
     body = map_low_bram(system, pbmt) + VS_DIRTY + [VSET_E32_M1_4]
-    body += [VMV_V8_5, VSE32] if write else [VLE32, VMV_X6_V8]
+    if write:
+        body += [VMV_V8_5, VSE32]
+    else:
+        body += [VLE32, VMV_X6_V8]
+        for element in range(1, 4):
+            # Each slide reads a distinct v8 element. Extract it into x7..x9.
+            body += [
+                VSLIDEDOWN_V10 + ((element - 1) << 15),
+                VMV_X7_V10 + ((element - 1) << 7),
+            ]
     body += [
         0x0FF0000F,  # fence iorw,iorw
         csr(0, 0, 0x300),  # leave MPRV before the MMIO report
-        store(0 if write else 6, 1, 0x28, 3),
     ]
+    if not write:
+        body += [store(6 + i, 1, 0x50 + 8 * i, 3) for i in range(4)]
+    body.append(store(0, 1, 0x28, 3))
     trap_program(system, body)
     await system.reset()
     effects = await _run_until(system, dut, DEVICE + 0x28, TVAL_WRITE)
@@ -83,7 +95,9 @@ async def _vector_pbmt_access(dut: Any, pbmt: int, write: bool) -> list:
         stored = bytes(system.memory[DATA_PA + i] for i in range(16))
         assert stored == (5).to_bytes(4, "little") * 4, stored.hex()
     else:
-        assert effects[DEVICE + 0x28] == 0xFFFFFFFFA3A2A1A0
+        for i in range(4):
+            expected = int.from_bytes(data[4 * i : 4 * i + 4], "little", signed=True)
+            assert effects[DEVICE + 0x50 + 8 * i] == expected & ((1 << 64) - 1), i
     return transfers
 
 
@@ -147,7 +161,8 @@ async def vector_access_across_bram_end(dut: Any, write: bool) -> None:
     loaded = (effects[DEVICE + 0x40], effects[DEVICE + 0x48])
     if write:
         assert loaded == (5, 5)
-        assert all(system.memory[base + 8 * i] == 5 for i in (0, 1))
+        stored = bytes(system.memory[base + i] for i in range(16))
+        assert stored == (5).to_bytes(8, "little") * 2, stored.hex()
         assert BRAM_END not in system.memory
     else:
         assert loaded == (0x1111111111111111, 0x2222222222222222)

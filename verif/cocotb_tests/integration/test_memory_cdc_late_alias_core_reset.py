@@ -46,8 +46,8 @@ MARKER = 0x400
 ResetPoint = Literal["none", "queued", "queued_during", "active"]
 
 
-def _store_program() -> list[tuple[int, int]]:
-    """Issue one byte store and read back both that byte and its neighbor."""
+def _store_program(read_offsets: tuple[int, ...] = (0,)) -> list[tuple[int, int]]:
+    """Issue one byte store and read back the requested halfwords."""
     va, value, mask, seen = 5, 6, 7, 8
     # BRAM survives CPU reset. Fence the marker before the translated
     # store so the second boot cannot hide a lost write by repeating it.
@@ -61,7 +61,7 @@ def _store_program() -> list[tuple[int, int]]:
         enc_b(0, seen, 1, 12),
         enc_s(value, va, 0, 0),
         0x0FF0000F,
-        enc_i_load(0, va, 5, value),  # lhu checks the untouched high byte too
+        *(enc_i_load(offset, va, 5, value) for offset in read_offsets),
         enc_j(0, 0),
     ]
     return [(4 * i, word) for i, word in enumerate(words)] + [(MARKER, 0)]

@@ -157,7 +157,7 @@ def _atomic(funct5: int, rd: int, address: int, value: int = 0) -> int:
 
 # name: (instruction with rs1 = x4, address, expected mcause or None)
 BRAM_END_CASES: dict[str, tuple[int, int, int | None]] = {
-    "amoadd_last_dword": (_atomic(0, 5, 4), BRAM_END - 8, None),
+    "amoadd_last_dword": (_atomic(0, 5, 4, 6), BRAM_END - 8, None),
     "lr_last_dword": (_atomic(2, 5, 4), BRAM_END - 8, None),
     "amoadd_past_end": (_atomic(0, 5, 4), BRAM_END, 7),
     "lr_past_end": (_atomic(2, 5, 4), BRAM_END, 5),
@@ -173,10 +173,19 @@ BRAM_END_CASES: dict[str, tuple[int, int, int | None]] = {
 async def data_at_bram_end(dut: Any, case: str) -> None:
     """Check scalar faults and bus traffic at the 256 KiB end of low BRAM."""
     instruction, address, cause = BRAM_END_CASES[case]
+    old = 0x1122334455667788
+    addend = 1
+    writes = case == "amoadd_last_dword"
     system = System(dut)
-    _put64(system, BRAM_END - 8, 0x1122334455667788)
-    body = literal(4, address) + [instruction]
-    fault_pc = trap_program(system, body) + 4 * (len(body) - 1)
+    _put64(system, BRAM_END - 8, old)
+    body = literal(4, address)
+    if writes:
+        body.append(addi(6, 0, addend))
+    index = len(body)
+    body.append(instruction)
+    if cause is None:
+        body.append(store(5, 1, 0x50, 3))
+    fault_pc = trap_program(system, body) + 4 * index
     await system.reset()
     effects = await _run_until(system, dut, FALL_THROUGH, TVAL_WRITE)
     traffic = [
@@ -187,7 +196,13 @@ async def data_at_bram_end(dut: Any, case: str) -> None:
     dut._log.info("bram end %s: traffic=%s report=%s", case, traffic, effects)
     if cause is None:
         assert TVAL_WRITE not in effects
-        assert ("read", address, 3) in traffic
+        expected = [("read", address, 3)]
+        if writes:
+            expected.append(("write", address, 3))
+        assert traffic == expected, traffic
+        assert effects[DEVICE + 0x50] == old
+        stored = bytes(system.memory[address + lane] for lane in range(8))
+        assert int.from_bytes(stored, "little") == old + (addend if writes else 0)
     else:
         assert effects[CAUSE_WRITE] == cause
         assert effects[EPC_WRITE] == fault_pc
