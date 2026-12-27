@@ -151,8 +151,11 @@ completion the kill suppresses is discarded, not retried.
 
 The `cdb_arbiter` cocotb and formal targets check priority, grants, payload
 selection, and the kill against reference models; the formal target compares
-the tree and the grants with an independent flat priority encoder. Wrapper tests cover live,
-held, and injected ALU packets.
+the tree and the grants with an independent flat priority encoder. The
+unit bench also checks the lane selects and fallback words that the wrapper
+registers, for every request mask, both kill states and each valid
+combination of live and held ALU results. Wrapper tests cover live, held,
+and injected ALU packets.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.

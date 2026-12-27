@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# EEMBC CoreMark: the unmodified sources in coremark/ plus FROST's port layer.
+# EEMBC CoreMark v1.02: the sources in coremark/ plus FROST's port layer.
 # README.md describes the benchmark configuration.
 
 # COREMARK_SOURCE_ORDER sets benchmark link order for placement sweeps.
@@ -151,7 +151,20 @@ include ../../common/common.mk
 
 # A regenerated profile must relink: common.mk's build-config stamp records the
 # flags, not the profile bytes.
-$(EXECUTABLE_ELF_FILE): $(COREMARK_PGO_PROFILES)
+$(EXECUTABLE_ELF_FILE): $(COREMARK_PGO_PROFILES) | check-sources
+
+# Check the release's manifest before checking the sources it names. This
+# also checks an exported submodule directory without Git metadata.
+.PHONY: check-sources
+check-sources:
+	@cd coremark && { \
+	    printf '%s\n' 'd3438915358add2308ea595e78555494d4657e952dfd382a6e50b12726637c33  coremark.md5' | \
+	        sha256sum --check --quiet || { \
+	        echo 'CoreMark v1.02 needs the release checksum list in coremark/coremark.md5' >&2; \
+	        exit 1; \
+	    }; \
+	    md5sum --check --quiet --strict coremark.md5; \
+	}
 
 # GCC can refuse a profile with only a warning. Check diagnostics without
 # changing the program's command line or the common build configuration.
@@ -173,7 +186,7 @@ LINUX_PORT_FLAGS := '-DMEM_LOCATION="DDR (stack)"' -DMEM_METHOD=MEM_STACK -DMULT
 LINUX_SOURCES := $(addprefix coremark/,$(addsuffix .c,$(COREMARK_SOURCE_ORDER))) coremark/posix/core_portme.c
 
 .PHONY: linux
-linux: $(COREMARK_PGO_PROFILES) $(LINUX_SOURCES)
+linux: $(COREMARK_PGO_PROFILES) $(LINUX_SOURCES) | check-sources
 	@set -eu; \
 	work=$$(mktemp -d); \
 	trap 'rm -rf -- "$$work"' 0 1 2 15; \
