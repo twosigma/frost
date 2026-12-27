@@ -762,11 +762,16 @@ def pytest_paths(command: str) -> Iterator[list[str]]:
         words = [word.strip("'\"") for word in line.split()]
         for start in (i for i, word in enumerate(words) if word == "pytest"):
             paths = [Path(word.partition("::")[0]) for word in words[start + 1 :]]
-            yield [str(path) for path in paths if path.parts[:1] == ("tests",)]
+            yield [
+                str(path)
+                for path in paths
+                if path.parts[:1] == ("tests",)
+                or path.parts[:3] == ("fpga", "ooc", "tests")
+            ]
 
 
 def test_jobs_name_their_test_files() -> None:
-    """Only the host test job collects a directory.
+    """Only the host test job collects directories.
 
     A file that a push marked [no-rtl] may change can then add a test to that
     job alone, whatever it imports.
@@ -778,7 +783,7 @@ def test_jobs_name_their_test_files() -> None:
                 for paths in pytest_paths(step.get("run", "")):
                     commands += 1
                     if name == "test-python":
-                        assert paths == ["tests"]
+                        assert paths == ["tests", "fpga/ooc/tests"]
                         continue
                     assert paths, (path.name, name)
                     assert all(Path(p).suffix == ".py" for p in paths), (name, paths)
