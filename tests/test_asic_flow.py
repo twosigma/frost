@@ -748,11 +748,14 @@ def test_run_logged_waits_one_interval_before_each_report(
     class Done(threading.Event):
         """The reporter's event: a wait moves the clock, the fourth one ends."""
 
+        waits = 0
+
         def wait(self, timeout: float | None = None) -> bool:
             nonlocal now
             assert timeout is not None
             now += timeout
-            return len(reported) == 3
+            self.waits += 1
+            return self.waits >= 4
 
     def report() -> None:
         reported.append(now)

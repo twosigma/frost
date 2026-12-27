@@ -49,6 +49,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -4238,6 +4239,9 @@ def _time_out_after_tool_output(
     """
     run = hw.subprocess.run
     selected = set(tools_or_procedures)
+    # Distinct deadlines distinguish two constants with the same stock value.
+    for index, constant in enumerate(_TIMEOUT_CONSTANTS.values()):
+        monkeypatch.setattr(hw, constant, 60.0 + index)
 
     def run_with_timeout(
         command: list[str], **kwargs: Any
@@ -4590,16 +4594,58 @@ def _within(seconds: float, call: Callable[[], Any], *, cpu_only: bool = False) 
             (signal.ITIMER_REAL, signal.SIGALRM, PARSER_CALL_WALL_S),
             (signal.ITIMER_PROF, signal.SIGPROF, seconds),
         ]
-    previous = [(signum, signal.signal(signum, alarm)) for _, signum, _ in limits]
-    try:
+    with ExitStack() as cleanup:
+        for _, signum, _ in limits:
+            previous = signal.getsignal(signum)
+            cleanup.callback(signal.signal, signum, previous)
+            signal.signal(signum, alarm)
         for timer, _, limit in limits:
+            cleanup.callback(signal.setitimer, timer, 0)
             signal.setitimer(timer, limit)
         return call()
-    finally:
-        for timer, _, _ in limits:
-            signal.setitimer(timer, 0)
-        for signum, handler in previous:
-            signal.signal(signum, handler)
+
+
+@pytest.mark.parametrize("interruption", ["install", "disarm"])
+def test_watchdog_restores_handlers_after_interruption(
+    monkeypatch: pytest.MonkeyPatch, interruption: str
+) -> None:
+    """The watchdog unwinds both signals if setup or timer cancellation fails."""
+    initial: dict[int, Any] = {
+        signal.SIGALRM: signal.SIG_DFL,
+        signal.SIGPROF: signal.SIG_IGN,
+    }
+    handlers = initial.copy()
+    timers = {signal.ITIMER_REAL: 0.0, signal.ITIMER_PROF: 0.0}
+    interrupted = False
+
+    def set_handler(signum: int, handler: Any) -> Any:
+        previous = handlers[signum]
+        handlers[signum] = handler
+        if interruption == "install" and signum == signal.SIGPROF and callable(handler):
+            raise InterruptedError(interruption)
+        return previous
+
+    def set_timer(timer: int, seconds: float) -> None:
+        nonlocal interrupted
+        timers[timer] = seconds
+        if not seconds and interruption == "disarm" and not interrupted:
+            interrupted = True
+            raise InterruptedError(interruption)
+
+    stub = SimpleNamespace(
+        ITIMER_REAL=signal.ITIMER_REAL,
+        ITIMER_PROF=signal.ITIMER_PROF,
+        SIGALRM=signal.SIGALRM,
+        SIGPROF=signal.SIGPROF,
+        getsignal=handlers.__getitem__,
+        signal=set_handler,
+        setitimer=set_timer,
+    )
+    monkeypatch.setattr(sys.modules[__name__], "signal", stub)
+    with pytest.raises(InterruptedError, match=interruption):
+        _within(1.0, lambda: None, cpu_only=True)
+    assert handlers == initial
+    assert not any(timers.values())
 
 
 def test_a_good_debug_transcript_passes() -> None:
