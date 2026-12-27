@@ -348,7 +348,7 @@ async def _strided_case(
     holds indices at EEW 2**ieew_log2 bytes; eew_log2 is then the data SEW.
     With nf > 1 it is a segment form (unit selects unit-stride addressing):
     each segment of nf fields is one element, and each field gets its own
-    descriptor, for register group v8 + field * EMUL.
+    descriptor. Each field occupies at least one register from v8 onward.
 
     For a FOF trim interrupt, delay arming until the faulting walk has
     responded, so the interrupt is taken in HM_RUN_TRIM.
@@ -399,6 +399,9 @@ async def _strided_case(
         for k in range(8):
             chunk = image[k * vlen // 8 : (k + 1) * vlen // 8]
             vregs[16 + k] = int.from_bytes(chunk.ljust(vlen // 8, b"\0"), "little")
+    # Data EEW is SEW here. A fractional group still advances a whole
+    # register between fields, including when injecting a late error.
+    field_regs = 1 if vlmul & 4 else 1 << vlmul
     # The expected run: active elements in order until the first one whose
     # pages include a faulting one.
     expected = []
@@ -431,7 +434,7 @@ async def _strided_case(
             fpages = [fva >> 12]
             if ((fva + eew - 1) >> 12) != (fva >> 12):
                 fpages.append((fva + eew - 1) >> 12)
-            expected.append((i, fva, fpages, 8 + f * (1 << vlmul)))
+            expected.append((i, fva, fpages, 8 + f * field_regs))
             if i == bus_error_elem and f == bus_error_field:
                 if bus_error_upper:
                     assert fva % 32 + eew > 32
@@ -668,7 +671,7 @@ async def _strided_case(
             assert not int(dut.o_desc_free_vmt_on_done.value)
             launches.append(last)
             pending_error = elem == bus_error_elem and vd == 8 + (
-                bus_error_field << vlmul
+                bus_error_field * field_regs
             )
             done_at = cycle + 6
         pkt = unpack_struct(FU_COMPLETE_FIELDS, int(dut.o_vhead_complete.value))
@@ -970,6 +973,43 @@ async def test_fault_only_first_runs(dut: Any) -> None:
     # Segment form: two-field segments; segment 3 is the first on the page.
     await _strided_case(
         dut, store=0, eew_log2=1, base=0x401FF4, vl=5, nf=2, fault_vpn=0x402, ff=True
+    )
+
+    # e16,mf4 has 2/4/8 elements at VLEN 128/256/512. Eight fields
+    # occupy v8..v15. Place the last field of the first active segment
+    # on the next page. Only absolute index zero takes a trap, even
+    # when every previous segment is prestart or masked off.
+    vl = len(dut.i_vrf_read_data) // 64
+    last = vl - 1
+    for first, start in ((0, 0), (last, 0), (last, 1)):
+        for late in (False, True):
+            await _strided_case(
+                dut,
+                store=0,
+                eew_log2=1,
+                vlmul=6,
+                nf=8,
+                base=0x402000 - 2 * (8 * first + 7),
+                vl=vl,
+                mask=(1 << first) | start,
+                vstart=start,
+                ff=True,
+                fault_vpn=None if late else 0x402,
+                bus_error_elem=first if late else None,
+                bus_error_field=7,
+            )
+    # With no enabled segment, the bad page is never walked and vl stays put.
+    await _strided_case(
+        dut,
+        store=0,
+        eew_log2=1,
+        vlmul=6,
+        nf=8,
+        base=0x402000,
+        vl=vl,
+        mask=0,
+        fault_vpn=0x402,
+        ff=True,
     )
 
 
@@ -2213,6 +2253,111 @@ async def test_superpage_beats_take_the_leaf_type(dut: Any) -> None:
                 assert [(b["addr"], b["pbmt"]) for b in res["unc_beats"]] == [
                     (0x18000, pbmt)
                 ], where
+
+
+@cocotb.test()
+async def test_segment_device_replay(dut: Any) -> None:
+    """Distinguish a failed precheck from an error after a device transfer."""
+    store_word = 0x22056427  # vsseg2e32.v v8,(a0)
+    ff_word = 0x23056407  # vlseg2e32ff.v v8,(a0)
+    for store, word in ((1, store_word), (0, ff_word)):
+        # Field zero maps to a device. A walk fault or missing permission
+        # on field one must prevent even the first device request.
+        for denied in (
+            {"fault_kind": 2},
+            {"perm_w": 0} if store else {"perm_r": 0, "perm_w": 0, "perm_x": 1},
+        ):
+            run = await _uncached_case(
+                dut,
+                insn=word,
+                base=0x400FFC,
+                vl=1,
+                eew_log2=2,
+                store=store,
+                translate=1,
+                page_map={0x400: {"ppn": 0x40024}, 0x401: {"ppn": 0x40025, **denied}},
+            )
+            assert not run["unc_beats"] and not run["cached_descs"], run
+            assert run["walks"] == [0x400, 0x401]
+            assert run["exc"] == (15 if store else 13, 0x401000, 1, 0), run
+
+        # Both fields have the same alignment. Only the second touches
+        # a device page here. The first, cached field must also stay idle.
+        run = await _uncached_case(
+            dut,
+            insn=word,
+            base=0x400FFA,
+            vl=1,
+            eew_log2=2,
+            store=store,
+            translate=1,
+            page_map={0x400: {"ppn": 0x83000}, 0x401: {"ppn": 0x40024}},
+        )
+        assert not run["unc_beats"] and not run["cached_descs"], run
+        assert run["walks"] == [0x400, 0x401]
+        assert run["exc"] == (6 if store else 4, 0x400FFA, 1, 0), run
+
+    # Model an external AXI4-Lite FIFO followed by a register that fails
+    # once. Each invocation starts from the supplied architectural state.
+    # An accepted field remains observable across those invocations.
+    fifo = 0x40024008
+
+    async def push(start: int, error: int | None) -> dict[str, Any]:
+        return await _uncached_case(
+            dut,
+            insn=store_word,
+            base=fifo,
+            vl=1,
+            vstart=start,
+            eew_log2=2,
+            store=1,
+            store_vregs={8: 0x11223344, 9: 0x55667788},
+            bus_err_beat=error,
+        )
+
+    first = await push(0, 1)
+    assert first["exc"] == (7, fifo + 4, 1, 0), first
+    retry = await push(first["exc"][3], None)
+    assert retry["exc"] is None and retry["freed"], retry
+    for attempt in (first, retry):
+        beats = attempt["unc_beats"]
+        assert [b["addr"] for b in beats] == [fifo, fifo + 4]
+        assert beats[0]["wstrb"] == 0x0F
+        assert beats[0]["wdata"] & 0xFFFFFFFF == 0x11223344
+
+    # Segment one pops the FIFO before the next field returns an error.
+    # Continuing from the trimmed length reads the same address again.
+    popped: list[int] = []
+
+    def read(addr: int, _beat: int) -> int:
+        if addr == fifo:
+            popped.append(addr)
+            return len(popped)
+        return 0
+
+    ff = await _uncached_case(
+        dut,
+        insn=ff_word,
+        base=fifo - 8,
+        vl=2,
+        eew_log2=2,
+        store=0,
+        bus_err_beat=3,
+        read_fn=read,
+    )
+    assert ff["exc"] is None and ff["vl_trim"] == 1 and ff["freed"], ff
+    assert popped == [fifo]
+    rest = await _uncached_case(
+        dut,
+        insn=ff_word,
+        base=fifo - 8 + 8 * ff["vl_trim"],
+        vl=2 - ff["vl_trim"],
+        eew_log2=2,
+        store=0,
+        read_fn=read,
+    )
+    assert rest["exc"] is None and rest["vl_trim"] is None and rest["freed"], rest
+    assert popped == [fifo, fifo]
 
 
 @cocotb.test()

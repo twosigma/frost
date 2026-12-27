@@ -6631,6 +6631,15 @@ async def _ghr_window(dut: Any, first: int, second: int) -> None:
 _GHR_BRANCH = 0x00001863
 
 
+def _base_direction(dut: Any, slot: int) -> bool:
+    """Return the PC-only direction of the slot that holds the branch.
+
+    Only the branch's bit matters when no shorter tagged entry matches.
+    An invalid second slot can show the next fetch's bimodal prediction.
+    """
+    return bool((int(dut.o_tage_base_taken.value) >> slot) & 1)
+
+
 async def _ghr_train_opposite(dut: Any, slot: int, raw: bool) -> None:
     """Hold the PC counter fixed across two opposite TAGE redirects."""
     pc = BASE_PC + 4 * slot
@@ -6655,7 +6664,7 @@ async def _ghr_train_opposite(dut: Any, slot: int, raw: bool) -> None:
         assert not pkt["sel_nop"] and pkt["program_counter"] == pc
         assert pkt["tage_valid"] and pkt["tage_taken"] != raw
         assert pkt["btb_predicted_taken"] == raw
-        assert int(dut.o_tage_base_taken.value) == int(raw) << slot
+        assert _base_direction(dut, slot) == raw
         dut.i_pd_accept.value = 1
         await _step(dut)
         dut.i_pd_accept.value = 0
@@ -6693,7 +6702,7 @@ async def test_ghr_pc_only_alternate_and_usefulness(
         pkt = _read_packet(dut, slot2=bool(slot))
         assert not pkt["sel_nop"] and pkt["program_counter"] == pc
         assert not pkt["bp_dir_taken"] and pkt["btb_predicted_taken"] != raw
-        assert int(dut.o_tage_base_taken.value) == int(raw) << slot
+        assert _base_direction(dut, slot) == raw
         if not queued:
             await _step(dut)
             _drive_window(dut, word0=NOP_INSTR, valid=0)
@@ -6705,7 +6714,7 @@ async def test_ghr_pc_only_alternate_and_usefulness(
     lookup = _unpack_struct(TAGE_LOOKUP_FIELDS, saved)
     assert _tage_matches(lookup) == [1] and not lookup["alt_tagged"]
     assert lookup["taken"] != raw
-    alternate = (int(dut.o_tage_base_taken.value) >> slot) & 1
+    alternate = int(_base_direction(dut, slot))
     # Start the loop table empty, including when a previous test trained
     # this PC. A correct provider needs no new loop entry.
     predictor = dut.u_tage_predictor
@@ -6974,7 +6983,7 @@ async def test_f0_ghr_override_strong_confidence_and_pc_only_base_taken(
         hist_a, pd_redirect=True, expect_f0_steer=False, expect_base_taken=False
     )
     # 4. Third visit under hist_a: strong entry overrides NT BTB counter to TAKEN,
-    #    while o_tage_base_taken stays 0 (PC-only!).
+    #    while the branch's PC-only bit o_tage_base_taken[0] stays 0.
     await visit_branch(
         hist_a, pd_redirect=False, expect_f0_steer=True, expect_base_taken=False
     )

@@ -46,10 +46,11 @@ module branch_prediction_resolution_formal (
   // Trap, return and fence flushes discard every issued branch. Partial
   // recovery preserves strictly older issues and takes priority over the
   // commit-pending indication when both controls are presented.
-  logic [riscv_pkg::ReorderBufferTagWidth:0] issue_age, cutoff_age;
+  // Use tag-width modular distances from the head, including wrap.
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] issue_age, cutoff_age;
   logic partial_recovery, full_flush, checkpoint_live, eligible_issue, expected_valid;
-  assign issue_age = {1'b0, i_branch_predicate_tag} - {1'b0, i_head_tag};
-  assign cutoff_age = {1'b0, i_early_mispredict_tag} - {1'b0, i_head_tag};
+  assign issue_age = i_branch_predicate_tag - i_head_tag;
+  assign cutoff_age = i_early_mispredict_tag - i_head_tag;
   assign partial_recovery = i_early_mispredict_active || i_early_backend_recovery_pending;
   assign full_flush = i_flush_for_trap || i_flush_for_mret || i_fence_i_flush;
   assign checkpoint_live = !i_issue.has_checkpoint ||
@@ -60,6 +61,46 @@ module branch_prediction_resolution_formal (
   assign expected_valid = eligible_issue && !full_flush &&
                           (partial_recovery ? issue_age < cutoff_age :
                                               !i_mispredict_recovery_pending);
+
+  // A shared error in both predictions must not become the reference
+  // outcome. Use the predecoded operation and the operands at issue.
+  localparam int unsigned Width = riscv_pkg::XLEN;
+  localparam logic [Width-1:0] Bias = {1'b1, {(Width - 1) {1'b0}}};
+  logic [Width-1:0] a, b, indirect_sum, expected_target;
+  logic expected_taken, is_conditional, is_indirect;
+  assign a = i_issue.src1_value[Width-1:0];
+  assign b = i_issue.src2_value[Width-1:0];
+  assign indirect_sum = a + {{(Width - 12) {i_issue.jalr_imm[11]}}, i_issue.jalr_imm};
+  assign expected_target = i_issue.is_jalr ? {indirect_sum[Width-1:1], 1'b0} : i_issue.imm;
+  assign is_indirect = i_issue.is_jalr && i_issue.branch_op == riscv_pkg::JUMP;
+  always_comb begin
+    is_conditional = !i_issue.is_jalr;
+    case (i_issue.branch_op)
+      riscv_pkg::BREQ:  expected_taken = a == b;
+      riscv_pkg::BRNE:  expected_taken = a != b;
+      riscv_pkg::BRLT:  expected_taken = (a ^ Bias) < (b ^ Bias);
+      riscv_pkg::BRGE:  expected_taken = (a ^ Bias) >= (b ^ Bias);
+      riscv_pkg::BRLTU: expected_taken = a < b;
+      riscv_pkg::BRGEU: expected_taken = a >= b;
+      default: begin
+        is_conditional = 1'b0;
+        expected_taken = is_indirect;
+      end
+    endcase
+  end
+
+  // Prediction independence below transfers these checks to both copies.
+  // Keep arbitrary class combinations for the recovery checks.
+  always_comb begin
+    if (expected_valid) begin
+      p_issue_identity : assert (update[0].tag == i_issue.rob_tag);
+      p_issue_target : assert (update[0].target == expected_target);
+      if (is_conditional || is_indirect) begin
+        p_issue_direction : assert (update[0].taken == expected_taken);
+      end
+    end
+  end
+
   for (genvar p = 0; p < 2; p++) begin : gen_prediction
     riscv_pkg::rs_issue_t issue;
     always_comb begin
@@ -101,13 +142,33 @@ module branch_prediction_resolution_formal (
     p_prediction_independent_resolution :
     assert ({update[0].valid, update[0].tag, update[0].taken, update[0].target} ==
             {update[1].valid, update[1].tag, update[1].taken, update[1].target});
-    cover (correct[0] && update[1].mispredicted && i_issue.is_jalr && (&i_taken));
-    cover (correct[0] && update[1].mispredicted && !i_issue.is_jalr && i_taken == 2'b01);
-    cover (correct[0] && update[1].mispredicted && !i_issue.is_jalr && i_taken == 2'b10);
-    cover ((&correct) && i_taken == 2'b00 && i_target[0] != i_target[1]);
-    cover (partial_recovery && i_mispredict_recovery_pending && update[0].valid);
-    cover (eligible_issue && !full_flush && partial_recovery && issue_age >= cutoff_age &&
-           !update[0].valid);
+    // Witness the predecode and tag copies of real, uncompressed operations.
+    // A comparison with a stray JALR flag cannot satisfy the target cover.
+    if (i_issue.rob_tag == i_branch_predicate_tag && !i_issue.is_compressed &&
+        !i_issue.pc[0] && !i_target[0][0] && !i_target[1][0]) begin
+      c_indirect_target :
+      cover (correct[0] && update[1].mispredicted && is_indirect && i_issue.op == riscv_pkg::JALR &&
+             i_issue.imm == i_issue.link_addr && i_issue.link_addr == i_issue.pc + 4 &&
+             (&i_taken) && i_target[0] == expected_target && i_target[1] != expected_target);
+      if (is_conditional && i_issue.op == riscv_pkg::BLTU &&
+          i_issue.branch_op == riscv_pkg::BRLTU && i_issue.imm == i_issue.pc + 8 &&
+          a[Width-1] != b[Width-1]) begin
+        c_taken :
+        cover (correct[0] && update[1].mispredicted && i_taken == 2'b01 && expected_taken);
+        c_fall_through :
+        cover (correct[0] && update[1].mispredicted && i_taken == 2'b10 && !expected_taken);
+        c_unused_targets : cover ((&correct) && i_taken == 2'b00 && i_target[0] != i_target[1]);
+        // The head immediately precedes a cutoff at zero. Exercise both
+        // sides of the strict age test with a live checkpoint.
+        if (eligible_issue && i_issue.has_checkpoint && !full_flush && partial_recovery &&
+            (&i_head_tag) && i_early_mispredict_tag == '0) begin
+          c_older_survives :
+          cover (i_mispredict_recovery_pending && i_issue.rob_tag == i_head_tag && update[0].valid);
+          c_cutoff_discarded :
+          cover (!i_mispredict_recovery_pending && i_issue.rob_tag == '0 && !update[0].valid);
+        end
+      end
+    end
   end
 
 endmodule : branch_prediction_resolution_formal
