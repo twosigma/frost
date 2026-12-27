@@ -148,6 +148,23 @@ MUTATIONS = {
         ("f_if_slot1_tage_lookup_exact", "f_if_slot2_tage_lookup_exact"),
         task="if_slot2_halfword_bmc",
     ),
+    "pd_slot2_rs1_swap": Mutation(
+        "pd_backing_redirect",
+        "pd_stage.sv",
+        # Exchange rs1[4] and rs1[3] after IF supplies the split fields.
+        "i_from_if_to_pd_2.rs1_rest_predecoded[2:1],",
+        "{i_from_if_to_pd_2.rs1_rest_predecoded[1], i_from_if_to_pd_2.rs1_rest_predecoded[2]},",
+        ("p_slot2_early_rs1_matches_instruction",),
+    ),
+    "pd_slot2_rs2_swap": Mutation(
+        "pd_backing_redirect",
+        "pd_stage.sv",
+        # Exchange rs2[4] and rs2[3], preserving the hot bits.
+        "assign source_reg_2_2 = i_from_if_to_pd_2.bits24_20_predecoded;",
+        "assign source_reg_2_2 = {i_from_if_to_pd_2.bits24_20_predecoded[3], "
+        "i_from_if_to_pd_2.bits24_20_predecoded[4], i_from_if_to_pd_2.bits24_20_predecoded[2:0]};",
+        ("p_slot2_early_rs2_matches_instruction",),
+    ),
     "pd_cold_return_refresh": Mutation(
         "pd_backing_redirect",
         "pd_stage.sv",
