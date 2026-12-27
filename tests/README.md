@@ -2338,7 +2338,10 @@ width, byte lanes and tag, and checks the full AMOADD.W write payload before
 acknowledging it. Its exclusion tests move a load across the cycles in which
 an older store enters the buffer and check when the load may skip the store
 check. Two random programs, one through Sv39 aliases, compare every load and
-the final memory with program order.
+the final memory with program order. Installation tests keep an L1D
+record live across a buffer forward, a newer store and a deferred L0
+update. They check that an incomplete word pair, a cut and an unknown
+holder still block the load.
 
 `l1d_lookup_cpu` also races plain cached stores that update or allocate L0
 dwords with coherent DMA writes to their 32-byte sector, started at a range

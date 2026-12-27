@@ -3314,6 +3314,17 @@
       }
     },
     {
+      "base_commit": "964743eeba09483a72021303e6c8941fe0eb16a0",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean coverage build and 38 wrapper tests with assertions and eight compiler jobs. The six store installation cases took under half a second in total. Keep the rounded hosted scheduling estimate.",
+      "measured_seconds": {
+        "tomasulo_wrapper_wbuf": 183.09
+      },
+      "container_memory_peak_bytes": {
+        "tomasulo_wrapper_wbuf": 2077831168
+      }
+    },
+    {
       "base_commit": "c12526b6c33421f97b7c07af82897dc0ca989423",
       "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
       "description": "Clean Clang builds and complete registered simulations in frost. Values are CPU seconds for the runner and children. Keep the higher of the existing allowance and the clean local cost. Memory is the shared container peak at completion.",
