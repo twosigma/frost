@@ -454,13 +454,12 @@ same relative cycles, even if their lengths differ.
 The queue starts a dependency counter only for a streamable instruction.
 An empty body (`vstart >= vl`) leaves no pending write to delay a later stream.
 For dependent issues with a read-after-write or destructive write-after-write
-dependency, the queue requires at least four cycles after an AES, GHASH, or
-carry-less producer (including 256-bit dual AES feeding 256-bit AES/SHA-256/GHASH,
-256-bit dual GHASH feeding 256-bit GHASH, and 4-lane CLMUL feeding 4-lane CLMUL;
-the queue retains a conservative seven-cycle spacing when a dual-128b AES or
-SHA-256 consumer follows a GHASH producer at VLEN 256 and 512), five cycles
-after a non-split SHA-2 producer (SHA-256 or 256-bit SHA-512 at VLEN 256 and
-512), and eight cycles for split SHA-512 at VLEN 128. Non-destructive forms
+dependency, the queue requires at least four cycles after an AES, GHASH/GMUL, or
+carry-less producer across all VLENs (including 256-bit dual AES and dual
+GHASH/GMUL feeding 256-bit AES, SHA-256, or GHASH/GMUL at VLEN 256 and 512, and
+4-lane CLMUL feeding 4-lane CLMUL), five cycles after a non-split SHA-2 producer
+(SHA-256 or 256-bit SHA-512 at VLEN 256 and 512), and eight cycles for split
+SHA-512 at VLEN 128. Non-destructive forms
 (`vclmul`/`vclmulh` and `vaeskf1.vi`) do not consume their old destination, so
 only explicit sources conflict and pure WAW pairs issue without stall. The
 executor compares each read independently across all four 64-bit lanes (two

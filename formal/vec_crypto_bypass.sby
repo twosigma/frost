@@ -69,6 +69,12 @@ safety: connect -nomap -set viq.eng_idle dut.o_idle
 safety: connect -nomap -set viq.crypto_idle dut.o_idle
 safety: connect -nomap -set viq.aux_idle 1'b1
 safety: connect -nomap -set viq.fp_idle 1'b1
+safety: connect -nomap -set viq.seq_empty 1'b1
+safety: connect -nomap -set viq.group_empty 1'b1
+safety: connect -nomap -set viq.no_compare 1'b1
+safety: connect -nomap -set viq.pair_fp_ready 1'b0
+safety: connect -nomap -set viq.eng_pair_rd_done 1'b1
+safety: connect -nomap -set viq.eng_pair_starved 1'b0
 safety: connect -nomap -set viq.eng_crypto_stream_ready dut.o_stream_ready
 safety: connect -nomap -set viq.eng_crypto_final_read dut.o_final_read
 safety: connect -nomap -set viq.eng_grp_ready 1'b1

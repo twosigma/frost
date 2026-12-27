@@ -3,6 +3,14 @@
     "seconds": 64,
     "source": "recorded-local",
     "memory_peak_bytes": 2004221543,
-    "memory_source": "ci-51040281951"
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 57.588,
+        "source": "local-ghash-active-consumer",
+        "memory_peak_bytes": 382873600,
+        "memory_source": "local-ghash-active-consumer"
+      }
+    ]
   }
 }

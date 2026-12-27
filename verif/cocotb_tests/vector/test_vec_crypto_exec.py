@@ -656,6 +656,7 @@ async def stream_bypass_hazards(dut: Any) -> None:
         ],
         *,
         expect_byp_pattern: tuple[int, int] | None = None,
+        expect_byp_hi_pattern: tuple[int, int] | None = None,
     ) -> bool:
         """Issue (delay, name, sew, vl, start, vm, vd, vs2, vs1, f3, sub) and check VRF."""
         for r in range(32):
@@ -710,7 +711,13 @@ async def stream_bypass_hazards(dut: Any) -> None:
                 port, pat = expect_byp_pattern
                 byp = (int(dut.bypass_q[1].value) >> (5 * port)) & 31
                 if byp == pat:
-                    saw_pattern = True
+                    if expect_byp_hi_pattern is None:
+                        saw_pattern = True
+                    else:
+                        hi_port, hi_pat = expect_byp_hi_pattern
+                        byp_hi = (int(dut.bypass_hi_q[1].value) >> (5 * hi_port)) & 31
+                        if byp_hi == hi_pat:
+                            saw_pattern = True
             cycle += 1
             if next_issue == len(ops) and int(dut.o_idle.value):
                 break
@@ -954,55 +961,76 @@ async def stream_bypass_hazards(dut: Any) -> None:
                             ),
                         ]
                     )
-        # Cross-op 256b GHASH -> 256b AES/SHA-256 at S=4..8 for vl=4,8,12,16.
-        for xvl in (4, 8, 12, 16):
-            for sep in (4, 5, 6, 7, 8):
-                for p2_name, p2_vd, p2_vs2, p2_vs1 in (
-                    ("EM", 20, 16, 0),
-                    ("EM", 16, 8, 0),
-                    ("CL", 0, 16, 16),
-                ):
-                    await run_sequence(
-                        [
-                            (0, "GHSH", 32, xvl, 0, 1, 16, 8, 24, None, None),
-                            (
-                                sep,
-                                p2_name,
-                                32,
-                                xvl,
-                                0,
-                                1,
-                                p2_vd,
-                                p2_vs2,
-                                p2_vs1,
-                                None,
-                                None,
-                            ),
-                        ]
-                    )
+        # Cross-op 256b GHASH/GMUL -> 256b AES/SHA-256/KF1 at S=4..9 for equal
+        # and mixed vl pairs (4,8), (8,4), (12,16), covering both 512b slices.
+        for p1_name in ("GHSH", "GMUL"):
+            for vl1, vl2 in ((4, 4), (8, 8), (4, 8), (8, 4), (12, 16), (16, 16)):
+                for sep in (4, 5, 6, 7, 8, 9):
+                    for p2_name, p2_vd, p2_vs2, p2_vs1, p2_sub in (
+                        ("EM", 20, 16, 0, None),
+                        ("EM", 16, 8, 0, None),
+                        ("EM_VS", 16, 8, 0, None),
+                        ("KF1", 20, 16, 0, 1),
+                        ("CL", 0, 16, 24, None),
+                        ("CH", 0, 24, 16, None),
+                        ("MS", 0, 16, 16, None),
+                    ):
+                        await run_sequence(
+                            [
+                                (0, p1_name, 32, vl1, 0, 1, 16, 8, 24, None, None),
+                                (
+                                    sep,
+                                    p2_name,
+                                    32,
+                                    vl2,
+                                    0,
+                                    1,
+                                    p2_vd,
+                                    p2_vs2,
+                                    p2_vs1,
+                                    None,
+                                    p2_sub,
+                                ),
+                            ]
+                        )
         # 3-op cross-op split-half forwarding:
-        # P1={vsha2cl, vaesem, vghsh}(vl=8) -> P2=vaeskf1(vl=4, WAW lo half only) ->
-        # P3={vsha2cl, vaesem, vghsh}(vl=8) at S=4 from P2 / S=6 from P1.
-        for p1_name in ("CL", "EM", "GHSH"):
+        # P1={vsha2cl, vaesem, vghsh, vgmul}(vl=8) -> P2=vaeskf1(vl=4, WAW lo half only) ->
+        # P3={vsha2cl, vaesem, vghsh}(vl=8) at S=4 from P2 / S=6 from P1 (D=[0,2,6]).
+        for p1_name in ("CL", "EM", "GHSH", "GMUL"):
             for p3_name, p3_vd, p3_vs2, p3_vs1 in (
                 ("CL", 0, 16, 24),
                 ("EM", 20, 16, 0),
                 ("GHSH", 20, 24, 16),
             ):
-                await run_sequence(
+                want_lo = (0, 0b10100) if p3_name in ("EM", "CL") else None
+                want_hi = (0, 0b00100) if p3_name in ("EM", "CL") else None
+                saw = await run_sequence(
                     [
                         (0, p1_name, 32, 8, 0, 1, 16, 8, 24, None, None),
                         (2, "KF1", 32, 4, 0, 1, 16, 12, 0, None, 1),
                         (4, p3_name, 32, 8, 0, 1, p3_vd, p3_vs2, p3_vs1, None, None),
-                    ]
+                    ],
+                    expect_byp_pattern=want_lo,
+                    expect_byp_hi_pattern=want_hi,
                 )
-        # 3-op 256b GHASH -> 256b vaeskf1(vl=4, lo only) -> 256b AES/SHA(vl=8) at S=7 from GHASH.
+                if want_lo is not None:
+                    assert saw, (p1_name, p3_name)
+        # 3-op 256b GHASH -> 256b vaeskf1(vl=4, lo only) -> 256b AES/SHA(vl=8) at S=7 from GHASH (D=[0,2,7]).
         for p3_name, p3_vd, p3_vs2, p3_vs1 in (("EM", 20, 16, 0), ("CL", 0, 16, 24)):
             await run_sequence(
                 [
                     (0, "GHSH", 32, 8, 0, 1, 16, 8, 24, None, None),
                     (2, "KF1", 32, 4, 0, 1, 16, 12, 0, None, 1),
                     (5, p3_name, 32, 8, 0, 1, p3_vd, p3_vs2, p3_vs1, None, None),
+                ]
+            )
+        # 3-op older overlapping write across VLEN=512 both 256b slices (vl=16 -> vl=4 -> vl=16).
+        for p3_name, p3_vd, p3_vs2, p3_vs1 in (("EM", 20, 16, 0), ("CL", 0, 16, 24)):
+            await run_sequence(
+                [
+                    (0, "GHSH", 32, 16, 0, 1, 16, 8, 24, None, None),
+                    (2, "KF1", 32, 4, 0, 1, 16, 12, 0, None, 1),
+                    (4, p3_name, 32, 16, 0, 1, p3_vd, p3_vs2, p3_vs1, None, None),
                 ]
             )
 

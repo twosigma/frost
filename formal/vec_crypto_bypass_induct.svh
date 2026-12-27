@@ -93,10 +93,9 @@ endfunction
 wire ind_streamable = !carry || !masked;
 wire ind_aes = kind == 3'd0 || broadcast || kind == 3'd5;
 wire ind_s4 = !sha;
-wire ind_viq_dual = (sha256 || ind_aes) && (VLEN >= 256);
-wire [1:0] ind_s_mode = split ? 2'd2 : sha ? 2'd1 : (ind_aes && ind_viq_dual) ? 2'd3 : 2'd0;
-wire [10:0] ind_crypto_desc = {
-  ind_streamable, carry, wide, broadcast, nodest, ind_viq_dual, ind_s_mode, 1'b0, lmul
+wire [1:0] ind_s_mode = split ? 2'd2 : sha ? 2'd1 : 2'd0;
+wire [9:0] ind_crypto_desc = {
+  ind_streamable, carry, wide, broadcast, nodest, ind_s_mode, 1'b0, lmul
 };
 wire [15:0] ind_vl_m1 = vl - 16'd1;
 wire [15:0] ind_step = dual ? 16'd8 :
@@ -204,12 +203,13 @@ always_comb begin
     // 2. Inactive VIQ units remain quiescent.
     assert (!viq.pair_fp_q && !viq.dot_owned_q);
     assert (viq.is_vmem_q == '0);
-    assert (!viq.vmem_desc_valid_q && !viq.vmem_tail_valid_q && !viq.waiting_group_clear_q &&
-            viq.arith_may_issue);
+    assert (viq.arith_may_issue);
+    assert (!viq.vmem_desc_valid_q && !viq.vmem_tail_valid_q && !viq.waiting_group_clear_q);
     assert (!viq.vmu_busy_q && !viq.vmu_hazard_q && !viq.hz_cmd_q);
     assert (viq.hz_load_kept_q == 2'b00 && viq.hz_store_kept_q == 2'b00);
     assert (!viq.vhead_cdb_done_q && !viq.flush_spec_d1_q);
     assert (!viq.alloc_q_2_valid && viq.active_stream_q == '0 && !viq.stream_clear_q);
+    assert (!viq.pair_fp_q && !viq.dot_owned_q && !viq.allow_join_q && !viq.allow_peer_q);
 
     // 3. VIQ allocation, commit staging and queue contents.
     assert (viq.alloc_q_valid == (cycle == 8'd2 || cycle == 8'd3));
@@ -281,7 +281,7 @@ always_comb begin
     assert (viq.crypto_left_q[2] == 3'd0 && viq.crypto_left_q[3] == 3'd0);
     assert (viq.crypto_s_mode_q[2] == 2'd0 && viq.crypto_s_mode_q[3] == 2'd0);
     if (issued == 2'd0) begin
-      assert (viq.crypto_owner_q == 11'd0 && viq.crypto_left_q[0] == 3'd0 &&
+      assert (viq.crypto_owner_q == '0 && viq.crypto_left_q[0] == 3'd0 &&
               viq.crypto_left_q[1] == 3'd0 && viq.crypto_s_mode_q[0] == 2'd0 &&
               viq.crypto_s_mode_q[1] == 2'd0 && !viq.crypto_clear_q);
       assert (!viq.non_grp_busy_q);
@@ -318,7 +318,7 @@ always_comb begin
             assert (viq.crypto_owner_q == ind_crypto_desc);
             assert (viq.non_grp_wr_mask_q == (ind_streamable ? 32'd0 : w_wr));
           end else begin
-            assert (viq.crypto_owner_q == 11'd0);
+            assert (viq.crypto_owner_q == '0);
           end
         end
         if (viq.crypto_clear_q) begin

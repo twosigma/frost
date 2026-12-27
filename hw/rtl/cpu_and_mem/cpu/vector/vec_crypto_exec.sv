@@ -305,8 +305,7 @@ module vec_crypto_exec #(
   // read edge against pending writes and stage-3/4 outputs:
   // - taps 0..2 cover distances 6..8 for non-split streams and 8..10 for
   //   VLEN=128 split SHA-512 (older_q, prev_q, o_wdata);
-  // - tap 3 covers distance 5 for all non-split producers (aes_q, ghash_q,
-  //   carry_q, sr);
+  // - tap 3 covers distance 5 for all non-split producers (s4_align_q or sr);
   // - tap 4 covers distance 4 for stage-3 producers (ar, gr, cr).
   // For VLEN>=256 non-split streams, every operation is 256-bit aligned:
   // bypass/bypass_hi match independent low/high 128-bit halves for dual
