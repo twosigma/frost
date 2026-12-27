@@ -13,11 +13,15 @@
 //    limitations under the License.
 
 // Opt-in visibility for RANDOM_START=1 builds only: lets main.cpp reload
-// sw64.mem and sw_ddr.mem after cold-reset writes drain at cycle 18,
-// matching load_program_images in verif/cocotb_tests/test_real_program.py.
+// sw64.mem, sw_ddr.mem and the instruction memory after cold-reset writes
+// drain at cycle 18, matching load_program_images in
+// verif/cocotb_tests/test_real_program.py.
 `verilator_config
 public_flat_rw -module "tdp_bram_dc_byte_en" -var "sim_load_image"
 public_flat_rw -module "axi_behavioral_memory" -var "sim_load_image"
+// The image that the instruction memory read from sw.mem, and its banks.
+public_flat_rd -module "imem_predecode" -var "init_mem"
+public_flat_rw -module "sdp_block_ram_dc_init" -var "ram"
 // Assertion controls on the cached tier's NIC and its DMA bridge.
 public_flat_rw -module "line_port_axi_bridge" -var "sim_assertion_probe"
 public_flat_rw -module "nic_engine" -var "sim_assertion_probe"

@@ -440,8 +440,47 @@ auto set_direct_ddr_load(Root *r, uint8_t value, int)
 }
 template <typename Root> void set_direct_ddr_load(Root *, uint8_t, ...) {}
 
+// Split a word like the pack functions of imem_predecode. The top lane of
+// the compressed bank is zero without fetch metadata.
+template <typename Cold, typename Narrow>
+void store_instruction(uint32_t word, Cold &cold, Narrow &frontend_hot, Narrow &compressed)
+{
+    cold = ((word >> 16) << 12) | (((word >> 11) & 0xf) << 8) | (((word >> 8) & 0x3) << 6) |
+           (word & 0x3f);
+    frontend_hot = (((word >> 15) & 0x1) << 3) | (((word >> 10) & 0x1) << 2) | ((word >> 6) & 0x3);
+    compressed = (((word >> 28) & 0x3) << 1) | (word >> 31);
+}
+
+// With --x-initial-edge the first evaluation clocks the staged programming
+// write, whose registers start at random. It can store a wrong word in each
+// parity. Copy every row again from the image that the RTL read.
+void reload_instruction_memory(Vtop___024root *r)
+{
+    const auto &image =
+        r->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__instruction_memory__DOT__init_mem;
+    auto &even_cold =
+        r->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__instruction_memory__DOT__u_even_cold__DOT__ram;
+    auto &odd_cold =
+        r->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__instruction_memory__DOT__u_odd_cold__DOT__ram;
+    auto &even_hot =
+        r->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__instruction_memory__DOT__u_even_frontend_hot__DOT__ram;
+    auto &odd_hot =
+        r->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__instruction_memory__DOT__u_odd_frontend_hot__DOT__ram;
+    auto &even_compressed =
+        r->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__instruction_memory__DOT__u_even_compressed__DOT__ram;
+    auto &odd_compressed =
+        r->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__instruction_memory__DOT__u_odd_compressed__DOT__ram;
+    for (size_t row = 0; row < even_cold.size(); ++row) {
+        store_instruction(image[2 * row], even_cold[row], even_hot[row], even_compressed[row]);
+        store_instruction(image[2 * row + 1], odd_cold[row], odd_hot[row], odd_compressed[row]);
+    }
+}
+
 template <typename Root> void set_cold_reset_image_load(Root *root, uint8_t value)
 {
+    if (value) {
+        reload_instruction_memory(root);
+    }
     set_data_mem_load(root, value, 0);
     set_cached_ddr_load(root, value, 0);
     set_direct_ddr_load(root, value, 0);
@@ -1998,8 +2037,9 @@ try {
 
 #ifdef FROST_NATIVE_RANDOM_START
             if (run_idx == 1 && boot_edge + 1 == kArmCycle && pending_image_reload) {
-                // Reload data BRAM and behavioral DDR after cold-reset writes drain,
-                // matching load_program_images in verif/cocotb_tests/test_real_program.py.
+                // Reload the instruction memory, data BRAM and behavioral DDR after
+                // cold-reset writes drain, matching load_program_images in
+                // verif/cocotb_tests/test_real_program.py.
                 set_cold_reset_image_load(root, 1);
                 top->eval();
                 cleanup_staging();

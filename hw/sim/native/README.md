@@ -127,7 +127,11 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
   exposes `tdp_bram_dc_byte_en.sim_load_image` and
   `axi_behavioral_memory.sim_load_image` so [`main.cpp`](main.cpp) reloads
   `sw64.mem` and `sw_ddr.mem` after cold-reset writes drain at the 18th rising
-  edge, matching `load_program_images` in
+  edge. It also exposes the instruction memory's banks and
+  `imem_predecode.init_mem`, their image from `sw.mem`. The first evaluation
+  runs every clocked process on random registers, so it can store a random
+  programming write in each parity. `main.cpp` copies every row from that
+  image again on the same edge. Together this matches `load_program_images` in
   [`verif/cocotb_tests/test_real_program.py`](../../../verif/cocotb_tests/test_real_program.py).
   The same visibility file exposes the simulation-only assertion probes
   on the cached tier's NIC engine and DMA bridge. The common visibility
@@ -278,7 +282,7 @@ transmitter to become idle and compares the entire decoded sequence.
 | `DRAIN_CYCLES` | `0` (`10000` for `hello_world`) | Extra cycles simulated after `STOP_MARKER` appears |
 | `ASSERTIONS` | `1` | Compile SystemVerilog assertions (`1` or `0`) |
 | `SAVABLE` | `0` | Compile Verilator `--savable` checkpoint support (`1` or `0`) |
-| `RANDOM_START` | `0` | Enable Verilator seeded random power-up state (`--x-assign unique --x-initial unique --x-initial-edge +define+FROST_RANDOM_START`), cycle-18 data/DDR image reload via `frost_native_random_start.vlt`, and `_r1` model tagging (`1` or `0`). Seed runs with `FROST_RANDOM_START_VERILATOR_SEED`, `FROST_RANDOM_START_SEED`, or direct `+verilator+rand+reset+2 +verilator+seed+<N>` plusargs without rebuilding. Checkpoints (`--save`, `--save-at`, `--restore`) require saved cycle `>= 19` (after the cycle-18 reload). |
+| `RANDOM_START` | `0` | Enable Verilator seeded random power-up state (`--x-assign unique --x-initial unique --x-initial-edge +define+FROST_RANDOM_START`), cycle-18 reload of the instruction, data and DDR images via `frost_native_random_start.vlt`, and `_r1` model tagging (`1` or `0`). Seed runs with `FROST_RANDOM_START_VERILATOR_SEED`, `FROST_RANDOM_START_SEED`, or direct `+verilator+rand+reset+2 +verilator+seed+<N>` plusargs without rebuilding. Checkpoints (`--save`, `--save-at`, `--restore`) require saved cycle `>= 19` (after the cycle-18 reload). |
 | `RUNTIME_DDR` | `0` | Compile with `+define+FROST_RUNTIME_DDR` and `_d1` model tagging (`1` or `0`) so runtime `+DDR_MODEL_*` / `+ddr_*` plusargs (including `FROST_DDR_TIMING_ARGS` and `FROST_DDR_PROFILE_ARGS`) select DDR timing, stalls, watchdogs, and channel seeds without rebuilding. Leaving `RUNTIME_DDR` unset implicitly enables it when any individual `DDR_MODEL_STRESS`, `DDR_MODEL_MAX_STALL`, `DDR_MODEL_WATCHDOG`, or `DDR_MODEL_SEED_*` variable is set; explicitly passing `RUNTIME_DDR=0` alongside any of those knobs is rejected by Make. |
 | `DDR_MODEL_LATENCY` | `80` | Behavioral DDR base latency (`-GDDR_MODEL_LATENCY`). Always validated unconditionally as an unsigned ASCII decimal integer in `0..65535`, even when `DDR_MODEL_LATENCY_JITTER` and `DDR_MODEL_REORDER` are unset. |
 | `DDR_MODEL_LATENCY_JITTER`, `DDR_MODEL_REORDER` | unset | Optional elaboration overrides (`-GDDR_MODEL_LATENCY_JITTER` in `0..65535`, `-GDDR_MODEL_REORDER` in `0..1`, validated together with `DDR_MODEL_LATENCY` against the 16-bit total delay limit `<= 65535`). Omitted when unset so default builds stay unchanged. |
