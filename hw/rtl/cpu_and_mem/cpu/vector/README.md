@@ -628,10 +628,12 @@ edge as the older instruction's last read. Explicit sources, including
 the reduction seed and `v0` when masked, must be clear of earlier writes.
 When an instruction needs its old destination, that input must also be
 clear, except for in-place late-`z` MACs (`vmacc`, `vnmsac`, `vdot4*`, and
-`vwmacc*`; never `vmadd`/`vnmsub` or non-MAC widening products). A dedicated
-10-deep multiplier bypass ring forwards Stage-6 multiplier writes per byte into
-Stage-5 non-widening and Stage-6 widening accumulators across distances `1..10`,
-while every multiply beat refreshes `old_vd` directly from VRF port 2 so
+`vwmacc*`; never `vmadd`/`vnmsub` or non-MAC widening products). The Stage-5
+non-widening accumulator and the addend entering the Stage-6 widening
+accumulator both take the newest matching write per byte. The current
+Stage-6 result supplies distance `1`. The first nine entries of the
+multiplier bypass ring supply distances `2..10`. Every multiply beat
+refreshes `old_vd` directly from VRF port 2 so
 distances `>= 11` read committed VRF even across `VLEN=512` upper halves. Active
 overlap requires matching destination base and widening width, and draining
 non-multiplier writes (`tail_wr_non_mul`), explicit sources, and `v0` retain

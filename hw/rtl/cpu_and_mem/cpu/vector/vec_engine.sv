@@ -31,7 +31,8 @@
   used) has a pending write in the pipeline.
 
   vec_int_exec executes integer multiply/MAC/packed dot (up to four 64-bit
-  lanes per pipelined beat with Stage-5/Stage-6 late-z accumulator bypass),
+  lanes per pipelined beat with Stage-5 forwarding into the lane adders
+  and the registered widening addend),
   reductions (pipelined 128-bit lane at VLEN 128 or 256-bit lane at VLEN
   256/512 with SEW-aware early exit), packed mask
   logic (64 mask bits per cycle), and fixed-point, extension, divide, mask-scan

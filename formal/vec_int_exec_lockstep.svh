@@ -3240,7 +3240,9 @@ always_comb begin
         end
       end
       assert (dut.mul_late_z_en == '0);
-      assert (dut.wide_wb == dut.wide_wb_raw);
+      // A standalone multiply must take its own addend unchanged
+      // at the input to the last stage, even for adjacent beats.
+      assert (dut.wide_addend_next == dut.wide_addend_q[5]);
     end else begin
       // ---------------------------------------------------------------------
       // 4f. Active 4-lane dynamic-dispatch divide pool transaction (div_txn_q)

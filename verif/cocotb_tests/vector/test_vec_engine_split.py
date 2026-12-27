@@ -1288,7 +1288,7 @@ async def test_mul_4x_d11_upper_refresh(dut: Any) -> None:
 
 @cocotb.test()
 async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
-    """Verify legal vwmacc -> non-accumulating WAW overwrite and narrow d=1 bypass."""
+    """Check wide WAW overwrite and distance-one forwarding to both MAC widths."""
     vlen = len(dut.o_xr_data)
     rng = random.Random(0x5A17 + vlen)
     model = await reset_and_load(dut, vlen, rng)
@@ -1370,6 +1370,10 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
                     pb = signed_val((b >> (8 * j)) & 0xFF, 8)
                     tot = (tot + pa * pb) & 0xFFFFFFFF
                 model.set_elem(vd, i, 32, tot)
+            elif f6 == 0x3B:  # vwmul
+                model.set_elem(
+                    vd, i, 2 * sew, (signed_val(a, sew) * signed_val(b, sew)) & dm
+                )
             elif f6 == 0x3D:  # vwmacc
                 c = get_e(vd, i, 2 * sew)
                 model.set_elem(
@@ -1404,14 +1408,20 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
             gm_v = int(dut.u_int_exec.gm_valid_q.value)
             if not ((gm_v >> (ms - 2)) & 1):
                 return
-            s2_wide, _s2_mac, s2_swap_ac, s2_vd, s2_lane = decode_tag(
+            s2_wide, s2_mac, s2_swap_ac, s2_vd, s2_lane = decode_tag(
                 int(dut.u_int_exec.s2_tag.value)
             )
-            if s2_wide or s2_swap_ac:
+            if (s2_wide and not s2_mac) or s2_swap_ac:
                 return
             s2_shift = mul_act_w if (vlen == 512 and (s2_lane & 1)) else 0
             s2_be = int(dut.u_int_exec.be_q[ms - 2].value) << s2_shift
-            late_en_reg = int(dut.u_int_exec.mul_late_z_en.value) << s2_shift
+            # The wide adder takes its own forwarded addend. Count the live
+            # overlap independently of the result and check the data below.
+            late_en_reg = (
+                s2_be
+                if s2_wide
+                else int(dut.u_int_exec.mul_late_z_en.value) << s2_shift
+            )
 
             # Direct Stage-6 -> Stage-5 d=1 forwarding requires matching vd and
             # overlapping written (gm_wbe_next) & consumed (be_q[ms-2]) bytes.
@@ -1420,7 +1430,7 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
                 wb_wide, wb_mac, _wb_swap_ac, wb_vd, _wb_lane = decode_tag(
                     int(dut.u_int_exec.wb.value)
                 )
-                if not (wb_wide and wb_mac) and wb_vd == s2_vd:
+                if (s2_wide or not (wb_wide and wb_mac)) and wb_vd == s2_vd:
                     gm_wbe = int(dut.u_int_exec.gm_wbe_next.value)
                     direct_mask = gm_wbe & s2_be & late_en_reg
                     if direct_mask:
@@ -1565,9 +1575,27 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
         f"expected direct d=1 vdot4 ({exp_d1_bytes}B, 0 ring), "
         f"got d1={d1_vdot4} bytes={d1b_vdot4} ring={ring_vdot4}"
     )
+    # 4. At the split engine boundary the last m2 vwmul beat can feed
+    # the first m1 vwmacc beat directly. Stop in v10 (low half for VLEN=512).
+    wide_vl = min(256, vlen) // 32
+    prod_wvl = 2 * epr32 + wide_vl
+    for r in (8, 9, 10, 11, 16, 17, 24, 25):
+        await write_reg(r, rng.getrandbits(vlen))
+    d1_wide, d1b_wide, ring_wide = await run_checked(
+        [
+            (enc_opm(0x3B, 2, 16, 1, prod_wvl, 1, 8, 24, 16), True),
+            (enc_opm(0x3D, 2, 16, 0, wide_vl, 1, 10, 24, 16), False),
+        ],
+        f"m2_vwmul_v8_vl{prod_wvl}_to_m1_vwmacc_v10_vl{wide_vl}_d1",
+    )
+    assert (d1_wide, d1b_wide, ring_wide) == (1, exp_d1_bytes, 0), (
+        f"expected direct d=1 vwmacc ({exp_d1_bytes}B, 0 ring), "
+        f"got d1={d1_wide} bytes={d1b_wide} ring={ring_wide}"
+    )
     dut._log.info(
         "test_mul_4x_wide_waw_overwrite VLEN=%d PASSED "
-        "(direct d1_vmacc=%d/%dB ring=%d, d1_vdot4=%d/%dB ring=%d)",
+        "(direct d1_vmacc=%d/%dB ring=%d, d1_vdot4=%d/%dB ring=%d, "
+        "d1_vwmacc=%d/%dB ring=%d)",
         vlen,
         d1_vmacc,
         d1b_vmacc,
@@ -1575,6 +1603,9 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
         d1_vdot4,
         d1b_vdot4,
         ring_vdot4,
+        d1_wide,
+        d1b_wide,
+        ring_wide,
     )
 
 
