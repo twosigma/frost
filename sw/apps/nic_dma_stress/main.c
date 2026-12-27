@@ -284,7 +284,9 @@ static int test_stress(uint32_t mode, uint32_t pass, const char *name)
             return 0;
         }
     }
-    __asm__ volatile("fence i, r" ::: "memory");
+    /* The DMA completion is an MMIO input, but NIC descriptor DONE is
+     * a cached read. Order both before checking their payloads. */
+    __asm__ volatile("fence ir, r" ::: "memory");
     for (uint32_t n = 0; n < DMA_TOTAL_LEN / 8u; n++) {
         if (dst[n] != dma_word(n, pass)) {
             uart_printf("%s: DMA word %u mismatch\n", name, n);
