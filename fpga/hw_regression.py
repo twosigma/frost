@@ -20,10 +20,10 @@ Apps rebuild and load through JTAG; UART checks and score gates determine pass.
 CoreMark runs both data sets for each compiler setting and environment.
 The Debian variants follow the checks in the same console session.
 Interactive diagnostics and apps needing a 10G link partner are excluded.
-The ``debug_port`` stage exercises the debug transport through OpenOCD (halt,
-read dpc, resume), confirms the hart is running in a separate OpenOCD process,
-and runs only when ``FROST_JTAG_SERIAL`` names the JTAG cable; otherwise it is
-reported as skipped.
+The ``debug_port`` stage checks DMI hard reset, halt, dpc and resume through
+OpenOCD (requiring a DTM that clears DMI capture on ``dmihardreset``),
+and confirms the hart is running in a separate OpenOCD process. The stage runs
+when ``FROST_JTAG_SERIAL`` names the JTAG cable and reports skipped otherwise.
 ``perf_off_test`` requires a bitstream built without ``--perf-counters``.
 ``irq_take_hold_test`` checks timer interrupt progress and LR/SC in low BRAM.
 It uses the normal UART verdict and stage timeout.

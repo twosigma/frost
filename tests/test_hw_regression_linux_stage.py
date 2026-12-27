@@ -4960,7 +4960,7 @@ def test_d1_sigkill_and_duplicate_state_left_always_confirm(
 
 
 def test_d2_dtmcs_after_does_not_clear_sticky_error_and_polling_is_restored() -> None:
-    """D2: hw_debug_check.tcl switches polling off/on and keeps dtmcs_after raw."""
+    """D2: check hard resets, raw dtmcs_after and polling restoration."""
     openocd = shutil.which("openocd")
     if openocd is None:
         pytest.skip("openocd is not installed")
@@ -4975,6 +4975,9 @@ set cur_state "running"
 set last_ir 0
 set dtmcs_reads 0
 set dmireset_writes 0
+set hardreset_states {{}}
+set pending_read 0
+set dmi_reply 0
 set raw_scan_poll_states {{}}
 set dmireset_had_ir {{}}
 
@@ -5002,15 +5005,35 @@ proc irscan {{tap ir}} {{
 }}
 proc drscan {{tap bits val}} {{
     global last_ir dtmcs_reads dmireset_writes mode poll_state raw_scan_poll_states dmireset_had_ir
+    global hardreset_states pending_read dmi_reply
     lappend raw_scan_poll_states $poll_state
+    set ir $last_ir
+    set last_ir 0
+    if {{$bits == 41 && $ir == 0x23}} {{
+        set capture $dmi_reply
+        if {{$val == ((0x11 << 34) | 5)}} {{
+            set pending_read 1
+        }} elseif {{$val == ((0x12 << 34) | 1) && !$pending_read}} {{
+            set dmi_reply [expr {{(0x12 << 34) | (0x002017b4 << 2)}}]
+        }} elseif {{$val != 0}} {{
+            error "unexpected raw DMI request $val"
+        }}
+        return [format %011x $capture]
+    }}
+    if {{$bits != 32 || $ir != 0x22}} {{ error "bad raw scan IR $ir width $bits" }}
     if {{$val == 0x10000}} {{
         incr dmireset_writes
-        lappend dmireset_had_ir $last_ir
-        set last_ir 0
+        lappend dmireset_had_ir $ir
+        return "00003071"
+    }}
+    if {{$val == 0x20000}} {{
+        set state [expr {{$pending_read ? "pending" : "idle"}}]
+        lappend hardreset_states $state
+        set pending_read 0
+        if {{$mode ne "stale_$state"}} {{ set dmi_reply 0 }}
         return "00003071"
     }}
     incr dtmcs_reads
-    set last_ir 0
     if {{$mode eq "initial_sticky" && $dtmcs_reads == 1}} {{
         return "00003c71"
     }}
@@ -5020,16 +5043,18 @@ proc drscan {{tap bits val}} {{
     return "00003071"
 }}
 proc riscv {{args}} {{
-    global cur_state
+    global cur_state dmi_reply
     if {{[lindex $args 0] eq "dmi_read"}} {{
         set addr [lindex $args 1]
         if {{$addr == 0x11}} {{
-            return [expr {{$cur_state eq "halted" ? 0x00430382 : 0x00430c82}}]
+            set data [expr {{$cur_state eq "halted" ? 0x00430382 : 0x00430c82}}]
+            set dmi_reply [expr {{($addr << 34) | ($data << 2)}}]
+            return $data
         }}
-        if {{$addr == 0x12}} {{ return 0x002017b4 }}
     }}
     return ""
 }}
+proc runtest {{clocks}} {{}}
 proc halt {{}} {{
     global cur_state
     set cur_state "halted"
@@ -5052,7 +5077,7 @@ if {{$mode eq "fail_recover_resume"}} {{
 }} else {{
     frost_debug_check
 }}
-puts stderr "META poll_end=$poll_state poll_hist=$poll_history dmireset=$dmireset_writes dmireset_ir=$dmireset_had_ir scan_polls=$raw_scan_poll_states state=$cur_state"
+puts stderr "META poll_end=$poll_state poll_hist=$poll_history dmireset=$dmireset_writes dmireset_ir=$dmireset_had_ir hardreset=$hardreset_states scan_polls=$raw_scan_poll_states state=$cur_state"
 """
         done = hw.subprocess.run(
             [
@@ -5088,7 +5113,10 @@ puts stderr "META poll_end=$poll_state poll_hist=$poll_history dmireset=$dmirese
     rc, out, err = run_tcl("initial_sticky")
     assert rc == 0, err
     assert "poll_end=on poll_hist=off on dmireset=1 dmireset_ir=34" in err
-    assert "scan_polls=off off off off off off off off" in err
+    assert "hardreset=pending idle scan_polls=" in err
+    assert set(err.partition("scan_polls=")[2].partition(" state=")[0].split()) == {
+        "off"
+    }
     ok, note = hw.judge_debug_output(out)
     assert ok, f"{note}\n{out}\n{err}"
 
@@ -5105,6 +5133,13 @@ puts stderr "META poll_end=$poll_state poll_hist=$poll_history dmireset=$dmirese
     assert "FROST_DEBUG_ERR: resume failed\n" in out
     ok, note = hw.judge_debug_recovery(out, "", False, 0)
     assert not ok and "resume failed" in note
+
+    for state in ("pending", "idle"):
+        rc, out, err = run_tcl(f"stale_{state}")
+        assert rc == 0, err
+        assert "poll_end=on" in err and "state=running" in err
+        ok, note = hw.judge_debug_output(out)
+        assert not ok and f"{state} dmihardreset left DMI capture" in note
 
 
 @pytest.mark.parametrize(
@@ -5477,8 +5512,10 @@ def test_the_debug_script_loads_in_openocd() -> None:
             "-c",
             'puts "DEFINED [info commands frost_debug_check] '
             "[info commands frost_debug_check_steps] "
-            "[info commands frost_debug_read_dtmcs] "
+            "[info commands frost_debug_scan_dtmcs] "
             "[info commands frost_debug_clean_dtmcs] "
+            "[info commands frost_debug_scan_dmi] "
+            "[info commands frost_debug_hardreset_hartinfo] "
             '[info commands frost_debug_recover]"',
             "-c",
             "shutdown",
@@ -5491,7 +5528,8 @@ def test_the_debug_script_loads_in_openocd() -> None:
     assert done.returncode == 0, done.stdout + done.stderr
     assert (
         "DEFINED frost_debug_check frost_debug_check_steps "
-        "frost_debug_read_dtmcs frost_debug_clean_dtmcs frost_debug_recover"
+        "frost_debug_scan_dtmcs frost_debug_clean_dtmcs frost_debug_scan_dmi "
+        "frost_debug_hardreset_hartinfo frost_debug_recover"
     ) in done.stdout + done.stderr
 
 

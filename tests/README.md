@@ -3222,6 +3222,9 @@ reads the cache profiling counters that way with `fpga/debug/cache_counters.py`,
 and `hw_debug_check_openocd` runs the debug-port check and confirmation
 procedures of `hw_regression.py` (`fpga/debug/hw_debug_check.tcl`: dtmcs, halt,
 dpc, resume, and separate running-state confirmation) on the simulated core.
+The bench suppresses one raw DMI reply pulse to keep the request outstanding
+at `dmihardreset`. It also checks that the second reset finds DMI idle. Both
+resets require a cleared capture and a successful `hartinfo` read.
 If OpenOCD is missing, cocotb marks each affected session skipped in XML.
 Missing `${RISCV_PREFIX}gdb` skips only the GDB session. The CLI and pytest
 report a skip when every selected session skips. CI sets
@@ -4501,7 +4504,7 @@ and `vstart` in the M-mode handler. `vec_mem_test_v256` checks Bare `x0` stride,
 zero extension of narrow indices, and the fault address and alignment of a
 four-field segment at the end of low BRAM. The `vec_mem_test` variants check
 masked aligned 16 B and 32 B loads at each element width, including 16 B loads
-from the upper half of a sector. Empty, full, alternating and last-element
+from the upper half of a sector. Empty, full, sparse and last-element
 masks check loaded, inactive and tail elements against scalar values.
 
 The `vec_stride_test_v128`, `vec_stride_test_v256`, and `vec_stride_test_v512`
