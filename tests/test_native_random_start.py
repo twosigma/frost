@@ -571,7 +571,7 @@ endmodule
 
 module cpu_ooo (input logic i_clk);
   logic dbg_trap_taken_q /* verilator public_flat_rd */ = 1'b0;
-  logic [1:0] instruction_retired_count = 2'd0;
+  logic [1:0] instruction_retired_count = 2'd1;
   logic [1:0] commit_branch_retired_count = 2'd0;
   logic [1:0] commit_branch_mispredict_count = 2'd0;
   sub_tomasulo u_tomasulo (.i_clk(i_clk));
@@ -617,6 +617,7 @@ module soc_top (
   int unsigned cycle_q = 0;
   logic [3:0] fetch_q;
   logic [63:0] fetched;
+  logic [31:0] readback;
   initial begin
     for (int i = 0; i < 32; i++) image[i] = '0;
     $readmemh("sw.mem", image);
@@ -632,6 +633,7 @@ module soc_top (
       .i_port_a_byte_address(4 * cycle_q),
       .i_port_a_write_data(~image[cycle_q[4:0]]),
       .i_port_a_write_enable(cycle_q < 16),
+      .o_port_a_read_data(readback),
       .i_port_b_clk(i_clk),
       .i_port_b_rst(1'b0),
       .i_port_b_enable(1'b1),
@@ -643,9 +645,13 @@ module soc_top (
   always_ff @(posedge i_clk) begin
     cycle_q <= cycle_q + 1;
     fetch_q <= cycle_q[3:0];
-    if (cycle_q > 20) begin
+    if (cycle_q > 19) begin
       assert (fetched == {image[{1'b0, fetch_q + 4'd1}], image[{1'b0, fetch_q}]})
       else $error("cycle-18 instruction_memory reload did not restore sw.mem");
+      // Port B takes three instruction bits from the compressed shadow.
+      // Port A reads the complete backing word without that substitution.
+      assert (readback == image[{1'b0, fetch_q}])
+      else $error("cycle-18 instruction_memory reload left cold bank data corrupt");
     end
   end
 endmodule
@@ -696,6 +702,7 @@ module frost (
   logic [2:0] reset_div4_synchronizer_shift_register;
   logic       uart_write_enable_from_cpu;
   logic [7:0] uart_write_data_from_cpu;
+  assign reset_synchronized = !i_rst_n;
 
   logic [63:0] data_word0;
   sub_subsystem cpu_and_memory_subsystem (.i_clk(i_clk), .o_word0(data_word0));
@@ -740,10 +747,10 @@ endmodule
 """
 
 
-def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolation(
-    tmp_path: Path,
-) -> None:
-    """Verify live Verilator random-start seeding, cycle-18 reload, and checkpoint checks."""
+def _build_synthetic_random_start(
+    tmp_path: Path, *, savable: bool
+) -> tuple[Path, Path]:
+    """Build the real instruction-memory model and write independent input images."""
     if shutil.which("verilator") is None:
         pytest.skip("verilator is not installed in this environment")
 
@@ -762,6 +769,10 @@ def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolat
         if cxx == "clang++"
         else ""
     )
+    save_options = (
+        ["--savable", "-FI", str(NATIVE_CHECKPOINT_SERIALIZERS)] if savable else []
+    )
+    save_cflag = "-DFROST_NATIVE_SAVABLE" if savable else ""
     subprocess.run(
         [
             "verilator",
@@ -789,15 +800,13 @@ def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolat
             "unique",
             "--x-initial-edge",
             "+define+FROST_RANDOM_START",
-            "--savable",
-            "-FI",
-            str(NATIVE_CHECKPOINT_SERIALIZERS),
+            *save_options,
             "-Wno-UNUSED",
             "-LDFLAGS",
             "-lcrypto",
             "-CFLAGS",
             f"-std=c++17 -DFROST_COMPILED_THREADS=1 -DFROST_NATIVE_ASSERTIONS "
-            f"-DFROST_NATIVE_RANDOM_START -DFROST_NATIVE_SAVABLE {extra_cflags}",
+            f"-DFROST_NATIVE_RANDOM_START {save_cflag} {extra_cflags}",
             str(NATIVE_MAIN_CPP),
             str(SIM_ASSERTIONS_CPP),
         ],
@@ -835,6 +844,42 @@ def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolat
         "cafebabe12345678\n0000000000000000\n", encoding="utf-8"
     )
     (mem_dir / "sw_ddr.mem").write_text("00000000\n", encoding="utf-8")
+    return binary, mem_dir
+
+
+def test_synthetic_startup_smoke_reloads_instruction_memory_without_savable(
+    tmp_path: Path,
+) -> None:
+    """The smoke branch restores the banks in a build with no checkpoint support."""
+    binary, mem_dir = _build_synthetic_random_start(tmp_path, savable=False)
+    summary_path = tmp_path / "smoke.json"
+    proc = subprocess.run(
+        [
+            str(binary),
+            "--startup-smoke",
+            "--mem-dir",
+            str(mem_dir),
+            "--summary-json",
+            str(summary_path),
+            "+verilator+seed+101",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "STARTUP_SMOKE_PASS" in proc.stdout
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert summary["passed"] is True and summary["assertions_armed"] is True
+
+
+def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolation(
+    tmp_path: Path,
+) -> None:
+    """Verify live Verilator random-start seeding, cycle-18 reload, and checkpoint checks."""
+    binary, mem_dir = _build_synthetic_random_start(tmp_path, savable=True)
 
     def run_once(tag: str, *extra: str) -> tuple[str, dict[str, object]]:
         uart_path = tmp_path / f"{tag}.uart"
