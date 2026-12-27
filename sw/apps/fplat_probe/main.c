@@ -4,12 +4,12 @@
  * This bare-metal floating-point latency and throughput probe prints
  * cycles per operation, in hundredths, for dependent add/subtract, multiply,
  * FMA (through the addend and through the multiplicand), and divide chains,
- * for a square-root/add pair, and for independent add, multiply and FMA
- * streams at both precisions. FP load-to-use measures fld and fmv.x.d
- * per ring node against ld on the same ring. All rows check result bits or
- * pointers, retired instructions and minimum cycles. FPLAT_LIMITS caps the
- * dependent add, multiply, FMA and divide figures, the three independent
- * streams, and FP load-to-use.
+ * for a square-root/add pair and independent add, multiply and FMA streams
+ * at both precisions, and for dependent square roots at all three precisions.
+ * FP load-to-use measures fld and fmv.x.d per ring node against ld on the
+ * same ring. All rows check result bits or pointers, retired instructions
+ * and minimum cycles. FPLAT_LIMITS caps dependent add, multiply, FMA
+ * and divide, the three independent streams and FP load-to-use.
  */
 #include "uart.h"
 #include <stdint.h>
@@ -20,7 +20,8 @@ struct result {
 typedef unsigned long loop(unsigned long, const void *, unsigned long, struct result *);
 extern loop fadd_dep_s, fadd_dep_d, fmul_dep_s, fmul_dep_d, fmadd_acc_s, fmadd_acc_d, fmadd_mul_s,
     fmadd_mul_d, fdiv_dep_s, fdiv_dep_d, fsqrt_pair_s, fsqrt_pair_d, fadd_thr_s, fadd_thr_d,
-    fmul_thr_s, fmul_thr_d, fmadd_thr_s, fmadd_thr_d, fld_chase, ld_chase;
+    fmul_thr_s, fmul_thr_d, fmadd_thr_s, fmadd_thr_d, fld_chase, ld_chase, fsqrt_dep_h, fsqrt_dep_s,
+    fsqrt_dep_d;
 
 /* Doubles at 0, singles at byte 128; the slots match loops.S. */
 static union {
@@ -155,10 +156,19 @@ int main(void)
     const struct test ld = {"ld_node", ld_chase, 2, 0, (unsigned long) &ring[0]};
     measure(&fld, ring, RING_NODES / 16, 0x7880);
     measure(&ld, ring, RING_NODES / 32, 0x7881);
+    /* sqrt(1 - u) rounds back to 1 - u under RNE, where u is the spacing
+     * immediately below 1. Each iteration needs the full root precision. */
+    static const struct test roots[] = {
+        {"fsqrt_dep_h", fsqrt_dep_h, 2, 0, 0xffffffffffff3bfful},
+        {"fsqrt_dep_s", fsqrt_dep_s, 2, 0, 0xffffffff3f7ffffful},
+        {"fsqrt_dep_d", fsqrt_dep_d, 2, 0, 0x3feffffffffffffful},
+    };
+    for (unsigned i = 0; i < sizeof roots / sizeof roots[0]; i++)
+        measure(&roots[i], &roots[i].expected, 1, 0x7890 + i);
     if (failures) {
         uart_printf("<<FAIL>> %d failed FP probe checks\n", failures);
         return 1;
     }
-    uart_puts("FPLAT <<PASS>>\n");
+    uart_puts("<<PASS>>\n");
     return 0;
 }

@@ -261,10 +261,10 @@ def test_div_unit_latency_oracle_fails_when_g_div_unit_scope_is_hidden() -> None
 @pytest.mark.parametrize(
     ("case_index", "delta"),
     [
-        (0, 1),  # normal FSQRT_H (11 -> 12)
-        (2, -1),  # normal FSQRT_D (32 -> 31)
-        (5, 1),  # power-of-4 FSQRT_D (5 -> 6)
-        (12, 1),  # exact square rem==0 FSQRT_H (7 -> 8)
+        (0, 1),  # normal FSQRT_H (8 -> 9)
+        (2, -1),  # normal FSQRT_D (22 -> 21)
+        (5, 1),  # power-of-4 FSQRT_D (4 -> 5)
+        (12, 1),  # exact square rem==0 FSQRT_H (6 -> 7)
         (17, 1),  # normal FDIV_D (19 -> 20)
         (23, -1),  # subnormal power-of-2 FDIV_D (6 -> 5)
         (26, 1),  # exact x/x FDIV_D (7 -> 8)

@@ -829,10 +829,13 @@ async def test_live_integer_wake_at_fp_guard_reopen(dut: Any, late: int) -> None
                 src3_ready=True,
             )
 
-    # The square root stays busy throughout. Only the store with independent
-    # data leaves MEM_RS, starting the quiet interval with one row occupied.
-    # It leaves on edge 0. A short cooldown needs the chain before that edge,
-    # so the memory port stays closed until then.
+    # Only the independent store leaves MEM_RS on edge 0. Keep the
+    # square root in FP_RS for the first half of the quiet interval.
+    # The shorter root then keeps the engine busy through all three
+    # reopening offsets and the final eight edges of the check.
+    # A short cooldown needs the chain before edge 0.
+    release_fp = reopen // 2
+    iface.set_fu_ready(RS_FP, False)
     iface.set_fu_ready(RS_MEM, min(chain) >= 0)
     iface.drive_rs_dispatch(
         RS_FP,
@@ -863,11 +866,14 @@ async def test_live_integer_wake_at_fp_guard_reopen(dut: Any, late: int) -> None
     results = []
     for edge in range(1, reopen + 9):
         enter_chain(edge)
+        iface.set_fu_ready(RS_FP, edge >= release_fp)
         if edge == renew:
             store(second)
         await iface.step()
         iface.clear_rs_dispatch()
-        assert dut.fp_busy.value
+        assert iface.rs_count_for(RS_FP) == int(edge < release_fp)
+        assert bool(dut.fp_rs_issue_staged.value) == (edge == release_fp)
+        assert bool(dut.fp_busy.value) == (edge > release_fp)
         assert iface.rs_count_for(RS_MEM) == 1 + (edge >= renew)
         # The guard samples the resident count before the edge.
         assert bool(dut.int_b2b_allow_q.value) == (reopen <= edge <= renew), edge

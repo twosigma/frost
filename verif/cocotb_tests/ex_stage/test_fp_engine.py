@@ -642,6 +642,33 @@ def _sig_patterns(rng: random.Random, bits: int) -> list[int]:
 
 
 @cocotb.test()
+async def test_root_digit_boundaries(dut: Any) -> None:
+    """Exact squares and adjacent inputs at every first radix-8 digit transition."""
+    await setup(dut)
+    inj = Injector(dut)
+    for suffix, width, encode in (("H", 16, hp), ("S", 32, sp), ("D", 64, dp)):
+        high = MASK64 ^ ((1 << width) - 1)
+        for rm in ROUNDING_MODES:
+            # A prefix of 1 followed by digit d represents (8 + d) / 8.
+            # Include the carry from digit 7 to the next binade. Each exact
+            # square clears sticky and its two neighbors require rounding.
+            for n in range(8, 17):
+                square = encode(n * n / 64)
+                for delta in (-1, 0, 1):
+                    await inj.run(f"FSQRT_{suffix}", rm, high | (square + delta))
+            for raw in (1, 2, 3, 7, 8, 9):
+                await inj.run(f"FSQRT_{suffix}", rm, high | raw)
+            # Division by two puts odd subnormal numerators exactly halfway
+            # between adjacent results, with both parities of the lower one.
+            for raw in (1, 3, 5, 7):
+                await inj.run(f"FDIV_{suffix}", rm, high | raw, high | encode(2.0))
+            if high:
+                await inj.run(f"FSQRT_{suffix}", rm, encode(2.0))
+    _check_counters(dut, inj.count)
+    dut._log.info("root digit and division midpoint vectors: %d", inj.count)
+
+
+@cocotb.test()
 async def test_mul_div_boundaries(dut: Any) -> None:
     """FMUL, FMA and FDIV near ties, with exact quotients, and across the range limits."""
     await setup(dut)
@@ -758,25 +785,25 @@ LATENCY_LIMITS = {
 
 EXPECTED_DIV_UNIT_LATENCY_CHECKS = 30
 EXACT_DIV_UNIT_LATENCY_CASES: tuple[tuple[str, int, int, int], ...] = (
-    # Normal non-exact FSQRT (11 / 18 / 32)
-    ("FSQRT_H", box16(hp(1.375)), 0, 11),
-    ("FSQRT_S", box(sp(1.375)), 0, 18),
-    ("FSQRT_D", dp(1.375), 0, 32),
-    # Exact power-of-4 FSQRT (5 normal, 6 subnormal)
-    ("FSQRT_H", box16(hp(4.0)), 0, 5),
-    ("FSQRT_S", box(sp(4.0)), 0, 5),
-    ("FSQRT_D", dp(0.25), 0, 5),
+    # Normal non-exact FSQRT (8 / 12 / 22)
+    ("FSQRT_H", box16(hp(1.375)), 0, 8),
+    ("FSQRT_S", box(sp(1.375)), 0, 12),
+    ("FSQRT_D", dp(1.375), 0, 22),
+    # Exact power-of-4 FSQRT (4 normal, 6 subnormal)
+    ("FSQRT_H", box16(hp(4.0)), 0, 4),
+    ("FSQRT_S", box(sp(4.0)), 0, 4),
+    ("FSQRT_D", dp(0.25), 0, 4),
     ("FSQRT_H", box16(0x0001), 0, 6),  # 2^-24 -> 2^-12
     ("FSQRT_S", box(0x0000_0002), 0, 6),  # 2^-148 -> 2^-74
     ("FSQRT_D", 0x0000_0000_0000_0001, 0, 6),  # 2^-1074 -> 2^-537
-    # Subnormal non-pow4 FSQRT (12 / 19 / 33)
-    ("FSQRT_H", box16(0x0002), 0, 12),
-    ("FSQRT_S", box(0x0000_0001), 0, 19),
-    ("FSQRT_D", 0x0000_0000_0000_0002, 0, 33),
-    # Exact square rem==0 early-out (7 cycles)
-    ("FSQRT_H", box16(hp(9.0)), 0, 7),
-    ("FSQRT_S", box(sp(9.0)), 0, 7),
-    ("FSQRT_D", dp(9.0), 0, 7),
+    # Subnormal non-pow4 FSQRT (10 / 14 / 24)
+    ("FSQRT_H", box16(0x0002), 0, 10),
+    ("FSQRT_S", box(0x0000_0001), 0, 14),
+    ("FSQRT_D", 0x0000_0000_0000_0002, 0, 24),
+    # Exact square rem==0 early-out (6 cycles)
+    ("FSQRT_H", box16(hp(9.0)), 0, 6),
+    ("FSQRT_S", box(sp(9.0)), 0, 6),
+    ("FSQRT_D", dp(9.0), 0, 6),
     # Normal FDIV (9 / 12 / 19)
     ("FDIV_H", box16(hp(1.375)), box16(hp(3.0625)), 9),
     ("FDIV_S", box(sp(1.375)), box(sp(3.0625)), 12),
@@ -1136,6 +1163,15 @@ async def test_kill_leaves_no_residue(dut: Any) -> None:
         ("FDIV_H", box16(hp(1.0)), box16(hp(3.0)), 0),
         ("FSQRT_H", box16(hp(2.0)), 0, 0),
     ]
+    # Non-square subnormals visit NORM and SETUP as well as every root step.
+    if hasattr(dut, "g_div_unit"):
+        vectors.extend(
+            [
+                ("FSQRT_H", box16(3), 0, 0),
+                ("FSQRT_S", box(3), 0, 0),
+                ("FSQRT_D", 3, 0, 0),
+            ]
+        )
     if os.getenv("FROST_TEST_BF16"):
         vectors.extend(
             [

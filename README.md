@@ -430,10 +430,11 @@ none of the strings.
   FP operand for vector instructions. For normal operands, a unified
   divider/square-root unit runs
   radix-16 division in 9, 12, and 19 cycles (half, single, and double
-  precision) and radix-4 square root in 11, 18, and 32 cycles, with 5-cycle
-  shortcuts for power-of-2 divisors and exact power-of-4 radicands and
-  7+-cycle registered zero-remainder exits. The engine handles conversions and
-  rounding. Integer-to-FP conversion takes four cycles, or two for zero.
+  precision) and radix-8 square root in 8, 12, and 22 cycles. Power-of-two
+  divisors take five cycles and exact power-of-four roots take four.
+  A zero remainder can end division after seven cycles or a root after
+  six. The engine handles conversions and rounding. Integer-to-FP conversion
+  takes four cycles, or two for zero.
   FP-to-integer conversion takes three cycles for zero, NaN, infinity and
   inputs rejected by the exponent and sign check. Other inputs take five
   cycles, including overflows detected after rounding. `FCVTMOD.W.D` uses a

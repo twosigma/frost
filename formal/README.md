@@ -5217,13 +5217,16 @@ digit as a candidate, independently checks that subtracting its divisor
 multiple leaves a residual in `[0, divisor)`, and models the power-of-2
 divisor shortcut, registered zero-remainder early exit, and four-step
 half-precision alignment. For scalar square root (`SCALAR_ROOT=1`), the
-checker treats each radix-4 root digit `d` in `0..3` as a candidate and
-independently checks `0 <= rem_sh - (8*Q*d + d^2) <= 2*(4*Q + d)` without a
-multiplier, along with the exact power-of-4 setup shortcut and registered
-zero-remainder early exit. All three checkers use the independent rounding,
-tininess and special-case oracle at writeback. The 3,540-second limit for
-`scalar64_bmc` covers 2.2 times its 1,244.025-second local pass scaled by
-1.28 for three workers. All nine covers retain 72 frames.
+checker treats each radix-8 root digit `d` in `0..7` as a candidate. It
+checks all seven trial signs against constant multiples of the reference
+prefix and proves `0 <= rem_sh - (16*Q*d + d^2) <= 2*(8*Q + d)`.
+The model seeds normal inputs in UNPACK and subnormal inputs in SETUP.
+It checks the 4, 8 and 18 steps for half, single and double precision,
+the power-of-4 shortcut and the registered zero-remainder exit. All three
+checkers use the independent rounding, tininess and special-case oracle
+at writeback. The 3,540-second limit for `scalar64_bmc` covers 2.2 times
+its 1,244.025-second local pass scaled by 1.28 for three workers. All
+nine covers retain 72 frames.
 
 `vec_mixed_mac` checks three mixed-sign widening forms at SEW 8, 16 and
 32. Function 62 (`vwmaccus.vx`) multiplies signed vs2 by an unsigned

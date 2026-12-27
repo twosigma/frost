@@ -12,7 +12,7 @@ depends on how many operations its unit can have in flight.
 |------|----|-------|-----------------------|-----------|
 | `int_alu_shim` (two copies) | INT_RS | ALU | 0 (combinational) | n/a |
 | `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-8 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 4 (6 with `MUL_LOW_EARLY=0`), MULH/MULHSU/MULHU 6, MULW 1 (3 with `MULW_TWO_STAGE=0`), CLMUL/CLMULH/CLMULR 1 (2 with `CL_TWO_STAGE=1`), DIV/REM 2 to 24, word DIV/REM 2 to 14, `vset*` 1 | Up to 6 multiplies (`DIRECT_MUL=1`; 4 with `DIRECT_MUL=0`), 1 divide or `vset*` |
-| `fp_shim` | FP_RS | `fp_fma_pipe` (FADD, FSUB, FMUL, FMA), inlined 2-stage fast scalar FP pipeline (FSGNJ, FMIN/FMAX/FMINM/FMAXM, FEQ/FLT/FLE/FLTQ/FLEQ, FCLASS, FMV, FLI, VARITH_F), `fp_div_unit` (FDIV, FSQRT) and `fp_engine` (conversions and FROUND) | 7 FMA pipelined; 2 fast pipelined (plus 1 shared-FIFO write cycle, 0 skid cycles when idle); 9 / 12 / 19 for FDIV.H/S/D and 11 / 18 / 32 for FSQRT.H/S/D (5 for power-of-2 divisors or exact power-of-4 roots, 7+ for registered zero-remainder exits); operand-dependent on the slim engine (see below) | Up to 16 across both trackers, the 8-entry fast skid FIFO and the result FIFO, plus one on the engine or divider |
+| `fp_shim` | FP_RS | `fp_fma_pipe` (FADD, FSUB, FMUL, FMA), inlined 2-stage fast scalar FP pipeline (FSGNJ, FMIN/FMAX/FMINM/FMAXM, FEQ/FLT/FLE/FLTQ/FLEQ, FCLASS, FMV, FLI, VARITH_F), `fp_div_unit` (FDIV, FSQRT) and `fp_engine` (conversions and FROUND) | 7 FMA pipelined; 2 fast pipelined (plus 1 shared-FIFO write cycle, 0 skid cycles when idle); 9 / 12 / 19 for FDIV.H/S/D and 8 / 12 / 22 for FSQRT.H/S/D (5 for power-of-2 divisors, 4 for power-of-4 radicands); operand-dependent on the slim engine (see below) | Up to 16 across both trackers, the 8-entry fast skid FIFO and the result FIFO, plus one on the engine or divider |
 
 The wrapper sets `int_muldiv_shim.DIRECT_MUL=1`. Each multiply result reaches
 the adapter in the cycle its arithmetic unit produces it. The registered CDB
@@ -182,14 +182,14 @@ one of four paths:
 - [`fp_div_unit`](../../ex_stage/fpu/fp_div_unit.sv): FDIV.H, FDIV.S and FDIV.D
   in radix 16 (four quotient bits per cycle against fifteen precomputed
   multiples of the divisor; 9 cycles half, 12 single and 19 double for general
-  normal operands) and FSQRT.H, FSQRT.S and FSQRT.D in radix 4 (two root bits
-  per cycle; 11 cycles half, 18 single and 32 double for general normal
-  operands). Exact power-of-2 divisors and exact power-of-4 radicands bypass
-  the iterative loop in 5 cycles (6 for subnormals), registered zero-remainder
-  exits complete exact quotients (such as non-power-of-2 `x/x`) and exact
-  squares in 7+ cycles (7 cycles for 1-step exact exits such as `9.0` or
-  non-power-of-2 `x/x`, `6 + k` cycles for `k`-step exact exits plus
-  normalization), and special cases finish in 3 cycles.
+  normal operands) and FSQRT.H, FSQRT.S and FSQRT.D in radix 8 (three root
+  bits per cycle, 8 cycles half, 12 single and 22 double for general normal
+  operands). Power-of-2 divisors take 5 cycles and power-of-4 radicands
+  take 4. A registered zero remainder with no nonzero input bits left
+  completes exact quotients such as `x/x` in 7 or more cycles and exact
+  roots such as `sqrt(9)` in 6 or more. Subnormal inputs add one cycle to
+  division and two to square root. Special cases take 3 cycles.
+  See the [arithmetic and alignment details](../../ex_stage/fpu/README.md).
 - `fp_engine` with `ENABLE_FMA_DIV=0` for the remaining multi-cycle
   conversions and rounding (`FCVT*`, `FCVTMOD.W.D`, `FROUND/FROUNDNX`). This
   specialization omits the DSP multiplier, radix-4 divider and radix-2

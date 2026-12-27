@@ -159,20 +159,20 @@ async def test_div_unit_fsqrt_and_early_out(dut: Any) -> None:
 
     # 1. Exact latencies on fp_div_unit via fp_shim (PIPELINE=1, LAUNCH_SQUASH=1).
     cases = [
-        ("FSQRT_H", box16(0x4000), 0, box16(0x3DA8), 1, 11),  # sqrt(2.0h)
-        ("FSQRT_H", box16(0x4400), 0, box16(0x4000), 0, 5),  # sqrt(4.0h) pow4
-        ("FSQRT_S", nan_box_f32(0x4000_0000), 0, nan_box_f32(0x3FB5_04F3), 1, 18),
-        ("FSQRT_S", nan_box_f32(0x4080_0000), 0, nan_box_f32(0x4000_0000), 0, 5),
-        ("FSQRT_S", nan_box_f32(0x4110_0000), 0, nan_box_f32(SP_3_0), 0, 7),  # sqrt(9)
+        ("FSQRT_H", box16(0x4000), 0, box16(0x3DA8), 1, 8),  # sqrt(2.0h)
+        ("FSQRT_H", box16(0x4400), 0, box16(0x4000), 0, 4),  # sqrt(4.0h) pow4
+        ("FSQRT_S", nan_box_f32(0x4000_0000), 0, nan_box_f32(0x3FB5_04F3), 1, 12),
+        ("FSQRT_S", nan_box_f32(0x4080_0000), 0, nan_box_f32(0x4000_0000), 0, 4),
+        ("FSQRT_S", nan_box_f32(0x4110_0000), 0, nan_box_f32(SP_3_0), 0, 6),  # sqrt(9)
         (
             "FSQRT_D",
             0x4000_0000_0000_0000,
             0,
             *rne_reference("FSQRT_D", 0x4000_0000_0000_0000, 0, 0),
-            32,
+            22,
         ),
-        ("FSQRT_D", 0x4010_0000_0000_0000, 0, 0x4000_0000_0000_0000, 0, 5),  # sqrt(4)
-        ("FSQRT_D", 0x4022_0000_0000_0000, 0, DP_3_0, 0, 7),  # sqrt(9)
+        ("FSQRT_D", 0x4010_0000_0000_0000, 0, 0x4000_0000_0000_0000, 0, 4),  # sqrt(4)
+        ("FSQRT_D", 0x4022_0000_0000_0000, 0, DP_3_0, 0, 6),  # sqrt(9)
         ("FSQRT_D", 0x8000_0000_0000_0000, 0, 0x8000_0000_0000_0000, 0, 3),  # sqrt(-0)
         ("FDIV_H", box16(0x3C00), box16(0x4200), box16(0x3555), 1, 9),  # 1/3h
         ("FDIV_H", box16(0x4200), box16(0x4000), box16(0x3E00), 0, 5),  # 3/2h pow2

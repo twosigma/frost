@@ -57,6 +57,10 @@ def _program(
         enc_i(2, 0, 0, 2),
         enc_fcvt_d_w(1, 2, 0),
     ] + [0x13] * 12
+    if not refill:
+        # Occupy the root unit while younger requests fill the ROB. Track
+        # the second root from the retirement of the first.
+        words.append(enc_fsqrt_d(3, 1, 0))
     sqrt_index = len(words)
     words.append(enc_fsqrt_d(2, 1, 0))
     if refill:
@@ -81,19 +85,21 @@ def _program(
         # ready younger adds so they actively compete against older row 15.
         words += [enc_i(42, 3, 0, 6), enc_i(43, 3, 0, 7)] * 40
     else:
-        # Five dependent multiplies produce x3 = 64 (8-byte aligned) and wake a
-        # burst across INT_RS, MUL_RS, and MEM_RS just as radix-4 fsqrt.d(2.0)
-        # reaches CDB slot 4. Taken branches discard younger adds.
-        for i in range(5):
-            if recover and i in (1, 2):
-                words.extend([enc_b(2, 2, 0, 8), enc_i(0x777, 2, 0, 31)])
+        # Seven dependent multiplies produce x3 = 256 and wake a burst
+        # across INT_RS, MUL_RS and MEM_RS as the second root reaches slot 4.
+        for i in range(7):
             words.append(enc_r(1, 2, 3 if i else 2, 0, 3))
-        words += [
+        stream = [
             enc_i(42, 3, 0, 6),
             enc_i(43, 3, 0, 7),
             enc_r(1, 2, 3, 0, 8),
             enc_i_load(0, 3, 3, 9),
         ] * 12
+        # Both taken branches must resolve while the tracked root is head.
+        for i, inst in enumerate(stream):
+            if recover and i in (8, 10):
+                words.extend([enc_b(2, 2, 0, 8), enc_i(0x777, 2, 0, 31)])
+            words.append(inst)
     return words, sqrt_index
 
 
@@ -191,7 +197,7 @@ async def test_cdb_oldest_fp_add_progress(dut: Any, recover: bool) -> None:
                             winners.add(key)
                     else:
                         granted = cycle
-            # Only the square root uses slot 4 after the conversion retires.
+            # Only the tracked root uses slot 4 after the first one retires.
             # Continue checking through the final retirement, including tag reuse.
             matches = []
             for bus in (b.cdb_bus, b.cdb_bus_2):
