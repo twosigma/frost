@@ -41,17 +41,17 @@ check -assert
 select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-count 4 a:init
 select -assert-none i:* o:* %i
-single: select -assert-count 696 t:$dff
-multi: select -assert-count 752 t:$dff
-stream: select -assert-count 878 t:$dff
-line32: select -assert-count 868 t:$dff
+single: select -assert-count 697 t:$dff
+multi: select -assert-count 755 t:$dff
+stream: select -assert-count 880 t:$dff
+line32: select -assert-count 870 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
 single: select -assert-count 633 t:$anyseq
-multi: select -assert-count 647 t:$anyseq
-stream: select -assert-count 703 t:$anyseq
-line32: select -assert-count 703 t:$anyseq
+multi: select -assert-count 648 t:$anyseq
+stream: select -assert-count 704 t:$anyseq
+line32: select -assert-count 704 t:$anyseq
 autoname t:$anyseq
 # Compare the internal page-filter and read-flag terms after pairing free cells.
 select -assert-min 1 w:$*coherence_l1d_page_filter.sv*
@@ -90,17 +90,17 @@ check -assert
 select -assert-none t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-count 4 a:init
 select -assert-none i:* o:* %i
-single: select -assert-count 696 t:$dff
-multi: select -assert-count 752 t:$dff
-stream: select -assert-count 878 t:$dff
-line32: select -assert-count 868 t:$dff
+single: select -assert-count 697 t:$dff
+multi: select -assert-count 755 t:$dff
+stream: select -assert-count 880 t:$dff
+line32: select -assert-count 870 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
 single: select -assert-count 737 t:$anyseq
-multi: select -assert-count 752 t:$anyseq
-stream: select -assert-count 808 t:$anyseq
-line32: select -assert-count 808 t:$anyseq
+multi: select -assert-count 753 t:$anyseq
+stream: select -assert-count 809 t:$anyseq
+line32: select -assert-count 809 t:$anyseq
 autoname t:$anyseq
 # Compare the internal page-filter and read-flag terms after pairing free cells.
 select -assert-min 1 w:$*coherence_l1d_page_filter.sv*
@@ -126,25 +126,25 @@ select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
 single: select -assert-count 854 t:$anyseq
 single: select -assert-count 57 t:$anyseq n:*_gold %i
 single: select -assert-count 161 t:$anyseq n:*_gate %i
-multi: select -assert-count 855 t:$anyseq
+multi: select -assert-count 856 t:$anyseq
 multi: select -assert-count 55 t:$anyseq n:*_gold %i
 multi: select -assert-count 160 t:$anyseq n:*_gate %i
-stream: select -assert-count 873 t:$anyseq
+stream: select -assert-count 874 t:$anyseq
 stream: select -assert-count 58 t:$anyseq n:*_gold %i
 stream: select -assert-count 163 t:$anyseq n:*_gate %i
-line32: select -assert-count 873 t:$anyseq
+line32: select -assert-count 874 t:$anyseq
 line32: select -assert-count 58 t:$anyseq n:*_gold %i
 line32: select -assert-count 163 t:$anyseq n:*_gate %i
 select -set prim t:* a:from_prim %i
 select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
 l1d_twin_single: select -assert-min 238 @blk
-l1d_twin_multi: select -assert-min 242 @blk
-l1d_twin_stream: select -assert-min 244 @blk
-l1d_twin_line32: select -assert-min 244 @blk
-l1d_twin_single: select -assert-min 35504 t:$equiv
-l1d_twin_multi: select -assert-min 45788 t:$equiv
-l1d_twin_stream: select -assert-min 70382 t:$equiv
-l1d_twin_line32: select -assert-min 70336 t:$equiv
+l1d_twin_multi: select -assert-min 243 @blk
+l1d_twin_stream: select -assert-min 245 @blk
+l1d_twin_line32: select -assert-min 245 @blk
+l1d_twin_single: select -assert-min 35991 t:$equiv
+l1d_twin_multi: select -assert-min 46342 t:$equiv
+l1d_twin_stream: select -assert-min 71005 t:$equiv
+l1d_twin_line32: select -assert-min 70959 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset

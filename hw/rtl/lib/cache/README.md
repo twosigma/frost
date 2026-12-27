@@ -784,10 +784,12 @@ sampled cycle or later reaches only reads allocated before it, which need not
 see it. A merge takes no slot that the hit path holds in stages 2 to 4: the
 sampled comparison leaves out the slots it will hold on the response cycle,
 so the hit path answers those slots itself. A shadow lookup's row answers
-nothing; its attachment, when both lookups miss, attaches the merged loads as
-any lookup's does. The attached loads that a grant answers are outside the hit
-path (lookup and acquire merges exclude hit-path slots, and stage-1 early
-attachments suppress the hit-port offer).
+nothing. When both lookups miss and the read attaches to an older
+endpoint, the merged loads attach with it. A direct GetS already owns its
+slot when the shadow reply arrives, so that reply makes no attachment.
+The attached loads that a grant answers are outside the hit path (lookup
+and acquire merges exclude hit-path slots, and stage-1 early attachments
+suppress the hit-port offer).
 
 A fatal stop reaches the L1D controller through one flop and takes effect on
 the cycle after it rises, so no selection or capture enable starts at the
@@ -994,14 +996,21 @@ occupied store records, or a live store miss with at least two buffered store re
 retained offer, and the stage-2 slot, leaving the controller available for
 store lookups and grants instead of taking shadow lookups ahead of the store
 work. Read eligibility also feeds the registered read priority. A dropped offer
-or a stage-3 miss returns the load to ordinary read selection. Otherwise (with
-no known store miss, or during hit-path miss bursts without a store-miss stream
-and with space in the store buffer), selection can overlap the tag check with
-an early shadow lookup. A
-read that the controller selects while the hit path holds it gets a shadow
-lookup, which reads tags only, leaves replacement state alone and answers
-nothing if either lookup hits (observing a stage-3 hit on the same cycle); a
-read that misses both takes the miss path from that lookup.
+or an unselected stage-3 miss returns the load to ordinary read selection.
+A controller read selected while the hit path holds it gets a shadow
+lookup. It reads tags only, leaves replacement state alone and answers
+nothing if either lookup hits.
+
+When Idle selects the same load as the hit port, the two tag reads have
+no intervening array write. With multiple endpoints the controller can
+select a free load endpoint in Lookup and admit GetS on the stage-3 miss.
+D then presents four clocks after an idle load arrives, two clocks sooner.
+The shadow reply still counts the miss. It cannot acquire again or attach
+the read to itself. A conflicting live endpoint, buffered or incoming store,
+probe, drain, atomic, maintenance request or grant retry keeps the normal
+path. An adjacent read offer, a new allocation in Lookup or an older hit-port
+answer also keeps the original merge opportunity. An earlier hit-port miss
+never authorizes a later request.
 Hit-path hits train the stream detector through two entries on its second
 input, which it compares apart from the controller's load reports and takes
 in cycles without one; a hit only advances a confirmed stream, and one that

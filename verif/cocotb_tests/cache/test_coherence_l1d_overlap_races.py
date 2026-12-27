@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Exercise the independent lookup slot between an L1D write and its commit."""
+"""Exercise overlapping L1D writes, reads and hit-port miss admission."""
 
 from itertools import product
 from typing import Any
@@ -151,6 +151,98 @@ async def _push(b: Races, address: int) -> None:
     b.write(address, YOUNGER, 0xFF)
     await b.set(i_address=address, i_write_mask=0xFF, i_write_data=YOUNGER)
     assert b.get("store_push")
+
+
+@cocotb.test()
+async def hit_port_miss_and_resident_hit(dut: Any) -> None:
+    """Present GetS at +4, hold it through a stall and reuse the slot on a hit."""
+    for addr, slot in ((A, 0), (B, 7)):
+        b = Races(dut)
+        await _reset(b)
+        await b.set(i_read_ready=1, i_d_ready=0)
+        await b.issue(slot, addr)
+        g = b.get
+        assert g("path_take") and g("idle_read_found")
+        await b.tick()
+        assert g("phase_q") == LOOKUP and g("direct_shadow")
+        assert g("array_req_valid") and not g("o_d_valid")
+        await b.tick()
+        assert g("phase_q") == LOOKUP_WAIT and g("direct_shadow_q")
+        assert not g("path_hit") and not g("o_d_valid")
+        assert g("direct_get") and g("ep_accept") == 2
+        await b.tick()
+        for _ in range(3):
+            assert g("o_d_valid") == 2
+            await b.tick()
+        await b.set(i_d_ready=(1 << b.endpoints) - 1)
+        await b.service(0, addr, 0)
+        await b.finish(1)
+        await b.issue(slot, addr)
+        await b.tick(2)
+        assert g("path_hit") and g("direct_shadow_q") and not g("direct_get")
+        await b.finish(1)
+
+
+@cocotb.test()
+async def hit_port_miss_live_and_duplicate(dut: Any) -> None:
+    """Outstanding A may take another reader, while B requires another D."""
+    for same in (False, True):
+        b = Races(dut)
+        await _reset(b)
+        await b.set(i_read_ready=1)
+        await b.issue(1, A)
+        await b.requests_at_least(1)
+        await b.issue(4, A + 8 if same else B)
+        await b.tick(2)
+        assert b.get("s3_valid_q") and not b.get("path_hit")
+        if not same:
+            assert b.get("direct_get") and b.get("ep_accept") == 4
+            await b.requests_at_least(2)
+            await b.service(1, B, 0)
+        else:
+            assert not b.get("direct_get") and not b.get("ep_accept")
+            await b.tick(16)
+            assert len(b.requests) == 1
+        await b.service(0, A, 0)
+        await b.finish(1 if same else 2)
+
+
+@cocotb.test()
+async def hit_port_miss_late_store(dut: Any) -> None:
+    """Half-masked store races each tag stage. An older read sees the old image."""
+    for delay, line in product((1, 2), (A, B)):
+        b = Races(dut)
+        await _reset(b)
+        await b.set(i_read_ready=1)
+        await b.issue(3, A)
+        await b.tick(delay)
+        assert b.get("o_store_ready")
+        b.write(line, YOUNGER, 0x55)
+        await b.set(i_address=line, i_write_mask=0x55, i_write_data=YOUNGER)
+        assert not b.get("ep_accept")
+        await b.tick()
+        await b.set(i_write_mask=0)
+        assert not b.get("ep_accept")
+        await b.service(0, A, 0)
+        await b.service(1, line, 1)
+        await b.finish(2)
+        await b.issue(3, line)
+        await b.finish(2)
+
+
+@cocotb.test()
+async def hit_port_miss_reset(dut: Any) -> None:
+    """Check that reset discards every hit-port and acquisition stage."""
+    for delay in range(4):
+        b = Races(dut)
+        await _reset(b)
+        await b.issue(6, A)
+        await b.tick(delay)
+        await _reset(b)
+        await b.set(i_read_ready=1)
+        await b.issue(6, B)
+        await b.service(0, B, 0)
+        await b.finish(1)
 
 
 @cocotb.test()

@@ -566,7 +566,7 @@ module coherence_l1d #(
   logic demand_report, path_queue_push, path_queue_pop;
   logic [1:0] path_queue_valid_q, path_queue_valid_next;
   logic [1:0][ADDR_WIDTH-6:0] path_queue_q, path_queue_next;
-
+  logic direct_shadow, direct_shadow_q, direct_get, direct_sent_q, f_direct_phase, load_request;
   // The update payload flops (update_addr_q, way_q, state_q, image_q and
   // update_mask_q) and grant_q (including q and tid) stay with the writer
   // through commit. The array consumes home_current, touch and NRU on the
@@ -897,7 +897,7 @@ module coherence_l1d #(
            operation_q == StoreOp ? (request_live || !ep0_wb_ok || store_same_line_q) :
            selected_kind_q == ReadLR ? (same_line || request_live || !ep0_wb_ok || load_block) :
            selected_kind_q == ReadAMO ? (any_live || !wb_free) :
-           (same_line || !load_ep_free || load_block));
+           (!direct_sent_q && (same_line || !load_ep_free || load_block)));
     perf_raw.conflict_stall = active && phase_q == Idle &&
           !probe_valid_q && !probe_priority && !grant_valid && !atomic_write_q &&
           pending_q && pending_blocked;
@@ -1882,11 +1882,11 @@ module coherence_l1d #(
         held_request.mask == 0);
 `endif
     if (StreamEnabled && ep >= MISSES - PrefetchCount) begin : gen_stream_admission
-      assign ep_request_valid[ep] = active && phase_q == Acquire && acq_ep_q == EpBits'(ep) &&
-          (operation_q != PrefetchOp || prefetch_acquire_ok) && !load_acquire_block;
+      assign ep_request_valid[ep] = load_request && acq_ep_q == EpBits'(ep) &&
+          (operation_q != PrefetchOp || prefetch_acquire_ok);
     end else begin : gen_demand_admission
-      assign ep_request_valid[ep] = active && phase_q == Acquire && acq_ep_q == EpBits'(ep) &&
-          (ep == 0 ? !ep0_credit_wait : !load_acquire_block);
+      assign ep_request_valid[ep] = acq_ep_q == EpBits'(ep) &&
+          (ep == 0 ? active && phase_q == Acquire && !ep0_credit_wait : load_request);
     end
     assign ep_grant_ready[ep] = grant_accept && pick_onehot[ep];
     if (ep > 0) begin : gen_load_done
@@ -1959,8 +1959,8 @@ module coherence_l1d #(
     request_valid_ref = '0;
     request_ready_ref = '0;
     for (int ep = 0; ep < MISSES; ep++) begin
-      request_valid_ref[ep] = active && phase_q == Acquire && acq_ep_q == EpBits'(ep) &&
-          (operation_q != PrefetchOp || prefetch_acquire_ok) &&
+      request_valid_ref[ep] = active && (phase_q == Acquire || direct_get) &&
+          acq_ep_q == EpBits'(ep) && (operation_q != PrefetchOp || prefetch_acquire_ok) &&
           (ep == 0 ? !ep0_credit_wait : !load_acquire_block);
       request_ready_ref[ep] = !live[ep] &&
           acquisition.q == {2'b00, 2'b00, 4'(ep), 1'b0} &&
@@ -1982,7 +1982,7 @@ module coherence_l1d #(
           (!atomic_sc_q || request_live || atomic_granted_q)) || !(|live[EpSlots-1:1]));
       if (active) begin
         p_request_admission : assert (ep_request_valid == request_valid_ref);
-        if (phase_q == Acquire) begin
+        if (phase_q == Acquire || direct_get) begin
           p_acquire_ready_exact : assert (ep_request_ready[acq_ep_q] == acquire_ready);
           if (acq_ep_q != 0) begin
             p_acquire_read_role : assert (!atomic_q &&
@@ -2291,7 +2291,7 @@ module coherence_l1d #(
   // A local AMO owns its read slot until it releases its sector.
   assign rd_owned = rd_owned_q |
       ((atomic_q && atomic_local_q && !atomic_sc_q) ? atomic_read_onehot_q : 8'd0);
-  assign same_line = Multi && |same_line_q;
+  assign same_line = Multi && (|same_line_q || direct_sent_q);
   // Endpoint events that a waiting read and the free-endpoint flag follow: U
   // ends an acquisition, and installation or a failed grant installs it. A
   // failed grant ends waits a cycle later, from a flop, so the waits do not
@@ -2401,7 +2401,7 @@ module coherence_l1d #(
       .o_retry(retry_credit)
   );
   assign load_block = Multi && (atomic_q || drain_q);
-  assign wait_attach = Multi && read_miss && selected_kind_q != ReadAMO && same_line;
+  assign wait_attach = read_miss && !direct_sent_q && selected_kind_q != ReadAMO && same_line;
   // A wait lasts while its endpoint is live, and until installation for a
   // read that attached before it. rd_wait_q holds that from the endpoint's
   // events. Read validity selects between the allocation and hold/update
@@ -3423,7 +3423,7 @@ module coherence_l1d #(
         look_read_turn_q <= 1'b1;
         look_priority_q <= 1'b0;
       end
-      if (active && phase_q == Acquire && acquire_ready && acq_ep_q != '0) begin
+      if (direct_get || (active && phase_q == Acquire && acquire_ready && acq_ep_q != '0)) begin
         look_read_turn_q <= operation_q == LookaheadOp || operation_q == StoreOp;
         look_priority_q <= 1'b0;
       end
@@ -4013,8 +4013,8 @@ module coherence_l1d #(
   // and stage 4 completes the read's slot, whose response then leaves like
   // any other. The controller keeps every other job. A read that it selects
   // while the hit path holds it gets a shadow lookup, which reads tags only
-  // and answers nothing when either lookup hits; a read that misses both
-  // takes the miss path from that lookup.
+  // and answers nothing when either lookup hits. The direct_shadow block
+  // below can start GetS two cycles earlier on an ordinary load miss.
   // Retry a bank refusal from a non-read controller lookup when the next
   // cycle has no new request; a read lookup falls back to the controller so
   // delayed hit-path retries do not disturb read merges or multi-stream
@@ -4329,9 +4329,9 @@ module coherence_l1d #(
         !acquisition_block && !same_line;
     wire acq_set_zero = (!GrantPresent && acq_idle_base && atomic_sc_selected) ||
         acq_lw_store_zero || acq_lw_read_zero || acq_lc_zero;
-    wire acq_set_load = (!GrantPresent && acq_idle_base && !atomic_sc_selected &&
-        !store_head_ready && look_ready) ||
-        acq_lw_store_borrow ||
+    wire acq_set_load = (active && direct_shadow) || acq_lw_store_borrow ||
+        (!GrantPresent && acq_idle_base && !atomic_sc_selected && !store_head_ready &&
+         look_ready) ||
         (acq_lw_read_miss && (selected_kind_q != ReadLR) && load_ep_free && !load_block &&
          !acquisition_block && !(look_yield_open && !look_read_turn_q));
     wire acq_set_prefetch = active && (phase_q == LookupWait) && (operation_q == PrefetchOp) &&
@@ -5691,7 +5691,7 @@ module coherence_l1d #(
                         rd_kind_q[slot] == ReadLoad && !rd_owned[slot] && !rd_wait_q[slot] &&
                         merge_sector_q[slot])
                       reference_ready_next[slot] = 1'b1;
-              end else if (!(Multi && rd_kind_q[selected_read_q] != ReadAMO && same_line))
+              end else if (!(rd_kind_q[selected_read_q] != ReadAMO && same_line && !direct_sent_q))
                 reference_miss_next[selected_read_q] = 1'b1;
             end
           endcase
@@ -6753,7 +6753,7 @@ module coherence_l1d #(
   logic [MISSES-1:0] f_owner;
   logic [2:0] f_owner_slot[MISSES];
   logic f_owner_phase, f_owner_flag, f_owner_distinct, f_owner_fail, f_owner_pending;
-  logic f_owner_free;
+  logic f_owner_free, f_direct_pending;
   always_comb begin
     for (int ep = 0; ep < MISSES; ep++) begin
       f_owner_slot[ep] = ep == 0 ? acquisition_read_q : ld_read_q[ep];
@@ -6814,7 +6814,7 @@ module coherence_l1d #(
       p_owned_flag : assert (f_owner_flag);
       p_owned_distinct : assert (f_owner_distinct);
       p_owned_fail : assert (f_owner_fail);
-      p_owned_pending : assert (f_owner_pending);
+      p_owned_pending : assert (f_owner_pending && f_direct_phase && f_direct_pending);
       p_owned_operation : assert (operation_q <= (TwinLine ? TwinOp : LookaheadOp) &&
           (StreamEnabled || operation_q != PrefetchOp));
       p_owned_free : assert (!load_ep_free || f_owner_free);
@@ -6905,10 +6905,10 @@ module coherence_l1d #(
         p_owned_read_live : assert (rd_valid_q[selected_read_q] &&
             !rd_ready_q[selected_read_q]);
 `endif
-      // A read under lookup has no owner, so a new owner's slot is free.
+      // Only a direct GetS owns a selected slot before LookupWait finishes.
       if (operation_q == ReadOp && (phase_q == Lookup || phase_q == LookupWait ||
                                     phase_q == LocalCheck || phase_q == Acquire))
-        p_owned_selected : assert (!rd_owned_q[selected_read_q]);
+        p_owned_selected : assert (rd_owned_q[selected_read_q] == direct_sent_q);
       // The read selector passes over waiting slots, merging and the hit
       // path's early attachment leave out the selected one, and an attachment
       // returns the controller to Idle, so the read under lookup is not
@@ -8952,5 +8952,63 @@ end
 `endif
 `ifdef FILTER_OVERLAP_PROOF
   `include "coherence_l1d_filter_overlap.svh"
+`endif
+
+  // Idle selects this read on the same edge that the hit port samples
+  // the tags. Lookup and LookupWait cannot update the array. In Lookup,
+  // preselect a load endpoint. The next edge can take GetS from the
+  // matching S3 miss. Keep the controller lookup for accounting. Its
+  // registered response must agree and must not start a second request.
+  // Leave adjacent reads on the ordinary merge path. Exclude older
+  // pipeline answers and store, probe, atomic and maintenance conflicts.
+  // Normally the tag reply follows one cycle later. Keep the owner until
+  // that reply even when the array response timing is unconstrained.
+  assign direct_shadow = Multi && first_lookup && s2_valid_q && s2_slot_q == selected_read_q &&
+      s2_line_q == lookup_addr_q[ADDR_WIDTH-1:5] && load_ep_free && !load_block &&
+      !pending_q && !store_push && !grant_retry_q && !i_p_valid && !i_sc_valid &&
+      !maint_q && !i_maint_valid && !amo_waiting && rd_kind_q[selected_read_q] == ReadLoad &&
+      !s3_valid_q && !s4_valid_q && !path_req_q && !i_read_valid;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      direct_shadow_q <= 1'b0;
+      direct_sent_q <= 1'b0;
+    end else begin
+      direct_shadow_q <= active && direct_shadow && array_ready;
+      if (active) direct_sent_q <= direct_get || (Multi && direct_sent_q && !array_valid);
+    end
+  end
+  assign load_request = active && ((phase_q == Acquire && !load_acquire_block) || direct_get);
+  assign direct_get = active && direct_shadow_q && !array_valid && !path_hit && !same_line &&
+      !(|i_write_mask) && !i_p_valid && !i_sc_valid && !i_maint_valid && !load_block;
+`ifndef SYNTHESIS
+  // Until the tag response, the early owner is the only endpoint whose
+  // read can still be selected in LookupWait. Keep the allocation and the
+  // sampled same-line comparison separate.
+`ifdef READ_OWNER_PROOF
+  assign f_direct_pending = !direct_sent_q || (f_owner[acq_ep_q] && |f_ep_phase[acq_ep_q][3:1]);
+`endif
+  assign f_direct_phase = (!(direct_shadow_q || direct_sent_q) ||
+      (phase_q == LookupWait && operation_q == ReadOp &&
+       shadow_q && !path_hit_q && selected_kind_q == ReadLoad &&
+       acq_ep_q != '0 && int'(acq_ep_q) < MISSES)) &&
+      (!direct_shadow_q || (s3_valid_q && s3_slot_q == selected_read_q &&
+       s3_line_q == lookup_addr_q[ADDR_WIDTH-1:5] && !live[acq_ep_q] &&
+       !pending_q && !grant_retry_q)) &&
+      (!direct_sent_q || (live[acq_ep_q] &&
+       ld_line_q[acq_ep_q] == lookup_addr_q[ADDR_WIDTH-1:5] &&
+       ld_read_q[acq_ep_q] == selected_read_q && rd_owned_q[selected_read_q]));
+`ifndef FORMAL
+  always_ff @(posedge i_clk) begin
+    if (sim_reset_seen_q && !i_rst && active) begin
+      p_direct_phase : assert (f_direct_phase);
+      if (direct_get)
+        p_direct_admission : assert (s3_valid_q && !path_hit && !same_line &&
+            !store_push && !i_p_valid && !i_sc_valid && !i_maint_valid &&
+            ep_accept == (EpSlots'(1) << acq_ep_q));
+      if (direct_sent_q)
+        p_direct_absent : assert (array_valid && !array_hit && same_line && !(|ep_accept));
+    end
+  end
+`endif
 `endif
 endmodule

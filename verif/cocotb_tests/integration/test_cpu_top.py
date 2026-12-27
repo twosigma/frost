@@ -1668,8 +1668,9 @@ async def _private_progress(dut: Any) -> None:
     for addr in (0x10000, 0x30000):
         held = False
         # Offset the independent setup read to put its reply on the same
-        # cycle as the older cold DDR response.
-        for align in range(11, 16):
+        # cycle as the older cold DDR response. An early load miss can
+        # beat the instruction fetch to DDR, moving the reply earlier.
+        for align in range(6, 16):
             overlap, _ = await _private_trial(
                 dut, addr, 2, "short", ORDERS[0], True, (0, 0, 0), align
             )

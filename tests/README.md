@@ -1770,7 +1770,12 @@ configurations also return two grants back to back. They check a different-set
 lookup during write retirement, same-set blocking, reset on the commit edge
 and exactly one response per surviving read while C and U are delayed.
 
-The local `coherence_l1d_overlap_races` bench uses four endpoints and
+The local `coherence_l1d_overlap_races` bench requires an idle cold read
+to present GetS four clocks after acceptance and hold it under backpressure.
+It checks slot reuse on a hit, two live misses, a second read of the same
+sector, a racing masked store and reset at each stage of the hit-port lookup.
+
+The bench uses four endpoints and
 `WRITE_OVERLAP=1`. For hits and misses, a store push at `Update` or in the
 first `UpdateWait` cycle must block the read launch. A push at commit
 comes too late to cancel it. The bench also checks dirty probe replies
