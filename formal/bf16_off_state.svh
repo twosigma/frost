@@ -382,8 +382,11 @@ wire selected = decoded && dut.state != 2 && dut.state != 3;  // after SNAP
 wire settled = selected && dut.state != 4 && dut.state != 8 && dut.state != 17;  // a cycle later
 always_comb
   if (!initial_state) begin
-    if (dut.state != 0) assert (!vector_bf16(dut.insn_q));
-    if (decoded) assert (!dut.bf_q && !dut.bf_mac_q);
+    if (dut.state != 0)
+      assert (!vector_bf16(
+          dut.insn_q
+      ) && !((dut.insn_q[14:12] == 3'd5) && (dut.insn_q[31:26] == 6'h10)));
+    if (decoded) assert (!dut.bf_q && !dut.bf_mac_q && !dut.scalar_move);
     if (selected) assert (!dut.expand_q && dut.lane_kind_q != 7);
     // Both issue predictions are computed from those selects one cycle early.
     // Only the issuing state reads them.

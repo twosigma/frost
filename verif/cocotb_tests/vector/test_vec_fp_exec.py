@@ -799,6 +799,14 @@ async def floating_point_families(dut: Any) -> None:
         got_flags = 0
         pulses = 0
         for elapsed in range(1, 100001):
+            if name == "mv_s_f":
+                # PRE unboxes. FORMAT reserves the write for WRITE.
+                insert = start == 0 and vl != 0
+                assert bool(dut.o_we.value) == (insert and elapsed == 3)
+                assert bool(dut.o_pmu_fp.value) == bool(dut.o_we.value)
+                if dut.o_we.value:
+                    assert int(dut.o_waddr.value) == vd
+                    assert int(dut.o_wbe.value) == (1 << (sew // 8)) - 1
             if int(dut.o_flags_valid.value):
                 got_flags |= int(dut.o_flags.value)
                 pulses += 1
@@ -811,6 +819,9 @@ async def floating_point_families(dut: Any) -> None:
             f"{name} f3={f3} sew={sew} lmul={lm} vl={vl} start={start} vm={vm} rm={rm} "
             f"overlap={overlap}"
         )
+        if name == "mv_s_f":
+            assert activity["launches"] == 0, context
+            assert activity["writes"] == int(start == 0 and vl != 0), context
         if unordered_pipelined and vl:
             assert ordered_launch_pairs == expected_pairs, context
             # Owner retirement follows the write. A nonzero flag pulse

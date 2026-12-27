@@ -570,10 +570,10 @@
     "vec_fp_estimate32": 58,
     "vec_fp_estimate64": 82,
     "vec_fp_exec_reg_v128": 525,
-    "vec_fp_exec_reg_v256": 384,
+    "vec_fp_exec_reg_v256": 385,
     "vec_fp_exec_reg_v512": 1187,
     "vec_fp_exec_v128": 272,
-    "vec_fp_exec_v256": 334,
+    "vec_fp_exec_v256": 359,
     "vec_fp_exec_v512": 946,
     "vec_fp_lane": 61,
     "vec_fp_misc16": 23,
@@ -3563,6 +3563,37 @@
         "x3_frost_reset_div4": 190103552
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "a2d6fc7b839f46461ba60bd21946c8f1711bd2db",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean builds of both integer and floating-point scalar insert checks in frost. CPU time includes every child of each runner. The container memory peak includes concurrent work. Keep the larger existing or measured cost.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_fp_exec.py": "169fe0c31d9c7998421b8391a33c1cd86631b8e4abd44bc8d758a5aef46fb1a1",
+        "verif/cocotb_tests/vector/test_vec_integer_exec.py": "f99f03cdfe26af3bf62dc56efea4edf873a6239a2ccde6a3b0b0d24afc4dbd74"
+      },
+      "measured_seconds": {
+        "vec_fp_exec_reg_v128": 219.797,
+        "vec_fp_exec_reg_v256": 384.567,
+        "vec_fp_exec_reg_v512": 608.443,
+        "vec_fp_exec_v128": 188.285,
+        "vec_fp_exec_v256": 358.225,
+        "vec_fp_exec_v512": 590.592,
+        "vec_integer_exec_v128": 766.159,
+        "vec_integer_exec_v256": 1566.933,
+        "vec_integer_exec_v512": 2280.447
+      },
+      "container_memory_peak_bytes": {
+        "vec_fp_exec_reg_v128": 8933109760,
+        "vec_fp_exec_reg_v256": 8933109760,
+        "vec_fp_exec_reg_v512": 8933109760,
+        "vec_fp_exec_v128": 8933109760,
+        "vec_fp_exec_v256": 8933109760,
+        "vec_fp_exec_v512": 8933109760,
+        "vec_integer_exec_v128": 8084701184,
+        "vec_integer_exec_v256": 8933109760,
+        "vec_integer_exec_v512": 8933109760
+      }
     }
   ],
   "hosted_measurements": [

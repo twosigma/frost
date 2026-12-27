@@ -38,9 +38,9 @@
 //   execution timing within the admitted set.
 // - u_int_exec: the engine shares completion, write enables, byte masks
 //   and payloads. int_exec{128,256,512}_prove uses STREAM_ISSUE=0.
-//   It checks matching cycles for the unchanged schedules. For reductions,
-//   mask scans, slides, gathers and compress it checks transactions at
-//   their respective latencies. The reference decodes gather width.
+//   It checks matching cycles for the unchanged schedules. For scalar
+//   inserts, reductions, mask scans, slides, gathers and compress it checks
+//   transactions at their respective latencies. The reference decodes gather width.
 //   vec_int_red_equiv separately checks the reduction accumulator.
 //   Group multiplies, MACs and dots check beat bounds, addressing,
 //   occupancy and progress. Fixed-point beats predict the read stream,

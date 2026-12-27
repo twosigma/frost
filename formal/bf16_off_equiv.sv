@@ -221,11 +221,13 @@ module bf16_off_equiv #(
     logic [31:0] be;
   } signals_t;
   signals_t left, right;
-  // The frozen executor consumes the first lane pulse of each beat. It
-  // cannot model independent divide and square-root return cycles.
+  // The frozen executor consumes the first lane pulse of each beat and still
+  // snapshots vector registers for scalar inserts. It cannot model
+  // independent divide/square-root returns or the direct insert schedule.
   wire iterative = (i_insn[31:26] inside {6'h20, 6'h21}) ||
       (i_insn[31:26] == 6'h13 && i_insn[19:15] == 0);
-  wire i_valid = offer && left.ready && !iterative;
+  wire scalar_insert = (i_insn[14:12] == 3'd5) && (i_insn[31:26] == 6'h10);
+  wire i_valid = offer && left.ready && !iterative && !scalar_insert;
   baseline_vec_fp_exec #(
       .VRF_REG_DATA(REGISTERED),
       .REGISTERED_HAZARD(REGISTERED)

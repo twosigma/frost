@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_int512_prove]": {
-    "memory_peak_bytes": 9259511808,
-    "memory_source": "local-vector-carry-extension",
+    "memory_peak_bytes": 909799424,
+    "memory_source": "local-vector-scalar-insert",
     "observations": [
       {
         "seconds": 17.0,
@@ -48,9 +48,15 @@
         "memory_source": "ci-50661477473",
         "seconds": 58.409,
         "source": "local-vector-packed-fixed"
+      },
+      {
+        "memory_peak_bytes": 9259511808,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 160.146604,
+        "source": "local-vector-carry-extension"
       }
     ],
-    "seconds": 160.146604,
-    "source": "local-vector-carry-extension"
+    "seconds": 352.187,
+    "source": "local-vector-scalar-insert"
   }
 }

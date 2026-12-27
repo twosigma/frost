@@ -36,6 +36,9 @@ capture, beat index, product strobes and final-read history. Carry, borrow
 and extension occupy the short packed pipe. The proof pairs every read and
 last tag through the final write. Carry data cannot disable an element.
 For extensions even an entirely masked beat retains its write slot.
+A scalar insert leaves PRE directly. Its write depends on zero vstart
+and nonzero vl. The proof relates this predicate across the two copies
+and excludes the old element loop. Mask logic still needs its snapshot.
 The proof frees write data and unused byte enables, divider completion
 decisions and compression results independently in each copy. All
 selected operations must preserve the observed timing for every value
@@ -234,11 +237,13 @@ Covers use 90 frames for the integer executor.
 
 Times include elaboration and round up to whole seconds. The integer
 executor and group rows retain the larger of earlier costs and the CPU
-seconds for the full proof or cover command with packed carry and extension.
+seconds for the complete proof or cover command. Integer executor
+measurements include the direct scalar insert path.
 Crypto proofs and the VLEN 256 and 512 slide proofs also use CPU seconds.
 The CI budget files list each measurement and its source. The SBY and
 runner limits allow at least 2.2 times the recorded cost including
 two-worker contention. The VLEN 256 integer proof allows 480 seconds.
+The VLEN 512 integer proof allows 900 seconds.
 The scalar proofs use PDR and the other proofs use induction over
 arbitrary execution length.
 Covers are separate bounded reachability checks.
@@ -257,9 +262,9 @@ Covers are separate bounded reachability checks.
 | `zvkt_exec` `crypto128` | 22 | 57 |
 | `zvkt_exec` `crypto256` | 29 | 54 |
 | `zvkt_exec` `crypto512` | 26 | 64 |
-| `zvkt_exec` `int128` | 41 | 240 |
+| `zvkt_exec` `int128` | 46 | 240 |
 | `zvkt_exec` `int256` | 148 | 422 |
-| `zvkt_exec` `int512` | 161 | 789 |
+| `zvkt_exec` `int512` | 353 | 789 |
 | `zvkt_exec` `slide128` | 92 | 122 |
 | `zvkt_exec` `slide256` | 199 | 129 |
 | `zvkt_exec` `slide512` | 259 | 164 |

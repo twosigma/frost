@@ -26,6 +26,12 @@
         "memory_source": "local-vector-carry-extension",
         "seconds": 222.640687,
         "source": "local-vector-carry-extension"
+      },
+      {
+        "seconds": 220.231,
+        "source": "local-vector-scalar-insert",
+        "memory_peak_bytes": 997388288,
+        "memory_source": "local-vector-scalar-insert"
       }
     ],
     "seconds": 421.950319,

@@ -352,8 +352,8 @@ MUTATIONS = (
         "vec_scalar_insert_vstart",
         "insert_int_bmc",
         "vec_int_exec",
-        "idx_q == 0 && vl_q != 0",
-        "idx_q < vl_q",
+        "vstart_q == 0 && vl_q != 0",
+        "vstart_q < vl_q",
         "assert (insert)",
     ),
     Mutation(

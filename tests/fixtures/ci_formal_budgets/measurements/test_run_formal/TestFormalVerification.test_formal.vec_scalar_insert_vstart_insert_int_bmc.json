@@ -8,6 +8,12 @@
         "source": "local-fp-area-b5b259d6c5f2",
         "memory_peak_bytes": 1137285530,
         "memory_source": "ci-50897768355"
+      },
+      {
+        "seconds": 100.359,
+        "source": "local-vector-scalar-insert",
+        "memory_peak_bytes": 2165600256,
+        "memory_source": "local-vector-scalar-insert"
       }
     ],
     "seconds": 108.516322,

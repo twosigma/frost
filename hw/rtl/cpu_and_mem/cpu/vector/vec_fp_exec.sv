@@ -238,7 +238,7 @@ module vec_fp_exec #(
   logic [ 1:0] sew_q;
   logic [ 2:0] rm_q;
   logic [15:0] vl_q, idx_q, limit_q, source_idx_q;
-  // SNAP resets the cursor. Decide from the incoming cursor before that edge.
+  // Only the initial, nonempty body can insert a scalar at element zero.
   wire do_insert = idx_q == 0 && vl_q != 0;
   logic [63:0] scalar_q, a_q, b_q, c_q, acc_q, result_q;
   logic [VLEN-1:0] mask_q;
@@ -257,7 +257,7 @@ module vec_fp_exec #(
   logic [1:0] tag_dw_q[TagDepth];
   logic context_q, context_ready, context_id, context_busy, context_done, context_done_id;
   logic incoming_stream, incoming_broadcast, incoming_overlap, accept_instruction;
-  logic producer_finish, serial_finish, reduction_finish, reserve_write, context_flags_valid;
+  logic producer_finish, serial_finish, single_write_finish, reserve_write, context_flags_valid;
   logic [4:0] context_flags;
   logic [4:0] lane_latency, return_remaining_q;
   logic stream_context_q;
@@ -924,14 +924,14 @@ module vec_fp_exec #(
   // vec_unit.sv gates split FP issue with readiness; vec_engine.sv gates unified
   // issue with idle. The assertion below checks the contract outside SYNTHESIS.
   assign accept_instruction = i_valid;
-  // A reduction has one write. Its accumulated flags are complete in WRITE,
-  // so the owner can finish with that write instead of visiting another element.
-  assign reduction_finish = state == WRITE && reduce_op;
-  assign producer_finish = eff_final_stream || reduction_finish ||
+  // Reductions and scalar inserts have one write. All flags are ready
+  // by WRITE, so neither needs to advance to another element.
+  assign single_write_finish = state == WRITE && (reduce_op || scalar_move);
+  assign producer_finish = eff_final_stream || single_write_finish ||
       (state == ADDRESS && idx_done_q) ||
       (state == BCAST_FORMAT && (!broadcast_live_q ||
                                 (broadcast_enqueue && broadcast_last)));
-  assign serial_finish = !stream_q && (reduction_finish || (state == ADDRESS && idx_done_q));
+  assign serial_finish = !stream_q && (single_write_finish || (state == ADDRESS && idx_done_q));
   assign reserve_serial = state == FORMAT && write_q;
   // A sharing instruction reserves each packed register write once, with the
   // launch of its last beat, and releases it when port 0 takes the write.
@@ -1005,7 +1005,7 @@ module vec_fp_exec #(
   logic ordered_more_d, feedback_d, feedback_q, feedback_active_q;
   assign ordered_more_d = ordered_sum_q && aw == dw && following_idx < limit_q && !group_end;
   always_comb begin
-    if (state == LAUNCH) feedback_d = !(scalar_move || merge_op || slide_op) && ordered_more_q;
+    if (state == LAUNCH) feedback_d = !(merge_op || slide_op) && ordered_more_q;
     else if (state == WAIT_RESULT)
       feedback_d = !(lane_valid && !ordered_continue) && ordered_more_d;
     else feedback_d = 1'b0;
@@ -1497,7 +1497,7 @@ module vec_fp_exec #(
   assign lane_valid = ordered_sum_q ? ordered_valid : lane_returns[0];
   assign lane_result = ordered_sum_q ? ordered_result : lane_results[0];
   assign lane_flags = ordered_sum_q ? ordered_flags : lane_exceptions[0];
-  assign serial_start = state == LAUNCH && !ordered_sum_q && !scalar_move && !merge_op && !slide_op;
+  assign serial_start = state == LAUNCH && !ordered_sum_q && !merge_op && !slide_op;
   assign lane_launch[0] = redminmax_q ? mm_l_launch[0] :
       stream_q ? stream_launch && stream_active_q[0] : serial_start;
   logic [LANES-1:0] pmu_normalize;
@@ -1706,7 +1706,11 @@ module vec_fp_exec #(
     end else begin
       case (state)
         IDLE: ;
-        PRE: if (!pair_wait) state_d = VRF_REG_DATA ? PRE2 : SNAP;
+        PRE: begin
+          // Keep pre_q, pre2_q and snap_q aligned with both vfmv.s.f exits from PRE.
+          if (scalar_move_d) state_d = do_insert ? FORMAT : ADDRESS;
+          else if (!pair_wait) state_d = VRF_REG_DATA ? PRE2 : SNAP;
+        end
         PRE2: state_d = SNAP;
         SNAP: begin
           if (broadcast_q) state_d = BCAST_FORMAT;
@@ -1727,14 +1731,14 @@ module vec_fp_exec #(
           else if (operands_ready) state_d = STREAM;
         end
         OPERANDS: state_d = stream_q ? STREAM : LAUNCH;
-        LAUNCH: state_d = (scalar_move || merge_op || slide_op) ? FORMAT : WAIT_RESULT;
+        LAUNCH: state_d = (merge_op || slide_op) ? FORMAT : WAIT_RESULT;
         WAIT_RESULT:
         if (lane_valid && !ordered_continue) begin
           if (reduction_more) state_d = group_end ? ADDRESS : EXTRACT;
           else state_d = FORMAT;
         end
         FORMAT: state_d = WRITE;
-        WRITE: state_d = reduce_op ? IDLE : ADVANCE;
+        WRITE: state_d = (reduce_op || scalar_move) ? IDLE : ADVANCE;
         ADVANCE: state_d = ADDRESS;
         STREAM:
         if (stream_step) begin
@@ -1756,25 +1760,29 @@ module vec_fp_exec #(
 
   // The next-state function also feeds separate observation flops, so the
   // observer puts no load on the state bits that the issue path reads.
-  (* equivalent_register_removal = "no", keep = "true" *) logic pmu_refill_q, pmu_launch_q;
+  (* equivalent_register_removal = "no", keep = "true" *) logic
+      pmu_refill_q, pmu_launch_q, pmu_insert_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       pmu_refill_q <= 1'b0;
       pmu_launch_q <= 1'b0;
+      pmu_insert_q <= 1'b0;
     end else begin
       pmu_refill_q <= state_d == ADDRESS || state_d == READ || state_d == READ2 ||
           state_d == CAPTURE || state_d == EXTRACT;
       pmu_launch_q <= state_d == LAUNCH;
+      pmu_insert_q <= !accept_instruction && reserve_serial && scalar_move;
     end
   end
 
   // Stream returns already carry the matching active mask. The ordered
   // feedback launch consumes the NEXT element, including across mask holes.
-  // Count a broadcast at the write grant, once per output register, and a
-  // pipelined min/max reduction once per active stream beat.
+  // Count a broadcast at each write grant and a pipelined min/max
+  // reduction once per active stream beat. Count a scalar insert at
+  // WRITE because it no longer visits LAUNCH.
   assign o_pmu_fp = (stream_result && (|head_active_q)) ||
       (pmu_launch_q && active_q) || (ordered_continue && ordered_next_active_q) ||
-      broadcast_grant || (Sum && ordered_launch) || mm_pmu_q;
+      pmu_insert_q || broadcast_grant || (Sum && ordered_launch) || mm_pmu_q;
   assign o_pmu_refill = (pmu_refill_q && stream_q) || (|pmu_normalize);
 
   // FORMAT accepts no instruction, so WRITE follows on the next edge with the
@@ -2344,7 +2352,7 @@ module vec_fp_exec #(
   // following_idx < limit_q, so its index advance leaves this bit clear.
   always_ff @(posedge i_clk) begin
     if (accept_instruction) idx_done_q <= i_vstart >= i_vl;
-    else if (state == SNAP && scalar_move) idx_done_q <= !do_insert;
+    else if (state == PRE && scalar_move_d) idx_done_q <= !do_insert;
     else if (state == SNAP && mask_skip && !snap_any_active) idx_done_q <= 1'b1;
     else if (stream_step || state == ADVANCE)
       idx_done_q <= state == STREAM ? (mask_skip ? skip_next_final_q :
@@ -2419,6 +2427,16 @@ module vec_fp_exec #(
   always_ff @(posedge i_clk) begin
     case (state)
       PRE: begin
+        // vfmv.s.f has no vector operand or rounding. Route the unboxed
+        // scalar through the serial write port. Suppressed inserts use
+        // the ordinary empty-instruction completion in ADDRESS.
+        if (scalar_move_d) begin
+          idx_q <= 0;
+          limit_q <= 16'(do_insert);
+          result_q <= unbox(scalar_q, sew_q);
+          flags_q <= 0;
+          write_q <= do_insert;
+        end
         scalar_form <= scalar_form_d;
         reduce_op <= reduce_op_d;
         ordered_sum_q <= !Sum && reduce_op_d && dw_d >= 1 &&
@@ -2481,10 +2499,6 @@ module vec_fp_exec #(
             idx_q <= beat_to_elem(snap_grp0, '0);
           end
         end
-        if (scalar_move) begin
-          limit_q <= do_insert ? 16'd1 : 16'd0;
-          idx_q   <= 0;
-        end
       end
       ADDRESS: begin
         source_idx_q <= next_source_idx;
@@ -2514,7 +2528,7 @@ module vec_fp_exec #(
         );
         c_q <= cut(64'(regs_q[2] >> (8 * int'(dbyte[ByteBits-1:0]))), dw);
         if (reduce_op && idx_q == 0) acc_q <= cut(64'(regs_q[1]), dw);
-        active_q <= scalar_move || merge_op || insn_q[25] || mask_q[MaskBits'(idx_q)];
+        active_q <= merge_op || insn_q[25] || mask_q[MaskBits'(idx_q)];
         flags_q  <= '0;
         for (int l = 0; l < LANES; l++) begin
           stream_active_q[l] <= (l < 2 || op_uses_4lanes_q) &&
@@ -2524,11 +2538,11 @@ module vec_fp_exec #(
       OPERANDS: begin
         write_q <= reduce_op ? idx_q + 1 == limit_q : active_q;
         // LAUNCH follows with the same element.
-        take_b_q <= scalar_move || (merge_op && (insn_q[25] || mask_q[MaskBits'(idx_q)])) ||
+        take_b_q <= (merge_op && (insn_q[25] || mask_q[MaskBits'(idx_q)])) ||
             (slide_op && ((!f6[0] && idx_q == 0) || (f6[0] && idx_q + 1 == vl_q)));
       end
       LAUNCH: begin
-        if (scalar_move || merge_op || slide_op) result_q <= take_b_q ? b_q : a_q;
+        if (merge_op || slide_op) result_q <= take_b_q ? b_q : a_q;
       end
       WAIT_RESULT:
       if (lane_valid) begin
@@ -2915,8 +2929,12 @@ module vec_fp_exec #(
             ));
         end
       end
+      if (state != IDLE && state != PRE && scalar_move) begin
+        assert (!stream_q && !broadcast_q && !reduce_op && idx_q == 0);
+        assert (idx_done_q ? state == ADDRESS : (state inside {FORMAT, WRITE}) && write_q);
+      end
       if (state == LAUNCH)
-        assert (take_b_q == (scalar_move ||
+        assert (!scalar_move && take_b_q == (
             (merge_op && (insn_q[25] || mask_q[MaskBits'(idx_q)])) ||
             (slide_op && ((!f6[0] && idx_q == 0) || (f6[0] && idx_q + 1 == vl_q)))));
       assert (feedback_q == ordered_feedback &&

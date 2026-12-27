@@ -788,7 +788,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_exec", "int128_cover"): 1440,
     ("zvkt_exec", "int256_prove"): 480,
     ("zvkt_exec", "int256_cover"): 2760,
-    ("zvkt_exec", "int512_prove"): 780,
+    ("zvkt_exec", "int512_prove"): 900,
     ("zvkt_exec", "int512_cover"): 4200,
     ("zvkt_exec", "crypto128_prove"): 180,
     ("zvkt_exec", "crypto128_cover"): 600,
@@ -5632,7 +5632,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_scalar_insert_vstart.sby",
-        "Check both scalar inserts from acceptance to idle, including empty and restarted bodies.",
+        "Check scalar insert write cycles, active bytes, empty bodies and nonzero starts through idle.",
         tasks=(
             "insert_fp_bmc",
             "insert_fp_cover",

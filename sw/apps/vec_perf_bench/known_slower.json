@@ -15,7 +15,6 @@
   ],
   "256": [
     "axpy_f64_n64",
-    "dot_f64_fma_n64",
     "dot_f64_ord_n64",
     "dot_i64_n64",
     "dot_i64_wrap_n64",

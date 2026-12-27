@@ -5791,7 +5791,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_fp_exec",
             hdl_toplevel_module="vec_fp_exec",
             description=(
-                f"FP parallel beats, divide and root reuse, broadcasts, aliases, restart, mixed "
+                f"FP parallel beats, scalar insert timing, divide and root reuse, broadcasts, aliases, restart, mixed "
                 f"widths, sum register crossings and precise reduction/flag completion at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
@@ -5803,7 +5803,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_fp_exec",
             hdl_toplevel_module="vec_fp_exec",
             description=(
-                f"FP parallel beats, divide and root reuse, snapshots, sum crossings, restart "
+                f"FP parallel beats, scalar insert timing, divide and root reuse, snapshots, sum crossings, restart "
                 f"and BF16 narrowing read-ahead where enabled with VRF_REG_DATA=1 at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
@@ -6313,7 +6313,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "and masks at v31, first-idle iota reseeding, overlap and vstart boundaries, "
                 "whole-register bursts, mixed-width groups "
                 "and continuous multiply, MAC, packed dot and reduction beats with byte enables, "
-                "packed carry, borrow and extension with exact write slots and byte enables "
+                "scalar insert, packed carry, borrow and extension with exact write slots and byte enables "
                 "plus simultaneous divider returns, element routing and Zvkt operand-independent latency"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),

@@ -79,7 +79,7 @@ MUTATIONS = {
         12,
         "p_roll_alone",
     ),
-    # The integer executor reports idle one clock before its last product.
+    # The integer controller enters IDLE one clock before its last product.
     "early_idle": PlantedBug(
         "vec_int_idle",
         "vec_int_exec",
@@ -92,8 +92,8 @@ MUTATIONS = {
     "idle_while_finishing": PlantedBug(
         "vec_int_idle",
         "vec_int_exec",
-        "assign o_idle = (state == IDLE) && !we_q;",
-        "assign o_idle = (state == IDLE);",
+        "assign o_idle = idle_q;",
+        "assign o_idle = idle_q || o_finishing;",
         20,
         "p_offer",
     ),
