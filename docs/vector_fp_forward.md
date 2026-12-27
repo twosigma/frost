@@ -1,9 +1,11 @@
 # Rounded vector FP operand forwarding
 
-Rounded operand forwarding extends the two- or four-lane instruction-overlap
-executor with tagged contexts, ordered reduction adders and registered context
-conflict tracking. It retains the arithmetic units, rounding sequence, two
-instruction owners, VRF ports and tagged return calendar.
+The vector FP executor uses
+[tagged instruction contexts](vector_fp_next.md), ordered reduction adders
+and registered context-conflict tracking. An eligible consumer can read a
+rounded result from the older context's return or writeback path.
+
+## Read-ahead within an instruction
 
 Ordinary streaming instructions starting at element zero capture their first
 operand register group alongside the mask snapshot. The admission read already
@@ -60,7 +62,7 @@ older tokens. A match one clock earlier gives no
 permission to swap. On mismatch on a multi-beat word, the old last beat still
 enters the operand registers; on a due `roll_single` step with
 `current_match=0`, the sole old beat is already in the operand registers and
-steps now while the next operand sample is discarded on the fresh-address path.
+steps while the next operand sample is discarded on the fresh-address path.
 The snapshot holds, lookahead tokens clear and the next boundary goes through
 ADDRESS, READ, READ2 and CAPTURE (entering STREAM directly when operands are
 ready, or through EXTRACT when needed).
@@ -74,6 +76,8 @@ READ and CAPTURE request further words. A one-beat group also uses READ2.
 All schedules stop advancing when the registered address tag reaches the
 last group. A stalled final beat of a multi-beat group keeps a completed
 swap. Reduction feedback and boundary reads are unchanged.
+
+## Forwarding between instructions
 
 The producer releases its snapshots on its final step. Its context keeps
 all register reservations and flags until ordered completion, which can

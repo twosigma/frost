@@ -7,8 +7,8 @@ behavior, including ordered sums and retired CSR tracking, is described in the
 The shared F/D arithmetic revision is `c6f94f886a1472eed676e632463e879f35d0b46c`,
 compared with the two-lane checkpoint `192b8945d603925825c34cd6f4c5096ab77c7fdc`.
 Both retain two lanes and execute the same frozen benchmark image. The
-[implementation design](vector_fp_next.md) describes the shared F/D pipeline,
-the separate FP16 path, and instruction overlap.
+[instruction ownership guide](vector_fp_next.md) describes the current
+executor and links to its lane and forwarding rules.
 
 ## Shared arithmetic conclusions
 
@@ -108,11 +108,10 @@ sequencing and the original reduction rounding order.
   tests cover disjoint and conflicting loads/stores at all widths, plus a
   scalar read waiting for its destination write while an unrelated younger FP
   owner drains. Off-head and split-engine regressions pass at all widths.
-- The `vec_fp_contexts` formal harness proves register hazard exclusion, ordered
-  completion and flags, exact pending-write accounting, and synchronous reset
-  via a 16-frame bounded check, unbounded k-induction, and ten covers, each
-  with a 300-second allowance in SBY and the registered runner. All four WFI
-  commit-guard proof/cover tasks pass under SBY.
+- The `vec_fp_contexts` formal harness checks register hazard exclusion, ordered
+  completion and flags, exact pending-write accounting, and synchronous reset.
+  The [formal guide](../formal/README.md#queue-targets) lists the proof and cover
+  tasks. All four WFI commit-guard proof and cover tasks pass under SBY.
 - The six executor and nine support benches run under the CI coverage, toggle,
   and assertion configuration, with allowances covering at least 2.2 times each
   wall measurement and keeping the unit jobs below 80% of their 360-minute
