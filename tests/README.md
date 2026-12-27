@@ -2548,7 +2548,8 @@ holdoff, and require the next two-slot bundle to dispatch exactly once.
 
 Run `./scripts/frost.py cocotb <key>` to select one of these app-free
 front-end benches. Unit Tests A runs the return stack, G runs `if_stage`
-and `id_stage`, and H runs `pd_stage`, `fetch_dir_4b` and `instruction_type_decoder`.
+and `id_stage`, and H runs `pd_stage`, `fetch_dir_4b`, `instruction_type_decoder` and
+`id_stage_vector`.
 Unit Tests F runs `if_stage_btb_512`. Unit Tests I runs
 `if_stage_halfword_key`, the two `_cold_return` variants and the two
 `_slot2_bimodal` variants.
@@ -2558,7 +2559,8 @@ Unit Tests F runs `if_stage_btb_512`. Unit Tests I runs
 | `return_address_stack` | Crosses pending and replayed calls, returns, swaps and idle cycles at empty, one entry and every full-stack pointer. Checks the visible pending result, repairs a damaged top, drains every surviving link in order and resets during a full-stack pop. |
 | `fetch_dir_4b` | Compares the four predictions before and after commit training with a banked saturating-counter model. One-hot predictions distinguish the two word orders, including the last row wrapping to row zero. A fixed-seed stream mixes collisions with unrelated writes. |
 | `instruction_type_decoder` | Checks all 32,768 opcode, funct3 and funct5 combinations against a raw class table. Additional cases vary atomic ordering and rs2, CSR address and immediate, privileged encodings and return-stack hints. |
-| `id_stage` | Checks the load width carried in funct3 and legality in both slots. Reserved LOAD/111 retains its raw unsigned and load flags but cannot allocate a load queue entry. Both access and page faults check the fault address and prediction match at address wrap. |
+| `id_stage` | Checks both registered operations against the scalar encodings in Spike's `riscv/encoding.h` with FS enabled and VS off. Rechecks accepted words with FS off. Includes fixed-bit neighbors, all rounding modes, and every OP and OP-32 function pair. Rejected words must have no operands, destination or memory queue requests. Checks the load width carried in funct3 and legality in both slots. Reserved LOAD/111 retains its raw unsigned and load flags but cannot allocate a load queue entry. Both access and page faults check the fault address and prediction match at address wrap. |
+| `id_stage_vector` | Checks OP-V, OP-VE and vector memory in both slots against Spike's fixed fields, the packed dot product encodings and a memory field table. FS off must reject floating-point arithmetic without disabling vector transfers. VS off must reject each accepted vector word. The Zvvm reference model selects matrix operations and tile transfers for the active profile. These default to enabled at VLEN 128 and 256 and disabled at VLEN 512. Register group, overlap and vtype checks occur downstream. |
 | `if_stage` | Checks that a spanning branch keeps its launch direction across a simultaneous write, stall and release. Flushing a held packet discards it, and an alias fetch sees the updated counter. Filling, overwriting and emptying the return stack keeps each entry's cached-region bit matched to its return address. Over 12,000 random clocks of memory waits, stalls, redirects, faults and training, the tagged lookup of every delivered instruction equals a scalar predictor's lookup of its own PC, with the history and tables of the clock that fetched its window. The case requires each start, bank, window word and queue source in both slots, lookups that do not cover their word, allocation after a miss, and entries lost before training. For both sizes of slot 1 and of a slot-2 branch, slot 2's bimodal bit reads zero although its counter predicts taken. The entry clears `TAGE_HALFWORD_KEY` and `COLD_RETURN`; the two rows below each set one and take the core's setting of the other. |
 | `if_stage_halfword_key` | Runs the `if_stage` cases with `TAGE_HALFWORD_KEY=1`, where each halfword of a word has its own tagged entries. |
 | `if_stage_cold_return` | Runs the `if_stage` cases with `COLD_RETURN=1`, where the bench trains each jump with a recovery. Over 100 visits to one return, only the first needs a PD redirect. Each visit commits a correct return. Its fast-BTB counter stays weakly taken and the backing BTB gets no entry. An install keeps the counter of an entry that predicts taken and writes any other entry weakly taken. A return or JAL targeting another 4 GiB region gets no entry and removes the one at its index. Promoted JAL installs write weakly taken, leave the backing BTB untouched, and push the RAS only for calls without marking them as returns. |
@@ -8303,8 +8305,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 618 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 45 in E,
-120 in F, 93 in G, 126 in H, 48 in I and two in J. Hosted Clang CI run
+The ten jobs run 619 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 45 in E,
+120 in F, 93 in G, 127 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
 random start) measured all 591 benches in Unit Tests A through I (589 passing;
@@ -8333,8 +8335,8 @@ shard checks require each unit bench to appear once.
 | Unit Tests D | 4 | 68 | 2,366 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
 | Unit Tests E | 4 | 45 | 3,211 | Includes `dmmu_pa56`, tile and matrix tests |
 | Unit Tests F | 4 | 120 | 6,660 | Retains conservative prior budgets for failed `coherent_zero_c0*` |
-| Unit Tests G | 4 | 93 | 2,377 | Scalar-only; coalesces `platform_dma_reset_async` + `memory_cdc_late_alias_core_reset` |
-| Unit Tests H | 4 | 126 | 2,446 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
+| Unit Tests G | 4 | 93 | 2,379 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
+| Unit Tests H | 4 | 127 | 2,467 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
 | Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
 

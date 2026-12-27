@@ -11014,7 +11014,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "id_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.id_stage.test_id_stage",
         hdl_toplevel_module="id_stage",
-        description="Instruction decoding, integer load widths, legality and metadata propagation",
+        description="Scalar instruction masks and reserved neighbors in both slots, load widths, legality and metadata propagation",
+    ),
+    "id_stage_vector": CocotbRunConfig(
+        python_test_module="cocotb_tests.id_stage.test_vector_decode",
+        hdl_toplevel_module="id_stage",
+        description="Vector arithmetic, matrix, configuration, memory and reserved encodings in both ID slots with VS enabled and disabled",
+        required_cases=("test_vector_encodings_and_neighbors",),
+        verilator_extra_args=("--assert", "-GVECTOR=1"),
+        unit_shard="h",
     ),
     **{
         name: CocotbRunConfig(
