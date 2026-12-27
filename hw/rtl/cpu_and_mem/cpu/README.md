@@ -464,6 +464,13 @@ shortest tables above its provider whose entries are not useful
 counts down, which ages out entries that stop being useful (a
 periodic halving of every counter changed no workload by more than 0.04
 mispredictions per 1,000 instructions in the trace model, so there is none).
+
+`ALLOC_MAX` can be zero (no allocation) through four (all tables).
+Both `tage_predictor` and `tage_history` require positive history lengths
+in nondecreasing order, up to the direction history width. That width is
+`HIST_BITS` in the predictor and `DIR_BITS` in the history unit. The loop
+predictor also requires `HIST1 = 6` when enabled.
+
 With `UPDATE_ALT_ON_WEAK=1`, commit also trains the alternate tagged counter
 if both entries still match the branch and the provider has a weak counter and
 zero usefulness. The update applies only to the alternate's direction counter. A
@@ -618,6 +625,13 @@ the lookup, or the copies powered up with different contents), training
 writes that entry back as read. With equal copies this changes nothing; with
 unequal ones it gives the lookup copy the training copy's entry, so no
 prediction keeps coming from an entry that training never updates.
+
+A tag present only in the training copy can stay hidden. A lookup miss
+has no provider for that row, and a matching training tag prevents a new
+allocation there. If usefulness is zero, repeated misses for the same key
+can leave the row untouched. A write to the row brings the copies back
+into agreement. This affects prediction coverage when the two memories
+start with different contents.
 
 ### Backing BTB
 

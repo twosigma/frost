@@ -185,6 +185,11 @@ module tage_history #(
   always_ff @(posedge i_clk) if (i_rst) reset_seen_q <= 1'b1;
 `endif
 
+  if (HIST1 == 0 || HIST1 > HIST2 || HIST2 > HIST3 || HIST3 > HIST4 ||
+      HIST4 > DIR_BITS) begin : gen_bad_history
+    $error("tage_history: requires 1 <= HIST1 <= HIST2 <= HIST3 <= HIST4 <= DIR_BITS");
+  end
+
   localparam int unsigned RobDepth = riscv_pkg::ReorderBufferDepth;
 
   typedef struct packed {
