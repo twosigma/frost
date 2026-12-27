@@ -812,7 +812,8 @@ module vec_fp_exec #(
       snap_g0_beats = snap_g0_beats2;
     end
   end
-  assign snap_g0_rem = snap_g0_beats & ~MaxGroupBeats'(1);
+  // Group the cast so the complement applies to the mask, never its width.
+  assign snap_g0_rem = snap_g0_beats & ~(MaxGroupBeats'(1));
   assign {snap_any_active, snap_grp0} = tzcnt8(snap_group_active);
   assign snap_b0_active = snap_g0_beats[0];
   assign {snap_la_found, snap_la_pos} = tzcnt_beats(snap_g0_rem);
