@@ -1440,10 +1440,13 @@ async def test_alu2_effective_packet_held_adapter_beats_injection(dut: Any) -> N
 
 
 def cdb_lane_packets(dut: Any) -> set[tuple[int, int, int]]:
-    """Return the valid packets on both combinational CDB lanes as (FU, tag, value)."""
-    return {
+    """Check each CDB lane before making an order-independent comparison."""
+    packets = [
         (cdb.fu_type, cdb.tag, cdb.value) for cdb in read_cdb_lanes(dut) if cdb.valid
-    }
+    ]
+    unique = set(packets)
+    assert len(unique) == len(packets), f"duplicate packet on both CDB lanes: {packets}"
+    return unique
 
 
 async def run_port0_behind_held_alu_result(
