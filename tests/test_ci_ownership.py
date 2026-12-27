@@ -240,7 +240,8 @@ LOCAL_GROUPS = {
         "vec_dot_macs_v256",
         "vec_dot_macs_v512",
     ],
-    "Matrix throughput with warm and streaming operands": [
+    "Matrix throughput with warm operands and a VLEN 256 memory sweep": [
+        "vec_matrix_bench_v128",
         "vec_matrix_bench_v256",
     ],
     "Vector bring-up, performance and unsplit crypto cases": [
