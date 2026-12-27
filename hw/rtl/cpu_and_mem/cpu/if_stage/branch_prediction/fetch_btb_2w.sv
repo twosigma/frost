@@ -36,10 +36,13 @@
  *
  * Training updates one bank per cycle using parallel early and late counter
  * read-modify-write paths, using two-bit saturating-counter update
- * rules and 4-GiB target region restriction. Only taken updates allocate new
- * entries: a not-taken update steps an existing matching entry's counter down
- * (or invalidates it when the target leaves its 4-GiB region), and leaves
- * another branch's entry untouched on a tag miss. A late update with
+ * rules and a target region check. Only taken updates allocate new entries.
+ * When the target stays in the branch's 2^PhysAddrBits-byte region (4 GiB at
+ * default width), a not-taken update steps a matching entry's counter down
+ * and leaves another branch's entry untouched on a tag miss. Any update,
+ * taken or not taken, whose target lies in another region clears the indexed
+ * row's valid bit without comparing the tag, which can evict an aliasing
+ * branch. A late update with
  * i_late_update_keep_count installs an entry without strengthening it: a
  * matching entry that predicts taken keeps its counter, and any other entry is
  * written weakly taken. Reset or i_invalidate_all clears all valid bits
@@ -407,8 +410,9 @@ module fetch_btb_2w #(
     logic bank_tag_payload_we;
     assign bank_we = i_update && (update_bank == 1'(b));
     // Allocate or rewrite tag and payload only on taken updates. A not-taken
-    // hit already matches the stored tag and payload, and a not-taken miss
-    // must not evict an active taken entry.
+    // hit already matches the stored tag and payload, and a same-region
+    // not-taken miss leaves the resident entry intact (an out-of-region
+    // update still clears btb_valid at the indexed row without tag compare).
     assign bank_tag_payload_we = bank_we && i_update_taken;
 
     sdp_dist_ram #(
@@ -754,7 +758,8 @@ module fetch_btb_2w #(
 
   always_comb begin
     if (!early_tag_matches) begin
-      // Keep the resident counter on a not-taken miss so the entry is preserved.
+      // Keep the resident counter on a not-taken miss so a same-region entry is
+      // preserved (out-of-region updates clear btb_valid unconditionally).
       early_next_counter = i_early_update_taken ? WeaklyTaken : early_cnt_rd;
     end else if (i_early_update_taken) begin
       early_next_counter = (early_cnt_rd == StronglyTaken) ? StronglyTaken : (early_cnt_rd + 2'b01);

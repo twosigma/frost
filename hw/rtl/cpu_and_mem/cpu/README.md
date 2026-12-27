@@ -354,9 +354,12 @@ misprediction recovery (conditional branches, JALRs when `EarlyJalrRecovery` is
 set, and allocated JALs when `EarlyJalRecovery` is set), commit-time
 misprediction recovery (conditional branches, JALs, and JALRs), and correctly
 predicted conditional branches at commit. Only taken updates allocate new fast
-BTB entries; a not-taken update steps an existing matching entry's counter down
-(or invalidates it when the target leaves its 4 GiB region) and leaves another
-branch's entry untouched on a tag miss. With `ColdReturnRedirect` set, the
+BTB entries. When the target stays in the branch's region (4 GiB at the default
+physical address width), a not-taken update steps a matching entry's counter
+down and leaves another branch's entry untouched on a tag miss. Any update
+(taken or not taken) whose target lies in another region clears the indexed
+row's valid bit without comparing the tag, so an aliasing entry in that row is
+also cleared. With `ColdReturnRedirect` set, the
 third source also installs correctly predicted returns. Whenever the selected
 update comes from the recovery of a JAL or JALR, it also trains the backing BTB.
 With `ColdReturnRedirect` set, correctly predicted JALs at commit also install
@@ -2294,8 +2297,8 @@ selected ones. Divide and remainder use four divider lanes. Carry, borrow,
 extension and fixed-point operations run one element at a time.
 `vec_fixed_lane` separates arithmetic, shifts, rounding and saturation into
 registered stages; `vec_div_lane` runs radix-4 restoring division with
-leading-zero quotient-length skipping (`1..32` steps) and two-/three-cycle
-fast paths.
+leading-zero quotient-length skipping. Fast paths take two cycles, powers of
+two take three and the remaining cases take 5 to 36.
 
 `vec_fp_exec` snapshots operand registers and streams independent elements
 through two full `vec_fp_lane` instances. With `VECTOR_FP_LANES=4` at
@@ -2597,7 +2600,12 @@ The fast and backing BTBs store the low `PhysAddrBits` bits of a target
 (32 bits at the default 1 GiB DDR aperture, 33 with 2 GiB or 4 GiB, and
 wider from 8 GiB up). They supply the upper bits from the PC, so they
 cannot install targets outside the branch's `2^PhysAddrBits`-byte region
-(4 GiB by default). ITTAGE can predict a non-return JALR across that
+(4 GiB by default). Training with a target in another region clears
+the indexed row's valid bit in the fast BTB without comparing the tag.
+Even a not-taken tag miss can evict an aliasing branch in that row.
+The fast BTB cannot supply a truncated target.
+
+ITTAGE can predict a non-return JALR across that
 boundary, for example a call through the procedure linkage table into a
 shared library. The correction arrives in PD and costs two bubbles.
 A matching low address in a different region still needs that correction.

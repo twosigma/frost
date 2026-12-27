@@ -1810,7 +1810,7 @@ module dispatch #(
 
     rs_dispatch_base.imm                 = imm;
     rs_dispatch_base.use_imm             = use_imm;
-    // Only JALR consumes this; every op forwards its I-immediate bits.
+    // JALR and fp_shim (FpHalfFmtBit) consume this; every op forwards its I-immediate bits.
     rs_dispatch_base.jalr_imm            = i_from_id_to_ex.immediate_i_type[11:0];
 
     rs_dispatch_base.rm                  = resolved_rm;

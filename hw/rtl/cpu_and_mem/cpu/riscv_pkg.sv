@@ -2625,7 +2625,7 @@ package riscv_pkg;
     logic is_vmem;
   } id_dispatch_ctrl_t;
 
-  // Packed byte dots, draft 0.7, riscv-isa-manual PR 2576 (df736009d09c).
+  // Zvdot4a8i packed byte dots (vdot4a*), draft 0.7, riscv-isa-manual PR 2576 (df736009d09c).
   // OP-V (0x57), vm either, SEW=32. Keep the proposal out of the base table.
   // funct6   OPMVV (010)    OPMVX (110)    byte signs (vs2, vs1/rs1)
   // 101000   vdot4au.vv     vdot4au.vx     u,u
@@ -3160,9 +3160,10 @@ package riscv_pkg;
   localparam bit PrepareLoadWhileBusy = 1'b1;
   localparam int unsigned DecodedQueueDepth = 4;  // Two-instruction bundles
 
-  // Reservation Station depths (per RS type). The second integer issue port
-  // scans only the lowest eight entries, independently of the total capacity.
+  // Reservation station depths. The core's second integer issue port
+  // checks the entire integer station, which has 16 entries by default.
   localparam int unsigned IntRsDepth = 16;  // Integer ALU operations
+  // Frozen eight-entry setting for proofs of the limited issue window.
   localparam int unsigned IntRsIssue2Window = 8;
   localparam int unsigned MulRsDepth = 4;  // Multiply/divide operations
   localparam int unsigned MemRsDepth = 8;  // Load/store operations

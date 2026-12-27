@@ -1419,7 +1419,9 @@ module coherence_l1d #(
   end
   // Bimodal insertion usually leaves a filled sector its set's next victim
   // until a hit moves it. Promote a fill with an attached read or another
-  // uninstalled miss of the same set so the next fill cannot evict it first.
+  // uninstalled miss of the same set. With all ways eligible, the controller's
+  // recorded history then protects that fill from the next victim selection.
+  // A touch sampled on the same edge can change the array's next victim.
   // Start each installation with a clear flag on leaving Idle. The lookup
   // address and endpoint are then stable for at least two cycles before the
   // replacement write. Remember the promotion through Freeze and Update

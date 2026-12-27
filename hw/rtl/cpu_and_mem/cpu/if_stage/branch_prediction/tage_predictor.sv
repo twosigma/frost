@@ -57,7 +57,8 @@
  *     alternate wrong, and down in the opposite case.
  *   - With USE_ALT_ON_NA set, a 16-entry bank of 4-bit saturating signed
  *     counters (range [-8, +7], indexed by bits [3:0] of table 0's tag) tracks
- *     whether a tagged alternate outperforms newly allocated weak providers.
+ *     whether a tagged alternate outperforms owned weak, zero-usefulness
+ *     providers.
  *     When the provider has zero usefulness, holds a weak counter (3 or 4),
  *     has a shorter tagged alternate, and its counter is non-negative, the
  *     prediction takes the tagged alternate's direction instead.
@@ -68,9 +69,14 @@
  *   - With LOOP_PRED_EN set, a post-flop 64-entry 2-way tagged loop predictor
  *     (loop_predictor.sv, 2 banks x 16 sets x 2 ways) extracts a 13-bit
  *     history-free PC key (4-bit set + 9-bit tag, with bank supplying PC[2])
- *     from Table 0's index and tag. It learns fixed trip counts (>= 4) on
- *     TAGE-mispredicted exits at commit and overrides matched TAGE predictions
- *     at learned exit iterations (and safe body iterations). Because any
+ *     from Table 0's index and tag. A mispredicted exit can establish a trip
+ *     count when confidence is zero. A matching exit raises confidence up to
+ *     its limit on a misprediction while learning or on a correct prediction
+ *     once ready. A different nonzero, nonsaturated trip replaces the old
+ *     count and clears nonzero confidence. An override requires a trip of at
+ *     least four and confidence at or above the threshold. It overrides
+ *     matched TAGE predictions at learned exit iterations (and safe body
+ *     iterations). Because any
  *     TAGE-hit branch can be overridden without widening tage_lookup_t,
  *     training unconditionally reconstructs raw_prov_taken from the owned
  *     training-copy counter whenever LOOP_PRED_EN && read_prov_owned, keeping
