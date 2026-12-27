@@ -18,7 +18,8 @@
 import argparse
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import astuple, dataclass
+from copy import deepcopy
+from dataclasses import astuple, dataclass, replace
 import functools
 import hashlib
 import json
@@ -94,9 +95,9 @@ class Case:
 
 
 _EXPR_TOKEN_RE = re.compile(r"(?:(\()|(\))|((?:\w|:|\+|-|\.|\[|\]|\\|/)+))")
-_ORIG_REAL_PROGRAM_TEST_PARAMS = REAL_PROGRAM_TEST_PARAMS
-_ORIG_UNIT_TEST_PARAMS = UNIT_TEST_PARAMS
-_ORIG_DDR_TIER_EXCLUDE = DDR_TIER_EXCLUDE
+_ORIG_REAL_PROGRAM_TEST_PARAMS = tuple(REAL_PROGRAM_TEST_PARAMS)
+_ORIG_UNIT_TEST_PARAMS = tuple(UNIT_TEST_PARAMS)
+_ORIG_DDR_TIER_EXCLUDE = frozenset(DDR_TIER_EXCLUDE)
 
 _CompiledCaseEntry = tuple[
     str,
@@ -290,7 +291,7 @@ def _default_param_entries() -> tuple[_CompiledCaseEntry, ...]:
                     nodeid,
                     nodeid.casefold(),
                     tuple(param.values),
-                    tuple((m.name, m.args, dict(m.kwargs)) for m in param.marks),
+                    tuple((m.name, m.args, deepcopy(m.kwargs)) for m in param.marks),
                     name in _ORIG_DDR_TIER_EXCLUDE,
                 )
             )
@@ -347,11 +348,16 @@ def collected_cases(row: dict) -> list[Case]:
     mark_expr = shard["pytest_mark"]
     filter_expr = shard_filter(shard, tier)
     if (
-        REAL_PROGRAM_TEST_PARAMS is _ORIG_REAL_PROGRAM_TEST_PARAMS
-        and UNIT_TEST_PARAMS is _ORIG_UNIT_TEST_PARAMS
-        and DDR_TIER_EXCLUDE is _ORIG_DDR_TIER_EXCLUDE
+        tuple(REAL_PROGRAM_TEST_PARAMS) == _ORIG_REAL_PROGRAM_TEST_PARAMS
+        and tuple(UNIT_TEST_PARAMS) == _ORIG_UNIT_TEST_PARAMS
+        and DDR_TIER_EXCLUDE == _ORIG_DDR_TIER_EXCLUDE
     ):
-        return list(_collected_default_cases(tier, mark_expr, filter_expr))
+        # The cached entries own their mark arguments. Consumers can edit the
+        # metadata from one selection without changing a later selection.
+        return [
+            replace(case, marks=deepcopy(case.marks))
+            for case in _collected_default_cases(tier, mark_expr, filter_expr)
+        ]
     mark = _compile_expression(mark_expr)
     keyword_match = compile_keyword_matcher(filter_expr)
     mark_cache: dict[frozenset[str], bool] = {}
@@ -380,7 +386,9 @@ def collected_cases(row: dict) -> list[Case]:
                         name,
                         nodeid,
                         tuple(param.values),
-                        tuple((m.name, m.args, dict(m.kwargs)) for m in param.marks),
+                        tuple(
+                            (m.name, m.args, deepcopy(m.kwargs)) for m in param.marks
+                        ),
                         tier == "ddr" and name in DDR_TIER_EXCLUDE,
                     )
                 )

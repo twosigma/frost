@@ -169,7 +169,8 @@ def _program_count(name: str, stored: dict[str, object]) -> int:
             dict(stored),
             environment,
             sweep.startup_seed_cost(environment),
-            sweep.has_assertion_controls(arguments),
+            not runner.uses_native_benchmark(environment)
+            and sweep.has_assertion_controls(arguments),
         )
         return int(plan["count"])
     finally:
@@ -185,41 +186,56 @@ def plan_job(
     scratch: Path,
     patch: pytest.MonkeyPatch,
 ) -> dict[str, int]:
-    """Return the samples per build of each program of a job, 0 for none."""
+    """Return a job's sample counts with fresh scratch and a scoped environment."""
     import ci_sim_plan
     import random_start_sweep as sweep
+    from native_benchmark_runner import ISOLATED_NATIVE_BUILD_ENV_VARS
     from test_run_cocotb import TEST_REGISTRY
 
     shard = row["shard"]
     names = ci_sim_plan.registry_tests(row)
     workers = min(int(shard.get("workers", 1)), len(names))
+    plan_path = scratch / "startup_sweep/plan.json"
+    plan_path.unlink(missing_ok=True)
     if environment.get("FROST_STARTUP_SWEEP") != "1":
         return dict.fromkeys(names, 0)
     cache_key = (
         tuple(names),
         workers,
         tuple(sorted(environment.items())),
+        tuple(
+            (key, os.environ.get(key))
+            for key in sorted(
+                ISOLATED_NATIVE_BUILD_ENV_VARS
+                | {"WAVES", "NUMBER_OF_CPU_CORES", "PYTHON_CPU_COUNT"}
+            )
+            if key not in environment and not key.startswith(PREFIXES)
+        ),
         tuple((name, TEST_REGISTRY[name]) for name in names),
         sweep.STARTUP_BUDGET_SECONDS,
+        sweep.STARTUP_TIMEOUT_SECONDS,
+        sweep.FULL_SWEEP_TIMEOUT_SECONDS,
+        sweep.CONTROL_STARTS,
+        sweep.NATIVE_STARTUP_SEED_COST,
+        tuple(sorted(sweep.STARTUP_PARALLEL_CONTENTION_FACTOR.items())),
     )
     cached = _PLAN_JOB_CACHE.get(cache_key)
     if cached is not None:
         return dict(cached)
-    for key in list(os.environ):
-        if key.startswith(PREFIXES):
-            patch.delenv(key)
-    for key, value in environment.items():
-        patch.setenv(key, value)
-    patch.setattr(sweep, "__file__", str(scratch / "random_start_sweep.py"))
-    plan_path = scratch / "startup_sweep/plan.json"
-    plan_path.unlink(missing_ok=True)
-    patch.setenv("FROST_PARALLEL_WORKERS", str(workers))
-    sweep.plan_startup_sweeps(names, parallel_workers=workers)
-    if not plan_path.exists():
-        result = dict.fromkeys(names, 0)
-    else:
-        stored = json.loads(plan_path.read_text())
-        result = {name: _program_count(name, stored) for name in names}
+    with patch.context() as job_patch:
+        for key in list(os.environ):
+            if key.startswith(PREFIXES):
+                job_patch.delenv(key)
+        for key, value in environment.items():
+            job_patch.setenv(key, value)
+        job_patch.setattr(sweep, "__file__", str(scratch / "random_start_sweep.py"))
+        job_patch.setenv("FROST_PARALLEL_WORKERS", str(workers))
+        sweep.plan_startup_sweeps(names, parallel_workers=workers)
+        if not plan_path.exists():
+            result = dict.fromkeys(names, 0)
+        else:
+            stored = json.loads(plan_path.read_text())
+            result = {name: _program_count(name, stored) for name in names}
     _PLAN_JOB_CACHE[cache_key] = result
     return dict(result)
 
