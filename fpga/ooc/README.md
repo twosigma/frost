@@ -69,6 +69,9 @@ h8 and h9 cover cuts that the paired matrix does not isolate. `edges` and
   registers stays inside one design. The page-table walker, the back end and the
   line memories are registered banks. It renders only a receiver whose `if_stage`
   has the Debug Mode input (`i_debug_mode`). It accepts `--keys` and `--pairing`.
+  With the 2 GiB alias, four backing targets and two fetch requests each gain
+  one output bit. The indirect predictor keeps the same target width for
+  both memory maps.
 * `--id 9` (`h9_l1d`) joins the data request router to the L1D with the
   default geometry of `frost.sv`, so a store reaches the lookup through the
   router's strobe and address selects. The queue, atomic, load and coherence

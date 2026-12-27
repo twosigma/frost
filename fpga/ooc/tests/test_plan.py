@@ -443,6 +443,15 @@ def test_return_stack_depth_reads_sv_tokens(text, depth):
         assert mf.return_stack_depth(text) == depth
 
 
+def test_fetch_view_address_widths():
+    """Both indirect targets keep their Sv39 width across the two maps."""
+    features = Features(has_deep_ras=True, has_ddr31_alias=True)
+    assert mf.expected_counts(Case(8, ddr=30), features) == (67, 35, 1968, 1633)
+    assert mf.expected_counts(Case(8, ddr=31), features) == (67, 35, 1968, 1639)
+    legacy = replace(features, has_ddr31_alias=False)
+    assert mf.expected_counts(Case(8, ddr=31), legacy) == (67, 35, 1968, 1633)
+
+
 def test_archived_driver_rejects_unknown_bytes(tmp_path):
     """Never patch an unverified external driver."""
     driver = tmp_path / "driver"
