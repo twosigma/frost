@@ -14,7 +14,8 @@
 
 # Write the 32-bit words of sw_ddr.txt, one per line, to consecutive DDR
 # addresses from region offset zero through the DDR JTAG-AXI master, in AXI4
-# INCR bursts of up to burst_words words rather than one transaction per word.
+# INCR bursts. Each burst is limited by burst_words, the AXI4 maximum of
+# 256 beats and the next 4 KiB boundary.
 #
 # Addresses are region-relative: zero maps to CPU address 0x8000_0000, the
 # 1 GiB cached-region base. Call hold_image_load (file_to_bram.tcl) first. The
@@ -65,10 +66,12 @@ proc file2ddr {firmware_filename {axi_interface_name hw_axi_2} {burst_words 256}
         set line_num 0
         set eof_reached 0
         while {!$eof_reached} {
-            # Skip blanks so nonblank word N remains at offset N and full bursts
-            # stay aligned to burst_words boundaries.
+            # A caller's burst limit need not divide a 4 KiB page. Count only
+            # data words so blank lines consume no space in the burst.
+            set page_words [expr {(4096 - ($current_address & 4095)) / 4}]
+            set limit [expr {min($burst_words, 256, $page_words)}]
             set chunk [list]
-            while {[llength $chunk] < $burst_words} {
+            while {[llength $chunk] < $limit} {
                 set word [read_image_word $file_descriptor $firmware_filename line_num]
                 if {$word eq ""} {
                     set eof_reached 1

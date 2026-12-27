@@ -105,7 +105,8 @@ digits stops it with the file name and line number. It checks the whole BRAM
 file before opening the target, and also rejects one that has no data words or
 more than the low BRAM's 65,536. It checks the whole DDR file after putting the
 CPU in reset and before the first DDR write, so a bad DDR file leaves the CPU
-in reset like any other failed load.
+in reset like any other failed load. The DDR helper limits each burst to
+256 words or the smaller requested limit and splits it at 4 KiB boundaries.
 
 | Option | Behavior |
 |--------|----------|
