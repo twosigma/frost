@@ -963,6 +963,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_twin", "l1d_twin_single"): 600,
     ("coherence_l1d_twin", "l1d_twin_multi"): 600,
     ("coherence_l1d_twin", "l1d_twin_stream"): 600,
+    ("coherence_l1d_tail", "prove"): 1500,
+    ("coherence_l1d_tail", "cover"): 1500,
+    ("coherence_l1d_twin", "l1d_twin_four"): 1500,
     ("coherence_l1d_twin", "l1d_twin_line32"): 600,
     ("coherence_l1d_filter_overlap", "joint_m3_h32_w0_prove"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h32_w0_bmc"): 3600,
@@ -1833,6 +1836,31 @@ FORMAL_TARGETS = [
             "pair_alt_w4_l64_s0_cover",
             "pair_alt_w4_l64_s2_bmc",
             "pair_alt_w4_l64_s2_cover",
+        ),
+    ),
+    FormalTarget(
+        "coherence_l1d_tail.sby",
+        "Four-way L1D overlap payload, generation and retirement with eight endpoints",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "coherence_home_late.sby",
+        "Four-way UltraRAM home keeps late DMA data on D beside a fast request",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "coherence_grant_images.sby",
+        "L1D prefetch image and held grant at seven demand endpoints",
+        tasks=(
+            "line32_prove",
+            "line64_prove",
+            "line32_train_cover",
+            "line64_train_cover",
+            "line32_put_cover",
+            "line64_put_cover",
+            "line32_sc_cover",
+            "line64_sc_cover",
+            "line64_twin_cover",
         ),
     ),
     FormalTarget(
@@ -5467,6 +5495,7 @@ FORMAL_TARGETS = [
             "l1d_twin_single",
             "l1d_twin_multi",
             "l1d_twin_stream",
+            "l1d_twin_four",
             "l1d_twin_line32",
         ),
     ),
@@ -6820,6 +6849,27 @@ SBY_TASKS = [
         "pair_alt_w4_l64_s2_cover",
         "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
+    (
+        "line32_prove",
+        "Prove prefetch images and blocked demand grants for 32-byte lines",
+    ),
+    ("line32_train_cover", "Reach a trained prefetch installation for 32-byte lines"),
+    (
+        "line32_put_cover",
+        "Release a blocked demand through writeback acknowledgment for 32-byte lines",
+    ),
+    ("line32_sc_cover", "Reach a checked SC hit for 32-byte lines"),
+    (
+        "line64_prove",
+        "Prove prefetch images and blocked demand grants for 64-byte lines",
+    ),
+    ("line64_train_cover", "Reach a trained prefetch installation for 64-byte lines"),
+    (
+        "line64_put_cover",
+        "Release a blocked demand through writeback acknowledgment for 64-byte lines",
+    ),
+    ("line64_sc_cover", "Reach a checked SC hit for 64-byte lines"),
+    ("line64_twin_cover", "Install a twin after a simultaneous read and probe"),
     (
         "line_scalar_cover",
         "L1D grant line history for scalar writes after a zero-line allocation",
@@ -11140,6 +11190,10 @@ SBY_TASKS = [
         "L1D primitive form equals its portable form, three miss slots.",
     ),
     (
+        "l1d_twin_four",
+        "Four-way L1D primitive and portable forms agree with stream prefetch and eight miss slots.",
+    ),
+    (
         "l1d_twin_stream",
         "L1D primitive form equals its portable form, eight miss slots with stream prefetching.",
     ),
@@ -12350,6 +12404,7 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
     "l1d_twin_multi": "bmc",
     "l1d_twin_single": "bmc",
     "l1d_twin_stream": "bmc",
+    "l1d_twin_four": "bmc",
     "layout32": "bmc",
     "layout56": "bmc",
     "lookup_multi_prove": "bmc",
@@ -15953,7 +16008,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         "pair free cells and name the page-filter and read-flag terms in both forms "
         "before equiv_simple reads undefined bits as zero",
         {
-            "l1d_twin_single l1d_twin_multi l1d_twin_stream l1d_twin_line32": [
+            "l1d_twin_single l1d_twin_multi l1d_twin_stream l1d_twin_four l1d_twin_line32": [
                 "autoname t:$anyseq",
                 "autoname n:$*coherence_l1d_page_filter.sv*",
                 "autoname n:$*coherence_read_flags.sv*",
@@ -17301,6 +17356,30 @@ TWIN_COMPARISONS = {
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
+    ),
+    ("coherence_l1d_twin", "l1d_twin_four"): TwinComparison(
+        primitive_points=245,
+        all_points=79416,
+        top="coherence_l1d",
+        gold_inputs=(
+            *L1D_TWIN_GOLD_READS,
+            "chparam -set CACHE_BYTES 256 -set WAYS 4 -set TAG_BITS 5 -set MISSES 8 -set STORE_RECORDS 8 -set HOME_LINE_BYTES 64 -set GRANT_LAUNCH 1 -set WRITE_OVERLAP 1 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
+        ),
+        gate_inputs=(
+            *L1D_TWIN_GATE_READS,
+            "chparam -set CACHE_BYTES 256 -set WAYS 4 -set TAG_BITS 5 -set MISSES 8 -set STORE_RECORDS 8 -set HOME_LINE_BYTES 64 -set GRANT_LAUNCH 1 -set WRITE_OVERLAP 1 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
+        ),
+        registers=944,
+        clock="i_clk",
+        paired_free=981,
+        gold_only_free=57,
+        gate_only_free=166,
+        equiv_free=7,
+        name_free=True,
+        post_cut_checks=L1D_COMBINATIONAL_POINTS,
+        hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
+        clean_hidden=True,
+        initialized_nets=24,
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=245,
@@ -25528,6 +25607,111 @@ def test_l1d_grant_induction_contract() -> None:
         limit_s = formal_task_timeout_s("coherence_l1d_grant", task)
         assert int(task_options["timeout"]) == limit_s
         assert limit_s >= 2.2 * measured_s
+
+
+@pytest.mark.parametrize("size", [32, 64])
+def test_grant_history_inputs(size: int) -> None:
+    """Compare induction and witness inputs with the original history jobs."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / "coherence_grant_images.sby")
+    original = sby_config.source(
+        directory / "investigations/coherence_grant_line_history.sby"
+    )
+    reference = original.task(f"line{size}_history_bmc").commands(directory)
+    # The standalone search takes the default. The inductive providers
+    # and their consumer both set the same number of records explicitly.
+    rtl = (directory.parent / "hw/rtl/lib/cache/coherence_l1d.sv").read_text()
+    assert re.search(r"parameter int unsigned STORE_RECORDS\s*=\s*8,", rtl)
+    params = next(line for line in reference if line[0] == "chparam")
+    index = params.index("MISSES") + 2
+    params[index:index] = ["-set", "STORE_RECORDS", "8"]
+
+    def model(script: list[list[str]], *extra: str) -> list[list[str]]:
+        body = [
+            line.copy()
+            for line in script[
+                : script.index(["prep", "-flatten", "-top", "coherence_l1d"]) + 1
+            ]
+        ]
+        read = next(line for line in body if line[-1] == "coherence_l1d.sv")
+        for name in extra:
+            i = read.index(name)
+            assert read[i - 1] == "-D"
+            del read[i - 1 : i + 1]
+        return body
+
+    proof = source.task(f"line{size}_prove")
+    assert proof.options["mode"] == "prove"
+    safety = proof.commands(directory)
+    assert model(safety, "GRANT_LINE_INDUCTION") == model(reference)
+    common = model(reference, "GRANT_LINE_HISTORY")
+    # The induction contract below checks the independent ownership,
+    # record and snapshot stages that establish these five invariants.
+    providers = sby_config.source(directory / "coherence_l1d_grant_line.sby")
+    stages = (
+        ("owned_prove_32", "snapshot_prove_32")
+        if size == 32
+        else ("owned_prove", "records_prove")
+    )
+    for name in stages:
+        script = providers.task(name).commands(directory)
+        flags = [
+            d
+            for d in ("GRANT_LINE_OWNED_PROOF", "GRANT_LINE_RECORDS_PROOF")
+            if any(d in line for line in script)
+        ]
+        assert model(script, *flags) == common
+    assert [
+        line for line in safety if line[0] in {"connect", "cutpoint", "delete"}
+    ] == [["delete", "-output", "w:*"]]
+    assert [line for line in safety if line[:2] == ["chformal", "-assert2assume"]] == [
+        [
+            "chformal",
+            "-assert2assume",
+            "c:p_owned_phase",
+            "c:p_owned_install",
+            "c:p_owned_pending",
+            "c:p_snap_active_sticky",
+            "c:p_snap_ep_meta_6",
+        ]
+    ]
+    assert [
+        "select",
+        "-assert-count",
+        "11",
+        "t:$check",
+        "r:FLAVOR=assert",
+        "%i",
+    ] in safety
+
+    groups = {"train": 1 if size == 32 else 2, "put": 3, "sc": 1}
+    if size == 64:
+        groups["twin"] = 4
+    for group, count in groups.items():
+        witness = source.task(f"line{size}_{group}_cover")
+        assert witness.options["mode"] == "cover"
+        assert int(witness.options["depth"]) == 160 and "skip" not in witness.options
+        trace = witness.commands(directory)
+        if group != "twin":
+            assert trace.pop(0) == [
+                "verilog_defines",
+                "-D",
+                f"GRANT_LINE_{group.upper()}",
+            ]
+        assert model(trace, "GRANT_LINE_SEQUENCE") == model(reference)
+        assert [
+            "select",
+            "-assert-count",
+            str(count),
+            "t:$check",
+            "r:FLAVOR=cover",
+            "%i",
+        ] in trace
+        assert not any(
+            line[0] == "cutpoint" or line[:2] == ["chformal", "-assume"]
+            for line in trace
+        )
+        assert all(line[2].startswith("i_") for line in trace if line[0] == "connect")
 
 
 @pytest.mark.parametrize("suffix", ["", "_32"])

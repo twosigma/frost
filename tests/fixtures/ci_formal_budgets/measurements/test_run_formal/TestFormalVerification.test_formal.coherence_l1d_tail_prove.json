@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_tail_prove]": {
+    "seconds": 277.494,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 3383189504,
+    "observations": [
+      {
+        "seconds": 243.757,
+        "source": "local-cache-paths",
+        "memory_peak_bytes": 689864704
+      }
+    ]
+  }
+}
