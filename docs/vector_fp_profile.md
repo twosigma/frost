@@ -1,12 +1,12 @@
-# Two-lane FP measurements and next steps
+# Two-lane FP measurements
 
 These are historical notes on the two-lane checkpoint named below. Current
 executor behavior, including ordered sums and retired CSR tracking, is described
 in the [vector unit notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md).
 
-The two-lane implementation is retained. Full beat width is deferred: every FP
-pair improves, but extra element throughput does not remove the dominant memory
-and instruction costs.
+The two-lane measurements isolate element throughput from memory and
+instruction costs. The [lane guide](vector_fp_lanes.md) lists the supported
+lane counts and gives area measurements for each.
 
 ## Revisions, controls and validation
 
@@ -37,8 +37,8 @@ The two-lane validation passed:
   and all scalar counts match the base.
 - CoreMark and `csr_test` match the base across BRAM, DDR, and vector-enabled
   DDR runs (ten control configurations in total).
-- At that checkpoint, `memset_256` at VLEN 512 remained a gate failure inherited
-  from the base; later scalar changes on `main` resolved that entry.
+- The base and measured configuration both miss the `memset_256` gate at
+  VLEN 512.
 
 ## Profiling method
 
@@ -86,38 +86,6 @@ the two-lane checkpoint.
   no observed independent FP or VMU queue waits in these windows.
 - FP scalar operand transport runs through the scalar engine and mostly overlaps
   other execution, so removing transport alone leaves most targets unchanged.
-
-## Follow-up priorities
-
-These priorities follow from the two-lane profile. The accepted next sequence is
-[shared arithmetic, then instruction overlap](vector_fp_next.md).
-
-1. **Vector-memory item: reduce command/admission cost and overlap independent
-   transfers.** This addresses the largest component in streamed kernels and
-   belongs to the separate vector-memory item rather than FP lane replication.
-2. **Ordered-reduction adder: shorten ordered addition without reassociation.**
-   This is first priority for ordered-dot kernels. The dedicated adder uses
-   four or five stages and a four-to-five-cycle recurrence, as described in the
-   [ordered accumulation notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md).
-3. **Vector FP datapath: fixed unordered reduction tree on the existing two
-   lanes.** This targets softmax and layer normalization for operations whose
-   contract permits reassociation while keeping ordered sums sequential. It
-   remains deferred.
-4. **Vector FP datapath: reuse the seven-stage scalar F/D pipeline for
-   elementwise operations.** Replacing the separate FP32 and FP64 FMA cores in
-   each lane reduces arithmetic latency and duplicated area. This change is
-   accepted in [vector_fp_next.md](vector_fp_next.md).
-5. **Vector FP datapath: admit independent instructions while previous work
-   drains.** Checking RAW, WAW, and WAR against live FP contexts and the VMU
-   hazard mask targets the blocked independent work in softmax, layer
-   normalization, and widening FP16 dot. This change is accepted in
-   [vector_fp_next.md](vector_fp_next.md).
-6. **Vector control/software item: reduce exposed loop and setup work, and
-   scalar FP transport.** Both are lower priority than memory, reductions,
-   shared arithmetic, and overlap.
-
-Wider beat execution beyond two lanes remains deferred because instruction,
-memory, and reduction waits dominate.
 
 ## Reproducing and checking the profile
 

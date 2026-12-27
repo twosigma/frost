@@ -1,5 +1,8 @@
 # Debug slice writer
 
+See the [RTL overview](../../README.md#debug) for DMI capture, abstract
+commands and resume acknowledgements.
+
 `debug_slice_writer` drains the debug module's words and copies debugger
 stores from the low BRAM data memory into instruction memory. The loader
 owns every divided-clock edge with `i_instr_mem_en` asserted. There is no

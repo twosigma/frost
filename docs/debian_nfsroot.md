@@ -368,6 +368,12 @@ version differs, is missing, or is unreadable.
 boot, and the tests. Raise it for a divided-clock bitstream, or for a first
 build that must download the Buildroot toolchain or the kernel.
 
+On a loopback carrier timeout, `frost_nettest` prints the
+[link registers](../linux/frost-net10g/README.md#diagnosing-carrier-loss)
+and receive counters. Allow another 30 seconds for it to report a late
+carrier before it restores the interface and reports failure. This
+observation interval does not extend the five-second pass deadline.
+
 To diagnose an intermittent `frost_nettest` failure, set
 `FROST_HW_NETTEST_REPEAT=<n>` (1 to 20) to run the test n times in one boot.
 Each repetition restores the MTU and flags, enables IPv6, and checks the
@@ -394,9 +400,10 @@ VCU118 reports the controller's ECC state separately through JTAG in the
 `ddr_ecc` stage. The patrol check allows 150 one-second waits. It then runs
 `frost_isa_probe` to check ISA discovery and register-state handling against
 `--linux-isa-expect`. The default is `present` on X3 and on VCU118 with
-`--vector`, and `absent` on scalar VCU118 or when X3 uses `--vlen 0`.
-An explicit `--linux-isa-expect present` or `--linux-isa-expect absent`
-overrides the probe default. The DTB must still match the target.
+`--vector`. Scalar VCU118 and `--vlen 0` select an `absent` probe expectation.
+The X3 loader uses its vector device-tree profile. Supply a DTB that matches
+the configured core. An explicit `--linux-isa-expect` sets the expectation
+for the probe.
 It also runs `frost_supm_probe` to check the Supm tagged-address ABI through
 `prctl(PR_SET_TAGGED_ADDR_CTRL)`. The stage runs the NIC loopback test from
 `/dev/shm` on the interface named in the
@@ -426,7 +433,8 @@ POSIX port and the Linux cross compiler. The static programs
 `frost_coremark_o3_rvc` use the same scalar ELF checks and atomic
 installation in `/usr/local/bin` as the stress program. The profiled build needs a GCC version compatible
 with the app's branch profiles. Use the pinned musl compiler for static
-builds. The ELF checks reject even unused vector routines in the C library.
+builds. The build checks the upstream source manifest. The ELF checks reject
+even unused vector routines in the C library.
 The record includes the GCC target triple so builds with different C
 libraries can be identified.
 
@@ -457,12 +465,10 @@ to `linux-o3`. Both use `-mcmodel=medany`. Running `linux_boot` alone or passing
 - Manage the tree's packages from one place at a time: apt on the board while
   it runs from the tree, or the chroot only while the board is stopped. Two
   package managers writing one dpkg database corrupt it.
-- `reboot` requests SYSRESET through OpenSBI. On X3 it re-enters the images
-  already in DDR, which can be stale and can hang; reload them for a fresh
-  boot. On a VCU118 using flash boot, the ROM and FSBL reload the firmware,
-  device tree and U-Boot, which follows its configured boot command.
-  `poweroff` still halts with power applied. Run `poweroff` (or `sync`)
-  before reloading so writes reach the server.
+- `reboot` requests SYSRESET through OpenSBI. On X3, reload both images
+  when the boot shim prints `Reload BRAM and DDR`. VCU118 flash boot reloads
+  its payload from flash. See the [reset behavior](../linux/README.md#memory-map).
+  Run `poweroff` or `sync` before reloading so writes reach the server.
 
 ### Kernel updates
 

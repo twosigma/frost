@@ -16,8 +16,8 @@
 
 # FROST Linux
 
-FROST boots Debian 13 on the Alveo X3 with Debian's own riscv64 kernel,
-unmodified. OpenSBI starts the kernel in S-mode, where it runs with Sv39
+FROST boots Debian 13 on the Alveo X3 and VCU118 with Debian's unmodified
+riscv64 kernel. OpenSBI starts the kernel in S-mode, where it runs with Sv39
 paging. The kernel's initramfs loads the FROST NIC driver as a module and
 mounts the root filesystem over NFS through that NIC. Without an NFS root,
 the image boots a small Buildroot test initramfs instead, which CI also boots
@@ -320,8 +320,9 @@ are enabled by default. Scalar and VLEN 512 trees omit them.
 | BF16 products | `zvvbf16fp32mm` | 4 |
 
 `frost_boot_image.py --no-zvvm` omits the names. Use
-`FROST_LINUX_ZVVM=0` for the same effect with Make. The hardware
-switches still determine which instructions firmware may use.
+`FROST_LINUX_ZVVM=0` for the same effect with Make. The
+[hardware switches](../fpga/README.md#vector-and-floating-point-switches)
+select the instructions firmware can use.
 `--zvvm` requires all three groups. A supplied DTB may omit supported
 extensions. Each ISA property present must agree on the matrix names,
 must omit unsupported groups and must match an explicit request to list
@@ -564,9 +565,10 @@ payload reports cycle, instruction, time, and IPC deltas for its own workload.
 headers from snapshot.debian.org and checks their sizes and SHA-256 sums.
 Transient transfer errors, including a response that ends before all bytes
 arrive, allow two retries after 20 and 110 seconds.
-On both fresh extraction and cache reuse, it checks that all 19 options in
+On both fresh extraction and cache reuse, it checks that all 20 options in
 `REQUIRED_KERNEL_CONFIG` are built in (`=y`). They cover APLIC and IMSIC
-interrupts, RISC-V ISA and SBI PMU support, the serial console, syscon reset,
+interrupts, RISC-V ISA and SBI PMU support, the 8250 driver and its console,
+device-tree serial port discovery, syscon reset,
 networking, debugfs and the [`/dev/mem` restrictions](#memory-map). A failure
 lists every missing, disabled or modular option.
 The pinned release is `7.3.4+deb13-riscv64`
@@ -682,10 +684,15 @@ its RJ45 or boot SPI node, and X3 through Svpbmt without those nodes. When
 Svpbmt identifies X3, both ISA properties must agree if both are present. The
 chosen initrd range must match the packed initrd exactly and be absent for a
 boot without one. The loader uses the DTB address passed by the staged BRAM
-shim to validate prebuilt images. Regenerate prebuilt images after changing the
+shim to validate prebuilt images. A sparse DDR image must supply the entry
+words for both firmware and payload, at offsets 0 and 2 MiB. The initramfs
+must begin immediately after the 64 KiB DTB slot and include every word
+through the final padded word. Regenerate prebuilt images after changing the
 board, memory size or payload. The packer rejects OpenSBI heap-size overrides.
 
-For custom raw inputs to `frost_boot_image.py`, supply
+Each binary supplied to `frost_boot_image.py` must be nonempty, even when
+a footprint is specified. Omit `--initrd` and leave `FROST_INITRD` unset for
+a boot without an initramfs. For custom raw inputs, supply
 `--payload-footprint` and `--firmware-footprint` in bytes if the live spans
 exceed their binary files. Include BSS, stacks, scratch space and heap.
 Linux Image headers provide the kernel span. A raw binary carries no such
@@ -771,11 +778,11 @@ QEMU. It does not exercise FROST's RTL, DDR controller, or NIC traffic above
 ### Opt-in RVA23 user state
 
 The separate state bundle uses a scalar launcher with a version 2 manifest.
-Use `tests/rva23_linux.py build --suite rva23_u_state --libc musl --out DIR`
+Use `python3 tests/rva23_linux.py build --suite rva23_u_state --libc musl --out DIR`
 inside the pinned environment. For glibc supply `--libc glibc --prefix PREFIX
 --sysroot ROOT` and a matching private root archive. Run
-`tests/rva23_qemu.py --manifest DIR/build.json --root BASE.cpio --image SHA256_ID
---out PAIR` with Python 3. The musl archive is
+`python3 tests/rva23_qemu.py --manifest DIR/build.json --root BASE.cpio
+--image SHA256_ID --out PAIR`. The musl archive is
 `linux/build-mmu/images/rootfs-frost.cpio`. The firmware comes from the same
 image directory. The host retains both child statuses, signals and independent
 deadline flags before checking either leg. Replay with
@@ -801,8 +808,9 @@ time. The bundle directory needs a file named `pair` holding exactly 32
 lower-case hexadecimal digits with no trailing newline; the launcher exits with
 status 2 on anything else. Run
 `./frost_rva23_launch --suite rva23_u_state --manifest ./build.json` there and
-check the saved output with `verify --suite rva23_u_state --single-boot
---nonce DIGITS`. The checker requires all five stages of each of the eight
+check the saved output with `python3 tests/rva23_linux.py verify
+--suite rva23_u_state --single-boot --nonce DIGITS --manifest DIR/build.json
+--records RECORDS.jsonl`. The checker requires all five stages of each of the eight
 compiler cells, the loader trials and the timebase from the guest's device
 tree. Its V-off control is the policy stage, whose child has V clear in its
 `AT_HWCAP` and traps on its first vector word while `hwprobe` and the

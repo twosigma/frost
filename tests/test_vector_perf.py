@@ -88,6 +88,28 @@ def test_new_loss_or_tie_fails(baseline: dict, vector: int, ratio: str) -> None:
         )
 
 
+# vt_finish writes CRLF and uart_putchar adds another carriage return, so a
+# raw capture ends each line with two of them.
+@pytest.mark.parametrize("newline", ["\r\r\n", "\r\n", "\n", "\r"])
+@pytest.mark.parametrize("width", WIDTHS)
+def test_uart_verdict_with_summary(baseline: dict, width: int, newline: str) -> None:
+    """Read the firmware's summary and verdict through every line ending."""
+
+    def check(failures: int) -> None:
+        summary = f"vec_perf_bench: 13 checks, {failures} failures\n<<PASS>>"
+        check_output(
+            output(width).replace("<<PASS>>", summary).replace("\n", newline),
+            width,
+            baseline=baseline,
+            exceptions=initial_exceptions(baseline),
+        )
+
+    check(0)
+    for failures in (1, 10):
+        with pytest.raises(ValueError, match="failed checks"):
+            check(failures)
+
+
 def test_a_recovery_requires_removing_its_exception(baseline: dict) -> None:
     """Make recovery fail until the corresponding exception is removed."""
     text = output().replace("vector=120 ratio=1.200", "vector=99 ratio=0.990")
@@ -132,6 +154,21 @@ def test_exception_is_specific_to_vector_length(baseline: dict) -> None:
         (" OK", " FAIL", "incorrect vector result"),
         ("vector=120", "vector=garbage", "malformed"),
         ("<<PASS>>", "", "missing successful"),
+        ("<<PASS>>", "<<FAIL>>\r\n<<PASS>>", "single terminal"),
+        ("<<PASS>>", "<<PASS>>\n<<PASS>>", "single terminal"),
+        ("<<PASS>>", "bad<<PASS>>", "single terminal"),
+        ("<<PASS>>", "<<PASS>>truncated", "single terminal"),
+        ("<<PASS>>", "<<PASS>>\nmore output", "single terminal"),
+        (
+            "<<PASS>>",
+            "vec_perf_bench: 13 checks, 1 failures\r\n<<PASS>>",
+            "failed checks",
+        ),
+        (
+            "<<PASS>>",
+            "vec_perf_bench_shapes: 42 checks, 10 failures\n<<PASS>>",
+            "failed checks",
+        ),
     ],
 )
 def test_invalid_output_cannot_hide_a_pair(

@@ -8,7 +8,9 @@
     CPU_CLK_DIV 3 and 4, the MMCM takes the buffered differential system clock
     directly. The system clock divided by two drives the free-running transceiver
     reset supervisors. The CPU clock divided by four serves UART, loaders and
-    the startup timer. The DDR and Ethernet MAC clocks are separate domains. Inside
+    the startup timer. The BRAM loader holds CPU reset from a write until the
+    release key's response and two uninterrupted idle CPU/4 edges. The DDR
+    and Ethernet MAC clocks are separate domains. Inside
     frost, the RV64GCBV out-of-order CPU (VLEN 256, Sv39, hardware misaligned-access
     assist) uses a coherent L1I/L1D/L2 hierarchy and 256 KiB low BRAM with an
     8 KiB instruction cache, L0 data reads and write-through stores. SmartConnect

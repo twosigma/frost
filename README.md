@@ -3,9 +3,9 @@
 **F**PGA **R**ISC-V **O**pen-sourced in **S**ystemVerilog by **T**woSigma
 
 FROST is a two-wide, out-of-order RISC-V processor for FPGAs, written in
-SystemVerilog. It reaches **6.68 [CoreMark®/MHz](#coremark)** on bare metal
+SystemVerilog. It reaches **6.91 [CoreMark®/MHz](#coremark)** on bare metal
 with on-chip memory, using tuned flags and a CoreMark branch profile. Its best
-score on Debian Linux is 5.85.
+score on Debian Linux is 5.99.
 
 It implements RV64GCB with machine, supervisor, and user modes and Sv39 virtual
 memory. The X3 configuration adds V with VLEN 256. The VCU118 defaults to
@@ -28,17 +28,8 @@ The diagram shows the X3 configuration; click it for the full-size version.
   that is coherent with the data caches, and a Linux driver. It supports
   scatter-gather transmit, checksum offload, TCP segmentation, configurable
   receive buffering, 802.3x flow control, and packet and error counters.
-- Continuous testing on pushes to `main` and when the `run-ci` label is added
-  to a pull request targeting `main`. CI runs the RISC-V architecture tests
-  and random riscv-torture programs against Spike, plus the riscv-tests suites.
-  TestRIG compares FROST with the Sail RISC-V model one instruction at a time.
-  Scalar CI generates fresh random sequences and replays saved traces. Vector
-  CI runs fixed-seed and directed TestRIG traces and generated
-  `riscv-vector-tests` programs at VLEN 128, 256, and 512, plus vector bring-up
-  programs on Spike and RTL.
-  Formal proofs, unit benches for the hardware blocks, and whole
-  programs from BRAM and DDR run alongside, and CI merges simulation coverage,
-  including cover points for microarchitectural corner cases, into one report.
+- Continuous testing of architecture, simulation, formal, and synthesis.
+  See the [test guide](tests/README.md#ci-integration) for the job selection.
 - A reusable CPU: `cpu_top` packages the core, its MMUs, and the caches as one
   single-clock module with an AXI4 memory master. In the SoC, the NIC and the
   DMA test engine attach over AXI4: their DMA bursts enter the coherent data
@@ -75,16 +66,16 @@ The diagram shows the X3 configuration; click it for the full-size version.
 
 | CoreMark/MHz | Where it runs | How it is compiled |
 | ---: | --- | --- |
-| 6.68 | Bare metal, on-chip memory | Tuned flags and a CoreMark profile |
-| 5.98 | Bare metal, DDR with the MMU on | Tuned flags and a CoreMark profile |
-| 5.95 | Bare metal, on-chip memory | Tuned flags, no profile |
-| 5.85 | Debian Linux | Tuned flags and a CoreMark profile |
-| 5.68 | Bare metal, DDR with the MMU on | Tuned flags, no profile |
-| 5.55 | Debian Linux | Tuned flags, no profile |
-| 5.53 | Bare metal, on-chip memory | Plain `-O3` |
-| 5.32 | Bare metal, DDR with the MMU on | Plain `-O3` |
-| 5.16 | Debian Linux | Plain `-O3`, compressed instructions |
-| 5.09 | Debian Linux | Plain `-O3` |
+| 6.91 | Bare metal, on-chip memory | Tuned flags and a CoreMark profile |
+| 6.17 | Bare metal, DDR with the MMU on | Tuned flags and a CoreMark profile |
+| 6.15 | Bare metal, on-chip memory | Tuned flags, no profile |
+| 5.99 | Debian Linux | Tuned flags and a CoreMark profile |
+| 5.86 | Bare metal, DDR with the MMU on | Tuned flags, no profile |
+| 5.71 | Bare metal, on-chip memory | Plain `-O3` |
+| 5.69 | Debian Linux | Tuned flags, no profile |
+| 5.46 | Bare metal, DDR with the MMU on | Plain `-O3` |
+| 5.25 | Debian Linux | Plain `-O3`, compressed instructions |
+| 5.17 | Debian Linux | Plain `-O3` |
 
 These single-threaded CoreMark® 1.0 results use GCC 16.2.0 on one X3 build.
 Code, data and stack are together in on-chip memory (1:1 memory/core) or
@@ -99,10 +90,11 @@ separate training data. The overview compares on-chip execution with two
 user-mode environments. The [full guide](sw/apps/coremark/README.md#benchmark-results)
 adds the three bare-metal DDR builds with translation off and gives validation
 throughput for all 13 configurations. The [record](sw/apps/coremark/scores.json)
-includes flags, image hashes and timings.
+identifies the measured FROST revision (`767a48ea4ede`) and gives its
+flags, image hashes and timings.
 
-With plain `-O3` on Debian, CoreMark scored 5.16 with the C extension enabled
-for its sources and 5.09 with it disabled. All other rows use the latter
+With plain `-O3` on Debian, CoreMark scored 5.25 with the C extension enabled
+for its sources and 5.17 with it disabled. All other rows use the latter
 setting for the benchmark sources. CoreMark uses a 2,000-byte work buffer.
 These results cannot predict your program's throughput.
 
@@ -114,16 +106,16 @@ and profiling counter settings, the CPU clock, capacity defines, the DDR
 capacity symbol and the strings that the port prints about itself.
 
 ```text
-CoreMark/MHz 1.0 : 6.68 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.98 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DCOREMARK_SV39 -Wl,--gc-sections -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.95 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.85 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -Wno-error=coverage-mismatch -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.68 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DCOREMARK_SV39 -Wl,--gc-sections -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.55 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.53 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.32 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DCOREMARK_SV39 -Wl,--gc-sections -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.16 / GCC 16.2.0 -march=rv64imafdc_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -fstrict-aliasing -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
-CoreMark/MHz 1.0 : 5.09 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -fstrict-aliasing -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 6.91 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 6.17 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DCOREMARK_SV39 -Wl,--gc-sections -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 6.15 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.99 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -Wno-error=coverage-mismatch -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.86 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DCOREMARK_SV39 -Wl,--gc-sections -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.71 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.69 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.46 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DCOREMARK_SV39 -Wl,--gc-sections -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.25 / GCC 16.2.0 -march=rv64imafdc_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -fstrict-aliasing -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.17 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -fstrict-aliasing -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
 ```
 
 </details>
@@ -182,7 +174,7 @@ compares BRAM and DDR `hello_world` and BRAM CoreMark with live, unseeded
 cocotb runs. It checks the staged images, measured cycle totals, CoreMark ticks
 and every Run 1 CPU UART write before the TX FIFO. Each run must also meet
 its workload's completion and validation checks.
-Run `./scripts/frost.py run python3 -m tests.test_native_sim --all` for the
+Run `./scripts/frost.py run python3 tests/test_native_sim.py --all` for the
 full comparison, which adds DDR CoreMark and BRAM `hello_world` checkpoint
 replay.
 
@@ -215,9 +207,9 @@ then a table of what the core did in each program, counted over the ray
 tracer's rendering and CoreMark's timed loop. Both
 programs check their own results. A computer too slow to draw the full picture
 in about six minutes gets the small one and says so (`--full` keeps the full
-one). `--quick` runs the small picture; `--raw` and `--app`
-print the unfiltered UART output of `hello_world` and CoreMark;
-`--help` lists the rest.
+one). `--quick` runs the small picture. `--raw` prints the UART output of
+both `hello_world` and CoreMark. Use `--app hello_world` or `--app coremark`
+to select one. `--help` lists the options.
 
 The demo recognizes the `TERM` families `xterm`, `screen`, `tmux`, `rxvt`,
 `vt100` and later, `linux`, `alacritty`, `kitty`, `foot`, `wezterm`, `ghostty`,
@@ -451,10 +443,11 @@ none of the strings.
   separate path. Normal FP-to-FP widening takes three cycles, and normal-range
   narrowing takes four.
 - Branch prediction with a 256-entry BTB, a 1024-entry two-way backing BTB
-  whose jump, call and return predictions redirect fetch from predecode, a
-  bimodal and a tagged global direction-history predictor with an alternate
-  selector and a 64-entry two-way loop predictor, a tagged path-history
-  indirect target predictor, and a 16-entry return stack. A
+  whose jump, call and return predictions redirect fetch from predecode.
+  A strong early history match can steer a conditional BTB hit. Predecode
+  also uses a bimodal and a tagged global direction-history predictor with
+  an alternate selector, a 64-entry two-way loop predictor, a tagged
+  path-history indirect target predictor, and a 16-entry return stack. A
   mispredicted conditional branch or JALR redirects fetch and
   restores the rename tables the cycle after it resolves. A mispredicted JAL
   can recover early once the recovery path is free, without waiting for older
@@ -544,58 +537,15 @@ The lint hooks in `check` can modify files, so review the diff afterwards.
 Use `./scripts/frost.py lint` for lint alone, or add `--fail-fast` to `check`
 to stop at the first failing phase.
 
-CI runs on pushes to `main`. A pull request starts no CI by itself: adding the
-`run-ci` label runs the CI workflow on it, and `run-asic` runs the OpenROAD
-flow's synthesis and floorplanning. The full run covers the RISC-V
-architecture tests and riscv-torture programs against Spike reference
-results, the riscv-tests suites, generated vector programs at three
-vector lengths, TestRIG's comparison of each instruction with the Sail
-RISC-V model, unit benches for the CPU and SoC
-blocks, full programs from on-chip BRAM and from cached DDR, formal proofs,
-strict SystemVerilog elaboration and synthesis checks, the Ethernet MAC/PCS
-benches, the VS Code extension and serial bridge tests, and QEMU boots of
-the Linux images. CI merges coverage from selected simulations, including
-cover points, into one report.
-On `main`, a completed, non-cancelled CI run triggers the separate OpenROAD
-ASIC workflow. An active ASIC run continues through later pushes to `main`
-and can share the runner pool with CI for a later commit.
-The [test guide](tests/README.md#ci-integration) has the details and the commands
-for each suite.
-A separate [frontend equivalence workflow](.github/workflows/yosys-equivalence.yml)
-compares the native Yosys and slang netlists for changed synthesis modules
-and their parameter variants. It runs on `main` after `CI` finishes, follows
-the `run-ci` label on pull requests, and checks the complete generic, PA-width,
-Xilinx, ASIC and vector inventories weekly and on manual dispatch. The
-automatic planner usually uses up to 128 shards with up to four workers each.
-It can expand to 256 shards when the estimated work needs more job headroom.
-Ordinary runs share one execution queue capped at six runners; the separate
-weekly queue has two, bounding total frontend usage at eight runners even when
-main, pull requests and weekly work overlap. Each run retains its image through
-the workflow lifetime and removes it after its consumers finish. Changes to
-the Dockerfile, synthesis manifests, reader commands, shared inputs or
-comparison workflows trigger all five views. A verified diff with no
-relevant changes creates no shards. See the
-[comparison guide](tests/README.md#automatic-frontend-equivalence) for its proof
-model and resource limits.
-
-In the CI workflow's **Run workflow** menu, enable `toggle_coverage` to build
-the shared image, build or restore the shared Verilator models, run the
-Cocotb coverage shards with toggles and produce the Coverage Report. The
-input defaults to off and takes precedence over the vector and proof inputs.
-The whole-SoC coverage shards
-allow 40 minutes for startup sweeps within their job limits. The two full
-OpenSBI smoke boots collect line and branch coverage in regular CI only.
-Collecting toggles makes simulations take several times as long and produces
-much larger coverage artifacts. The manual run's job limits allow for the
-extra simulation and artifact handling time. See the
-[coverage guide](tests/README.md#coverage).
-
-Every started main push checks a vector program for each instruction form.
-Pull requests labeled `run-ci` check a slice plus fixed crypto cases at
-each width. Regular manual runs check a slice. The complete campaign runs
-weekly. A manual vector run can replay a slice, run the complete campaign
-or compare directed averaging subtraction cases against Spike. See the
-[test guide](tests/README.md#generated-vector-programs-in-ci).
+CI runs on pushes to `main`. A pull request starts no CI run by itself.
+Adding `run-ci` to a pull request targeting `main` runs CI. The `run-asic`
+label runs OpenROAD synthesis and floorplanning. The
+[CI test matrix](tests/README.md#ci-integration)
+covers the workflows, selection, and commands. See
+[frontend equivalence](tests/README.md#automatic-frontend-equivalence),
+[coverage](tests/README.md#coverage), and
+[generated vector programs](tests/README.md#generated-vector-programs-in-ci)
+for the corresponding manual runs.
 
 ### Building Software
 

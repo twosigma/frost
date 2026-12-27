@@ -119,10 +119,11 @@ maintenance; descriptor ordering uses DMA barriers on every platform.
 
 ## Recovery after a MAC restart
 
-Losing RX or TX READY clears that direction's enable, even if carrier stays
-up. The first NAPI poll starts a periodic check of `CTRL` on each open
-interface. Delayed work runs every 100 ms and a LINK event prompts an
-immediate check. Only LINK determines carrier.
+Losing RX or TX READY clears that direction's enable and drops hardware
+carrier. Linux may already report carrier down. The first NAPI poll
+starts a periodic check of `CTRL` on each open interface. Delayed work
+runs every 100 ms and a LINK event prompts an immediate check. Only
+LINK determines carrier.
 
 Each check makes at most one write to restore missing enables whose READY
 bits are set. RX can still refuse its enable until the MAC acknowledges
@@ -135,6 +136,21 @@ check, even on an idle link.
 The NIC resumes at the retained HEAD in each ring. Posted buffers and
 their DMA mappings keep their owners. Closing, reconfiguring or removing
 the interface stops the checks synchronously before resetting the rings.
+
+### Diagnosing carrier loss
+
+`ethtool -d <interface> raw on` reads seven native-endian 32-bit words in
+register dump version 1. The order is `LINK`, `PHY_CTRL`, `STATUS`,
+`PHY_STATUS`, `CTRL`, `IRQ_STATUS`, `IRQ_MASK`. These are successive reads.
+They leave interrupt status and counters intact and omit DMA addresses.
+
+Compare `LINK` bit 8 with Linux carrier. If the hardware reports carrier
+while Linux does not, check the LINK interrupt (bit 3) and its mask.
+With hardware carrier low, check the READY bits in `STATUS[5:4]` and the
+clocks, block lock, BER, faults and TX readiness in `LINK`. A block lock
+can persist through a fault. The transceiver retries on missing lock.
+`PHY_CTRL` records the requested loopback mode. Read the counters before
+closing the interface because RESET clears them.
 
 ## Driver files
 
@@ -159,11 +175,12 @@ kernel updates rebuild the module whenever their headers are installed.
 As root on the board, from a checkout of this repository:
 
 ```bash
-apt install dkms linux-headers-<kernel version>
+kernel_release=$(uname -r)
+apt install dkms "linux-headers-$kernel_release"
 dkms add linux/frost-net10g
 ver=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"$/\1/p' linux/frost-net10g/dkms.conf)
-dkms build frost-net10g/$ver -k <kernel version>
-dkms install frost-net10g/$ver -k <kernel version>
+dkms build "frost-net10g/$ver" -k "$kernel_release"
+dkms install "frost-net10g/$ver" -k "$kernel_release"
 ```
 
 For a riscv64 root tree on another machine, steps 1 and 3 of the
@@ -194,7 +211,7 @@ initramfs-tools' default `MODULES=most` picks network drivers by directory
 
 ```bash
 echo frost_net10g >> /etc/initramfs-tools/modules
-update-initramfs -u -k <kernel version>
+update-initramfs -u -k "$(uname -r)"
 ```
 
 Kernel updates then carry the module into each new initramfs. apt unpacks a

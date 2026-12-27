@@ -138,20 +138,18 @@ remaining partials, and emit one final write when `vstart < vl`. Masking every
 element preserves raw `vs1[0]` with zero flags. Both remain exclusive among FP
 contexts.
 
-`VECTOR_FP_LANES` selects the executor's `LANES` at elaboration. VLEN 128
-requires two. VLEN 256 and 512 allow two or four. X3 defaults to four
-and VCU118 to two with vectors enabled. Simulation defaults to four at the
-larger widths. Both full lanes handle every operation. The optional two
-`vec_fp_fma_lite_lane` instances handle FMA and miscellaneous operations.
-See [lane selection and resource use](../../../../../docs/vector_fp_lanes.md).
+The [FP lane guide](../../../../../docs/vector_fp_lanes.md) lists the
+`VECTOR_FP_LANES` choices and defaults. The two full lanes handle every
+operation. The optional `vec_fp_fma_lite_lane` instances handle FMA and
+miscellaneous operations.
 
 The numeric build option `FROST_VEC_FP_ROLLING` defaults to `1` at VLEN 256. Set it
 to `0` to disable read-ahead within one instruction. The production engine also
 requires split issue, predecoded overlap, registered hazards, two or four
 lanes, VLEN 256 and registered VRF data.
-Elaboration of `cpu_ooo` fails if the option is set without the vector unit or
-at another VLEN. The register file keeps its five reads and two writes. A
-nonempty stream must start at element zero. This applies to same-width
+An explicit `FROST_VEC_FP_ROLLING=1` requires a vector build at VLEN 256.
+The register file keeps its five reads and two writes. A nonempty stream
+must start at element zero. This applies to same-width
 streaming arithmetic (`vfadd`, `vfsub`, `vfmin`, `vfmax`, `vfsgnj`/`jn`/`jx`,
 `vfmul`, `vfrsub.vf` and all eight FMA forms `vfmadd` through `vfnmsac`),
 same-width `vfcvt` and `vfclass` at FP16, FP32 and FP64, widening arithmetic
@@ -173,17 +171,13 @@ FMA/add/sub/mul, giving `last_pair == 0`, one beat per 256-bit register),
 `roll_single` reads ahead by three words and
 extracts each arriving word directly. Conversions producing FP64 step at
 `beat_width=2` on the two full lanes and therefore take two beats per 256-bit
-register (`roll_short`). A masked beat can step without launching any lane. A
-stall holds the beat and snapshot. In a one-beat or two-beat row, a
-stall when a new word is due can let later responses pass it. Discard
-outstanding read tags, finish the current row and rebuild the next address
-from the element index. This refill restarts read-ahead. The leading tag
-bounds further requests by the last used row.
-
-Each optional capture checks the arriving owner, word, route and used
-physical rows on the step itself. A mismatch also discards the tags and
-rebuilds the address. After a mismatch the remaining rows of this
-instruction use ordinary refills. Ordered sums keep their boundary reads.
+register (`roll_short`). A masked beat can step without launching a lane.
+A one- or two-beat group that stalls when a word is due refills the first
+missing row and restarts read-ahead. A capture checks the arriving owner,
+word, route and used physical rows. If they mismatch, the remaining rows
+of the instruction use ordinary refills. See the
+[read-ahead schedule](../../../../../docs/vector_fp_forward.md#read-ahead-within-an-instruction)
+for the response and refill timing. Ordered sums keep their boundary reads.
 
 Admission retains the complete register masks and waits for the producer's
 final step and context permission. Every configuration registers the strobe
@@ -257,6 +251,15 @@ a simultaneous hand-off needs a second free slot. The two-entry queue
 keeps request order. Responses select the saved destination, byte mask
 and context by ID, including when a later sector finishes first. Clearing
 `ANY_FREE` selects strict rotation.
+
+# Segment accesses to devices
+
+The vector unit checks translation, permissions and alignment for the
+whole segment before issuing any field. It then accesses device registers
+one field at a time. An error response on a later field leaves earlier
+accesses in effect. Restarting at `vstart` repeats those accesses. So does
+continuing after a fault-only-first load shortens `vl`. Use segment instructions on
+device registers only when every register in the segment accepts the access.
 
 # Faster memory context turnaround
 

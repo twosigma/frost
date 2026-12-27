@@ -42,6 +42,8 @@ from cocotb_tests.vector.test_vec_engine import (
     start_clock_in_reset,
 )
 from cocotb_tests.vector.test_vec_crypto_exec import SPECS, execute as execute_crypto
+from cocotb_tests.vector.test_vec_integer_exec import execute as execute_integer
+from cocotb_tests.vector.test_vec_red_unit import step_latency
 
 NAME_TO_FUNCT6: dict[str, int] = {name: f6 for f6, (name, _) in OPS.items()}
 UNARY_TO_CODE: dict[str, int] = {name: code for code, name in UNARY.items()}
@@ -1572,3 +1574,115 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
         d1b_vdot4,
         ring_vdot4,
     )
+
+
+@cocotb.test()
+async def reduction_handoffs(dut: Any) -> None:
+    """Issue on the previous final read, including a shorter exit behind a longer one."""
+    vlen = len(dut.i_xw_data)
+    width = min(256, vlen)
+    lanes = width // 64
+    beats = 2 * vlen // width
+    mul_stages = len(dut.u_int_exec.gm_valid_q)
+    model = await reset_and_load(dut, vlen, random.Random(0xCE11 + vlen))
+    # Both operands of a product span two registers. A reduction takes
+    # only the low element of the first register as its seed.
+    for mask in (0, ((1 << vlen) - 1) // 3):
+        model.regs[0] = mask
+        dut.i_xw_en.value = 1
+        dut.i_xw_addr.value = 0
+        dut.i_xw_data.value = mask
+        await FallingEdge(dut.i_clk)
+        dut.i_xw_en.value = 0
+
+        for prev in range(5):
+            mul = prev == 4
+            p = 2 if mul else prev
+            for q in range(4):
+                w, x = 8 << p, 8 << q
+                # The second instruction fits in one physical beat, but
+                # spans more than 64 bits even behind a multiply.
+                specs = {
+                    0: (
+                        "mul" if mul else "redmin",
+                        0x25 if mul else 5,
+                        2,
+                        p,
+                        2,
+                        2 * vlen // w,
+                        int(mul),
+                        16,
+                        4,
+                        8,
+                    ),
+                    beats: (
+                        "wredsum" if q < 3 else "redmax",
+                        0x31 if q < 3 else 7,
+                        0 if q < 3 else 2,
+                        q,
+                        1,
+                        width // x,
+                        0,
+                        20,
+                        6,
+                        10,
+                    ),
+                }
+                # Count from the read edge. Two register file stages,
+                # arithmetic and a registered write. The new write must
+                # follow the older one even on a faster reduction tap.
+                writes = {}
+                if mul:
+                    for i in range(beats):
+                        be = ((1 << (width // 8)) - 1) << (i * width % vlen // 8)
+                        writes[3 + mul_stages + i] = (16 + i * width // vlen, be)
+                else:
+                    writes[beats + 3 + step_latency(lanes, p)] = (
+                        16,
+                        (1 << (w // 8)) - 1,
+                    )
+                finish = max(max(writes) + 1, beats + 4 + step_latency(lanes, q))
+                writes[finish] = (20, (1 << (min(2 * x, 64) // 8)) - 1)
+                for cycle in range(finish + 2):
+                    if cycle in specs:
+                        name, f6, f3, sew, lm, vl, vm, vd, vs1, vs2 = specs[cycle]
+                        if cycle:
+                            assert dut.o_int_stream_ready.value
+                            assert dut.o_int_final_read.value
+                        else:
+                            assert dut.o_idle.value
+                        dut.i_int_valid.value = 1
+                        dut.i_insn.value = (
+                            f6 << 26
+                            | vm << 25
+                            | vs2 << 20
+                            | vs1 << 15
+                            | f3 << 12
+                            | vd << 7
+                            | 0x57
+                        )
+                        dut.i_vsew.value = sew
+                        dut.i_vlmul.value = lm - 1
+                        dut.i_vl.value = vl
+                        execute_integer(
+                            model, name, 8 << sew, lm, vl, vm, vd, vs1, vs2, 0, False, 0
+                        )
+                    else:
+                        dut.i_int_valid.value = 0
+                    await FallingEdge(dut.i_clk)
+                    context = (prev, q, mask, cycle, writes)
+                    assert bool(dut.aux_we.value) == (cycle in writes), context
+                    if cycle in writes:
+                        reg, be = writes[cycle]
+                        assert int(dut.aux_waddr.value) == reg, context
+                        assert int(dut.aux_wbe.value) == be, context
+                        data = int(dut.aux_wdata.value)
+                        enabled = sum(
+                            255 << (8 * j) for j in range(vlen // 8) if be >> j & 1
+                        )
+                        assert (data ^ model.regs[reg]) & enabled == 0, context
+                    assert bool(dut.o_idle.value) == (cycle > finish), context
+                for reg in (16, 17, 20):
+                    dut.i_xr_addr.value = reg
+                    await FallingEdge(dut.i_clk)
+                    assert int(dut.o_xr_data.value) == model.regs[reg], (context, reg)
