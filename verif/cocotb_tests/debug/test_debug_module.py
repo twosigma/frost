@@ -672,6 +672,75 @@ DM_PROGBUF0 = 0x20
 
 
 @cocotb.test()
+async def test_single_hart_dmi_map(dut: Any) -> None:
+    """Check the active module's whole DMI map, including unimplemented addresses."""
+    await _setup(dut)
+    await _activate_hart(dut)
+
+    # One parked hart, two scratch registers and a single DXLEN-wide CSR
+    # shadowing two data words. The implicit EBREAK is outside the buffer.
+    preset = {
+        DM_DMCONTROL: 1,
+        DM_DMSTATUS: 0x0040_0382,
+        0x12: 0x0020_17B4,  # hartinfo
+        DM_ABSTRACTCS: 0x0800_0002,
+        DM_HALTSUM0: 1,
+    }
+    words = (DM_DATA0, DM_DATA0 + 1, *range(DM_PROGBUF0, DM_PROGBUF0 + 8))
+    implemented = set(preset) | set(words) | {DM_COMMAND, DM_ABSTRACTAUTO}
+
+    async def check_map(contents: dict[int, int]) -> None:
+        for addr in range(128):
+            expected = contents.get(addr, 0)
+            reply = await _request(dut, OP_READ, addr)
+            assert reply == (STATUS_OK, expected), (
+                f"DMI {addr:#x}: {reply}, want {expected:#x}"
+            )
+
+    await check_map(preset)
+    values = {addr: 0xA5C0_FF00 | addr for addr in words}
+    for addr, value in values.items():
+        await _request(dut, OP_WRITE, addr, value)
+
+    # Probe HARTSELLEN and hasel, then the optional hartreset bit.
+    for control in (0x07FF_FFC1, 0x2000_0001):
+        await _request(dut, OP_WRITE, DM_DMCONTROL, control)
+        assert await _request(dut, OP_READ, DM_DMCONTROL) == (STATUS_OK, 1)
+        assert not dut.o_ndmreset.value and not dut.o_haltreq.value
+    for addr in range(128):
+        if addr not in implemented:
+            await _request(dut, OP_WRITE, addr, 0xFFFF_FFFF)
+    await check_map(preset | values)
+
+    # Verify that reactivation exposes reset data and program words.
+    await _request(dut, OP_WRITE, DM_DMCONTROL, 0)
+    await _request(dut, OP_WRITE, DM_DMCONTROL, 1)
+    await check_map(preset)
+
+
+@cocotb.test()
+@cocotb.parametrize(halted=(False, True))
+async def test_unsupported_command_types(dut: Any, halted: bool) -> None:
+    """Only type 0 is supported. State cannot turn another type into a valid command."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    await _go_edge(dut, i_debug_mode=int(halted), i_parked=int(halted))
+    dut.i_slice_req_ready.value = 0
+    for kind in range(1, 256):
+        # Type 1 is Quick Access, 2 is Access Memory. No custom command
+        # exists. Zero control bits would be a supported type 0 command.
+        await _request(dut, OP_WRITE, DM_COMMAND, kind << 24)
+        assert await _abstractcs(dut) == (0, 2), hex(kind)
+        assert not dut.o_slice_req_valid.value and not dut.o_go.value
+        if kind in (1, 2):
+            # Clearing bits 10 and 8 cannot clear bit 9 (W1C).
+            await _request(dut, OP_WRITE, DM_ABSTRACTCS, 0x500)
+            assert await _abstractcs(dut) == (0, 2)
+        await _request(dut, OP_WRITE, DM_ABSTRACTCS, 0x200)
+        assert await _abstractcs(dut) == (0, 0), hex(kind)
+
+
+@cocotb.test()
 async def test_abstractauto_enables(dut: Any) -> None:
     """Only the two data and eight program words have autoexec enables."""
     await _setup(dut)
