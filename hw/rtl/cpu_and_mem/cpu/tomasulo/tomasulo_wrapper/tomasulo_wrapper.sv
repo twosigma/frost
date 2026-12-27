@@ -1697,7 +1697,7 @@ module tomasulo_wrapper #(
   logic                    div_busy;
   logic                    mul_rs_fu_ready;
 
-  // muldiv_busy bounds live multiplies and prevents tracker-slot collisions.
+  // In direct mode muldiv_busy prevents completion-slot collisions.
   // Every MUL result wins a CDB lane; the divider holds its result until the
   // DIV adapter is free. MUL_RS holds divides back while div_busy is high.
   assign mul_rs_fu_ready = i_mul_rs_fu_ready & ~muldiv_busy & ~i_backend_recovery_hold;

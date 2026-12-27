@@ -1,32 +1,32 @@
 [tasks]
-prove control
-prove_alignment alignment
-prove_fallback control fallback
-prove_alignment_fallback alignment fallback
-prove_direct control direct
-prove_alignment_direct alignment direct
-prove_direct_fallback control direct fallback
-prove_alignment_direct_fallback alignment direct fallback
-cover_direct control direct
-cover control
-prove_cl2 control cl2 cl2_prove short2
-prove_alignment_cl2 alignment cl2 cl2_align short2
-prove_direct_cl2 control direct cl2 cl2_prove short2
-prove_alignment_direct_cl2 alignment direct cl2 cl2_align short2
-cover_cl2 control cl2 cl2_cover short2
-cover_direct_cl2 control direct cl2 cl2_cover short2
-prove_mulw2 control mulw2 mulw2_prove short2
-prove_alignment_mulw2 alignment mulw2 mulw2_align short2
-prove_direct_mulw2 control direct mulw2 mulw2_prove short2
-prove_alignment_direct_mulw2 alignment direct mulw2 mulw2_align short2
-cover_mulw2 control mulw2 mulw2_cover short2
-cover_direct_mulw2 control direct mulw2 mulw2_cover short2
-prove_mulw2_cl2 control mulw2cl2 mulw2_prove short2
-prove_alignment_mulw2_cl2 alignment mulw2cl2 mulw2_align short2
-prove_direct_mulw2_cl2 control direct mulw2cl2 mulw2_prove short2
-prove_alignment_direct_mulw2_cl2 alignment direct mulw2cl2 mulw2_align short2
-cover_mulw2_cl2 control mulw2cl2 mulw2_cover short2
-cover_direct_mulw2_cl2 control direct mulw2cl2 mulw2_cover short2
+prove control cov_buf_base
+prove_alignment alignment cov_buf_base
+prove_fallback control fallback cov_buf_base
+prove_alignment_fallback alignment fallback cov_buf_base
+prove_direct control direct cov_dir_base
+prove_alignment_direct alignment direct cov_dir_base
+prove_direct_fallback control direct fallback cov_dir_base
+prove_alignment_direct_fallback alignment direct fallback cov_dir_base
+cover_direct control direct cov_dir_base
+cover control cov_buf_base
+prove_cl2 control cl2 cl2_prove short2 cov_buf_cl2
+prove_alignment_cl2 alignment cl2 cl2_align short2 cov_buf_cl2
+prove_direct_cl2 control direct cl2 cl2_prove short2 cov_dir_cl2
+prove_alignment_direct_cl2 alignment direct cl2 cl2_align short2 cov_dir_cl2
+cover_cl2 control cl2 cl2_cover short2 cov_buf_cl2
+cover_direct_cl2 control direct cl2 cl2_cover short2 cov_dir_cl2
+prove_mulw2 control mulw2 mulw2_prove short2 cov_buf_mulw2
+prove_alignment_mulw2 alignment mulw2 mulw2_align short2 cov_buf_mulw2
+prove_direct_mulw2 control direct mulw2 mulw2_prove short2 cov_dir_mulw2
+prove_alignment_direct_mulw2 alignment direct mulw2 mulw2_align short2 cov_dir_mulw2
+cover_mulw2 control mulw2 mulw2_cover short2 cov_buf_mulw2
+cover_direct_mulw2 control direct mulw2 mulw2_cover short2 cov_dir_mulw2
+prove_mulw2_cl2 control mulw2cl2 mulw2_prove short2 cov_buf_mulw2
+prove_alignment_mulw2_cl2 alignment mulw2cl2 mulw2_align short2 cov_buf_mulw2
+prove_direct_mulw2_cl2 control direct mulw2cl2 mulw2_prove short2 cov_dir_mulw2
+prove_alignment_direct_mulw2_cl2 alignment direct mulw2cl2 mulw2_align short2 cov_dir_mulw2
+cover_mulw2_cl2 control mulw2cl2 mulw2_cover short2 cov_buf_mulw2
+cover_direct_mulw2_cl2 control direct mulw2cl2 mulw2_cover short2 cov_dir_mulw2
 
 [options]
 prove: mode prove
@@ -104,34 +104,36 @@ prep -top int_muldiv_shim -flatten
 prove: select -assert-count 62 t:$check r:FLAVOR=assert %i
 prove_fallback: select -assert-count 62 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 62 t:$check r:FLAVOR=assert %i
-~short2: select -assert-count 6 t:$check r:FLAVOR=cover %i
-cl2: select -assert-count 9 t:$check r:FLAVOR=cover %i
-mulw2: select -assert-count 12 t:$check r:FLAVOR=cover %i
-mulw2cl2: select -assert-count 12 t:$check r:FLAVOR=cover %i
+cov_buf_base: select -assert-count 6 t:$check r:FLAVOR=cover %i
+cov_dir_base: select -assert-count 10 t:$check r:FLAVOR=cover %i
+cov_buf_cl2: select -assert-count 9 t:$check r:FLAVOR=cover %i
+cov_dir_cl2: select -assert-count 13 t:$check r:FLAVOR=cover %i
+cov_buf_mulw2: select -assert-count 12 t:$check r:FLAVOR=cover %i
+cov_dir_mulw2: select -assert-count 18 t:$check r:FLAVOR=cover %i
 prove_alignment: select -assert-count 59 t:$check r:FLAVOR=assert %i
 prove_alignment_fallback: select -assert-count 59 t:$check r:FLAVOR=assert %i
-prove_direct: select -assert-count 72 t:$check r:FLAVOR=assert %i
-prove_direct_fallback: select -assert-count 72 t:$check r:FLAVOR=assert %i
-cover_direct: select -assert-count 72 t:$check r:FLAVOR=assert %i
+prove_direct: select -assert-count 74 t:$check r:FLAVOR=assert %i
+prove_direct_fallback: select -assert-count 74 t:$check r:FLAVOR=assert %i
+cover_direct: select -assert-count 74 t:$check r:FLAVOR=assert %i
 prove_alignment_direct: select -assert-count 69 t:$check r:FLAVOR=assert %i
 prove_alignment_direct_fallback: select -assert-count 69 t:$check r:FLAVOR=assert %i
 prove_cl2: select -assert-count 59 t:$check r:FLAVOR=assert %i
 cover_cl2: select -assert-count 59 t:$check r:FLAVOR=assert %i
 prove_alignment_cl2: select -assert-count 56 t:$check r:FLAVOR=assert %i
-prove_direct_cl2: select -assert-count 69 t:$check r:FLAVOR=assert %i
-cover_direct_cl2: select -assert-count 69 t:$check r:FLAVOR=assert %i
+prove_direct_cl2: select -assert-count 71 t:$check r:FLAVOR=assert %i
+cover_direct_cl2: select -assert-count 71 t:$check r:FLAVOR=assert %i
 prove_alignment_direct_cl2: select -assert-count 66 t:$check r:FLAVOR=assert %i
 prove_mulw2: select -assert-count 79 t:$check r:FLAVOR=assert %i
 cover_mulw2: select -assert-count 79 t:$check r:FLAVOR=assert %i
 prove_alignment_mulw2: select -assert-count 77 t:$check r:FLAVOR=assert %i
-prove_direct_mulw2: select -assert-count 91 t:$check r:FLAVOR=assert %i
-cover_direct_mulw2: select -assert-count 91 t:$check r:FLAVOR=assert %i
+prove_direct_mulw2: select -assert-count 94 t:$check r:FLAVOR=assert %i
+cover_direct_mulw2: select -assert-count 94 t:$check r:FLAVOR=assert %i
 prove_alignment_direct_mulw2: select -assert-count 89 t:$check r:FLAVOR=assert %i
 prove_mulw2_cl2: select -assert-count 76 t:$check r:FLAVOR=assert %i
 cover_mulw2_cl2: select -assert-count 76 t:$check r:FLAVOR=assert %i
 prove_alignment_mulw2_cl2: select -assert-count 74 t:$check r:FLAVOR=assert %i
-prove_direct_mulw2_cl2: select -assert-count 88 t:$check r:FLAVOR=assert %i
-cover_direct_mulw2_cl2: select -assert-count 88 t:$check r:FLAVOR=assert %i
+prove_direct_mulw2_cl2: select -assert-count 91 t:$check r:FLAVOR=assert %i
+cover_direct_mulw2_cl2: select -assert-count 91 t:$check r:FLAVOR=assert %i
 prove_alignment_direct_mulw2_cl2: select -assert-count 86 t:$check r:FLAVOR=assert %i
 
 [files]

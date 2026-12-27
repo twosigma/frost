@@ -3095,9 +3095,9 @@ package riscv_pkg;
     dsp_tiled_stages = (staged < 3) ? 3 : staged;
   endfunction
 
-  // Integer multiplier wrapper latency: operand stage + tiled unit + signed
-  // correction stage. The core multiplies the operands' low XLEN bits with the
-  // default tiling.
+  // Full-product latency includes operand capture, a 32x32 tiled reduction,
+  // an alignment stage and signed correction. The depth calculation below
+  // uses the equivalent stage count for the default tile geometry.
   localparam int unsigned MulAWidth = XLEN;
   // Fetch hold copies for the decoded-queue shadow select, for fanout.
   localparam int unsigned FetchPaHoldCopies = 4;

@@ -11,7 +11,7 @@ depends on how many operations its unit can have in flight.
 | Shim | RS | Units | Unit latency (cycles) | In flight |
 |------|----|-------|-----------------------|-----------|
 | `int_alu_shim` (two copies) | INT_RS | ALU | 0 (combinational) | n/a |
-| `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-8 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 5 (6 with `MUL_LOW_EARLY=0`), MULH/MULHSU/MULHU 6, MULW 2 (3 with `MULW_TWO_STAGE=0`), CLMUL/CLMULH/CLMULR 2 (3 with `CL_TWO_STAGE=0`), DIV/REM 2 to 24, word DIV/REM 2 to 14, `vset*` 1 | Up to 4 multiplies, 1 divide or `vset*` |
+| `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-8 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 5 (6 with `MUL_LOW_EARLY=0`), MULH/MULHSU/MULHU 6, MULW 2 (3 with `MULW_TWO_STAGE=0`), CLMUL/CLMULH/CLMULR 2 (3 with `CL_TWO_STAGE=0`), DIV/REM 2 to 24, word DIV/REM 2 to 14, `vset*` 1 | Up to 6 multiplies (`DIRECT_MUL=1`; 4 with `DIRECT_MUL=0`), 1 divide or `vset*` |
 | `fp_shim` | FP_RS | `fp_fma_pipe` (FADD, FSUB, FMUL, FMA), inlined 2-stage fast scalar FP pipeline (FSGNJ, FMIN/FMAX/FMINM/FMAXM, FEQ/FLT/FLE/FLTQ/FLEQ, FCLASS, FMV, FLI, VARITH_F), `fp_div_unit` (FDIV, FSQRT) and `fp_engine` (conversions and FROUND) | 7 FMA pipelined; 2 fast pipelined (plus 1 shared-FIFO write cycle, 0 skid cycles when idle); 9 / 12 / 19 for FDIV.H/S/D and 11 / 18 / 32 for FSQRT.H/S/D (5 for power-of-2 divisors or exact power-of-4 roots, 7+ for registered zero-remainder exits); operand-dependent on the slim engine (see below) | Up to 16 across both trackers, the 8-entry fast skid FIFO and the result FIFO, plus one on the engine or divider |
 
 The wrapper sets `int_muldiv_shim.DIRECT_MUL=1`. Each multiply result reaches
@@ -100,13 +100,18 @@ MULW and carry-less multiplies that both take 2 cycles never wait for each
 other. This busy term depends on the opcode; the RS presents its registered
 opcode independently of `ready`.
 
-Multiply back-pressure (`o_fu_busy`) limits the path to four live operations.
-With `DIRECT_MUL=0`, FIFO occupancy also consumes credits. The FIFO pops when
-its adapter takes the head or when the head is flushed. With `DIRECT_MUL=1`,
-the tracker tail drives the completion directly, without a result FIFO. Every
-unsquashed completion must be accepted that cycle. The wrapper provides this
-contract through its always-granted MUL adapter and the highest-priority CDB
-slot. Same-cycle flush filtering belongs to the adapter and arbiter.
+With `DIRECT_MUL=0`, multiply back-pressure (`o_fu_busy`) limits live
+operations plus result-FIFO occupancy to four so the four-entry FIFO cannot
+overflow; the FIFO pops when its adapter takes the head or when the head is
+flushed. With `DIRECT_MUL=1`, the tracker tail drives the completion directly
+without a result FIFO and every unsquashed completion must be accepted that
+cycle. A slot collision can block issue, but FIFO credits play no role. Up to
+`MulPipeDepth` operations can be live, with one start per cycle for a
+homogeneous stream. An empty stage 2 retains the last opcode, so a short
+operation's collision check can delay refill even while the stage is empty.
+The wrapper provides
+this contract through its always-granted MUL adapter and the highest-priority
+CDB slot. Same-cycle flush filtering belongs to the adapter and arbiter.
 
 The divider runs one operation at a time on operand magnitudes. Three setup
 cycles capture the operands, count leading zeros on both dividend and divisor

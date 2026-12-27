@@ -151,6 +151,7 @@ _INSTR_OPS = _parse_instr_op_enum()
 OP_ADD = _INSTR_OPS["ADD"]
 OP_SUB = _INSTR_OPS["SUB"]
 OP_MUL = _INSTR_OPS["MUL"]
+OP_MULH = _INSTR_OPS["MULH"]
 OP_CLMUL = _INSTR_OPS["CLMUL"]
 OP_DIVU = _INSTR_OPS["DIVU"]
 OP_LW = _INSTR_OPS["LOAD"]  # W with mem_signed=True, LWU with False
@@ -9318,3 +9319,210 @@ async def test_slot_six_vector_and_queued_fp(dut: Any) -> None:
         assert not port.read_cdb_grant()
         await port.step()
     assert port.rob_empty
+
+
+@cocotb.test()
+async def test_direct_mul_full_pipe_and_cdb_contention(dut: Any) -> None:
+    """Direct MUL reaches occupancy 5/6 with zero credit stalls and wins CDB lane 0 under full contention."""
+    dut_if, _model = await setup_test(dut)
+    dut_if.set_fu_ready(RS_MUL, True)
+    dut_if.set_fu_ready(RS_INT, True)
+    dut_if.set_commit_hold(True)
+
+    # Part 1: Sustained homogeneous 6-stage MULH burst (10 ops, 1/cycle) and
+    # 5-stage MUL burst (10 ops, 1/cycle) through real MUL_RS + u_muldiv_shim.
+    for burst_idx, (op, op_name, want_occ) in enumerate(
+        ((OP_MULH, "MULH", 6), (OP_MUL, "MUL", 5))
+    ):
+        tags = [
+            await dut_if.dispatch(
+                make_int_req(pc=0xD000 + burst_idx * 0x100 + 4 * i, rd=(i % 15) + 1)
+            )
+            for i in range(10)
+        ]
+        expected_vals: dict[int, int] = {}
+        peak_occ = 0
+        busy_seen = 0
+        for i, tag in enumerate(tags):
+            src1 = (0x8000_0000_0000_0001 + (burst_idx << 8) + i * 17) & MASK_XLEN
+            src2 = (0x7FFF_FFFF_FFFF_0003 + i * 29) & MASK_XLEN
+            if op == OP_MULH:
+                s1 = src1 - (1 << 64) if src1 & (1 << 63) else src1
+                s2 = src2 - (1 << 64) if src2 & (1 << 63) else src2
+                expected_vals[tag] = ((s1 * s2) >> 64) & MASK_XLEN
+            else:
+                expected_vals[tag] = (src1 * src2) & MASK_XLEN
+            dut_if.drive_rs_dispatch(
+                rs_type=RS_MUL,
+                rob_tag=tag,
+                op=op,
+                src1_ready=True,
+                src1_value=src1,
+                src2_ready=True,
+                src2_value=src2,
+                src3_ready=True,
+            )
+            await Timer(1, unit="ns")
+            occ = int(dut.u_muldiv_shim.mul_total_occupancy.value)
+            peak_occ = max(peak_occ, occ)
+            if int(dut.u_muldiv_shim.o_fu_busy.value):
+                busy_seen += 1
+            assert int(dut.mul_adapter_result_pending.value) == 0
+            await dut_if.step()
+        dut_if.clear_rs_dispatch()
+        # Drain remaining in-flight ops while checking peak occupancy and zero stalls.
+        for _ in range(16):
+            await Timer(1, unit="ns")
+            occ = int(dut.u_muldiv_shim.mul_total_occupancy.value)
+            peak_occ = max(peak_occ, occ)
+            if int(dut.u_muldiv_shim.o_fu_busy.value):
+                busy_seen += 1
+            assert int(dut.mul_adapter_result_pending.value) == 0
+            await dut_if.step()
+        assert peak_occ >= want_occ, (op_name, peak_occ, want_occ)
+        assert busy_seen == 0, f"{op_name} saw {busy_seen} unexpected o_fu_busy cycles"
+        dut_if.set_commit_hold(False)
+        for tag in tags:
+            commit = await wait_for_commit(dut_if)
+            assert commit["tag"] == tag
+            assert commit["value"] == expected_vals[tag], (
+                op_name,
+                tag,
+                hex(commit["value"]),
+                hex(expected_vals[tag]),
+            )
+        assert dut_if.rob_empty
+        dut_if.set_commit_hold(True)
+
+    # Part 2: Simultaneous CDB contention with direct MUL completing alongside
+    # MEM, both ALUs (FU_ALU + FU_ALU2), pending DIV, and FP_ADD.
+    # Allocate instructions in ROB order; keep head on FP_ADD so nothing commits
+    # during arbitration contention.
+    t_fp = await dut_if.dispatch(make_fp_req(pc=0xE000, fd=1))
+    t_div = await dut_if.dispatch(make_int_req(pc=0xE004, rd=2))
+    t_mem = await dut_if.dispatch(make_int_req(pc=0xE008, rd=3))
+    t_alu1 = await dut_if.dispatch(make_int_req(pc=0xE00C, rd=4))
+    t_alu2 = await dut_if.dispatch(make_int_req(pc=0xE010, rd=5))
+    mul_tags = [
+        await dut_if.dispatch(make_int_req(pc=0xE014 + 4 * i, rd=6 + i))
+        for i in range(6)
+    ]
+
+    # Start 6 consecutive MULHs so the pipeline fills to occupancy 6 and starts
+    # completing one MULH per cycle.
+    mul_expect: dict[int, int] = {}
+    for i, tag in enumerate(mul_tags):
+        a = 0x7000_0000_0000_0001 + i
+        b = 0x0000_0000_0000_0004 + i
+        mul_expect[tag] = ((a * b) >> 64) & MASK_XLEN
+        dut_if.drive_rs_dispatch(
+            rs_type=RS_MUL,
+            rob_tag=tag,
+            op=OP_MULH,
+            src1_ready=True,
+            src1_value=a,
+            src2_ready=True,
+            src2_value=b,
+            src3_ready=True,
+        )
+        await dut_if.step()
+    dut_if.clear_rs_dispatch()
+
+    # Wait until the first MULH is about to complete on o_mul_fu_complete, then
+    # inject simultaneous FU_MEM, FU_ALU, FU_ALU2, FU_DIV, and FU_FP_ADD requests.
+    contention_started = False
+    contention_checked = False
+    other_expect = {
+        t_fp: 0x1111_0000_0000_0001,
+        t_div: 0x2222_0000_0000_0002,
+        t_mem: 0x3333_0000_0000_0003,
+        t_alu1: 0x4444_0000_0000_0004,
+        t_alu2: 0x5555_0000_0000_0005,
+    }
+    remaining_external = {
+        FU_FP_ADD: (t_fp, other_expect[t_fp]),
+        FU_DIV: (t_div, other_expect[t_div]),
+        FU_MEM: (t_mem, other_expect[t_mem]),
+        FU_ALU: (t_alu1, other_expect[t_alu1]),
+        FU_ALU2: (t_alu2, other_expect[t_alu2]),
+    }
+    mul_granted: dict[int, int] = {}
+    mul_seen_counts: dict[int, int] = {tag: 0 for tag in mul_tags}
+    mul_valid_cycles = 0
+    for _ in range(24):
+        await Timer(1, unit="ns")
+        mul_valid = bool(
+            int(dut.u_muldiv_shim.o_mul_fu_complete.value)
+            >> (len(dut.u_muldiv_shim.o_mul_fu_complete) - 1)
+        )
+        if mul_valid:
+            contention_started = True
+        if contention_started and remaining_external:
+            for fu, (tag, val) in remaining_external.items():
+                dut_if.drive_fu_complete(fu, tag, val)
+            await Timer(1, unit="ns")
+        grant = dut_if.read_cdb_grant()
+        lane0, lane1 = _read_cdb_lanes(dut)
+        if mul_valid:
+            mul_valid_cycles += 1
+            assert (grant >> FU_MUL) & 1, "Direct MUL must always win CDB grant bit"
+            assert int(dut.mul_adapter_result_pending.value) == 0
+            assert lane0.valid and lane0.fu_type == FU_MUL, (lane0, lane1)
+            assert lane0.tag in mul_expect, (lane0, mul_expect)
+            assert lane0.value == mul_expect[lane0.tag], (
+                lane0,
+                hex(mul_expect[lane0.tag]),
+            )
+            assert not (lane1.valid and lane1.tag in mul_expect), (lane0, lane1)
+            if not contention_checked and FU_MEM in remaining_external:
+                # On the peak 6-way contention cycle, MUL (slot 1) takes output
+                # lane 0 and MEM (slot 3) takes output lane 1; ALU, ALU2, DIV,
+                # and FP_ADD wait for later cycles.
+                assert int(dut.u_muldiv_shim.mul_total_occupancy.value) == 6
+                assert (grant >> FU_MEM) & 1
+                assert not ((grant >> FU_ALU) & 1)
+                assert not ((grant >> FU_ALU2) & 1)
+                assert not ((grant >> FU_DIV) & 1)
+                assert not ((grant >> FU_FP_ADD) & 1)
+                assert lane1.valid and lane1.fu_type == FU_MEM, (lane0, lane1)
+                assert lane1.tag == t_mem and lane1.value == other_expect[t_mem], (
+                    lane1,
+                    t_mem,
+                    hex(other_expect[t_mem]),
+                )
+                contention_checked = True
+        if contention_started and remaining_external:
+            for fu in list(remaining_external):
+                if (grant >> fu) & 1:
+                    del remaining_external[fu]
+        for lane in (lane0, lane1):
+            if lane.valid and lane.tag in mul_expect:
+                mul_seen_counts[lane.tag] += 1
+                assert lane.tag not in mul_granted, (
+                    f"Duplicate MUL CDB broadcast for tag {lane.tag}"
+                )
+                mul_granted[lane.tag] = lane.value
+        await dut_if.step()
+        dut_if.clear_all_fu_completes()
+        if len(mul_granted) == len(mul_tags) and not remaining_external:
+            break
+
+    assert contention_checked, "Never observed peak MUL+MEM+ALU+ALU2+DIV+FP contention"
+    assert not remaining_external, remaining_external
+    assert mul_valid_cycles == len(mul_tags), (mul_valid_cycles, len(mul_tags))
+    assert all(count == 1 for count in mul_seen_counts.values()), mul_seen_counts
+    assert mul_granted == mul_expect, (mul_granted, mul_expect)
+
+    # Release commit hold and verify exact in-order architectural retirement.
+    dut_if.set_commit_hold(False)
+    all_order = [t_fp, t_div, t_mem, t_alu1, t_alu2, *mul_tags]
+    all_vals = {**other_expect, **mul_expect}
+    for tag in all_order:
+        commit = await wait_for_commit(dut_if)
+        assert commit["tag"] == tag
+        assert commit["value"] == all_vals[tag], (
+            tag,
+            hex(commit["value"]),
+            hex(all_vals[tag]),
+        )
+    assert dut_if.rob_empty

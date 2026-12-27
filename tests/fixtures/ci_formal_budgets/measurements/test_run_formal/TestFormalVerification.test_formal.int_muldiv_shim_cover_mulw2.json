@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[int_muldiv_shim_cover_mulw2]": {
-    "seconds": 3.9,
-    "source": "local-two-stage-mulw",
+    "seconds": 24.198,
+    "source": "local-scalar-regression-elapsed",
     "memory_peak_bytes": 435939328,
     "memory_source": "local-two-stage-mulw"
   }
