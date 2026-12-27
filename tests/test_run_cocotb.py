@@ -6558,7 +6558,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"FP CSR ownership across posted stores "
                 f"and a full flush, a full retired queue across flush, and a load response "
                 f"error on the edge another load is accepted, checked-sector handoff and "
-                f"retired spans and ROB/VMT slot reuse after sector cancellation, and early "
+                f"VMT reuse at drain, retired spans and ROB/VMT slot reuse after sector cancellation, and early "
                 f"retired loads' held register writes across a younger flush and a "
                 f"response error, at VLEN {vlen}"
             ),
@@ -6571,7 +6571,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_unit_memorder",
             hdl_toplevel_module="vec_unit",
             description=(
-                f"Zvvm 0.9.0 tile load/store memory ordering beside vector arithmetic, "
+                f"Zvvm 0.9.0 tile load/store ordering and VMT reuse at drain beside vector arithmetic, "
                 f"VMU and uncached fallback at VLEN {vlen}"
             ),
             verilator_extra_args=(
@@ -6588,7 +6588,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_unit_memorder",
             hdl_toplevel_module="vec_unit",
             description=(
-                f"Zvvm 0.9.0 tile load/store memory ordering beside vector arithmetic, "
+                f"Zvvm 0.9.0 tile load/store ordering and VMT reuse at drain beside vector arithmetic, "
                 f"VMU and uncached fallback with early load, stride span and fast turn disabled at VLEN {vlen}"
             ),
             verilator_extra_args=(
