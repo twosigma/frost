@@ -1363,6 +1363,10 @@ transport. Inside the CPU the work is divided like this:
 When `EBREAK` or `C.EBREAK` traps to M or S mode, FROST records the
 instruction PC in both `xepc` and `xtval`.
 
+The core fixes `dcsr.mprven` at one and `stepie`, `stopcount` and
+`stoptime` at zero. The counter inhibits still apply in Debug Mode.
+Both WRS instructions and WFI retire as NOPs there.
+
 Reset seeds the interrupt resume PC with `i_boot_addr`. A halt request
 at reset release therefore saves the boot address in `dpc` before the
 first instruction executes. A `dret` without a debugger edit resumes at
