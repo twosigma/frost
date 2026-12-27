@@ -1357,6 +1357,9 @@ transport. Inside the CPU the work is divided like this:
 | ROB | Runs `dret` through the MRET path, and raises illegal-instruction for `dret` or a debug CSR outside Debug Mode |
 | `cpu_ooo.sv` | The single-step engine, and the status the debug module reads (`o_debug_mode`, `o_dbg_parked`, `o_dbg_cmd_err`). BRAM stores reach the debug module from the memory side, where they are accepted |
 
+When `EBREAK` or `C.EBREAK` traps to M or S mode, FROST records the
+instruction PC in both `xepc` and `xtval`.
+
 Reset seeds the interrupt resume PC with `i_boot_addr`. A halt request
 at reset release therefore saves the boot address in `dpc` before the
 first instruction executes. A `dret` without a debugger edit resumes at
