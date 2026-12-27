@@ -15,7 +15,7 @@
 # L1I_TEST_BYTES selects the target geometry and residence checks. Use
 # 16384 for the default, 32768 for VCU118 and 65536 for X3.
 L1I_TEST_BYTES ?= 16384
-EXTRA_CFLAGS += -DL1I_TEST_BYTES=$(L1I_TEST_BYTES)
+override EXTRA_CFLAGS += -DL1I_TEST_BYTES=$(L1I_TEST_BYTES)
 
 SRC_C := ../../lib/src/uart.c main.c
 include ../../common/common.mk

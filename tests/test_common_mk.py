@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Host unit tests for atomic temporary-file publication in sw/common/common.mk."""
+"""Host checks for application build flags and atomic publication."""
 
 from __future__ import annotations
 
@@ -72,6 +72,36 @@ def _clean_make_env(extra_bin: Path | None = None, **overrides: str) -> dict[str
         env["PATH"] = f"{extra_bin}:{env.get('PATH', '')}"
     env.update(overrides)
     return env
+
+
+@pytest.mark.parametrize("app", ["itlb_test", "l1i_set_test"])
+def test_l1i_size_survives_command_line_extra_flags(app: str) -> None:
+    """Compile the selected geometry alongside caller-supplied options."""
+    result = subprocess.run(
+        [
+            "make",
+            "--no-print-directory",
+            "--dry-run",
+            "--always-make",
+            "sw.elf",
+            "L1I_TEST_BYTES=65536",
+            "EXTRA_CFLAGS=-DL1I_FLAGS_CONTROL=1",
+        ],
+        cwd=REPO_ROOT / "sw/apps" / app,
+        env=_clean_make_env(),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=TEST_PROCESS_TIMEOUT_S,
+    )
+    [compile_command] = [
+        line
+        for line in result.stdout.splitlines()
+        if line.strip().endswith(" -o sw.elf")
+    ]
+    flags = compile_command.split()
+    assert "-DL1I_FLAGS_CONTROL=1" in flags
+    assert "-DL1I_TEST_BYTES=65536" in flags, compile_command
 
 
 def _write_executable(path: Path, body: str) -> Path:
