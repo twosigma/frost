@@ -2455,7 +2455,6 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
         env.update(
             {key: value for key, value in overrides.items() if value is not None}
         )
-        # Make expands the stamp's file function even during a dry run.
         return subprocess.run(
             [
                 "make",
@@ -2483,6 +2482,15 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
             timeout=30,
         )
 
+    def pack_command(preview: str) -> str:
+        commands = [
+            line
+            for line in preview.replace("\\\n", "").splitlines()
+            if re.search(r'\bpython3\s+"[^"]*/frost_boot_image\.py"', line)
+        ]
+        assert len(commands) == 1, commands
+        return commands[0]
+
     for setting, expected_flag in (
         (None, None),
         ("0", "--no-vector"),
@@ -2495,11 +2503,12 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
             assert "FROST_LINUX_VECTOR must be 0 or 1" in result.stderr
         else:
             assert result.returncode == 0, result.stderr
+            command = pack_command(result.stdout)
             if expected_flag is None:
-                assert "--vector" not in result.stdout
-                assert "--no-vector" not in result.stdout
+                assert "--vector" not in command
+                assert "--no-vector" not in command
             else:
-                assert expected_flag in result.stdout
+                assert expected_flag in command
 
     # 4. FROST_LINUX_VLEN reaches the packer as --vlen.
     for vlen_setting, expected_vlen in (
@@ -2514,10 +2523,11 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
             assert "FROST_LINUX_VLEN must be 128, 256 or 512" in result.stderr
         else:
             assert result.returncode == 0, result.stderr
+            command = pack_command(result.stdout)
             if expected_vlen is None:
-                assert "--vlen" not in result.stdout
+                assert "--vlen" not in command
             else:
-                assert expected_vlen in result.stdout
+                assert expected_vlen in command
 
 
 def test_advertised_isa_lists_agree() -> None:
@@ -3901,6 +3911,35 @@ def test_linux_boot_make_repacks_for_the_dot4_switch(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     repacked = (app / "frost.dtb").read_bytes()
     assert b"zvdot4a8i" not in repacked and b"zvqdotq" not in repacked
+
+
+def test_linux_pack_stamp_dry_run_preserves_files(tmp_path: Path) -> None:
+    """An existing or missing stamp stays unchanged during a Make preview."""
+    app = _linux_boot_tree(tmp_path)
+    stamp = app / ".pack-config.stamp"
+    env = _linux_boot_env(app, FROST_LINUX_NFSROOT="host:/guest's root")
+    command = ["make", "-C", str(app), stamp.name]
+
+    def run(*options: str) -> None:
+        result = subprocess.run(
+            [*command, *options], env=env, capture_output=True, text=True, timeout=30
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    run("-n")
+    assert list(app.glob(f"{stamp.name}*")) == [], "dry run created a stamp file"
+
+    run()
+    content = stamp.read_bytes()
+    mtime = stamp.stat().st_mtime_ns
+    assert b"""--nfsroot "host:/guest's root" """ in content
+    run()
+    assert stamp.stat().st_mtime_ns == mtime
+
+    env["FROST_LINUX_NFSROOT"] = "host:/different"
+    run("-n")
+    assert list(app.glob(f"{stamp.name}*")) == [stamp]
+    assert (stamp.read_bytes(), stamp.stat().st_mtime_ns) == (content, mtime)
 
 
 def test_linux_boot_make_repacks_for_shim_flags_and_rejects_empty_dot4(
