@@ -133,7 +133,8 @@ module vec_sector_formal #(
       ((13'(last_elem - first_elem) + 13'd1) << desc_eew) - 13'd1);
 
   vec_head_mmu #(
-      .VLEN(VLEN)
+      .VLEN(VLEN),
+      .STRIDE_SPAN(1'b1)
   ) head (
       .f_sec_environment_walk_pending(walk_pending),
       .i_clk(i_clk),
@@ -216,6 +217,9 @@ module vec_sector_formal #(
   // The descriptor assertion checks these fixed command fields at every
   // handoff. Constant VMU inputs remove unreachable store logic from the check.
   vec_vmu #(
+      .EARLY_LOAD(1'b1),
+      .FAST_TURN(1'b1),
+      .STRIDE_SPAN(1'b1),
       .VLEN(VLEN)
   ) mem (
       .f_mem_environment_pending(pending),

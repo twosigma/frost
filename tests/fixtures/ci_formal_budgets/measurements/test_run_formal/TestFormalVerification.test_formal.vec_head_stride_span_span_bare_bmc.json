@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_stride_span_span_bare_bmc]": {
+    "seconds": 417.053,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 3617366016,
+    "observations": [
+      {
+        "seconds": 317.75,
+        "source": "local-vector-shipped",
+        "memory_peak_bytes": 497270784
+      }
+    ]
+  }
+}

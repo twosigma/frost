@@ -135,7 +135,8 @@ module vec_head_mmu_pm_formal (
   logic [4:0] rf_addr;
 
   vec_head_mmu #(
-      .VLEN(VLEN)
+      .VLEN(VLEN),
+      .STRIDE_SPAN(1'b1)
   ) head (
       .i_clk(i_clk),
       .i_rst(rst),

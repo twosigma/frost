@@ -11,8 +11,8 @@ decode_prove head
 check: mode bmc
 check: depth 26
 check: aigsmt boolector
-span_bare_bmc: timeout 900
-span_sv39_bmc: timeout 1800
+span_bare_bmc: timeout 1140
+span_sv39_bmc: timeout 2820
 element_run_bmc: timeout 900
 cover: mode cover
 cover: depth 40

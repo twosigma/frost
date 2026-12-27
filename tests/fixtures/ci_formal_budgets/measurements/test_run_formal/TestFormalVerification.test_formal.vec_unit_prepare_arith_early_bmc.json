@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_arith_early_bmc]": {
+    "seconds": 1060.955,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 3373830144,
+    "observations": [
+      {
+        "seconds": 1126.396,
+        "source": "local-vector-shipped",
+        "memory_peak_bytes": 906002432
+      }
+    ]
+  }
+}

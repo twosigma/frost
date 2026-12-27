@@ -6,11 +6,12 @@ pm_unaligned_fault_cover exact
 
 [options]
 pm_span_bmc: mode bmc
+pm_span_bmc: vcd_sim on
 pm_span_bmc: depth 20
 pm_span_bmc: timeout 1200
 pm_span_cover: mode cover
 pm_span_cover: depth 28
-pm_span_cover: timeout 600
+pm_span_cover: timeout 1140
 pm_unaligned_fault_bmc: mode bmc
 pm_unaligned_fault_cover: mode cover
 exact: depth 34
@@ -19,7 +20,8 @@ pm_unaligned_fault_bmc: timeout 420
 pm_unaligned_fault_cover: timeout 120
 
 [engines]
-aligned: smtbmc boolector
+pm_span_bmc: btor btormc
+pm_span_cover: smtbmc boolector
 exact: btor btormc
 
 [script]

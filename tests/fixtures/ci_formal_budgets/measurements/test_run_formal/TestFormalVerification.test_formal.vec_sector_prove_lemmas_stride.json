@@ -1,9 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_sector_prove_lemmas_stride]": {
-    "seconds": 29,
-    "source": "local-vector-sectors",
-    "memory_peak_bytes": 1141286503,
-    "memory_source": "ci-50453837634",
+    "seconds": 58.28,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 5644636160,
     "previous_measurements": [
       {
         "seconds": 29,
@@ -12,6 +11,19 @@
       {
         "seconds": 26.74,
         "source": "local-vector-sectors"
+      }
+    ],
+    "observations": [
+      {
+        "seconds": 29,
+        "source": "local-vector-sectors",
+        "memory_peak_bytes": 1141286503,
+        "memory_source": "ci-50453837634"
+      },
+      {
+        "seconds": 34.561,
+        "source": "local-vector-shipped",
+        "memory_peak_bytes": 358813696
       }
     ]
   }

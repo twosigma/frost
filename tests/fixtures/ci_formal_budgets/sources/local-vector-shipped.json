@@ -1,0 +1,5 @@
+{
+  "local-vector-shipped": {
+    "description": "Individual pinned-image runs at the vector package defaults, YOSYS_MAX_THREADS=1. Seconds are user plus system CPU time for the full formal runner or mutation pytest invocation, including setup and children. Each fresh container supplies its cgroup memory.peak in bytes."
+  }
+}

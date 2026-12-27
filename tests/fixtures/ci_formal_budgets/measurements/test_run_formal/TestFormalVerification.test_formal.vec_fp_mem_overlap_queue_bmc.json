@@ -1,9 +1,26 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_mem_overlap_queue_bmc]": {
-    "seconds": 1402.1,
-    "source": "local-vector-sectors",
-    "memory_peak_bytes": 853067776,
-    "memory_source": "ci-50453837634",
+    "seconds": 3086.15,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 1264709632,
+    "observations": [
+      {
+        "seconds": 1402.1,
+        "source": "local-vector-sectors",
+        "memory_peak_bytes": 853067776,
+        "memory_source": "ci-50453837634"
+      },
+      {
+        "seconds": 1733.702,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 3604803584
+      },
+      {
+        "seconds": 2263.932,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 3689664512
+      }
+    ],
     "previous_measurements": [
       {
         "seconds": 863.0,

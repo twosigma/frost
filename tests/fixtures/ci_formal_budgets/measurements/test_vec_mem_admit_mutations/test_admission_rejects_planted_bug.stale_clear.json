@@ -1,8 +1,8 @@
 {
   "tests/test_vec_mem_admit_mutations.py::test_admission_rejects_planted_bug[stale_clear]": {
-    "seconds": 137.91,
-    "source": "local-admit-stale-clear",
-    "memory_peak_bytes": 752959488,
+    "seconds": 88.682,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 6319419392,
     "previous_measurements": [
       {
         "seconds": 52.39,
@@ -27,6 +27,16 @@
         "source": "local-vector-sectors",
         "memory_peak_bytes": 2848980992,
         "memory_source": "ci-48579603996"
+      },
+      {
+        "seconds": 137.91,
+        "source": "local-admit-stale-clear",
+        "memory_peak_bytes": 752959488
+      },
+      {
+        "seconds": 75.995,
+        "source": "local-vector-shipped",
+        "memory_peak_bytes": 738226176
       }
     ]
   }

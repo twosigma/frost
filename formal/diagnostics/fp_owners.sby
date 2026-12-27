@@ -6,8 +6,9 @@ gather_cover
 [options]
 mode cover
 depth 20
-~gather_cover: timeout 600
-gather_cover: timeout 840
+owner_cover: timeout 600
+fixed_inputs_cover: timeout 600
+gather_cover: timeout 1260
 
 [engines]
 smtbmc boolector
