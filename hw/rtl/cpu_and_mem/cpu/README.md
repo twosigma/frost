@@ -1372,6 +1372,10 @@ at reset release therefore saves the boot address in `dpc` before the
 first instruction executes. A `dret` without a debugger edit resumes at
 that first instruction.
 
+A halt request can take priority over an EBREAK waiting for a store to
+drain. The halt saves the EBREAK address in `dpc`, so resuming at that
+address still executes the breakpoint.
+
 A `dret` with `dcsr.step` set arms a single step. The first retirement after
 that (a commit, an xRET, or a trap that does not enter Debug Mode) completes
 the step, and the trap unit halts before the next instruction. While a step is

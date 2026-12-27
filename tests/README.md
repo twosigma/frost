@@ -3061,10 +3061,15 @@ Further tests check DMI replies, cancellation of a pending write, byte
 enables across program-buffer words, read and write autoexec for each
 program word, attempts to clear errors while busy,
 halt priority with a prior resume acknowledgement and a full-width `ddata`
-write following a narrow read. A resume request to a running hart clears
-the previous acknowledgement without queuing a resume for the next halt.
-The test repeats the request on the edge that observes a prior Debug Mode
-exit, with and without a simultaneous halt request, at each resume stage.
+write following a narrow read. Access Register with bit 23 set reports
+`cmderr=2` before checking hart availability. A command write during
+busy reports `cmderr=1` ahead of a program exception, mirror overflow
+or a fatal stop on the same clock.
+A running hart ignores a resume request and queues nothing for the
+next halt. In a write that keeps the module active, `resumereq` without
+`haltreq` clears `resumeack` even on the edge that observes an earlier
+Debug Mode exit. The bench checks every resume stage, both with and
+without `ndmreset`, and checks that `haltreq` suppresses the clear.
 The slice writer must present the initial words at fixed addresses and
 generate the correct instructions for all 32 GPRs with and without
 program-buffer execution. The registered GO tests check slice completion
@@ -3074,10 +3079,7 @@ activates the module ignores `haltreq`, `ndmreset` and `resumereq`,
 and repeating it applies them.
 Core reset cancels commands and resumes awaiting GO acceptance. `ndmreset`
 cancels them on the clock after its write, with the core reset arriving 1, 3 or
-9 clocks later, and a resume in the same write never raises GO. On the clock
-where an earlier resume completes, a write with `resumereq` and `ndmreset`
-leaves `resumeack` clear, while `ndmreset` alone or with `haltreq` keeps the
-acknowledgement, whether or not the earlier resume's GO was taken. A command
+9 clocks later, and a resume in the same write never raises GO. A command
 whose GO the hart takes on the `ndmreset` write runs to completion after the
 reset, and a take one clock later is cancelled. Reset, fatal stop and
 deactivation leave an interrupted resume unacknowledged at every stage. A
