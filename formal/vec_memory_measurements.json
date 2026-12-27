@@ -1444,9 +1444,9 @@
     },
     {
       "case": "tests/test_vec_fp_mem_overlap_mutations.py::test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask",
-      "seconds": 530.38,
+      "seconds": 202.429,
       "reference_seconds": 530.38,
-      "rerun_seconds": 530.38
+      "rerun_seconds": 202.429
     },
     {
       "case": "tests/test_vec_fp_options_mutations.py::test_vec_fp_options_reject_planted_bug[class_overlap]",
