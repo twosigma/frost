@@ -5433,7 +5433,11 @@ distance four through nine and split SHA-512 from eight through eleven.
 An alternating `vsha2cl`, `vsha2ch`, `vsha2cl` chain reads the preceding
 result at distance four and the other state register at distance eight.
 Single SHA-256 groups exercise reset and reuse at each active
-cycle. The split-engine tests put dependent crypto and ALU operations
+cycle. `reset_group_writes` interrupts SHA-512, GHASH, AES and masked
+carry-less multiply at every edge of a restarted operation. It checks
+the writes visible through the reset edge and immediately reuses the
+destination for a broadcast AES round with a fresh key.
+The split-engine tests put dependent crypto and ALU operations
 immediately after those writes. `stream_bypass_hazards` compares overlapping
 AES, GHASH, carry-less multiply and SHA operations with an independent model.
 It issues two writes to the same register two clocks apart. When the second
