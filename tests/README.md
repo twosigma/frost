@@ -5112,7 +5112,10 @@ auto-gating by default and one error for each explicit override.
 * `vec_fp_roll_stall` reduces lane readiness with its matching prediction
   and checks cancellation and retention of the last pair. The first
   pair issues four clocks after acceptance. Two-pair read-ahead needs
-  one more clock for extraction.
+  one more clock for extraction. A stall on a due read requires one
+  fresh address, then consecutive launches through the remaining rows.
+  The four-lane overlap bench checks a short FP64 add followed by
+  independent FP32 and FP64 minimum, maximum, sign and class operations.
 * `vec_fp_refill_identity` perturbs a response only at consumption and
   checks the veto, fresh read, ordered sum and dependent reduction.
   With the separate sum unit, fetching the next register overlaps

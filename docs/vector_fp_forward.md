@@ -64,11 +64,16 @@ steps now while the next operand sample is discarded on the fresh-address path.
 The snapshot holds, lookahead tokens clear and the next boundary goes through
 ADDRESS, READ, READ2 and CAPTURE (entering STREAM directly when operands are
 ready, or through EXTRACT when needed).
-This fresh address also applies to equal widths. A stall on a due single-beat
-(`roll_single`) or short two-beat (`roll_short`) group cancels read-ahead the
-same way. A stalled final beat of a multi-beat group keeps a completed swap.
-Both cancellations last until the next instruction. Reduction feedback and
-boundary reads are unchanged.
+This fresh address also applies to equal widths. A mismatch disables
+read-ahead until the next instruction.
+
+A stall when a one-beat or two-beat group needs the next word discards
+the outstanding responses. After the stalled group finishes, ADDRESS
+rebuilds the first missing row and starts its tag at that absolute word.
+READ and CAPTURE request further words. A one-beat group also uses READ2.
+All schedules stop advancing when the registered address tag reaches the
+last group. A stalled final beat of a multi-beat group keeps a completed
+swap. Reduction feedback and boundary reads are unchanged.
 
 The producer releases its snapshots on its final step. Its context keeps
 all register reservations and flags until ordered completion, which can

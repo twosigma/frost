@@ -690,6 +690,42 @@ async def _check_adjacent_returns(dut: Any, *, invalid_add: bool) -> None:
 
 
 @cocotb.test()
+async def read_ahead_after_order_stall(dut: Any) -> None:
+    """One late add can cost one refill, even across eight younger rows."""
+    if (
+        len(dut.o_wdata) != 256
+        or int(dut.LANES.value) != 4
+        or not int(dut.Rolling.value)
+    ):
+        return
+    start_clock_in_reset(dut, 10)
+    dut.i_rdata.value = 0
+    b = OverlapBench(dut)
+    await b.tick(reset=True)
+    await b.tick(reset=True)
+    await b.tick()
+    b.fill(781)
+    for sew in (32, 64):
+        for name in ("min", "max", "sgnj", "sgnjn", "sgnjx", "class"):
+            first = len(b.launches)
+            await b.send_queue(
+                [
+                    Instruction("add", sew=64, vl=4, vd=4, vs2=6, vs1=7),
+                    Instruction(name, sew=sew, vl=2048 // sew),
+                ]
+            )
+            await b.drain()
+            edges = [t for t, _ in b.launches[first + 1 :]]
+            assert len(edges) == 512 // sew
+            # The second row and all later rows must stream without gaps.
+            assert edges[-1] - edges[64 // sew] == len(edges) - 64 // sew - 1, (
+                name,
+                sew,
+                edges,
+            )
+
+
+@cocotb.test()
 async def overlapping_instructions(dut: Any) -> None:
     """Check mixed returns, masks, all dependencies, broadcasts, and reset."""
     start_clock_in_reset(dut, 10)

@@ -5398,7 +5398,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "vec_fp_roll_stall",
                 "roll_stall",
                 True,
-                "Vector FP lane backpressure, held swaps and two-pair cancellation",
+                "Vector FP lane backpressure, held swaps and read-ahead restart after a stalled pair",
             ),
             (
                 "vec_fp_refill_identity",

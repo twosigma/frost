@@ -174,15 +174,16 @@ FMA/add/sub/mul, giving `last_pair == 0`, one beat per 256-bit register),
 extracts each arriving word directly. Conversions producing FP64 step at
 `beat_width=2` on the two full lanes and therefore take two beats per 256-bit
 register (`roll_short`). A masked beat can step without launching any lane. A
-stall holds the beat and snapshot. For two-beat or single-beat register groups
-(`roll_short` or `roll_single`), a stall on a due single-beat or short group
-while more words are pending cancels read-ahead. Each optional capture checks
-the arriving owner, word, route and used physical rows on the step itself. A
-mismatch also cancels read-ahead. Both paths retain the old last beat, discard
-outstanding read tags and rebuild the next address from the element index.
-Subsequent reads follow the original schedule (`CAPTURE` proceeds directly to
-`STREAM` when operands are ready, or through `EXTRACT` when needed). Ordered
-sums always use their original boundary reads.
+stall holds the beat and snapshot. In a one-beat or two-beat row, a
+stall when a new word is due can let later responses pass it. Discard
+outstanding read tags, finish the current row and rebuild the next address
+from the element index. This refill restarts read-ahead. The leading tag
+bounds further requests by the last used row.
+
+Each optional capture checks the arriving owner, word, route and used
+physical rows on the step itself. A mismatch also discards the tags and
+rebuilds the address. After a mismatch the remaining rows of this
+instruction use ordinary refills. Ordered sums keep their boundary reads.
 
 Admission retains the complete register masks and waits for the producer's
 final step and context permission. Every configuration registers the strobe

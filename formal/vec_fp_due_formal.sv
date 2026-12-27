@@ -52,6 +52,12 @@ module vec_fp_due_formal (
     input logic roll_cross,
     input logic roll_miss,
     input logic roll_cancel,
+    input logic roll_retry_q,
+    input logic address,
+    input logic capture,
+    input logic tag_valid,
+    input logic [2:0] group_q,
+    input logic [2:0] pair_q,
     input logic due_d,
     input logic narrow,
     input logic roll_shape,
@@ -72,6 +78,18 @@ module vec_fp_due_formal (
   assign due_pair = (last_pair_q == 3'd0) ? 3'd0 : (last_pair_q - 3'd1);
   assign position_next = roll_d && stream_next && group_d < last_group_q && pair_d == due_pair;
   always_ff @(posedge i_clk) begin
+    if (past) begin
+      p_retry :
+      assert (roll_retry_q == $past(
+          !i_rst && !accept_instruction && !address && (roll_retry_q || roll_cancel)
+      ));
+      if ($past(!i_rst && roll_retry_q && address)) begin
+        p_restart :
+        assert (roll_q && !pair_q && tag_valid && word_idx == group_q && group_q == $past(
+            group_q
+        ) + 3'd1);
+      end
+    end
     if (past && $past(past && !i_rst && narrow && roll_q && request_next)) begin
       p_narrow_source : assert (src_row == $past(src_row) + 5'd1);
       p_narrow_dest : assert (dst_row == $past(dst_row) + 5'($past(word_idx[0])));
@@ -89,7 +107,7 @@ module vec_fp_due_formal (
       p_snapshot : assert (snap_q == snapshot);
       p_extract : assert (extract_q == extract);
       p_stream : assert (issue_q == stream);
-      p_roll_not_sum : assert (!(roll_q && sum_q));
+      p_roll_not_sum : assert (!((roll_q || roll_retry_q) && sum_q));
       p_strides : assert (!roll_shape || strides_match);
       // A narrow BF16 group consumes a whole source row and half a
       // destination row. Check the actual addresses after a request,
@@ -109,6 +127,7 @@ module vec_fp_due_formal (
         c_cross : cover (due_d && roll_cross);
         c_miss : cover (roll_miss);
         c_cancel : cover (roll_cancel);
+        c_restart : cover (roll_q && capture && request_next && group_q != 0);
       end
     end
   end
@@ -146,6 +165,12 @@ bind vec_fp_exec vec_fp_due_formal due_position_check (
     .roll_cross,
     .roll_miss,
     .roll_cancel,
+    .roll_retry_q,
+    .address(state == ADDRESS),
+    .capture(state == CAPTURE),
+    .tag_valid(addr_tag_q.valid),
+    .group_q,
+    .pair_q,
     .due_d,
     .narrow(sew_q == 1 && riscv_pkg::vector_bf16_narrow(insn_q)),
     .roll_shape,

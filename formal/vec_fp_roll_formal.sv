@@ -200,7 +200,7 @@ module vec_fp_roll_formal #(
       p_take : assert (dut.roll_swap == (at_due && step && dut.current_match));
       p_force : assert (!dut.force_addr_q || (!dut.step_registers && !dut.roll_q));
       if ($past(rst)) begin
-        p_reset : assert (!dut.roll_q && !dut.force_addr_q && !we && idle);
+        p_reset : assert (!dut.roll_q && !dut.roll_retry_q && !dut.force_addr_q && !we && idle);
       end else begin
         if ($past(cancel || dut.roll_miss)) begin
           p_abort : assert (!dut.roll_q && dut.force_addr_q && !dut.swapped_q);
@@ -239,10 +239,16 @@ module vec_fp_roll_formal #(
         p_accept : assert (!valid || dut.state == 0);
         p_phase : assert (dut.pre_q == (dut.state == 1) && dut.snap_q == (dut.state == 3));
         p_size :
-        assert (!dut.roll_q ||
+        assert (!(dut.roll_q || dut.roll_retry_q) ||
             (LANES == 4 ? (dut.last_pair_q inside {0, 1, 3, 7}) :
              (dut.last_pair_q inside {1, 3, 7})));
-        p_retry : assert ((!dut.pre_q || !dut.force_addr_q) && !dut.redminmax_q);
+        // None of these shapes is BF16. In the two-lane model a stale
+        // installed BF16 row could otherwise bypass the address rebuild
+        // indefinitely in an arbitrary induction state.
+        p_retry :
+        assert ((!dut.pre_q || !dut.force_addr_q) && !dut.redminmax_q &&
+            (LANES != 2 || ((!dut.pre_q || !dut.bf_d) && !dut.bf_roll_q &&
+                            !dut.bf_roll_installed_q)));
       end
     end
   end
@@ -274,6 +280,7 @@ module vec_fp_roll_formal #(
       end else begin
         if (step) idx <= idx + step_w;
         if (cancel) canceled <= 1;
+        if (dut.state == 7) canceled <= 0;
         if (valid) assert (ready);
         if (dut.issue_q) begin
           p_index : assert (dut.idx_q == idx && idx < vl);
