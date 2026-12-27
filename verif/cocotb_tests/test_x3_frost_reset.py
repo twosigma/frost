@@ -973,3 +973,33 @@ async def test_reset_during_half_write_after_key_keeps_hold(
     assert not p.o_image_load_rst_n.value
     assert p.i_core_rst.value
     await load.finish()
+
+
+@cocotb.test(timeout_time=30, timeout_unit="us")
+async def restart_on_last_fabric_hold_edge(dut: Any) -> None:
+    """Reassert UI reset between the last divided edge and fabric release."""
+    b = X3Board(dut)
+    await b.boot()
+    quiet = Sample(False, False, False, True, False, ())
+    # The controller retains calibration. Stop both CPU clocks for each
+    # pulse, even when only one further main edge would release the bus.
+    await b.pulse_ui_reset()
+    for returning in (0, 1, 2, 3):
+        before = b.edges()[1]
+        for _ in range(64):
+            assert await b.tick() == quiet
+            if b.edges()[1] == before + 16:
+                break
+        assert b.edges()[1] == before + 16
+        assert b.sample() == quiet
+        for edge in range(returning):
+            assert await b.tick() == quiet
+            assert bool(b.d.cpu_aresetn.value) == (edge == 2)
+        assert not b.accepted and not b.d.sys_reset.value
+        if returning < 3:
+            await b.pulse_ui_reset()
+    assert b.sample() == Sample(True, False, False, True, False, ())
+    await b.advance(128)
+    assert b.addresses == b.responses == WORDS and b.beats == 4
+    assert b.cpu.i_rst_n.value and b.d.jtag_aresetn.value
+    assert b.reads[:3] == [ON_OFF, STATUS, COUNT]

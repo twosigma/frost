@@ -14,6 +14,9 @@
 
 """Check the FP issue tracker, forward wake and result FIFO under backpressure."""
 
+from collections.abc import Iterator
+import math
+import struct
 from typing import Any
 
 import cocotb
@@ -249,6 +252,149 @@ async def test_div_unit_fsqrt_and_early_out(dut: Any) -> None:
             break
         await iface.step()
     assert seen_pipe and seen_sqrt
+
+
+type _FastCase = tuple[str, int, int, int, int, int]
+
+
+def _fast_fp_cases() -> Iterator[_FastCase]:
+    """Yield operation, operands, immediate, expected value and flags."""
+    for fmt, code, emin, inf, quiet in (
+        ("H", "e", -14, 0x7C00, 0x0200),
+        ("S", "f", -126, 0x7F80_0000, 0x0040_0000),
+        ("D", "d", -1022, 0x7FF0_0000_0000_0000, 0x0008_0000_0000_0000),
+    ):
+        width = 8 * struct.calcsize(">" + code)
+        box = (1 << 64) - (1 << width)
+        canonical = box | inf | quiet
+        # Zfa load-immediate table. All finite values are exactly representable.
+        values = (
+            -1, 2**emin, 2**-16, 2**-15, 2**-8, 2**-7, 2**-4, 2**-3,
+            0.25, 0.3125, 0.375, 0.4375, 0.5, 0.625, 0.75, 0.875,
+            1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 8, 16, 128, 256, 2**15,
+            math.inf if fmt == "H" else 2**16, math.inf,
+        )  # fmt: skip
+        for index, value in enumerate(values):
+            bits = int.from_bytes(struct.pack(">" + code, value), "big")
+            yield f"FLI_{fmt}", 0, 0, index, box | bits, 0
+        yield f"FLI_{fmt}", 0, 0, 31, canonical, 0
+
+        # A broken box around a signaling payload becomes a quiet NaN.
+        snan = box | inf | 1
+        nans = [(snan, FLAG_NV), (canonical | 1, 0)]
+        if box:
+            nans.append((snan ^ (1 << width), 0))
+        neg_zero = box | (1 << (width - 1))
+        for nan, nv in nans:
+            for a, b in ((nan, neg_zero), (neg_zero, nan)):
+                for op in ("FEQ", "FLTQ", "FLEQ"):
+                    yield f"{op}_{fmt}", a, b, 0, 0, nv
+                for op in ("FLT", "FLE"):
+                    yield f"{op}_{fmt}", a, b, 0, 0, FLAG_NV
+                for op in ("FMIN", "FMAX"):
+                    yield f"{op}_{fmt}", a, b, 0, neg_zero, nv
+                    yield f"{op}M_{fmt}", a, b, 0, canonical, nv
+            for op in ("FMIN", "FMAX", "FMINM", "FMAXM"):
+                yield f"{op}_{fmt}", nan, canonical, 0, canonical, nv
+                yield f"{op}_{fmt}", canonical, nan, 0, canonical, nv
+        for a, b in ((neg_zero, box), (box, neg_zero)):
+            for op in ("FEQ", "FLT", "FLE", "FLTQ", "FLEQ"):
+                yield f"{op}_{fmt}", a, b, 0, int(op not in ("FLT", "FLTQ")), 0
+            for suffix in ("", "M"):
+                yield f"FMIN{suffix}_{fmt}", a, b, 0, neg_zero, 0
+                yield f"FMAX{suffix}_{fmt}", a, b, 0, box, 0
+
+
+@cocotb.test()
+async def test_fast_constants_and_nan_flags(dut: Any) -> None:
+    """Check the pipelined FLI, compare and min/max paths on successive issues."""
+    await _run_fast_stream(dut, list(_fast_fp_cases()))
+
+
+def _fast_payload_cases() -> Iterator[_FastCase]:
+    """Compare raw transfers and consumers of the same NaN-boxed registers."""
+    for fmt, width, fraction in (("H", 16, 10), ("S", 32, 23), ("D", 64, 52)):
+        move = "W" if fmt == "S" else fmt
+        sign = 1 << (width - 1)
+        box = (1 << 64) - (1 << width)
+        normal = 1 << fraction
+        inf = sign - normal
+        snan = inf | 0x15
+        canonical = inf | (normal >> 1)
+        qnan = canonical | 3
+        # FCLASS bits 0..9. Only the quiet bit distinguishes the two NaN classes.
+        classes = (
+            sign | inf,
+            sign | normal,
+            sign | 1,
+            sign,
+            0,
+            1,
+            normal,
+            inf,
+            snan,
+            qnan,
+        )
+        for bit, raw in enumerate(classes):
+            yield f"FCLASS_{fmt}", box | raw, 0, 0, 1 << bit, 0
+        for bit, raw in ((8, snan), (9, qnan)):
+            yield f"FCLASS_{fmt}", box | sign | raw, 0, 0, 1 << bit, 0
+
+        # Each pair holds the register and its effective low bits after
+        # the boxing check. Only FMV copies a malformed payload unchanged.
+        operands = [(box | raw, raw) for raw in (snan, sign | qnan, sign, normal)]
+        if box:
+            for missing in (width, 63):
+                broken = (box | sign | snan) ^ (1 << missing)
+                operands.append((broken, canonical))
+                yield f"FCLASS_{fmt}", broken, 0, 0, 1 << 9, 0
+        for a, left in operands:
+            payload = a & ((1 << width) - 1)
+            extended = payload | (box if payload & sign else 0)
+            yield f"FMV_X_{move}", a, 0, 0, extended, 0
+            yield f"FMV_{move}_X", a, 0, 0, box | payload, 0
+            for b, right in operands:
+                magnitude = box | (left & (sign - 1))
+                yield f"FSGNJ_{fmt}", a, b, 0, magnitude | (right & sign), 0
+                yield f"FSGNJN_{fmt}", a, b, 0, magnitude | (~right & sign), 0
+                yield f"FSGNJX_{fmt}", a, b, 0, magnitude | ((left ^ right) & sign), 0
+
+
+@cocotb.test()
+async def test_fast_class_sign_and_moves(dut: Any) -> None:
+    """Check all ten classes and distinguish sign injection from raw moves."""
+    await _run_fast_stream(dut, list(_fast_payload_cases()))
+
+
+async def _run_fast_stream(dut: Any, cases: list[_FastCase]) -> None:
+    """Issue a sequence with no bubbles, checking every tag, result and flag."""
+    dut.i_pipe_accepted.value = 1
+    iface = await setup(dut)
+    for cycle in range(len(cases) + 2):
+        if cycle < len(cases):
+            name, a, b, index, _, _ = cases[cycle]
+            op, half = fp_operation(_OPS, name)
+            assert not int(dut.o_pipe_busy.value), (cycle, name)
+            iface.drive_issue(
+                valid=True,
+                rob_tag=cycle % 16,
+                op=op,
+                src1_value=a,
+                src2_value=b,
+                imm=index,
+                jalr_imm=half << FP_HALF_FMT_BIT,
+            )
+        else:
+            iface.clear_issue()
+        await iface.step()
+        result = unpack_fu_complete(int(dut.o_pipe_complete.value))
+        assert bool(result["valid"]) == (cycle >= 2), cycle
+        if cycle >= 2:
+            name, a, b, index, value, flags = cases[cycle - 2]
+            where = (name, hex(a), hex(b), index)
+            assert result["tag"] == (cycle - 2) % 16, where
+            assert result["value"] == value, where
+            assert result["fp_flags"] == flags, where
 
 
 @cocotb.test()

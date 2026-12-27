@@ -345,7 +345,10 @@ all three. Both sets cover the 6-stage-to-4-stage `MUL` collision guard.
 The base tasks clear all three switches. `mul_low_half` proves the one-cycle
 MULW product for every operand pair.
 `int_muldiv_shim_direct` checks exact result cycles, mixed operations, flushes,
-and tag reuse against integer models. The benches take MUL and MULW latencies
+and tag reuse against integer models. Both direct benches check the tag
+preview one cycle before each result, the carry-less classification on
+valid results, and a held divide or remainder beside six high products
+through reset and partial flush. The benches take MUL and MULW latencies
 from the shim's defaults and the carry-less latency from
 `riscv_pkg::ClMulTwoStage`, so they check either setting.
 `int_muldiv_shim_direct_full_width` exercises direct delivery with the

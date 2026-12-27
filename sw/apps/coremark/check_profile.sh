@@ -16,11 +16,11 @@
 # GCC can return success after refusing a .gcda file. Version diagnostics
 # in particular carry no warning option and survive -Wno-missing-profile.
 set -eu
-# The POSIX signature changes the location of main. Its timed callees
-# must still match, and an unreadable profile is fatal on either port.
+# The POSIX signature changes main's source location. Allow just GCC's
+# location warning for that function. Other coverage or file errors fail.
 allowed='^$'
 if [ "$1" = --posix ]; then
-    allowed="coremark/core_main.c:.*source locations for function 'main' have changed"
+    allowed="^coremark/core_main\.c:[0-9]+(:[0-9]+)?: warning: source locations for function 'main' have changed,"
     shift
 fi
 log=$(mktemp)
