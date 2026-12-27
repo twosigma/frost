@@ -574,22 +574,15 @@ def test_published_coremark_measurements() -> None:
     assert len(scores) == 26
     for path, expected in coremark_docs.documents(record, REPO_ROOT).items():
         assert path.read_text() == expected
-    best = max(
-        scores[variant, "performance"]
-        for variant in cm.VARIANTS
-        if not variant.startswith("ddr-")
+    best, best_linux = (
+        max(scores[v, "performance"] for v in cm.VARIANTS if v.startswith(places))
+        for places in (("bram-", "sv39-", "linux-"), "linux-")
     )
     root = (REPO_ROOT / "README.md").read_text()
     intro = root.split("\n## ", 1)[0]
     assert re.findall(r"\b[0-9]+\.[0-9]{2}\b", intro) == [
-        *sorted(
-            {
-                f"{scores[variant, 'performance']:.2f}"
-                for variant in ("linux-o3", "linux-o3-rvc")
-            },
-            key=float,
-        ),
         f"{best:.2f}",
+        f"{best_linux:.2f}",
     ]
     guide = (REPO_ROOT / cm.BASELINE.with_name("README.md")).read_text()
     _check_overview(root, guide)
@@ -961,7 +954,19 @@ def test_publish_overview_leader(
         "o3": "plain `-O3` with the C extension disabled for CoreMark",
         "o3-rvc": "plain `-O3` with the C extension enabled for CoreMark",
     }[mode]
-    assert f"reaches 12.00 CoreMark/MHz {where}. That build uses {how}." in intro
+    assert (
+        f"It reaches **12.00 [CoreMark®/MHz](#coremark)** {where}, using {how}."
+        in intro
+    )
+    linux = max(
+        row.coremark_per_mhz
+        for row in run.measurements
+        if row.variant.startswith("linux-") and row.dataset == "performance"
+    )
+    assert (f"Its best score on Debian Linux is {linux:.2f}." in intro) == (
+        place != "linux"
+    )
+    assert max(map(len, root.split("\n\n[![FROST", 1)[0].splitlines())) < 80
     label = f"{cm.ENVIRONMENTS[place].table} | {cm.MODES[mode].table}"
     assert (
         root.split("| ---: | --- | --- |\n")[1].splitlines()[0]
@@ -1096,8 +1101,6 @@ def test_publish_updates_all_views(tmp_path: Path) -> None:
     """Exercise the publication command with a different clock, flags and ordering."""
     paths = _copy_guides(tmp_path)
     run = _reference()
-    equal = coremark_docs.documents(run, tmp_path)[tmp_path / "README.md"]
-    assert "10.00 CoreMark/MHz" in equal and "10.00 to 10.00" not in equal
     run.ddr_mhz = 1000.0
     run.measurements = [
         replace(
@@ -1118,9 +1121,9 @@ def test_publish_updates_all_views(tmp_path: Path) -> None:
     coremark_docs.publish(source, tmp_path)
     assert cm.Record.read(tmp_path / cm.BASELINE) == run
     root, guide = ((tmp_path / path).read_text() for path in paths)
-    assert "5.00 to 10.00 CoreMark/MHz" in root and "reaches 10.00" in root
+    assert "reaches **10.00 [CoreMark®/MHz]" in root
     assert "| Bare metal, DDR | Tuned flags and a CoreMark profile | 12.00 |" in guide
-    assert "reaches 12.00" not in root
+    assert "reaches **12.00" not in root
     assert "scored 5.00 with the C extension enabled" in root
     assert "and 10.00 with it disabled" in root
     assert "cached DDR4 (5.0:1)" in root
