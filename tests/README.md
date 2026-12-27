@@ -1963,7 +1963,8 @@ Both this case and its no-reset control require one mirror push, updated
 data and execution of the new instruction. `debug_fence_async` runs the
 patch and sibling-store checks with `FROST_CPU_PERIOD_PS=7000`.
 `debug_progbuf` checks abstract register transfers, both autoexec data
-halves, explicit and implicit breaks, precise exceptions, and Debug Mode
+halves, autoexec after replacing and reading a program word, explicit
+and implicit breaks, precise exceptions, and Debug Mode
 CSR access. It checks that WFI retires without a pending interrupt and
 checks interrupt masking and MPRV translation with a timer interrupt
 pending. It also checks BRAM and DDR byte lanes through resume and fences
@@ -3017,7 +3018,8 @@ The first scan after power-on reset must capture `op` 0 and request nothing,
 also when the reset interrupts a failed or unanswered access. Its captured
 address and data are unspecified, although section 6.1.5 lists zero for both.
 `debug_module` checks DMI replies, cancellation of a pending write, byte
-enables across program-buffer words, attempts to clear errors while busy,
+enables across program-buffer words, read and write autoexec for each
+program word, attempts to clear errors while busy,
 halt priority with a prior resume acknowledgement and a full-width `ddata`
 write following a narrow read. The registered GO tests check slice completion after reactivation,
 stable targets, acknowledgement, reset and module deactivation. The first halt waits

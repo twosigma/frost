@@ -18,7 +18,7 @@
  * RISC-V Debug Module (Debug Spec 0.13.2 chapter 3).
  * One hart (hartsel reads zero), halt/resume/single-step through Debug Mode,
  * abstract GPR access, eight program-buffer words with impebreak,
- * abstractauto for data0/data1, and ndmreset. Always authenticated.
+ * autoexec for data and program words, and ndmreset. Always authenticated.
  * Memory access uses the program buffer; there is no system bus access.
  *
  * A halted hart waits at riscv_pkg::DebugParkAddr. debug_slice_writer copies
@@ -182,6 +182,7 @@ module debug_module #(
   logic [31:0] data0_q, data1_q;
   logic [31:0] progbuf_q[ProgbufWords];
   logic [1:0] autoexecdata_q;
+  logic [ProgbufWords-1:0] autoexecprogbuf_q;
   logic [31:0] command_q;  // retained for autoexec only
   logic narrow_read_q;
   logic [2:0] cmderr_q;
@@ -308,6 +309,7 @@ module debug_module #(
     abstractcs[3:0] = 4'd2;  // datacount
     abstractauto_rd = '0;
     abstractauto_rd[1:0] = autoexecdata_q;
+    abstractauto_rd[16+:ProgbufWords] = autoexecprogbuf_q;
   end
 
   logic [31:0] rdata;
@@ -347,7 +349,8 @@ module debug_module #(
   logic cmd_write_req, cmd_autoexec_req, cmd_start_req;
   assign cmd_write_req = dmi_write && dmactive_q && (addr == AddrCommand);
   assign cmd_autoexec_req = dmactive_q && (dmi_read || dmi_write) &&
-      ((addr == AddrData0 && autoexecdata_q[0]) || (addr == AddrData1 && autoexecdata_q[1]));
+      ((addr == AddrData0 && autoexecdata_q[0]) || (addr == AddrData1 && autoexecdata_q[1]) ||
+       (sel_progbuf && autoexecprogbuf_q[progbuf_idx]));
   assign cmd_start_req = cmd_write_req || cmd_autoexec_req;
   logic [31:0] cmd_value;
   assign cmd_value = cmd_write_req ? wdata : command_q;
@@ -474,6 +477,7 @@ module debug_module #(
       data1_q     <= '0;
       narrow_read_q <= 1'b0;
       autoexecdata_q  <= 2'b00;
+      autoexecprogbuf_q <= '0;
       command_q       <= '0;
       cmderr_q        <= CmderrNone;
       overflow_seen_q <= 1'b0;
@@ -506,7 +510,10 @@ module debug_module #(
       end else if (dmi_write) begin
         unique case (addr)
           AddrAbstractcs:   cmderr_q <= cmderr_q & ~wdata[10:8];  // W1C
-          AddrAbstractauto: autoexecdata_q <= wdata[1:0];
+          AddrAbstractauto: begin
+            autoexecdata_q    <= wdata[1:0];
+            autoexecprogbuf_q <= wdata[16+:ProgbufWords];
+          end
           AddrData0:        data0_q <= wdata;
           AddrData1:        data1_q <= wdata;
           AddrCommand:      if (cmderr_q == CmderrNone) command_q <= wdata;
@@ -591,6 +598,8 @@ module debug_module #(
         if (cmd_busy) set_words = '0;
         else set_words[IdxProgbuf+32'(progbuf_idx)] = 1'b1;
       end
+      // A program write with autoexec sets both its own bit and the
+      // command bits. CmdSync waits for all of them before GO.
       if (cmd_accept) set_words[IdxA0+:3] = 3'b111;
     end
     // Leave words 0/1 intact when reactivating under a parked hart.
