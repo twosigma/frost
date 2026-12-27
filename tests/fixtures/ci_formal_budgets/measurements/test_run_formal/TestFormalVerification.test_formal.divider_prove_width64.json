@@ -1,14 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[divider_prove_width64]": {
-    "seconds": 1.645,
-    "source": "ci-50453837634",
-    "memory_peak_bytes": 1655582720,
-    "memory_source": "ci-50661477473",
-    "observations": [
-      {
-        "seconds": 1.18,
-        "source": "ci-46098319719"
-      }
-    ]
+    "seconds": 6.994,
+    "source": "local-divider-reach",
+    "memory_peak_bytes": 263573504,
+    "memory_source": "local-divider-reach"
   }
 }

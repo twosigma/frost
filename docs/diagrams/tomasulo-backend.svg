@@ -11,7 +11,7 @@
     two ALUs. Pipe 0 takes the oldest ready branch or JALR when available and
     otherwise takes the oldest ready entry. Pipe 1 picks the oldest ready
     non-branch across all 16 entries, excluding the pipe 0 pick. MUL feeds
-    integer and carry-less multiply, a radix-8 divider and vector configuration
+    integer and carry-less multiply, a radix-16 divider and vector configuration
     (vset* on CDB slot 5). FP feeds a seven-stage FMA pipeline
     (add, subtract, multiply and FMA with a 16-entry result FIFO and one-cycle
     early forward wakeup to FP RS), a radix-16 divider and an FP engine for
@@ -218,7 +218,7 @@
     <rect x="222" y="490" width="134" height="154" rx="10" class="execution"/>
     <text x="289" y="520" class="label">MUL / DIV</text>
     <text x="289" y="547" class="xs">MUL / CLMUL</text>
-    <text x="289" y="569" class="xs">Radix-8 div</text>
+    <text x="289" y="569" class="xs">Radix-16 div</text>
     <text x="289" y="595" class="xs">vset* (vec cfg)</text>
     <text x="289" y="622" class="xs accent-violet">Slots 1, 2, 5</text>
 

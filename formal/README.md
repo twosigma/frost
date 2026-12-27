@@ -486,7 +486,7 @@ They build the unit without early loads, so they do not cover
 ### Local reachability diagnostics
 
 Select one of the following targets explicitly, for example
-`./scripts/frost.py formal --target divider_reach --task cover`.
+`./scripts/frost.py formal --target ptw_reach --task cover`.
 The runner lists these targets as local only. They investigate the scope of
 existing proofs. Some intentionally ask for events excluded by the original
 environment. The accompanying safety runs and larger geometries have no
@@ -504,7 +504,6 @@ in verbose output. A timeout alone says nothing about reachability.
 | `coherent_local_owners_reach` | A directed L1D and home run tracks a failed SC by tag, stalls its result until a DMA probe is pending, checks exclusion and the unchanged data, then attempts a successful SC with different data. `bmc_raw` leaves the local-image observer index as imported. `bmc` and `cover` hold that one index constant as intended by its `anyconst` declaration. |
 | `axi_mux_reach` | All three geometries allow requests at the old response limit. A saturated counter permits arbitrary further responses until reset. The witnesses exercise exact debt before saturation, counting downstream responses as they enter the response skids. |
 | `axi_coherent_bridge_reach` | A control sequence pairs two reads of one byte with a write, reversed line responses and a stalled R channel. Additional goals ask for different bytes and error codes under the original constant-image assumption. |
-| `divider_reach` | Check the radix-8 digit identity, divisor-aware alignment preload, power-of-two shift identity, and reduced remainder at width 64 with reset free after startup. Reach maximum length, short-quotient skipping, full-width and word signed overflow, divide by zero, unit divisor magnitude, equal magnitudes, power-of-two divisors, single-entry memo hit, negative word, remainder, kills, held completion and restart. This does not compare every 64-bit output with an end-to-end division reference. |
 | `pd_history_legacy_reach`, `pd_history_reach` | Observe JAL decode and history write in the disabled PD candidate. Separately track a JAL from either slot through the enabled history unit, early restore, retirement without training and retired restore against an independent single-entry reference. |
 
 In the raw local ownership trace, `read_slang` and the subsequent handling
@@ -4007,6 +4006,7 @@ Debug entry and synchronous exceptions have separate take rules.
 | `cdb_fp_progress` | Arbiter-input presentation under the ROB completion budget, not the latency of an FP operation: a result held on the FP_ADD, FP_MUL or FP_DIV input of `cdb_arbiter` is passed over only while both lanes carry results of higher priority. If at most 62 other results are delivered during the wait, that happens in at most 31 cycles before the arbiter grants the result a lane, unless a kill ends the wait first. The budget is an assumption: 31 other live instructions and 31 allocated later, each completing once, in an interval without recovery and with the vector input to slot 6 idle. `rob_occupancy` proves the two limits of 31. The proof does not check that each instruction completes once, and it does not cover the FP pipeline, its result FIFO, the adapters, the slot-6 multiplexer, competing vector results or recovery. Covers reach each slot waiting and a kill. |
 | `cdb_arbiter` | The two-lane grant tree equals a reference priority scan. Grants are one-hot per lane, disjoint, at most two, and only to valid requesters, and a kill clears both CDB valid bits and the visible grants. Assumes the ALU value-source rule: a live value belongs to a valid completion and equals its value, and otherwise the fallback value does |
 | `divider` | Results equal RISC-V division and remainder at 8 bits, including signed, unsigned, divide by zero, full-width and word overflow, power-of-two divisors, single-entry memo reuse and W forms (`bmc_width8`). At 64 bits, `prove_width64` proves setup, fast-path, power-of-two and recurrence control, held completion and cancellation, unbounded. Arithmetic values and a global latency bound at 64 bits are outside that proof. See below |
+| `divider_reach` | At 64 bits, check the radix-16 digit identity, registered multiples, alignment preload, power-of-two shift and remainder bounds with reset free after startup. The depth-40 cover reaches all 21 goals, including maximum length, short quotients, full-width and word overflow, division by zero, unit and equal magnitudes, powers of two, memo hits, negative words, remainders, kills, held completion and restart. |
 | `vec_ordered_add` | FP32/FP64 results, all five flags and the delayed valid schedule equal the reference `vec_fma` add operation at depth 20 (`add32_bmc`, `add64_bmc`). Every operand bit, all five legal rounding modes, input-valid gaps and reset are symbolic; neither arithmetic datapath is abstracted. Only the first reset is forced. `add32_cover` and `add64_cover` reach a result, NV, OF and negative zero under the same environment. The four/five-register result is delayed to match the fifteen-register reference. This checks a bounded pipeline history, not an unbounded induction result. |
 | `fp_shim` | Busy exactly while the engine holds an operation, results only while busy and with the tag of the latest operation, a kill frees the engine on the next cycle, and no later result for an operation a flush squashed (a result in the flush cycle itself is the CDB adapter's to drop). `bmc`/`cover` and `bmc_launch_squash`/`cover_launch_squash` abstract the engine with arbitrary latency, results and flags; `real_bmc` and `real_cover` use the production `fp_engine` with `LAUNCH_SQUASH=1` and `PIPELINE=0`. The separate `fp_div_unit` is enabled in `fp_shim_pipe`. Assumes FP_RS issues only while the shim is not busy |
 | `fp_shim_pipe` | FMA tracker, 2-stage fast-FP tracker, 8-entry write-port fast skid FIFO, and shared 16-entry result FIFO control by induction (`prove`) and a depth-32 cover. The unbounded `real_prove` checks all 52 assertions by induction with the production `fp_engine` and `fp_div_unit`. The `real_cover` task checks 25 goals with the same engines at depth 16. All four tasks use delayed launch squash and model the FMA and fast pipeline results and flags as arbitrary. A forward wake names the next FMA tail tag or, when no FMA offer is active and the fast skid FIFO stays empty through this edge, the next direct-path fast-pipe tail tag (`p_wake_then_tail` proves `fwd_from_fast_q`, tail tag, and direct FIFO entry for surviving fast offers). A squashed tag cannot complete or wake before reuse, a live tag completes at most once, fast skid occupancy stays at most 5 (`PipeDepth - FastDepth`, proved inductively via `fast_skid_count + sum(trk_valid[2..6]) <= 5`), and total occupancy stays within 16. Assumes a free engine, a pipeline credit and a fresh live tag for their respective issues, and the station's bubble after a squashed engine launch. |
@@ -4032,6 +4032,27 @@ the recurrence before it consumes them. The 14-cycle bound includes a complete
 8-bit operation, with arbitrary operands, kills and accept delays inside that
 window. The 64-bit `divider` simulation checks Python integer division and
 cycle counts, including early termination and setup cancellation.
+
+Run `./scripts/frost.py formal --target divider_reach` for the 64-bit
+invariant and its covers. CI runs all seven tasks in one job. The six
+induction tasks use depth 6 so the base case includes a run step and its
+registered result. The check of the latched digit first samples that result
+immediately beyond the base window. Each query starts a fresh solver.
+The five helper proofs each assume only initial reset.
+For a running step with reduced remainder `R < D` and correct odd multiples,
+`digit_select_prove` checks that exactly one of the 16 trials is selected.
+`digits_0_3_prove`, `digits_4_7_prove`, `digits_8_11_prove` and
+`digits_12_15_prove` check the actual digit `q` and next remainder `R'`
+for each group of selections. With `n` the next four dividend bits, they
+check `16R + n = qD + R'` in 68 bits and `R' < D`.
+
+The `prove` task uses these five implications and checks all 30 inline
+assertions. These cover the two preconditions on the remainder and multiples,
+the initial and remaining steps, the registered quotient and remainder,
+and memo capture, preservation across kills, key matching and readback.
+Running `--task prove` alone gives a result conditional on the five
+lemmas. The arithmetic reference at 64 bits covers each step, without
+an end-to-end comparison of every result against division.
 
 ### Memory system and coherence
 

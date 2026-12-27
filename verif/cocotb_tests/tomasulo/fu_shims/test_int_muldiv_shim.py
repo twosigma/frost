@@ -17,7 +17,7 @@
 Full-width MULH/MULHSU/MULHU take 6 cycles. 64-bit MUL takes 4 cycles when the
 shim's MUL_LOW_EARLY defaults to 1 (6 when 0), the word multiplier takes 1 when
 MULW_TWO_STAGE defaults to 1 (3 when 0), and the carry-less multiplier takes 2
-when riscv_pkg::ClMulTwoStage is set (1 when 0). The radix-8 divider has three
+when riscv_pkg::ClMulTwoStage is set (1 when 0). The radix-16 divider has three
 setup cycles, sizes its recurrence to the quotient bit length, short-circuits
 trivial operands, power-of-two divisors and single-entry memo hits, and holds
 its result until accepted. Issue a divide only while o_div_busy is low, as
@@ -61,11 +61,11 @@ CLOCK_PERIOD_NS = 10
 MAX_LATENCY = 80
 # Latencies count clock edges from the issue edge to the first cycle the
 # result is valid at the shim output.
-# Two setup edges follow operand capture, followed by radix-8 recurrence
-# (at most floor((size - 2) / 3) + 1 steps since |divisor| <= 2 uses fast paths).
+# Two setup edges follow operand capture, followed by radix-16 recurrence
+# (at most floor((size - 2) / 4) + 1 steps since |divisor| <= 2 uses fast paths).
 # These maxima exclude the issue edge and include the completion edge.
-DIV_LATENCY = ((XLEN - 2) // 3 + 1) + 2
-WORD_DIV_LATENCY = ((XLEN // 2 - 2) // 3 + 1) + 2
+DIV_LATENCY = ((XLEN - 2) // 4 + 1) + 2
+WORD_DIV_LATENCY = ((XLEN // 2 - 2) // 4 + 1) + 2
 SHORT_WORD_OPS = os.environ.get("FROST_TEST_SHORT_WORD_OPS", "1") == "1"
 _MUL_LOW_EARLY_ENV = os.environ.get("FROST_TEST_MUL_LOW_EARLY")
 MUL_LOW_LATENCY = (
@@ -990,7 +990,7 @@ async def test_mul_during_inflight_div(dut: Any) -> None:
     """Issue DIV then MUL on the next cycle; both complete correctly."""
     iface = await setup(dut)
 
-    # Use a 64-bit MSB-set dividend / 3 (23 post-issue cycles) so the 6-cycle
+    # Use a 64-bit MSB-set dividend / 3 (18 post-issue cycles) so the 6-cycle
     # MUL finishes well before the divide exits ST_RUN.
     div_a = (1 << 63) | 42
     iface.drive_issue(
@@ -1037,7 +1037,7 @@ async def test_flush_frees_divider(dut: Any) -> None:
     """
     iface = await setup(dut)
 
-    # Full-length MSB-set divide / 3 (23 post-issue cycles) ensures the flush at
+    # Full-length MSB-set divide / 3 (18 post-issue cycles) ensures the flush at
     # edge 10 kills an active ST_RUN operation rather than a held completion.
     iface.drive_issue(
         valid=True,
@@ -1169,7 +1169,7 @@ async def test_partial_flush_at_completion(dut: Any) -> None:
     iface = await setup(dut)
 
     # Tag 10 is younger than the flush boundary at 5 (head=0).
-    # Unsigned MSB-set dividend divided by 3 runs all 21 radix-8 steps (DIV_LATENCY).
+    # Unsigned MSB-set dividend divided by 3 runs all 16 radix-16 steps (DIV_LATENCY).
     iface.drive_issue(
         valid=True,
         rob_tag=10,

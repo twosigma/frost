@@ -1,26 +1,77 @@
 [tasks]
 prove
+digit_select_prove lemma
+digits_0_3_prove lemma
+digits_4_7_prove lemma
+digits_8_11_prove lemma
+digits_12_15_prove lemma
 cover
 
 [options]
-prove: mode prove
-prove: depth 4
+~cover: mode prove
+~cover: depth 6
 cover: mode cover
 cover: depth 40
 
 [engines]
-smtbmc boolector
+~cover: smtbmc --nopresat boolector -- --noincr
+cover: smtbmc boolector
 
 [script]
+cover:
 read -formal -D DIVIDER_FORMAL_NO_REFERENCE -D DIVIDER_RESTART_PROOF -sv riscv_pkg.sv divider.sv
 chparam -set WIDTH 64 divider
 hierarchy -top divider
 script free_undefined.ys
 prep -top divider
-select -assert-count 21 t:$check r:FLAVOR=assert %i
+--
+
+~cover:
+read -formal -D DIVIDER_FORMAL_NO_REFERENCE -D DIVIDER_RESTART_PROOF -sv riscv_pkg.sv divider.sv divider_reach_formal.sv
+hierarchy -top divider_reach_formal
+script free_undefined.ys
+prep -top divider_reach_formal -flatten
+# Only the observation ports are driven here. The divider takes its own inputs.
+delete -input w:f_past_valid w:running_q w:d1_q w:remainder_q w:next_remainder w:d3_q w:d5_q w:d7_q w:d9_q w:d11_q w:d13_q w:d15_q w:digit_in w:select_digit w:q_digit
+connect -set f_past_valid dut.f_past_valid
+connect -set running_q dut.running_q
+connect -set d1_q dut.d1_q
+connect -set remainder_q dut.remainder_q
+connect -set next_remainder dut.next_remainder
+connect -set d3_q dut.d3_q
+connect -set d5_q dut.d5_q
+connect -set d7_q dut.d7_q
+connect -set d9_q dut.d9_q
+connect -set d11_q dut.d11_q
+connect -set d13_q dut.d13_q
+connect -set d15_q dut.d15_q
+connect -set digit_in dut.quotient_q[63:60]
+connect -set select_digit dut.select_digit
+connect -set q_digit dut.q_digit
+opt -keepdc
+check -assert
+select -assert-count 35 t:$check r:FLAVOR=assert %i
+select -assert-count 5 c:step_* t:$check %i r:FLAVOR=assert %i
+--
 select -assert-count 21 t:$check r:FLAVOR=cover %i
+select -assert-count 1 t:$check r:FLAVOR=assume %i
+
+# Each lemma has only the initial reset assumption. The main induction uses
+# their conjunction and checks every inline assertion, including both bounds.
+digit_select_prove: select -set goal c:step_select
+digits_0_3_prove: select -set goal c:step_digits_0_3
+digits_4_7_prove: select -set goal c:step_digits_4_7
+digits_8_11_prove: select -set goal c:step_digits_8_11
+digits_12_15_prove: select -set goal c:step_digits_12_15
+lemma: select -assert-count 1 @goal c:step_* %i
+lemma: chformal -assert -remove t:$check r:FLAVOR=assert %i @goal %d
+lemma: select -assert-count 1 t:$check r:FLAVOR=assert %i
+prove: chformal -assert2assume c:step_*
+prove: select -assert-count 6 t:$check r:FLAVOR=assume %i
+~lemma: select -assert-count 30 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/divider.sv
+divider_reach_formal.sv
 free_undefined.ys

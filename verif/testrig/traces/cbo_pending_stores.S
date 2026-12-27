@@ -179,17 +179,15 @@
 .4byte 0x020f9f93 # slli x31, x31, 32
 .4byte 0x020fdf93 # srli x31, x31, 32
 .4byte 0x01faeab3 # or x21, x21, x31
-.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x1df00f93 # addi x31, x0, 479 (delay chain: load Q7 = floor((2^64-1)/2187) into x31)
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x3abf8f93 # addi x31, x31, 939
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x203f8f93 # addi x31, x31, 515
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x7d6f8f93 # addi x31, x31, 2006
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x68df8f93 # addi x31, x31, 1677
-.4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x65ff8f93 # addi x31, x31, 1631
 .4byte 0x01fa4a33 # xor x20, x20, x31
 .4byte 0xfff00f93 # addi x31, x0, -1
 .4byte 0x022fdfb3 # divu x31, x31, x2
@@ -197,7 +195,9 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with seven dependent divisions by 3)
 .4byte 0x0147bc23 # sd x20, 24(x15) (delayed-data pending sd +24)
 .4byte 0x0017a00f # cbo.clean (x15) (first back-to-back CMO (cbo.clean))
 .4byte 0x0027a00f # cbo.flush (x15) (second back-to-back CMO (cbo.flush))
@@ -263,17 +263,15 @@
 .4byte 0x77776fb7 # lui x31, 0x77776
 .4byte 0x666f8f9b # addiw x31, x31, 1638
 .4byte 0x01faeab3 # or x21, x21, x31
-.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x1df00f93 # addi x31, x0, 479 (delay chain: load Q7 = floor((2^64-1)/2187) into x31)
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x3abf8f93 # addi x31, x31, 939
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x203f8f93 # addi x31, x31, 515
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x7d6f8f93 # addi x31, x31, 2006
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x68df8f93 # addi x31, x31, 1677
-.4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x65ff8f93 # addi x31, x31, 1631
 .4byte 0x01fa4a33 # xor x20, x20, x31
 .4byte 0xfff00f93 # addi x31, x0, -1
 .4byte 0x022fdfb3 # divu x31, x31, x2
@@ -281,7 +279,9 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with seven dependent divisions by 3)
 .4byte 0x0147b023 # sd x20, 0(x15) (older delayed-data pending sd +0)
 .4byte 0x0027a00f # cbo.flush (x15) (immediate cbo.flush)
 .4byte 0x0157b023 # sd x21, 0(x15) (younger overwrite sd +0 right behind cbo.flush)
@@ -301,17 +301,15 @@
 .4byte 0x020f9f93 # slli x31, x31, 32
 .4byte 0x020fdf93 # srli x31, x31, 32
 .4byte 0x01faeab3 # or x21, x21, x31
-.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x1df00f93 # addi x31, x0, 479 (delay chain: load Q7 = floor((2^64-1)/2187) into x31)
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x3abf8f93 # addi x31, x31, 939
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x203f8f93 # addi x31, x31, 515
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x7d6f8f93 # addi x31, x31, 2006
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x68df8f93 # addi x31, x31, 1677
-.4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x65ff8f93 # addi x31, x31, 1631
 .4byte 0x01fa4a33 # xor x20, x20, x31
 .4byte 0xfff00f93 # addi x31, x0, -1
 .4byte 0x022fdfb3 # divu x31, x31, x2
@@ -319,7 +317,9 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with seven dependent divisions by 3)
 .4byte 0x0147b423 # sd x20, 8(x15) (older delayed pending sd A)
 .4byte 0x0007a00f # cbo.inval (x15) (immediate cbo.inval)
 .4byte 0x0157b423 # sd x21, 8(x15) (younger overwrite sd B)
@@ -333,17 +333,15 @@
 .4byte 0x01fb6b33 # or x22, x22, x31
 .4byte 0x0167b823 # sd x22, 16(x15) (write X)
 .4byte 0x0017a00f # cbo.clean (x15) (clean X to DDR backing)
-.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x1df00f93 # addi x31, x0, 479 (delay chain: load Q7 = floor((2^64-1)/2187) into x31)
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x3abf8f93 # addi x31, x31, 939
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x203f8f93 # addi x31, x31, 515
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x7d6f8f93 # addi x31, x31, 2006
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x68df8f93 # addi x31, x31, 1677
-.4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x65ff8f93 # addi x31, x31, 1631
 .4byte 0x01fb4b33 # xor x22, x22, x31
 .4byte 0xfff00f93 # addi x31, x0, -1
 .4byte 0x022fdfb3 # divu x31, x31, x2
@@ -351,7 +349,9 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fb4b33 # xor x22, x22, x31 (restore original value after five dependent divides by 3)
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01fb4b33 # xor x22, x22, x31 (restore original value with seven dependent divisions by 3)
 .4byte 0x0167b823 # sd x22, 16(x15) (pending store X)
 .4byte 0x0007a00f # cbo.inval (x15) (immediate cbo.inval)
 .4byte 0x0107bc83 # ld x25, 16(x15) (reload X (matches Sail))
@@ -404,17 +404,15 @@
 .4byte 0x020f9f93 # slli x31, x31, 32
 .4byte 0x020fdf93 # srli x31, x31, 32
 .4byte 0x01fb6b33 # or x22, x22, x31
-.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x1df00f93 # addi x31, x0, 479 (delay chain: load Q7 = floor((2^64-1)/2187) into x31)
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x3abf8f93 # addi x31, x31, 939
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x203f8f93 # addi x31, x31, 515
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x7d6f8f93 # addi x31, x31, 2006
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x68df8f93 # addi x31, x31, 1677
-.4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x65ff8f93 # addi x31, x31, 1631
 .4byte 0x01fa4a33 # xor x20, x20, x31
 .4byte 0xfff00f93 # addi x31, x0, -1
 .4byte 0x022fdfb3 # divu x31, x31, x2
@@ -422,7 +420,9 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with seven dependent divisions by 3)
 .4byte 0x01483023 # sd x20, 0(x16) (S-mode delayed pending sd +0)
 .4byte 0x03583023 # sd x21, 32(x16) (S-mode pending sd +32 (sector 1))
 .4byte 0x0008a00f # cbo.inval (x17) (S-mode cbo.inval with CBIE=01 MUST flush, not discard)
@@ -491,17 +491,15 @@
 .4byte 0x4d3c3fb7 # lui x31, 0x4d3c3
 .4byte 0xb1af8f9b # addiw x31, x31, -1254
 .4byte 0x01faeab3 # or x21, x21, x31
-.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x1df00f93 # addi x31, x0, 479 (delay chain: load Q7 = floor((2^64-1)/2187) into x31)
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x3abf8f93 # addi x31, x31, 939
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x203f8f93 # addi x31, x31, 515
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x7d6f8f93 # addi x31, x31, 2006
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x68df8f93 # addi x31, x31, 1677
-.4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x65ff8f93 # addi x31, x31, 1631
 .4byte 0x01fa4a33 # xor x20, x20, x31
 .4byte 0xfff00f93 # addi x31, x0, -1
 .4byte 0x022fdfb3 # divu x31, x31, x2
@@ -509,7 +507,9 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with seven dependent divisions by 3)
 .4byte 0x01483423 # sd x20, 8(x16) (S-mode delayed pending sd A (+8))
 .4byte 0x0009200f # cbo.inval (x18) (S-mode cbo.inval with menvcfg.CBIE=11 (invalidate))
 .4byte 0x01583423 # sd x21, 8(x16) (S-mode younger overwrite sd B (+8))
@@ -522,17 +522,15 @@
 .4byte 0x01fb6b33 # or x22, x22, x31
 .4byte 0x01683823 # sd x22, 16(x16) (S-mode write X (+16))
 .4byte 0x0018200f # cbo.clean (x16) (S-mode clean X to DDR backing)
-.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x1df00f93 # addi x31, x0, 479 (delay chain: load Q7 = floor((2^64-1)/2187) into x31)
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x3abf8f93 # addi x31, x31, 939
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x203f8f93 # addi x31, x31, 515
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x7d6f8f93 # addi x31, x31, 2006
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x68df8f93 # addi x31, x31, 1677
-.4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x65ff8f93 # addi x31, x31, 1631
 .4byte 0x01fb4b33 # xor x22, x22, x31
 .4byte 0xfff00f93 # addi x31, x0, -1
 .4byte 0x022fdfb3 # divu x31, x31, x2
@@ -540,7 +538,9 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fb4b33 # xor x22, x22, x31 (restore original value after five dependent divides by 3)
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01fb4b33 # xor x22, x22, x31 (restore original value with seven dependent divisions by 3)
 .4byte 0x01683823 # sd x22, 16(x16) (S-mode delayed pending store X (+16))
 .4byte 0x0008200f # cbo.inval (x16) (S-mode cbo.inval with menvcfg.CBIE=11 (invalidate))
 .4byte 0x01083c83 # ld x25, 16(x16) (S-mode reload X (matches Sail))
@@ -557,17 +557,15 @@
 .4byte 0x70708fb7 # lui x31, 0x70708
 .4byte 0x080f8f9b # addiw x31, x31, 128
 .4byte 0x01faeab3 # or x21, x21, x31
-.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x1df00f93 # addi x31, x0, 479 (delay chain: load Q7 = floor((2^64-1)/2187) into x31)
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x3abf8f93 # addi x31, x31, 939
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x203f8f93 # addi x31, x31, 515
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x7d6f8f93 # addi x31, x31, 2006
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x68df8f93 # addi x31, x31, 1677
-.4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x65ff8f93 # addi x31, x31, 1631
 .4byte 0x01fa4a33 # xor x20, x20, x31
 .4byte 0xfff00f93 # addi x31, x0, -1
 .4byte 0x022fdfb3 # divu x31, x31, x2
@@ -575,7 +573,9 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with seven dependent divisions by 3)
 .4byte 0x01483023 # sd x20, 0(x16) (pending delayed sd +0)
 .4byte 0x03583023 # sd x21, 32(x16) (pending sd +32)
 .4byte 0x0048a00f # cbo.zero (x17) (cbo.zero via VA_RO -> store page fault (15))
@@ -713,17 +713,15 @@
 .4byte 0x66554fb7 # lui x31, 0x66554
 .4byte 0x433f8f9b # addiw x31, x31, 1075
 .4byte 0x01faeab3 # or x21, x21, x31
-.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x1df00f93 # addi x31, x0, 479 (delay chain: load Q7 = floor((2^64-1)/2187) into x31)
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x3abf8f93 # addi x31, x31, 939
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x203f8f93 # addi x31, x31, 515
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x7d6f8f93 # addi x31, x31, 2006
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x68df8f93 # addi x31, x31, 1677
-.4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x65ff8f93 # addi x31, x31, 1631
 .4byte 0x01fa4a33 # xor x20, x20, x31
 .4byte 0xfff00f93 # addi x31, x0, -1
 .4byte 0x022fdfb3 # divu x31, x31, x2
@@ -731,7 +729,9 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with seven dependent divisions by 3)
 .4byte 0x0149bc23 # sd x20, 24(x19) (U-mode delayed pending sd A (+24))
 .4byte 0x0009200f # cbo.inval (x18) (U-mode cbo.inval with menvcfg/senvcfg.CBIE=11 (invalidate))
 .4byte 0x0159bc23 # sd x21, 24(x19) (U-mode younger overwrite sd B (+24))
@@ -744,17 +744,15 @@
 .4byte 0x01fb6b33 # or x22, x22, x31
 .4byte 0x0369b023 # sd x22, 32(x19) (U-mode write X (+32))
 .4byte 0x0019a00f # cbo.clean (x19) (U-mode clean X to DDR backing)
-.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x1df00f93 # addi x31, x0, 479 (delay chain: load Q7 = floor((2^64-1)/2187) into x31)
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x3abf8f93 # addi x31, x31, 939
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x203f8f93 # addi x31, x31, 515
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x7d6f8f93 # addi x31, x31, 2006
 .4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x68df8f93 # addi x31, x31, 1677
-.4byte 0x00bf9f93 # slli x31, x31, 11
-.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x65ff8f93 # addi x31, x31, 1631
 .4byte 0x01fb4b33 # xor x22, x22, x31
 .4byte 0xfff00f93 # addi x31, x0, -1
 .4byte 0x022fdfb3 # divu x31, x31, x2
@@ -762,7 +760,9 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fb4b33 # xor x22, x22, x31 (restore original value after five dependent divides by 3)
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01fb4b33 # xor x22, x22, x31 (restore original value with seven dependent divisions by 3)
 .4byte 0x0369b023 # sd x22, 32(x19) (U-mode delayed pending store X (+32))
 .4byte 0x0009a00f # cbo.inval (x19) (U-mode cbo.inval with menvcfg/senvcfg.CBIE=11 (invalidate))
 .4byte 0x0209bc83 # ld x25, 32(x19) (U-mode reload X (matches Sail))

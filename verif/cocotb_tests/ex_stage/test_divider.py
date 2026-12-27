@@ -15,7 +15,7 @@
 """Check the iterative divider against control and integer-arithmetic models.
 
 Check o_idle and o_done each cycle, and o_result while done. Capture,
-dividend/divisor leading-zero counts and alignment precede three-bit recurrence
+dividend/divisor leading-zero counts and alignment precede four-bit recurrence
 steps sized by the quotient bit length. Divide by zero, full-width and word
 signed overflow, smaller dividend, |divisor| == 1, equal magnitudes and
 single-entry memo hits finish in two cycles; power-of-two divisors finish in
@@ -178,7 +178,7 @@ def operand_classification(
 def expected_latency(
     op: Operation, width: int, memo: tuple[int, int] | None = None
 ) -> tuple[int, bool]:
-    """Return (post_issue_cycles, writes_memo) for the radix-8 divider."""
+    """Return (post_issue_cycles, writes_memo) for the radix-16 divider."""
     a_mag, b_mag, is_div_by_zero, is_overflow, is_smaller = operand_classification(
         op, width
     )
@@ -193,12 +193,12 @@ def expected_latency(
         return 2, True
     lz_a = width - a_mag.bit_length()
     lz_b = width - b_mag.bit_length()
-    recurrence_steps = ((lz_b - lz_a) // 3) + 1
+    recurrence_steps = ((lz_b - lz_a) // 4) + 1
     return recurrence_steps + 2, True
 
 
 def expected_steps(op: Operation, width: int) -> int:
-    """Return the number of RUN steps taken by the Radix-8 divider (cold memo)."""
+    """Return the number of RUN steps taken by the Radix-16 divider (cold memo)."""
     latency, writes_memo = expected_latency(op, width, memo=None)
     if not writes_memo or latency <= 2:
         return 0
@@ -404,8 +404,8 @@ async def test_divider_matched_throughput(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_divider_radix8_boundaries(dut: Any) -> None:
-    """Exercise every radix-8 quotient digit (0..7), lz_diff (0..WIDTH-1), and op form."""
+async def test_divider_radix16_boundaries(dut: Any) -> None:
+    """Exercise every radix-16 quotient digit (0..15), lz_diff (0..WIDTH-1), and op form."""
     width = len(dut.i_dividend)
     half = width // 2
     mask = (1 << width) - 1
@@ -413,12 +413,12 @@ async def test_divider_radix8_boundaries(dut: Any) -> None:
 
     cases: list[Operation] = []
 
-    # 1. Every radix-8 quotient digit (0..7) at exact multiple and +/-1 remainder
+    # 1. Every radix-16 quotient digit (0..15) at exact multiple and +/-1 remainder
     # boundaries, both single-step and multi-step, across non-pow2 divisors.
     for d in (3, 5, 7, 9, 13, (1 << (half - 2)) + 3):
         if d >= (1 << (width - 4)):
             continue
-        for digit in range(8):
+        for digit in range(16):
             for rem_val in (0, 1, d - 1):
                 a = digit * d + rem_val
                 if a <= mask:
@@ -437,8 +437,8 @@ async def test_divider_radix8_boundaries(dut: Any) -> None:
                                         (-a) & mask, (-d) & mask, True, False, rem
                                     )
                                 )
-        # Multi-step octal digit sweep exercising every digit 0..7 in sequence.
-        for q_pat in (0o76543210, 0o12345670, 0o7070707, 0o55555555):
+        # Multi-step hexadecimal patterns cover both halves of the digit range.
+        for q_pat in (0x76543210, 0xFEDCBA98, 0xF0F0F0F, 0x55555555):
             a = q_pat * d + (d - 1)
             if a <= mask:
                 cases.append(Operation(a, d, False, False, False))
@@ -450,7 +450,7 @@ async def test_divider_radix8_boundaries(dut: Any) -> None:
                         cases.append(Operation((-a) & half_mask, d, True, True, False))
                         cases.append(Operation((-a) & half_mask, d, True, True, True))
 
-    # 2. Every lz_diff from 0 through width-1 (all 64 table entries at WIDTH=64),
+    # 2. Every lz_diff from 0 through width-1,
     # checking both exact result and exact cycle count across signed/unsigned and W forms.
     for lz_diff in range(width):
         if lz_diff == width - 1:
@@ -462,7 +462,7 @@ async def test_divider_radix8_boundaries(dut: Any) -> None:
             a_u = mask
             b_u = 3
         else:
-            # Choose non-power-of-two divisor with bit_length = width - 1 - lz_diff (>= 2).
+            # Choose non-power-of-two divisor with bit_length = width - lz_diff (>= 2).
             b_len = width - lz_diff
             b_u = (1 << (b_len - 1)) | 1 if b_len >= 2 else 1
             a_u = (1 << (width - 1)) | ((1 << (width - 2)) - 1)
@@ -548,4 +548,4 @@ async def test_divider_radix8_boundaries(dut: Any) -> None:
         if writes_memo:
             memo = (a_mag, b_mag)
 
-    dut._log.info("RADIX8_BOUNDARIES WIDTH=%d: %d cases checked", width, len(cases))
+    dut._log.info("RADIX16_BOUNDARIES WIDTH=%d: %d cases checked", width, len(cases))

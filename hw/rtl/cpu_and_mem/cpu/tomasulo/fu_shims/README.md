@@ -11,7 +11,7 @@ depends on how many operations its unit can have in flight.
 | Shim | RS | Units | Unit latency (cycles) | In flight |
 |------|----|-------|-----------------------|-----------|
 | `int_alu_shim` (two copies) | INT_RS | ALU | 0 (combinational) | n/a |
-| `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-8 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 4 (6 with `MUL_LOW_EARLY=0`), MULH/MULHSU/MULHU 6, MULW 1 (3 with `MULW_TWO_STAGE=0`), CLMUL/CLMULH/CLMULR 1 (2 with `CL_TWO_STAGE=1`), DIV/REM 2 to 24, word DIV/REM 2 to 14, `vset*` 1 | Up to 6 multiplies (`DIRECT_MUL=1`; 4 with `DIRECT_MUL=0`), 1 divide or `vset*` |
+| `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-16 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 4 (6 with `MUL_LOW_EARLY=0`), MULH/MULHSU/MULHU 6, MULW 1 (3 with `MULW_TWO_STAGE=0`), CLMUL/CLMULH/CLMULR 1 (2 with `CL_TWO_STAGE=1`), DIV/REM 2 to 19, word DIV/REM 2 to 11, `vset*` 1 | Up to 6 multiplies (`DIRECT_MUL=1`; 4 with `DIRECT_MUL=0`), 1 divide or `vset*` |
 | `fp_shim` | FP_RS | `fp_fma_pipe` (FADD, FSUB, FMUL, FMA), inlined 2-stage fast scalar FP pipeline (FSGNJ, FMIN/FMAX/FMINM/FMAXM, FEQ/FLT/FLE/FLTQ/FLEQ, FCLASS, FMV, FLI, VARITH_F), `fp_div_unit` (FDIV, FSQRT) and `fp_engine` (conversions and FROUND) | 7 FMA pipelined; 2 fast pipelined (plus 1 shared-FIFO write cycle, 0 skid cycles when idle); 9 / 12 / 19 for FDIV.H/S/D and 8 / 12 / 22 for FSQRT.H/S/D (5 for power-of-2 divisors, 4 for power-of-4 radicands); operand-dependent on the slim engine (see below) | Up to 16 across both trackers, the 8-entry fast skid FIFO and the result FIFO, plus one on the engine or divider |
 
 The wrapper sets `int_muldiv_shim.DIRECT_MUL=1`. Each multiply result reaches
@@ -118,10 +118,10 @@ CDB slot. Same-cycle flush filtering belongs to the adapter and arbiter.
 The divider runs one operation at a time on operand magnitudes. Three setup
 cycles capture the operands, count leading zeros on both dividend and divisor
 magnitudes, and align the dividend for the quotient's bit length.
-Each radix-8 recurrence produces three quotient bits. Counted from issue, a
+Each radix-16 recurrence produces four quotient bits. Counted from issue, a
 normal non-power-of-two result takes
-`3 + floor((bit_length(dividend) - bit_length(divisor)) / 3) + 1`
-cycles: at most 24 cycles for full-width operands and 14 for W forms. Divide by
+`3 + floor((bit_length(dividend) - bit_length(divisor)) / 4) + 1`
+cycles: at most 19 cycles for full-width operands and 11 for W forms. Divide by
 zero, full-width and W-form signed overflow (`MIN64 / -1` and `MIN32 / -1`), a
 dividend magnitude below the divisor, `|divisor| == 1`, equal magnitudes, and a
 hit in the single-entry magnitude-keyed memo cache (which shares results across

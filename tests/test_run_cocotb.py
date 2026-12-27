@@ -6214,7 +6214,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.ex_stage.test_divider",
         hdl_toplevel_module="divider",
         description=(
-            "Radix-8 RV64 division results, latency, backpressure, and cancellation"
+            "Radix-16 RV64 division results, latency, backpressure, and cancellation"
         ),
         verilator_extra_args=("-GWIDTH=64",),
     ),
