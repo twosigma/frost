@@ -459,7 +459,7 @@ int main(void)
     check("no other traps", g_traps, 3);
     reserved_vset_encodings();
 #if defined(FROST_VECTOR_ZVVM_STATE) && FROST_VECTOR_ZVVM_STATE
-    /* Zvvm 0.9.0 named vtype sequence and trapped matrix/tile encodings. */
+    /* Zvvm 0.9.0 vtype sequence and traps for disabled instruction groups. */
     {
         unsigned long rd;
         __asm__ volatile(".insn i 0x57, 7, %0, x0, 0x010" : "=r"(rd)::"memory");
@@ -494,10 +494,12 @@ int main(void)
         CHECK_ZVVM_TRAP("vqmmacc.vv", 0xea410457u);
         CHECK_ZVVM_TRAP("v8wmmacc.vv", 0xee410457u);
         CHECK_ZVVM_TRAP("vfwmmacc.vv", 0x56411457u);
+#if !(defined(FROST_VECTOR_ZVVM_TILE) && FROST_VECTOR_ZVVM_TILE)
         CHECK_ZVVM_TRAP("vmtl.v", 0x12b57107u);
         CHECK_ZVVM_TRAP("vmts.v", 0x12b57127u);
         CHECK_ZVVM_TRAP("vmttl.v", 0x16b57107u);
         CHECK_ZVVM_TRAP("vmtts.v", 0x16b57127u);
+#endif
 #undef CHECK_ZVVM_TRAP
     }
 #endif

@@ -117,7 +117,7 @@ static void check_result(unsigned n, unsigned expected, unsigned traps, const ch
                     VT_EQ(VT_CSR_READ(vstart), 0, label " vstart after arithmetic");               \
                 }                                                                                  \
                 VT_EQ(VT_CSR_READ(vl), 4, label " recovered vl");                                  \
-                VT_EQ(VT_CSR_READ(vtype), 0xc0, label " recovered vtype");                         \
+                VT_EQ(VT_CSR_READ(vtype), vt_expected_vtype(0xc0), label " recovered vtype");      \
                 VT_EQ(result_element(), traps ? 13 : 3, label " arithmetic destination");          \
                 check_result(4, traps ? 13 : 3, traps, label " recovered lane");                   \
             }                                                                                      \

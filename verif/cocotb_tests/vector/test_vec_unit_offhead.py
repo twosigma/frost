@@ -290,8 +290,12 @@ class VecUnitBench:
             if values["i_alloc_is_vmem"]:
                 insn = values["i_alloc_insn"]
                 reads = [(insn >> 15) & 31]
-                if (insn >> 26) & 3 == 2:
-                    # Stride is read in RD and presented again during CAP.
+                if ((insn >> 26) & 3 == 2) or (
+                    ((insn >> 28) & 1 == 1)
+                    and ((insn >> 12) & 7 == 7)
+                    and ((insn >> 27) & 1 == 0)
+                ):
+                    # Stride or tile LD is read in RD and presented again during CAP.
                     reads.extend([(insn >> 20) & 31] * 2)
                 self.operands[tag] = reads
         if self.dut.o_rf_read_en.value:

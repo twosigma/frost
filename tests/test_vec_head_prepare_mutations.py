@@ -58,12 +58,16 @@ def test_preparation_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
         ),
         # Parking a fault arm must leave its fault flag low.
         "prepared_fault": (
-            "HM_FAULT_ARM: begin\n            if (prepare_hold) begin\n"
+            "HM_FAULT_ARM: begin\n            if (tile_span_ok) begin\n"
+            "              state_q <= HM_TILE_RESTART;\n"
+            "            end else if (prepare_hold) begin\n"
             "              if (state_q != HM_PREPARED) prepared_resume_q <= state_q;\n"
             "              state_q         <= HM_PREPARED;\n"
             "              shield_q        <= 1'b0;\n"
             "              fault_pending_q <= 1'b0;",
-            "HM_FAULT_ARM: begin\n            if (prepare_hold) begin\n"
+            "HM_FAULT_ARM: begin\n            if (tile_span_ok) begin\n"
+            "              state_q <= HM_TILE_RESTART;\n"
+            "            end else if (prepare_hold) begin\n"
             "              if (state_q != HM_PREPARED) prepared_resume_q <= state_q;\n"
             "              state_q         <= HM_PREPARED;\n"
             "              shield_q        <= 1'b0;\n"

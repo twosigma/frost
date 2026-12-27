@@ -794,7 +794,7 @@ or `1` and defaults to `0`.
 | Switch | Default | Effect |
 | --- | --- | --- |
 | `FROST_VECTOR_ZVVM_STATE` | 0 | Enables the upper `vtype` fields (`lambda`, `bs`, `altfmt_A`, `altfmt_B`) without decoding matrix or tile instructions |
-| `FROST_VECTOR_ZVVM_TILE` | 0 | Tile load and store instructions (`Zvvmtls`, `Zvvmttls`); rejected at elaboration while unimplemented |
+| `FROST_VECTOR_ZVVM_TILE` | 0 | Tile load and store instructions (`Zvvmtls` and `Zvvmttls`) through the vector memory path |
 | `FROST_VECTOR_ZVVM_INT` | 0 | Integer matrix multiply-accumulate (`Zvvi16i32mm`, `Zvvi8i32mm`, `Zvvi4i32mm`); rejected at elaboration while unimplemented |
 | `FROST_VECTOR_ZVVM_BF16` | 0 | BF16 matrix multiply-accumulate (`Zvvbf16fp32mm`); rejected at elaboration while unimplemented |
 
@@ -815,6 +815,38 @@ supported `lambda` per legal SEW (`4`, `2`, `1`, `1` for SEW `8`, `16`, `32`,
 exports `{altfmt_B, altfmt_A}` on `o_vec_altfmt`. `vec_vtype_tracker` tracks
 only `{vill, vtype[7:0]}`. `fpga/common/zvvm.py` and `verif/models/zvvm_ref.py`
 provide the shared settings, option oracle, and bit-exact reference.
+
+### Tile load and store datapath (`Zvvmtls` and `Zvvmttls`)
+
+When `FROST_VECTOR_ZVVM_TILE=1`, `instr_decoder` accepts `vmtl.v`, `vmts.v`,
+`vmttl.v`, and `vmtts.v` as `VLOAD`/`VSTORE` operations. The vector head
+coordinates the memory tracker and register file. Cached transfers use
+`vec_vmu`. Uncached beats use the head's own port. `vec_head_mmu` checks tile
+legality (`riscv_pkg::vector_tile_illegal`), captures `rs1` and unsigned `rs2`
+(testing raw 64-bit `rs2` for zero before scaling to bytes, substituting the
+natural leading dimension `linesize = lambda * LMUL` for order-preserving tiles
+or `M = (VLEN / SEW) / lambda` for transposing tiles), and classifies each
+non-empty tile.
+
+- Unmasked, `vstart = 0`, non-wrapping cached-DDR
+  transfers whose memory-to-register mapping is an exact linear bijection
+  (order-preserving with `LMUL = 1, LD = lambda`; transposing with `lambda = 1,
+  LMUL = 1` and any `LD`; or transposing with `lambda = 1, LMUL > 1, LD = M,
+  VL = VLMAX`, including full `8x8` and `4x4` 32-bit tiles) execute as a single
+  contiguous `vec_vmu` span. On an uncached page or failed span check,
+  the next state redirects the unpublished tile to `HM_TILE_RESTART`.
+  This adds one cycle on fallback. The head issues no partial descriptor
+  or fault before retrying element by element. A late bus response error on an
+  already-retired linear tile span raises the hart's fatal error, matching the
+  policy for unit-stride spans.
+- All other active tiles, including masked or restarted transfers, enter `HM_TILE_RESTART` and run in ascending
+  sequential index `i` using a single shared 64-bit walk adder while mapping
+  each element directly to its register-flat coordinate `{e_hi, line, e_lo}`
+  with no staging transpose buffer. Translation, permission, PMA, alignment,
+  and checked element bus errors report exact `vstart = i`; tail, prestart, and
+  masked-off bytes remain undisturbed. Stride-8 span and sector shortcuts are
+  disabled for tiles. When `FROST_VECTOR_ZVVM_TILE=0`, all tile registers and
+  their `always_ff` are omitted via `gen_zvvm_tile`.
 
 ## Packed byte dot products
 

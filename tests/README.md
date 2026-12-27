@@ -8292,7 +8292,7 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 601 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 28 in E,
+The ten jobs run 603 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 30 in E,
 120 in F, 93 in G, 126 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
@@ -8320,7 +8320,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
 | Unit Tests C | 4 | 16 | 2,408 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 68 | 2,366 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
-| Unit Tests E | 4 | 28 | 2,462 | Includes `dmmu_pa56` |
+| Unit Tests E | 4 | 30 | 2,579 | Includes `dmmu_pa56` and the tile head tests |
 | Unit Tests F | 4 | 120 | 6,660 | Retains conservative prior budgets for failed `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,377 | Scalar-only; coalesces `platform_dma_reset_async` + `memory_cdc_late_alias_core_reset` |
 | Unit Tests H | 4 | 126 | 2,446 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
@@ -9537,3 +9537,36 @@ against the decoder and proves the enabled `vec_cfg_unit` and `csr_file`
 `vtype` state rules. `zvvm_off_equiv` compares the modules against frozen
 baseline copies with default settings at VLEN 128, 256 and 512 and with
 explicit zeros at VLEN 256 and 512.
+The two immediate tests also require a completed but unretired producer
+for the encoded register number x19.
+
+The explicit tile configurations run with `FROST_VECTOR_ZVVM_TILE=1`.
+Use `vec_head_mmu_zvvm_tile_v128` or `_v256` for the address and register
+walk, `vec_unit_memorder_zvvm_tile_v128` or `_v256` for dependencies and
+`vec_tile_lsu_test_v128` or `_v256` for whole-core transfer, fault and
+interrupt checks. The programs also check adjacent scalar and tile accesses
+to dirty lines with no fence in between. The unit checks include a masked
+element at the end of a transposed line. Both head tests also check
+misaligned 16-, 32- and 64-bit elements across page boundaries, including
+the physical page, fault address and restart index for either half.
+`vec_mem_reserved_forms_test_zvvm_tile_v256` checks the
+8,192-word sweep including 256 legal tile encodings at e64,m1.
+The tile profile admits 470 encodings and rejects 7,722. With tiles
+disabled it admits 214 and rejects 7,978. The runner supplies
+the effective switches to firmware that checks the full `vtype` value.
+`zvvm_tile_equiv` checks decode priority, walk progression and span
+eligibility in the vector formal job. The span-exit and run covers are
+explicit CLI tasks. The default PMA map reaches eleven exits. The remaining
+exit requires an uncached region directly above cached DDR.
+The `zvvm_off_equiv` tasks `zvvm_vhead_on_v128_stride_prove` and
+`zvvm_vhead_on_v256_stride_prove` compare ordinary loads and stores with
+tiles enabled against the original memory controller. They exclude tile
+instructions at the input and check both the common state and the outputs.
+Use `vec_unit_memorder_zvvm_tile_legacy_v128` and `_v256` to exercise
+the same memory checks with early loads, stride spans and fast turn off.
+
+`cpu_top_debug_zvvm_v128` and `cpu_top_debug_zvvm_v256` replay a
+straight-line program with a separate software interrupt and debug halt in
+each observed operation state. Both handlers switch vector configuration
+and restore the interrupted state. The checks compare the resume PC,
+memory results and vector CSRs with an uninterrupted execution.

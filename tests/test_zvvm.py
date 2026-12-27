@@ -238,7 +238,7 @@ def test_complete_option_acceptance_oracle() -> None:
 
 def test_profile_and_vtype_conversion() -> None:
     """Validate Profile rules, defaults, non-publication, and vtype helpers."""
-    assert LANDED_MASK == 0b000
+    assert LANDED_MASK == 0b001
     for switch in SWITCHES:
         for bad in ("", "true", "-1", "2", "01"):
             with pytest.raises(ValueError):
@@ -252,24 +252,24 @@ def test_profile_and_vtype_conversion() -> None:
     assert default.expected_vtype(0x10) == 0x10
     assert default.expected_vtype(0x10, vill=True) == VILL
 
-    # VLEN 512 builds cleanly with all switches 0, and rejects STATE=1.
+    # VLEN 512 builds cleanly with all switches 0, and rejects STATE=1 or TILE=1.
     p512 = Profile(vlen=512)
     assert not p512.has_state
-    with pytest.raises(ValueError, match="VLEN 128 or 256"):
-        Profile(state=True, vlen=512)
-    with pytest.raises(ValueError, match="VECTOR=1"):
-        Profile(state=True, vector=False, vlen=256)
+    for kw in ({"state": True}, {"tile": True}):
+        with pytest.raises(ValueError, match="VLEN 128 or 256"):
+            Profile(vlen=512, **kw)
+        with pytest.raises(ValueError, match="VECTOR=1"):
+            Profile(vector=False, vlen=256, **kw)
 
-    # Unimplemented datapaths are rejected when LANDED_MASK is 0.
+    # Unimplemented matrix-multiply datapaths are rejected when LANDED_MASK is 0b001.
     for kw, msg in (
-        ({"tile": True}, "tile load/store datapath"),
         ({"integer": True}, "integer matrix multiply datapath"),
         ({"bf16": True}, "BF16 matrix multiply datapath"),
     ):
         with pytest.raises(ValueError, match=msg):
             Profile(**kw)
 
-    # State-only profile is accepted at VLEN 128 and 256 and decodes nothing.
+    # State-only and tile-enabled profiles are accepted at VLEN 128 and 256.
     for vlen in (128, 256):
         state_only = Profile.from_env({"FROST_VECTOR_ZVVM_STATE": "1"}, vlen=vlen)
         assert state_only.has_state
@@ -286,6 +286,13 @@ def test_profile_and_vtype_conversion() -> None:
         assert state_only.convert_base_vtype(VILL) == VILL
         with pytest.raises(ValueError):
             state_only.convert_base_vtype(0x100)
+
+        tile_on = Profile.from_env({"FROST_VECTOR_ZVVM_TILE": "1"}, vlen=vlen)
+        assert tile_on.has_state and tile_on.tile
+        assert tile_on.enabled == ("zvvmtls", "zvvmttls")
+        assert tile_on.published == ()
+        assert tile_on.decoded_forms == TILE_FORMS
+        assert tile_on.expected_vtype(0x10) == 0x1000000000000010
 
 
 def test_vtype_state_rules() -> None:
@@ -693,6 +700,45 @@ def test_zvvm_runner_syncs_firmware_and_unit_oracle(
             )
             assert unit_env["FROST_VECTOR_ZVVM_STATE"] == "1"
 
+            tile_rtl, tile_cflags, tile_env = record_compile(
+                f"vec_tile_lsu_test_v{vlen}"
+            )
+            assert "-DFROST_VECTOR_ZVVM_TILE=1" in tile_rtl.split()
+            assert (
+                tile_cflags
+                == f"-DVEC_VLEN={vlen} -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
+            )
+            assert tile_env["FROST_VECTOR_ZVVM_TILE"] == "1"
+
+        res_rtl, res_cflags, res_env = record_compile(
+            "vec_mem_reserved_forms_test_zvvm_tile_v256"
+        )
+        assert "-DFROST_VECTOR_ZVVM_TILE=1" in res_rtl.split()
+        assert (
+            res_cflags
+            == "-DVEC_VLEN=256 -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
+        )
+        assert res_env["FROST_VECTOR_ZVVM_TILE"] == "1"
+
+        # (d2) Env-only FROST_VECTOR_ZVVM_TILE=1 propagates to RTL, firmware, and unit oracle.
+        monkeypatch.setenv("FROST_VECTOR_ZVVM_TILE", "1")
+        rtl_t, cflags_t, env_t = record_compile("vec_mem_reserved_forms_test_v256")
+        assert "-DFROST_VECTOR_ZVVM_TILE=1" in rtl_t.split()
+        assert (
+            cflags_t
+            == "-DVEC_VLEN=256 -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
+        )
+        assert env_t["FROST_VECTOR_ZVVM_TILE"] == "1"
+        mmu_env = CocotbRunner.for_test("vec_head_mmu_v256").setup_environment()
+        assert (
+            "-DFROST_VECTOR_ZVVM_TILE=1"
+            in mmu_env["FROST_VERILATOR_EXTRA_ARGS"].split()
+        )
+        assert Profile.from_runner(
+            mmu_env, mmu_env["FROST_VERILATOR_EXTRA_ARGS"], vector=True, vlen=256
+        ).tile
+        monkeypatch.delenv("FROST_VECTOR_ZVVM_TILE", raising=False)
+
         # (e) Explicit zero via env or raw -D/+define+ agrees with off firmware/oracle.
         for env_val, raw_val in (
             ("0", None),
@@ -788,9 +834,20 @@ def test_zvvm_runner_rejects_conflicting_and_illegal_overrides(
 
         monkeypatch.delenv("FROST_VECTOR_ZVVM_STATE", raising=False)
         monkeypatch.setenv("FROST_VECTOR_ZVVM_TILE", "1")
-        with pytest.raises(ValueError, match="tile load/store datapath"):
-            CocotbRunner.for_test("vec_vsetvl_test_v256").setup_environment()
+        with pytest.raises(ValueError, match="requires VLEN 128 or 256"):
+            CocotbRunner.for_test("vec_vsetvl_test_v512").setup_environment()
+        with pytest.raises(ValueError, match="requires VECTOR=1"):
+            CocotbRunner.for_test("hello_world").setup_environment()
         monkeypatch.delenv("FROST_VECTOR_ZVVM_TILE", raising=False)
+
+        for switch, msg in (
+            ("FROST_VECTOR_ZVVM_INT", "integer matrix multiply datapath"),
+            ("FROST_VECTOR_ZVVM_BF16", "BF16 matrix multiply datapath"),
+        ):
+            monkeypatch.setenv(switch, "1")
+            with pytest.raises(ValueError, match=msg):
+                CocotbRunner.for_test("vec_vsetvl_test_v256").setup_environment()
+            monkeypatch.delenv(switch, raising=False)
 
         # B1a: raw Verilator -U undefines (attached, separated, quoted, after +define+ or pinned entry).
         for bad_undef in (
@@ -975,10 +1032,17 @@ def _zvvm_elaboration_results(
         ),
         (["-GVECTOR=1", "-GVLEN=128", "-DFROST_VECTOR_ZVVM_STATE=1"], True, ""),
         (["-GVECTOR=1", "-GVLEN=256", "-DFROST_VECTOR_ZVVM_STATE=1"], True, ""),
+        (["-GVECTOR=1", "-GVLEN=128", "-DFROST_VECTOR_ZVVM_TILE=1"], True, ""),
+        (["-GVECTOR=1", "-GVLEN=256", "-DFROST_VECTOR_ZVVM_TILE=1"], True, ""),
         (
-            ["-GVECTOR=1", "-GVLEN=256", "-DFROST_VECTOR_ZVVM_TILE=1"],
+            ["-GVECTOR=0", "-GVLEN=256", "-DFROST_VECTOR_ZVVM_TILE=1"],
             False,
-            "tile load/store datapath",
+            "requires VECTOR=1",
+        ),
+        (
+            ["-GVECTOR=1", "-GVLEN=512", "-DFROST_VECTOR_ZVVM_TILE=1"],
+            False,
+            "requires VLEN 128 or 256",
         ),
         (
             ["-GVECTOR=1", "-GVLEN=256", "-DFROST_VECTOR_ZVVM_INT=1"],

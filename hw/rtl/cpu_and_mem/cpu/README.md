@@ -1586,6 +1586,10 @@ result is `min(AVL, VLMAX)` for an immediate AVL or a nonzero `rs1`. With
 returns `vl` to `rd` on CDB slot 5. The wrapper keeps the result per ROB tag.
 When the instruction retires (never beside a second instruction), the CSR
 file installs `vtype` and `vl`, clears `vstart` and sets VS to Dirty.
+With the Integrated Matrix Extension, register-form `vsetvl` also accepts
+bits 62:57 of the requested type. The wrapper carries a write indicator
+and the three stored format bits to retirement. The tracker needs only
+the low eight bits and `vill` for speculative register group checks.
 With both registers `x0`, the instruction preserves `vl` when the old type
 is valid and VLMAX stays the same. The ISA reserves this form if `vill` was
 set or VLMAX changes. For a supported new type in this form, FROST clamps

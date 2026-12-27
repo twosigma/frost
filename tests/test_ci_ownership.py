@@ -88,6 +88,20 @@ LOCAL_GROUPS = {
         "vec_cfg_unit_zvvm_v128",
         "vec_cfg_unit_zvvm_v256",
     ],
+    "Explicit Zvvm tile configurations and memory-order checks": [
+        "vec_mem_reserved_forms_test_zvvm_tile_v256",
+        "vec_head_mmu_zvvm_tile_stride_span_v256",
+        *(
+            f"{bench}_v{width}"
+            for bench in (
+                "vec_unit_memorder_zvvm_tile",
+                "vec_unit_memorder_zvvm_tile_legacy",
+                "vec_tile_lsu_test",
+                "cpu_top_debug_zvvm",
+            )
+            for width in (128, 256)
+        ),
+    ],
     "Cross-tier fetch variants need separate cold builds and fault qualification": [
         "cpu_top_fetch_dirty_span",
         "platform_fetch_tier_span",

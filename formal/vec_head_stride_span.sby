@@ -57,7 +57,7 @@ head: script free_undefined.ys
 head: prep -top vec_head_mmu -flatten
 prepare: select -assert-count 16 t:$check r:FLAVOR=assert %i
 prepare: select -assert-count 9 t:$check r:FLAVOR=cover %i
-decode_prove: select -assert-count 13 t:$check r:FLAVOR=assert %i
+decode_prove: select -assert-count 14 t:$check r:FLAVOR=assert %i
 
 check: memory_map -keepdc
 check: opt -keepdc

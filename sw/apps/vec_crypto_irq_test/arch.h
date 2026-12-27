@@ -42,7 +42,7 @@ static void arch_record(unsigned long address)
 static void arch_config(unsigned vl, unsigned vt)
 {
     VT_EQ(setvl(vl, vt), vl, "configured vl");
-    VT_EQ(VT_CSR_READ(vtype), vt, "configured vtype");
+    VT_EQ(VT_CSR_READ(vtype), vt_expected_vtype(vt), "configured vtype");
     VT_EQ(VT_CSR_READ(vl), vl, "vl readback");
 }
 
@@ -151,7 +151,7 @@ static void arch_cases(void)
         unsigned long vl = setvl(~0ul, vt);
         vec_arch_signature.vlmax[sew] = vl;
         VT_EQ(VT_CSR_READ(vl), vl, "VLMAX readback");
-        VT_EQ(VT_CSR_READ(vtype), vt, "VLMAX vtype");
+        VT_EQ(VT_CSR_READ(vtype), vt_expected_vtype(vt), "VLMAX vtype");
     }
     VT_CSR_WRITE(vcsr, 5);
     VT_CSR_WRITE(fcsr, 0x15);

@@ -317,7 +317,7 @@ static void check_younger(unsigned long pc, uint64_t before, unsigned long vt)
     VT_EQ(g_mepc, pc, "younger exception PC");
     VT_EQ(g_vstart, 0, "exception handler vstart");
     VT_EQ(g_vl, 4, "exception handler vl");
-    VT_EQ(g_vtype, vt, "exception handler vtype");
+    VT_EQ(g_vtype, vt_expected_vtype(vt), "exception handler vtype");
     for (unsigned w = 0; w < g_words; w++) {
         VT_EQ(IMG(IMG_SNAP)[w], IMG(IMG_REFERENCE)[w], "exception snapshot");
         VT_EQ(IMG(IMG_RESULT)[w], IMG(IMG_REFERENCE)[w], "exception result");
@@ -439,10 +439,10 @@ static int probe_irq(unsigned c,
     VT_EQ(g_irq, 1, "one interrupt per arming");
     VT_EQ(g_mcause, 0x8000000000000007ull, "machine timer interrupt");
     VT_EQ(VT_CSR_READ(vl), vl, "vl after the interrupt");
-    VT_EQ(VT_CSR_READ(vtype), vt, "vtype after the interrupt");
+    VT_EQ(VT_CSR_READ(vtype), vt_expected_vtype(vt), "vtype after the interrupt");
     VT_EQ(VT_CSR_READ(vstart), 0, "vstart after the instruction");
     VT_EQ(g_vl, vl, "vl seen by the handler");
-    VT_EQ(g_vtype, vt, "vtype seen by the handler");
+    VT_EQ(g_vtype, vt_expected_vtype(vt), "vtype seen by the handler");
     int executed = g_mepc > m->crypto;
     int restarting = m->csrw != 0 && g_mepc > m->csrw && g_mepc <= m->crypto;
     VT_EQ(g_vstart, restarting ? 4 : 0, "vstart seen by the handler");
@@ -515,7 +515,7 @@ static void run_case(unsigned c)
     VT_EQ(VT_CSR_READ(vstart), 0, "reference run clears vstart");
 #ifdef ARCH_VLEN
     /* The timer and ECALL checks compare against this exact image. */
-    VT_EQ(VT_CSR_READ(vtype), ARCH_E64, "SHA-512 reference vtype");
+    VT_EQ(VT_CSR_READ(vtype), vt_expected_vtype(ARCH_E64), "SHA-512 reference vtype");
     VT_EQ(VT_CSR_READ(vl), 4, "SHA-512 reference vl");
     arch_record(IMG_REFERENCE);
 #endif

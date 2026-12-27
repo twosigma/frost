@@ -97,7 +97,8 @@ always_ff @(posedge i_clk) begin
           state_q != HM_P1_SPAN0 && state_q != HM_P1_SPAN1 &&
           state_q != HM_P1_SPAN1_ADD && state_q != HM_P1_SPAN1_TVAL &&
           state_q != HM_RUN_IDX && state_q != HM_RUN_IDX_CAP &&
-          state_q != HM_RUN_IDX_ADD);
+          state_q != HM_RUN_IDX_ADD && state_q != HM_TILE_STEP &&
+          state_q != HM_TILE_RESTART);
     p_run_index_bound : assert (!config_span || run_elem_q <= f_sec_last);
     p_run_address : assert (!config_span || run_addr_q == run_address_ref);
     p_run_last_bound :

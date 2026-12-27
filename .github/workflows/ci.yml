@@ -2323,6 +2323,7 @@ jobs:
               or test_formal[wfi_commit_guard_cover]
               or test_formal[zkt_
               or test_formal[zvkt_
+              or test_formal[zvvm_tile_equiv_
               or test_fp_forward_wake_mutations
               or test_lq_port1_amo_mutations
               or test_predictor_mutations
@@ -3028,6 +3029,20 @@ jobs:
               or test_formal[rs_lq_
               or test_formal[rs_mem_
               or test_formal[tomasulo_wrapper_cover_b2b_reopen]
+          - shard: Core and vector serial 1
+            memory_index: 67
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[rs_payload_twin_bmc_operands]
+              or test_formal[vec_unit_prepare_write_port_bmc]
+              or test_formal[wfi_commit_guard_armed_cover]
+              or test_formal[wfi_commit_guard_cover]
+              or test_formal[vec_unit_prepare_store_walk_serial_bmc]
+              or test_formal[tomasulo_wrapper_cover_alu_
+              or test_formal[vec_mixed_mac_
+              or test_formal[zvvm_tile_equiv_
           - shard: Coherence L1D serial 5
             memory_index: 38
             workers: 2
@@ -3473,19 +3488,6 @@ jobs:
             timeout_minutes: 360
             pytest_filter: >-
               test_formal[tomasulo_wbuf_wbuf_unchecked_bmc]
-          - shard: Core and vector serial 1
-            memory_index: 67
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[rs_payload_twin_bmc_operands]
-              or test_formal[vec_unit_prepare_write_port_bmc]
-              or test_formal[wfi_commit_guard_armed_cover]
-              or test_formal[wfi_commit_guard_cover]
-              or test_formal[vec_unit_prepare_store_walk_serial_bmc]
-              or test_formal[tomasulo_wrapper_cover_alu_
-              or test_formal[vec_mixed_mac_
           - shard: Coherence system serial 12
             memory_index: 61
             workers: 2

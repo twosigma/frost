@@ -2776,7 +2776,7 @@ package riscv_pkg;
   // Common vtype state exists when any matrix switch is enabled.
   localparam bit ZvvmState = VectorZvvmState || VectorZvvmTile || VectorZvvmInt || VectorZvvmBf16;
   // Implemented datapath mask: bit 0 tile, bit 1 integer multiply, bit 2 BF16 multiply.
-  localparam logic [2:0] ZvvmLanded = 3'b000;
+  localparam logic [2:0] ZvvmLanded = 3'b001;
   localparam bit ZvvmTileEnabled = VectorZvvmTile && ZvvmLanded[0];
   localparam bit ZvvmIntEnabled = VectorZvvmInt && ZvvmLanded[1];
   localparam bit ZvvmBf16Enabled = VectorZvvmBf16 && ZvvmLanded[2];

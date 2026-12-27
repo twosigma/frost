@@ -160,7 +160,7 @@ static void test_vsetvl_matrix(void)
                     want = vlmax;
                 VT_EQ(vl, want, "vsetvl vl");
                 VT_EQ(vlc, want, "vl csr equals rd");
-                VT_EQ(vt, vtype, "vtype readback");
+                VT_EQ(vt, vt_expected_vtype(vtype), "vtype readback");
             }
         }
     }
@@ -195,7 +195,7 @@ static void test_flags(void)
     for (unsigned flags = 0; flags < 4; flags++) {
         unsigned long f = ((flags & 1) ? VT_TA : 0) | ((flags & 2) ? VT_MA : 0);
         do_vsetvl(1, VT_VTYPE(VT_E16, VT_M2, f), &vt, &vlc);
-        VT_EQ(vt, VT_VTYPE(VT_E16, VT_M2, f), "vta/vma readback");
+        VT_EQ(vt, vt_expected_vtype(VT_VTYPE(VT_E16, VT_M2, f)), "vta/vma readback");
     }
 }
 
@@ -206,7 +206,7 @@ static void test_immediate_forms(void)
     /* vsetivli: uimm AVL 0..31. */
     __asm__ volatile("vsetivli %0, 7, e8, m1, ta, ma\n\tcsrr %1, vtype" : "=r"(vl), "=r"(vt));
     VT_EQ(vl, 7 <= vlenb ? 7 : vlenb, "vsetivli 7 e8 m1");
-    VT_EQ(vt, VT_VTYPE(VT_E8, VT_M1, VT_TA | VT_MA), "vsetivli vtype");
+    VT_EQ(vt, vt_expected_vtype(VT_VTYPE(VT_E8, VT_M1, VT_TA | VT_MA)), "vsetivli vtype");
     __asm__ volatile("vsetivli %0, 31, e64, m8, tu, mu" : "=r"(vl));
     VT_EQ(vl, 31 < vlenb ? 31 : vlenb, "vsetivli 31 e64 m8 (VLMAX = vlenb)");
     __asm__ volatile("vsetivli %0, 0, e32, mf2, ta, mu" : "=r"(vl));
@@ -225,7 +225,7 @@ static void test_immediate_forms(void)
     __asm__ volatile("vsetvli x0, x0, e16, m1, tu, mu\n\tcsrr %0, vl\n\tcsrr %1, vtype"
                      : "=r"(vl2), "=r"(vt));
     VT_EQ(vl2, vl, "vsetvli x0,x0 keeps vl");
-    VT_EQ(vt, VT_VTYPE(VT_E16, VT_M1, 0), "vsetvli x0,x0 vtype");
+    VT_EQ(vt, vt_expected_vtype(VT_VTYPE(VT_E16, VT_M1, 0)), "vsetvli x0,x0 vtype");
     /* rd = x0 with an AVL: vl is set and rd is not written. */
     __asm__ volatile("vsetvli x0, %1, e32, m1, ta, ma\n\tcsrr %0, vl" : "=r"(vl2) : "r"(2ul));
     VT_EQ(vl2, 2 <= vlenb / 4 ? 2 : vlenb / 4, "vsetvli x0, rs1");
@@ -242,13 +242,17 @@ static void test_vstart_csr(void)
     __asm__ volatile("vsetvli x0, %0, e32, m1, ta, ma" : : "r"(4ul));
     VT_EQ(VT_CSR_READ(vstart), 0, "vsetvli clears vstart");
     VT_EQ(VT_CSR_READ(vl), 4, "vl after vsetvli x0");
-    VT_EQ(VT_CSR_READ(vtype), VT_VTYPE(VT_E32, VT_M1, VT_TA | VT_MA), "e32 m1 vtype");
+    VT_EQ(VT_CSR_READ(vtype),
+          vt_expected_vtype(VT_VTYPE(VT_E32, VT_M1, VT_TA | VT_MA)),
+          "e32 m1 vtype");
     VT_CSR_WRITE(vstart, 2);
     __asm__ volatile("vsetvli %0, %1, e8, m1, ta, ma" : "=r"(v) : "r"(9ul));
     VT_EQ(VT_CSR_READ(vstart), 0, "vsetvli clears vstart again");
     VT_EQ(v, 9, "vsetvli rd with nonzero vstart");
     VT_EQ(VT_CSR_READ(vl), 9, "vl after vsetvli rd");
-    VT_EQ(VT_CSR_READ(vtype), VT_VTYPE(VT_E8, VT_M1, VT_TA | VT_MA), "e8 m1 vtype");
+    VT_EQ(VT_CSR_READ(vtype),
+          vt_expected_vtype(VT_VTYPE(VT_E8, VT_M1, VT_TA | VT_MA)),
+          "e8 m1 vtype");
     /* vstart holds only enough bits for VLEN - 1. */
     VT_CSR_WRITE(vstart, ~0ul);
     unsigned long vlen_bits = expected_vlenb() * 8;

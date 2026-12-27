@@ -27,8 +27,13 @@
 .option norvc
 .option norelax
 
+#if defined(FROST_VECTOR_ZVVM_TILE) && FROST_VECTOR_ZVVM_TILE
+.equ RES_MOP00_N, 7722
+.equ DEF_MOP00_N, 470
+#else
 .equ RES_MOP00_N, 7978
 .equ DEF_MOP00_N, 214
+#endif
 .equ RES_WHOLE_N, 136
 .equ DEF_WHOLE_N, 120
 
@@ -63,6 +68,10 @@
                     .set _def, 1
                   .endif
                 .endif
+#if defined(FROST_VECTOR_ZVVM_TILE) && FROST_VECTOR_ZVVM_TILE
+              .elseif (\_w == 7) && ((_nf == 0) || (_nf == 1))
+                .set _def, 1
+#endif
               .endif
               .if _def == \want_def
                 .if \with_step
