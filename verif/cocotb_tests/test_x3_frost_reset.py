@@ -803,7 +803,7 @@ async def test_release_cut_off(dut: Any, clocks: int) -> None:
 @cocotb.test(timeout_time=60, timeout_unit="us")
 @cocotb.parametrize(stage=("A", "D", "strobe"), phase=(0, 1, 2, 3))
 async def test_loader_clock_stop(dut: Any, stage: str, phase: int) -> None:
-    """A write cut off by a clock stop must not reach the BRAM when the clocks return."""
+    """Board reset during a clock stop blocks unsampled strobes from reaching BRAM."""
     load = _Loader(dut)
     b, p, controller = load.b, load.p, load.controller
     await load.boot()

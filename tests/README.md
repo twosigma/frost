@@ -7020,7 +7020,10 @@ the release command. It stalls that command and cuts it off with a board
 reset, after which the CPU stays held unless it had already left reset. It
 also stops the clocks with half a write accepted or a write strobe high. A
 write may reach the BRAM only after the CPU has been held for the full quiet
-time, and an interrupted write never does.
+time; board reset during the clock stop blocks unsampled strobes, while a
+staged write to the instruction copy whose strobe was already sampled before
+the stop can still complete on the first returning CPU/4 edge while reset
+holds the CPU.
 Three more loader cases run with both orders of the BRAM controller: strobes
 after it accepts a write, and strobes before that, as in the generated core. A
 write without byte enables directly behind the release command must keep the
