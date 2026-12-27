@@ -6081,8 +6081,11 @@ memory-error benches cover that policy.
 `presenter_mixed_page_word1` runs an Sv39 program on the real-memory fixture.
 `hart_mixed_page_word1` runs the same image on the production hart. Both
 check split instruction bytes in each direction between BRAM and DDR and
-count eight iterations of each same-page loop at a mixed boundary. Each
-configuration runs once on the BRAM axis of CI with a fixed DDR driver.
+count eight iterations of each same-page loop at a mixed boundary. When the
+final NOP crosses into the next page, translation and instruction delivery
+wait for that page, including a direct exit that did not revisit the loop
+branch. Each configuration runs once on the BRAM axis of CI with a fixed
+DDR driver.
 `split_fetch_stall_test` crosses the same kind of boundary with a full fetch
 queue, which makes F0 launch the page's last window after both of its replies
 have arrived. Unless redirected, each split launch must be accepted by its

@@ -161,13 +161,15 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
                     assert not int(stage.f1_collapsed_accept.value)
             if (
                 last_valid_pc is not None
-                and last_valid_pc - 10 in recovering
+                and last_valid_pc - 10 in compact
                 and pc != last_valid_pc
             ):
                 loop = last_valid_pc - 10
-                assert pc == loop + 12 and not pa_valid and not split
-                assert not int(platform.instruction_valid.value)
-                recovering.remove(loop)
+                assert pc == loop + 12 and not split
+                assert not pa_valid and not int(platform.instruction_valid.value), (
+                    f"delivery advanced on final page transition at {pc:#x}, cycle {cycle}"
+                )
+                recovering.discard(loop)
                 pending_exits.add(loop)
             # Every translation shown at ...000 must be the exit page, and the
             # first one after an exit must not deliver.
