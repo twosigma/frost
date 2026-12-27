@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvvm_int_equiv_zvvm_int_lane_i8_prove]": {
+    "seconds": 143.21,
+    "source": "local-zvvm-int",
+    "memory_peak_bytes": 5009555456
+  }
+}

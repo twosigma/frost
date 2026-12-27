@@ -15,7 +15,8 @@ An allocation fault clears the queue-consumer flag (`head_uses_viq_q`) and
 keeps the completion path active. FP scalar-operand arithmetic
 (`VARITH_F`) captures its scalar through FP_RS and completes on CDB slot 4.
 Of the `RS_NONE` arithmetic and scalar-result classes, crypto element
-groups (`VARITH_C`) retain head service, and integer or FP scalar results
+groups (`VARITH_C`) and matrix products (`VARITH_M`) retain head service.
+Integer or FP scalar results
 (`VTOX`, `VTOF`) retain off-head operand read and CDB completion.
 The ROB takes that exception only after completion; clearing those paths
 would leave the entry unfinished. The recorded exception prevents
@@ -27,7 +28,10 @@ keeps the shield up for one more cycle, the next ROB head's own consumer
 flag still determines whether queue space is required. The core passes the
 vector unit's qualified hold directly to the ordinary ROB commit gate.
 
-Only `VARITH`, `VARITH_X`, `VARITH_F` and `VARITH_C` enter this queue.
+`VARITH`, `VARITH_X`, `VARITH_F`, `VARITH_C` and enabled `VARITH_M`
+instructions enter this queue. A matrix product captures both alternate
+formats at the head. It waits for exclusive access to the arithmetic
+ports and reserves both input groups and the entire accumulator tile.
 Vector configuration updates architectural state on registered retirement.
 Each queued instruction captures `vl`, `vtype`, `vstart`, `vxrm` and `frm`
 before a younger CSR or configuration instruction can change them.

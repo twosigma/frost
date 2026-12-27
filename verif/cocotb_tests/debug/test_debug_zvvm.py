@@ -52,10 +52,10 @@ from cocotb_tests.debug.test_debug_vector import (
     vsetvli,
 )
 
-from cocotb_tests.vector.test_vec_unit_offhead import enc_vmv_vx
+from cocotb_tests.vector.test_vec_unit_offhead import enc_vmv_vx, enc_vmv_xs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from models.zvvm_ref import tile_word  # noqa: E402
+from models.zvvm_ref import matrix_word, tile_word  # noqa: E402
 
 SRC = DDR + 0x10000
 DST = DDR + 0x12000
@@ -122,6 +122,18 @@ def setup(bench: Bench, op: str) -> tuple[Code, dict[int, int]]:
         else:
             c.put("flush", FENCE, cbo_flush(11), addi(11, 11, 64), cbo_flush(11), FENCE)
 
+    else:
+        # Each nonzero addend distinguishes a lost or repeated execution.
+        a, b, old = 0x01010101, 0x01010101, 7
+        value = 7 + 4
+        for r, word in ((0, a), (2, b), *((8 + j, old) for j in range(ROWS))):
+            c.put(f"v{r}", *li(10, word), enc_vmv_vx(r, 10))
+        c.put("compute", matrix_word(op, 8, 0, 2))
+        delay_restore(c, op)
+        for j in reversed(range(ROWS)):
+            c.put(f"result{j}", enc_vmv_xs(8 + j, 4), store(4, 1, 0x40 + 8 * j, 3))
+            expect[0x40 + 8 * j] = value
+
     c.put(
         "signature",
         csrr(4, CSR_VSTART),
@@ -152,7 +164,26 @@ def observe(bench: Bench, op: str) -> str | None:
             kind = "store" if insn & 32 else "load"
             return f"{kind}-{state}"
 
+    else:
+        if int(unit.xs.value):
+            return f"head-{int(unit.xs.value)}"
+        if int(unit.u_engine.mx_flags_valid.value):
+            return "flags"
+        if int(unit.pop_mx_exec.value):
+            return "issue"
+        mx = unit.u_engine.gen_mx_exec.u_matrix_exec
+        engine = mx.gen_int_exec
+        if int(engine.state_q.value):
+            return f"execute-{int(engine.state_q.value)}"
+
     return None
+
+
+def delay_restore(c: Code, op: str) -> None:
+    """Reissue with zero VL after the fast head service and check it is inert."""
+    c.put("empty_vl", addi(7, 0, 0), vsetvl(7, 6))
+    c.put("empty", FENCE, matrix_word(op, 8, 0, 2))
+    c.put("restore", vsetvl(5, 6))
 
 
 async def run(dut: Any, op: str, event: str = "", target: str = "") -> dict[str, int]:
@@ -170,9 +201,13 @@ async def run(dut: Any, op: str, event: str = "", target: str = "") -> dict[str,
             injected = True
             if event == "halt":
                 await bench.halt()
-                check_precise(bench, c)
+                state_at_halt = check_precise(bench, c)
                 saved = await bench.read_csrs(CSR_VL, CSR_VTYPE, CSR_VSTART)
-                assert saved[:2] == [ROWS, 0x1600000000000010], saved
+                empty = (
+                    "empty" in c.pc
+                    and c.pc["empty"] <= state_at_halt["dpc"] <= c.pc["restore"]
+                )
+                assert saved[:2] == [0 if empty else ROWS, 0x1600000000000010], saved
                 assert 0 <= saved[2] < (ROWS if op.startswith("tile") else 1)
                 await bench.progbuf(switch_context())
                 assert await bench.read_csrs(CSR_VL, CSR_VTYPE, CSR_VSTART) == saved
@@ -223,6 +258,7 @@ async def zvvm_redirects(dut: Any) -> None:
         "tile-run",
         "tile-span",
         "tile-uncached",
+        "vqmmacc.vv",
     ):
         trace = await run(dut, op)
         dut._log.info("Zvvm %s reference states %s", op, trace)

@@ -63,14 +63,17 @@ function automatic logic [31:0] ind_aligned_mask(input logic [4:0] reg_base,
   endcase
 endfunction
 
-function automatic logic [19:0] ind_meta(input logic [31:0] insn, input logic [1:0] lm,
-                                         input logic [2:0] k, input logic rev, input logic msk);
+localparam int unsigned IndClassW = riscv_pkg::ZvvmComputeEnabled ? 4 : 3;
+localparam logic [IndClassW-1:0] IndCrypto = 4;
+function automatic logic [16+IndClassW:0] ind_meta(input logic [31:0] insn, input logic [1:0] lm,
+                                                   input logic [2:0] k, input logic rev,
+                                                   input logic msk);
   logic c_carry, c_bcast, c_has_vs1;
   c_carry = k == 3'd2;
   c_bcast = k == 3'd4;
   c_has_vs1 = (k == 3'd1) || (k == 3'd3) || (k == 3'd6) || (c_carry && !rev);
   ind_meta = {
-    insn[24:20], insn[19:15], 3'b100, c_carry && msk, 1'b1, c_bcast ? 2'd0 : lm, c_has_vs1, lm
+    insn[24:20], insn[19:15], IndCrypto, c_carry && msk, 1'b1, c_bcast ? 2'd0 : lm, c_has_vs1, lm
   };
 endfunction
 
@@ -264,7 +267,7 @@ always_comb begin
             (issued == 2'd2 && cycle == (8'd8 + separation))));
     if (cycle >= 8'd7 && issued == 2'd0) begin
       assert (viq.viq_q[0] == {word, key, vl, vt, 16'd0, 2'd0, 3'd0});
-      assert (viq.viq_class_q[0] == 3'b100 && viq.viq_crypto_q[0] == ind_crypto_desc);
+      assert (viq.viq_class_q[0] == IndCrypto && viq.viq_crypto_q[0] == ind_crypto_desc);
       assert (viq.viq_rw_mask_q[0] == w_rw && viq.viq_wr_mask_q[0] == w_wr &&
               viq.viq_src_mask_q[0] == w_rd);
       assert (viq.head_rw_mask_q == w_rw && viq.head_wr_mask_q == w_wr &&
@@ -272,7 +275,7 @@ always_comb begin
     end
     if (cycle >= (8'd8 + {3'd0, gap}) && issued < 2'd2) begin
       assert (viq.viq_q[1] == {consumer, key, vl, vt, 16'd0, 2'd0, 3'd0});
-      assert (viq.viq_class_q[1] == 3'b100 && viq.viq_crypto_q[1] == ind_crypto_desc);
+      assert (viq.viq_class_q[1] == IndCrypto && viq.viq_crypto_q[1] == ind_crypto_desc);
       assert (viq.viq_rw_mask_q[1] == c_rw && viq.viq_wr_mask_q[1] == c_wr &&
               viq.viq_src_mask_q[1] == c_rd);
       if (issued == 2'd1)

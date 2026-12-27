@@ -532,6 +532,10 @@ module instr_decoder #(
            (i_instr.source_reg_1 == 5'b00000 && i_instr.funct7[0]))) begin
         // vcpop.m, vfirst.m, vmv.x.s (unmasked only)
         o_instr_op = riscv_pkg::VTOX;
+      end else if (VECTOR && riscv_pkg::vector_matrix_ok(
+              32'(i_instr), riscv_pkg::ZvvmIntEnabled, riscv_pkg::ZvvmBf16Enabled
+          )) begin
+        o_instr_op = riscv_pkg::VARITH_M;
       end else if (VECTOR && riscv_pkg::vector_fp_ok(32'(i_instr))) begin
         // Vector FP, with the vector unit: vfmv.f.s (VTOF), the f-register
         // scalar forms (OPFVF, VARITH_F) and the vector-vector forms (OPFVV,

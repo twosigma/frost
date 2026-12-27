@@ -362,8 +362,9 @@ On VCU118, Linux and flash device trees for VLEN 512 advertise `Zvl512b`.
 The packed Q4 benchmark and vector utilization matrix accept this width.
 Execution width varies by instruction, and the vector memory path transfers
 32-byte sectors. FP read-ahead, port sharing between packed dots and FP,
-and BF16 read-ahead require VLEN 256. The optional Zvvm `vtype` state
-and tile loads and stores support VLEN 128 and 256. The ISA table lists
+and BF16 read-ahead require VLEN 256. The optional Zvvm `vtype` state,
+tile transfers and integer matrix products support VLEN 128 and 256.
+The ISA table lists
 the default extensions. See the [vector unit](hw/rtl/cpu_and_mem/cpu/vector/README.md)
 for optional configurations.
 The registered BRAM tests for the architecture profile use VLEN 128 and 256.

@@ -221,6 +221,11 @@ module instr_operand_classifier #(
         // vmv.x.s, vcpop.m, vfirst.m: rd only, completed off the ROB head
         raw_class.has_int_dest = 1'b1;
         raw_class.rs_type = riscv_pkg::RS_NONE;
+      end else if (VECTOR && riscv_pkg::vector_matrix_ok(
+              32'(i_instr), riscv_pkg::ZvvmIntEnabled, riscv_pkg::ZvvmBf16Enabled
+          )) begin
+        raw_class.rs_type = riscv_pkg::RS_NONE;
+        raw_class.has_fp_flags = (i_instr.funct3 == 3'b001);
       end else if (VECTOR && (i_instr.funct3 == 1 || i_instr.funct3 == 5)) begin
         // Vector FP, with the vector unit. vfmv.f.s writes its f register
         // and the .vf forms carry their scalar through FP_RS. Every vector FP

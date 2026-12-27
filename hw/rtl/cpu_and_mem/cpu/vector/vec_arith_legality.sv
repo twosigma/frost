@@ -491,8 +491,31 @@ module vec_arith_legality #(
   )) || (clmul && !vm && ((vd == 0) || (vs2 == 0) || (mvv && (vs1 == 0)))) ||
       ((scalar_key || sha) && eq_da[p0]) || (sha && eq_db[p0]);
 
-  assign o_illegal = dot_bad || ((group_op || clmul) ? crypto_bad :
-      fp_ok ? fp_bad : whole ? whole_bad : arith_bad);
+  // Zvvm 0.9.0 matrix compute dispatch legality (vstart checked via dispatch
+  // restart_forbidden and ROB head matrix_head_illegal, matching vector_arith_illegal).
+  logic mx_ok, mx_bad;
+  if (riscv_pkg::ZvvmComputeEnabled) begin : gen_mx_legality
+    localparam logic [1:0] Ec = (VLEN == 128) ? 2'd2 : 2'd3;
+    logic [1:0] ov_idx;
+    assign ov_idx = (VLEN == 128) ? {1'b1, &p0} : 2'd3;
+    assign mx_ok = riscv_pkg::vector_matrix_ok(
+        i_insn, riscv_pkg::ZvvmIntEnabled, riscv_pkg::ZvvmBf16Enabled
+    );
+    assign mx_bad = (VLEN != 128 && VLEN != 256) || vill || (i_vtype[5:3] != 3'd2) || lmul[2] ||
+        misaligned(
+        vd[2:0], Ec
+    ) || misaligned(
+        vs1[2:0], p0
+    ) || misaligned(
+        vs2[2:0], p0
+    ) || eq_da[ov_idx] || eq_db[ov_idx];
+  end else begin : gen_no_mx_legality
+    assign mx_ok  = 1'b0;
+    assign mx_bad = 1'b0;
+  end
+
+  assign o_illegal = mx_ok ? mx_bad : (dot_bad || ((group_op || clmul) ? crypto_bad :
+      fp_ok ? fp_bad : whole ? whole_bad : arith_bad));
 
   logic unused;
   assign unused = &{1'b0, i_vtype[7:6]};

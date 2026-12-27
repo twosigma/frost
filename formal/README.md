@@ -2487,10 +2487,10 @@ agree on outputs and next state, including the first cycle. The in-script
 comparisons hand `prim_twin_done.sv` (also opened with `free_undefined.ys`) to
 SymbiYosys after `equiv_status -assert`.
 
-The ID kill comparisons have 1,136 paired free cells without vectors and
-1,220 with vectors. Each form also has 210 or 256 independent free cells,
+The ID kill comparisons have 1,144 paired free cells without vectors and
+1,228 with vectors. Each form also has 234 or 280 independent free cells,
 respectively, after opening undefined values in the operand classifiers.
-That gives 1,346 and 1,476 free cells per form. Both comparisons retain the
+That gives 1,378 and 1,508 free cells per form. Both comparisons retain the
 7,395-point floor and prove every point, including all eight stage outputs.
 
 These counts hold for the default BF16 switches (`FROST_ZFBFMIN=1`,

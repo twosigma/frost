@@ -944,7 +944,7 @@ loads and AMOs). Register and immediate CSR accesses use two operations
 `csr_op` field (clearing `csr_op[1:0]` when a set or clear form has `rs1` or
 `uimm` equal to zero), and `csr_file` reads `rob_commit.csr_op` at commit.
 Vector instructions use class operations (`VARITH`, `VARITH_X`, `VARITH_F`,
-`VARITH_C`, `VTOX`, `VTOF`, `VLOAD`, `VSTORE`) alongside `VSETVLI`,
+`VARITH_C`, `VARITH_M`, `VTOX`, `VTOF`, `VLOAD`, `VSTORE`) alongside `VSETVLI`,
 `VSETIVLI`, and `VSETVL`, with `vec_unit` keeping its own per-tag instruction
 copy
 written at allocation from `from_id_to_ex.instruction`. Half-precision
@@ -1594,7 +1594,8 @@ below also execute. ID decodes them as `VARITH` (or `VARITH_X` with an
 x-register scalar operand), which dispatch sends to INT_RS only to hand the
 scalar operand to the ROB, or as `VARITH_F` with an f-register scalar operand,
 which uses FP_RS to capture its scalar operand; `vfmv.f.s` is `VTOF`. OP-VE element
-groups are `VARITH_C` and take no scalar reservation station. Legality
+groups are `VARITH_C` and Zvvm matrix multiply-accumulate ops are `VARITH_M`;
+neither takes a scalar reservation station. Legality
 that depends on `vtype` (vill, register-group alignment, mask-destination
 overlap, a masked write of v0) is decided at allocation from the `vtype` in
 effect at that point, which a tracker beside the rename checkpoints keeps
@@ -1681,7 +1682,8 @@ the next grant, keeping the circular age comparison outside CDB selection.
 The ROB records an allocation fault and waits for completion before taking
 the exception. The fault clears the VIQ consumer flag. FP scalar-operand
 arithmetic (`VARITH_F`) captures its scalar through FP_RS and completes on
-CDB slot 6 through `fp_shim`'s pipelined fast scalar FP path. Crypto element groups (`VARITH_C`) use the vector unit's head
+CDB slot 6 through `fp_shim`'s pipelined fast scalar FP path. Crypto element groups (`VARITH_C`)
+and matrix multiply-accumulates (`VARITH_M`) use the vector unit's head
 service, and `VTOX` and `VTOF` use off-head service. `VARITH` and
 `VARITH_X`, including vector-vector FP, complete through the integer
 reservation station even when allocation has recorded a fault.

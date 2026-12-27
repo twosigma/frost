@@ -791,19 +791,24 @@ module dispatch #(
       (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH) ||
       (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_X) ||
       (VECTOR && ((i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_F) ||
-                  (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_C)));
+                  (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_C) ||
+                  (riscv_pkg::ZvvmComputeEnabled &&
+                   (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_M))));
   assign vec_op_extract_fp = VECTOR &&
       (i_from_id_to_ex.instruction_operation == riscv_pkg::VTOF);
   logic op_is_vtof;
   assign slot1_is_varith = (op == riscv_pkg::VARITH) || (op == riscv_pkg::VARITH_X) ||
-      (VECTOR && ((op == riscv_pkg::VARITH_F) || (op == riscv_pkg::VARITH_C)));
+      (VECTOR && ((op == riscv_pkg::VARITH_F) || (op == riscv_pkg::VARITH_C) ||
+                  (riscv_pkg::ZvvmComputeEnabled && (op == riscv_pkg::VARITH_M))));
   assign op_is_vtof = VECTOR && (op == riscv_pkg::VTOF);
   assign slot2_fp_compute_serialized = (rs_type_2 == riscv_pkg::RS_FP);
   assign slot2_op_is_vector = (op_2 == riscv_pkg::VSETVLI) || (op_2 == riscv_pkg::VSETIVLI) ||
       (op_2 == riscv_pkg::VSETVL) || (op_2 == riscv_pkg::VARITH) ||
       (op_2 == riscv_pkg::VARITH_X) || (op_2 == riscv_pkg::VTOX) ||
       (op_2 == riscv_pkg::VLOAD) || (op_2 == riscv_pkg::VSTORE) ||
-      (op_2 == riscv_pkg::VARITH_F) || (op_2 == riscv_pkg::VTOF) || (op_2 == riscv_pkg::VARITH_C);
+      (op_2 == riscv_pkg::VARITH_F) || (op_2 == riscv_pkg::VTOF) ||
+      (op_2 == riscv_pkg::VARITH_C) ||
+      (riscv_pkg::ZvvmComputeEnabled && (op_2 == riscv_pkg::VARITH_M));
   assign slot2_vector_serialized = VECTOR &&
       (SLOT2_VALID_FROM_BUNDLE ? i_slot2_is_vector : (i_slot2_is_vector || slot2_op_is_vector));
   assign dispatch_valid_2 = i_valid_2 && !i_flush &&

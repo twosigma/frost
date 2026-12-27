@@ -94,7 +94,9 @@ module vec_vtype_tracker #(
   assign cfg_reg = i_alloc_op == riscv_pkg::VSETVL;
   assign clears_start = cfg_imm || cfg_reg || (i_alloc_op == riscv_pkg::VARITH) ||
       (i_alloc_op == riscv_pkg::VARITH_X) || (i_alloc_op == riscv_pkg::VARITH_F) ||
-      (i_alloc_op == riscv_pkg::VARITH_C) || (i_alloc_op == riscv_pkg::VTOX) ||
+      (i_alloc_op == riscv_pkg::VARITH_C) ||
+      (riscv_pkg::ZvvmComputeEnabled && (i_alloc_op == riscv_pkg::VARITH_M)) ||
+      (i_alloc_op == riscv_pkg::VTOX) ||
       (i_alloc_op == riscv_pkg::VTOF) ||
       (i_alloc_op == riscv_pkg::VLOAD) || (i_alloc_op == riscv_pkg::VSTORE);
   assign reload = !o_valid && (quiet_q == 3'd3) && !i_vcfg_in_flight;

@@ -91,6 +91,8 @@ vec_fp_service_latency.svh
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f_widen.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_sum.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_int_reduce.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv
 vec_pair_walk_formal.sv

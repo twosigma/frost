@@ -6174,7 +6174,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zvvm_decode_equiv.sby",
-        "Zvvm 0.9.0 decode predicates, legality oracles, unlanded trap guarantee and vtype state",
+        "Zvvm 0.9.0 decode predicates, legality oracles, integer decode and vtype state",
         tasks=(),
         local_tasks=(
             "zvvm_decode_off_prove",
@@ -6183,6 +6183,8 @@ FORMAL_TARGETS = [
             "zvvm_decode_on_cover",
             "zvvm_decode_tile_prove",
             "zvvm_decode_tile_cover",
+            "zvvm_decode_int_prove",
+            "zvvm_decode_int_cover",
             "zvvm_state_v128_prove",
             "zvvm_state_v128_cover",
             "zvvm_state_v256_prove",
@@ -6202,6 +6204,29 @@ FORMAL_TARGETS = [
         local_tasks=(
             "tile_cover_redirects",
             "tile_cover_run",
+        ),
+    ),
+    FormalTarget(
+        "zvvm_int_equiv.sby",
+        "Zvvm 0.9.0 integer matrix multiply lane arithmetic and selected-word sequencer equivalence",
+        tasks=(
+            "zvvm_int_lane_i8_prove",
+            "zvvm_int_lane_i4_prove",
+            "zvvm_int_lane_i16_prove",
+            "zvvm_int_reduce_prove",
+            "zvvm_int_exec_v128_bmc",
+        ),
+        local_tasks=(
+            "zvvm_int_lane_i8_cover",
+            "zvvm_int_lane_i4_cover",
+            "zvvm_int_lane_i16_cover",
+            "zvvm_int_reduce_cover",
+            "zvvm_int_exec_v128_cover",
+            "zvvm_int_exec_v256_p0_bmc",
+            "zvvm_int_exec_v256_p1_bmc",
+            "zvvm_int_exec_v256_p2_bmc",
+            "zvvm_int_exec_v256_p3_bmc",
+            "zvvm_int_exec_v256_cover",
         ),
     ),
 ]
@@ -11760,6 +11785,11 @@ SBY_TASKS = [
         "Zvvm decode predicates and tile acceptance with TILE=1",
     ),
     ("zvvm_decode_tile_cover", "Zvvm decode predicates reachability with TILE=1"),
+    (
+        "zvvm_decode_int_prove",
+        "Zvvm integer matrix decode, classifier and dispatch legality with INT=1",
+    ),
+    ("zvvm_decode_int_cover", "Zvvm integer matrix decode reachability with INT=1"),
     ("zvvm_state_v128_prove", "Zvvm vtype state induction at VLEN 128"),
     ("zvvm_state_v128_cover", "Zvvm vtype state reachability at VLEN 128"),
     ("zvvm_state_v256_prove", "Zvvm vtype state induction at VLEN 256"),
@@ -11791,6 +11821,51 @@ SBY_TASKS = [
     (
         "tile_cover_run",
         "Zvvm tile 5 advance sites, split-page fault and IRQ vstart resume covers",
+    ),
+    (
+        "zvvm_int_lane_i8_prove",
+        "Zvvm int8 DSP packing and borrow correction equivalence",
+    ),
+    ("zvvm_int_lane_i8_cover", "Zvvm int8 DSP lane reachability"),
+    (
+        "zvvm_int_lane_i4_prove",
+        "Zvvm int4 two-pass DSP packing and borrow correction equivalence",
+    ),
+    ("zvvm_int_lane_i4_cover", "Zvvm int4 DSP lane reachability"),
+    ("zvvm_int_lane_i16_prove", "Zvvm int16 17x17 DSP packing equivalence"),
+    ("zvvm_int_lane_i16_cover", "Zvvm int16 DSP lane reachability"),
+    (
+        "zvvm_int_reduce_prove",
+        "Zvvm 4-DSP carry-folded borrow correction and row reduction equivalence",
+    ),
+    ("zvvm_int_reduce_cover", "Zvvm 4-DSP carry-folded reduction reachability"),
+    (
+        "zvvm_int_exec_v128_bmc",
+        "Zvvm integer matrix sequencer and VRF equivalence at VLEN 128",
+    ),
+    (
+        "zvvm_int_exec_v128_cover",
+        "Zvvm integer matrix sequencer reachability at VLEN 128",
+    ),
+    (
+        "zvvm_int_exec_v256_p0_bmc",
+        "Zvvm integer matrix sequencer and VRF equivalence at VLEN 256 (row pair 0)",
+    ),
+    (
+        "zvvm_int_exec_v256_p1_bmc",
+        "Zvvm integer matrix sequencer and VRF equivalence at VLEN 256 (row pair 1)",
+    ),
+    (
+        "zvvm_int_exec_v256_p2_bmc",
+        "Zvvm integer matrix sequencer and VRF equivalence at VLEN 256 (row pair 2)",
+    ),
+    (
+        "zvvm_int_exec_v256_p3_bmc",
+        "Zvvm integer matrix sequencer and VRF equivalence at VLEN 256 (row pair 3)",
+    ),
+    (
+        "zvvm_int_exec_v256_cover",
+        "Zvvm integer matrix sequencer reachability at VLEN 256",
     ),
 ]
 
@@ -17028,9 +17103,9 @@ TWIN_COMPARISONS = {
         gate_inputs=(ID_KILL_READ, "chparam -set VECTOR 0 id_stage"),
         registers=2,
         clock="i_clk",
-        paired_free=1136,
-        gold_only_free=210,
-        gate_only_free=210,
+        paired_free=1144,
+        gold_only_free=234,
+        gate_only_free=234,
         name_free=True,
         hide_wires=ID_KILL_HIDE_WIRES,
         clean_hidden=True,
@@ -17046,9 +17121,9 @@ TWIN_COMPARISONS = {
         gate_inputs=(ID_KILL_READ, "chparam -set VECTOR 1 id_stage"),
         registers=2,
         clock="i_clk",
-        paired_free=1220,
-        gold_only_free=256,
-        gate_only_free=256,
+        paired_free=1228,
+        gold_only_free=280,
+        gate_only_free=280,
         name_free=True,
         hide_wires=ID_KILL_HIDE_WIRES,
         clean_hidden=True,
