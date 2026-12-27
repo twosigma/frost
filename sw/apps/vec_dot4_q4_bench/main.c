@@ -107,9 +107,6 @@ static const uint8_t *kernel_activations;
 enum { FLAG_NX = 1, FLAG_DZ = 8, FLAG_NV = 16 };
 enum { ROUNDING_MODES = 5 };
 
-/* vxrm = 3 and vxsat = 0. The kernels change neither. */
-#define VCSR_SEED 6
-
 /* EXACT:   largest integer sums of both signs, scales whose product is 1.
  * RANDOM:  random weights, activations and scales.
  * SPECIAL: random weights and activations, scales with infinities, NaNs,
@@ -257,25 +254,27 @@ static void check_words(unsigned kernel, struct shape shape)
 
     for (unsigned row = 0; row < shape.rows; row++)
         VT_EQ(words[row], expected[row], kernels[kernel].name);
+    for (unsigned i = 0; i < GUARD_WORDS; i++) {
+        VT_EQ(output[i], GUARD, "word before the output");
+        VT_EQ(words[shape.rows + i], GUARD, "word after the output");
+    }
 }
 
 /* Run one kernel and compare all its results with the reference. */
-static void check_kernel(unsigned kernel, struct shape shape, unsigned rm, unsigned flags)
+static void
+check_kernel(unsigned kernel, struct shape shape, unsigned rm, unsigned flags, unsigned vcsr)
 {
     const unsigned failures = vt_failures;
 
     clear_output();
     /* Nothing here can raise DZ. The kernel must leave it set. */
     VT_CSR_WRITE(fcsr, rm << 5 | FLAG_DZ);
-    VT_CSR_WRITE(vcsr, VCSR_SEED);
+    VT_CSR_WRITE(vcsr, vcsr);
     run_kernel(kernel, shape);
     VT_EQ(VT_CSR_READ(fcsr), rm << 5 | FLAG_DZ | flags, "fcsr");
-    VT_EQ(VT_CSR_READ(vcsr), VCSR_SEED, "vcsr");
+    VT_EQ(VT_CSR_READ(vcsr), vcsr, "vcsr");
     VT_EQ(VT_CSR_READ(vstart), 0, "vstart");
     check_words(kernel, shape);
-    VT_EQ(output[GUARD_WORDS - 1], GUARD, "word before the output");
-    VT_EQ(output[GUARD_WORDS + shape.rows], GUARD, "word after the output");
-
     if (vt_failures != failures) {
         vt_puts("  in ");
         vt_puts(kernels[kernel].name);
@@ -292,6 +291,7 @@ static void check_kernel(unsigned kernel, struct shape shape, unsigned rm, unsig
 static void check_edges(void)
 {
     unsigned long seen = 0;
+    unsigned vcsr_seen = 0;
 
     for (unsigned s = 0; s < sizeof edge_shapes / sizeof edge_shapes[0]; s++) {
         for (unsigned data = 0; data < DATA_SETS; data++) {
@@ -299,9 +299,12 @@ static void check_edges(void)
             reference_dots(edge_shapes[s]);
             for (unsigned rm = 0; rm < ROUNDING_MODES; rm++) {
                 const unsigned flags = reference_words(edge_shapes[s], rm);
+                /* Cover every vxrm and both initial vxsat values within the data sweep. */
+                const unsigned vcsr = (data * ROUNDING_MODES + rm) & 7u;
                 seen |= 1ul << flags;
+                vcsr_seen |= 1u << vcsr;
                 for (unsigned i = 0; i < kernel_count; i++)
-                    check_kernel(i, edge_shapes[s], rm, flags);
+                    check_kernel(i, edge_shapes[s], rm, flags, vcsr);
             }
         }
     }
@@ -310,6 +313,7 @@ static void check_edges(void)
     VT_EQ(seen,
           1ul << 0 | 1ul << FLAG_NX | 1ul << FLAG_NV | 1ul << (FLAG_NV | FLAG_NX),
           "flag results reached");
+    VT_EQ(vcsr_seen, 0xffu, "vcsr seeds reached");
 }
 
 static inline uint64_t read_cycles(void)
@@ -406,7 +410,7 @@ static void run_matrix(struct shape shape, unsigned selected)
     reference_dots(shape);
     const unsigned flags = reference_words(shape, 0);
     for (unsigned i = 0; i < kernel_count; i++)
-        check_kernel(i, shape, 0, flags);
+        check_kernel(i, shape, 0, flags, 0);
 
     for (unsigned i = 0; i < kernel_count; i++) {
         if (!both && i != selected)
