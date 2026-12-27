@@ -1877,7 +1877,7 @@ module csr_file #(
   // ==========================================================================
   // vstart holds an element index below VLMAX, at most VLEN (SEW 8, LMUL 8),
   // so it keeps log2(VLEN) bits; writes keep those low bits (WARL). vl holds
-  // up to VLEN, vtype is {vill, 55'b0, vma, vta, vsew[2:0], vlmul[2:0]}.
+  // up to VLEN. vtype uses bit 63 and bits 7:0. Zvvm also uses bits 62:57.
   localparam int unsigned VstartBits = $clog2(VLEN);
   localparam int unsigned VlBits = $clog2(VLEN) + 1;
   logic [XLEN-1:0] vec_read_value;
@@ -2175,9 +2175,9 @@ module csr_file #(
           if (!menvcfg_stce) mip_stip <= mip_new_value[riscv_pkg::MieStiBit];
           mip_seip <= mip_new_value[riscv_pkg::MieSeiBit];
         end
-        // sip: SSIP is the only S-writable pending bit, and only where
-        // delegated (the RMW base was the masked view, so set/clear forms
-        // cannot leak through a non-delegated bit either).
+        // Writes to sip can change SSIP and LCOFIP independently when
+        // delegated. The counter overflow logic below handles LCOFIP
+        // together with any coincident overflow request.
         riscv_pkg::CsrSip: begin
           if (mideleg_ssi) mip_ssip <= sip_new_value[riscv_pkg::MieSsiBit];
         end
@@ -4164,9 +4164,9 @@ module csr_file #(
           if (!menvcfg_stce) f_old_mip_stip <= csr_new_value[riscv_pkg::MieStiBit];
           f_old_mip_seip <= csr_new_value[riscv_pkg::MieSeiBit];
         end
-        // sip: SSIP is the only S-writable pending bit, and only where
-        // delegated (the RMW base was the masked view, so set/clear forms
-        // cannot leak through a non-delegated bit either).
+        // mvip aliases the software bits. sip can change delegated SSIP
+        // here and delegated LCOFIP in the counter reference below.
+        // With STCE set, writes leave the software STIP bit intact.
         riscv_pkg::CsrMvip: begin
           f_old_mip_ssip <= csr_new_value[1];
           if (!menvcfg_stce) f_old_mip_stip <= csr_new_value[5];
