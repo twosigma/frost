@@ -1,0 +1,35 @@
+[tasks]
+v128_bmc safety w128
+v256_bmc safety w256
+v512_bmc safety w512
+v128_cover witness w128
+v256_cover witness w256
+v512_cover witness w512
+
+[options]
+safety: mode bmc
+witness: mode cover
+depth 18
+timeout 420
+vcd_sim on
+
+[engines]
+safety: btor btormc
+witness: smtbmc boolector
+
+[script]
+w128: read_slang --single-unit -DSYNTHESIS --top vec_vmu_short_formal -GVLEN=128 riscv_pkg.sv vec_vmu.sv vec_vmu_short_formal.sv
+w256: read_slang --single-unit -DSYNTHESIS --top vec_vmu_short_formal -GVLEN=256 riscv_pkg.sv vec_vmu.sv vec_vmu_short_formal.sv
+w512: read_slang --single-unit -DSYNTHESIS --top vec_vmu_short_formal -GVLEN=512 riscv_pkg.sv vec_vmu.sv vec_vmu_short_formal.sv
+hierarchy -top vec_vmu_short_formal
+script free_undefined.ys
+prep -top vec_vmu_short_formal -flatten
+select -assert-count 46 t:$check r:FLAVOR=assert %i
+select -assert-count 3 t:$check r:FLAVOR=cover %i
+safety: chformal -cover -remove
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv
+vec_vmu_short_formal.sv
+free_undefined.ys
