@@ -443,13 +443,16 @@ alone. A halt requested across reset release saves the boot address in `dpc`.
 The module supports 64-bit GPR transfers, 32-bit GPR reads into `data0`
 that preserve `data1`, and an eight-word program buffer. The write-only
 `command` register reads as zero. The module retains the last command for
-autoexec. Unsupported commands and options report `cmderr` 2 even on a
-running hart. A supported command needs a halted, parked hart.
+autoexec. Access Register requires bit 23 to be zero. A set bit 23 or any
+unsupported command or option reports `cmderr` 2 even on a running hart.
+A supported command needs a halted, parked hart.
 
 While a command runs, writes to `abstractcs`, `abstractauto` or `command`,
 and reads or writes of data or program-buffer words set `cmderr` to 1 if
-it was clear. These writes have no other effect. Poll `abstractcs.busy`
-until clear before clearing error bits by writing ones.
+it was clear. These writes have no other effect. The command finishes,
+but the busy error takes precedence over its result even on the last
+busy cycle. Poll `abstractcs.busy` until clear before clearing error bits
+by writing ones.
 Debugger memory accesses run through the program buffer. There is no
 system bus access.
 
@@ -488,8 +491,9 @@ that handshake. Cancellation discards a reply racing with hard reset.
 A write that already took effect stays in effect.
 
 `ndmreset` and SYSRESET reset only the core. Core reset cancels an abstract
-command still waiting for GO acceptance with `cmderr` 4. It also cancels a
-pending resume, including the wait for `dret`, without setting `resumeack`.
+command waiting for GO acceptance with `cmderr` 4 unless a busy error
+takes precedence. It also cancels a pending resume, including the wait
+for `dret`, without setting `resumeack`.
 An acknowledgement from an earlier completed resume survives core reset
 until the next `resumereq`.
 
@@ -518,9 +522,10 @@ already in Debug Mode when the stop arrived. `haltsum0` reads 0. The hart
 refuses halt and step requests after the stop, in every configuration. An
 otherwise supported abstract command written while the hart is unavailable
 sets `cmderr` 4 without starting. A command in flight when the stop arrives
-ends the same way, so `abstractcs.busy` clears. A `resumereq` write without
-`haltreq` clears the resume acknowledge and starts no resume. A resume
-in flight when the stop arrives ends with the acknowledgement still 0.
+clears `abstractcs.busy` and reports 4 unless a busy error takes precedence.
+A `resumereq` write without `haltreq` clears the resume acknowledge and
+starts no resume. A resume in flight when the stop arrives ends with
+the acknowledgement still 0.
 `haltreq` remains at the level the debugger wrote, so a set `haltreq`
 halts the hart once the reset has cleared the stop. System reset, `ndmreset`,
 SYSRESET and the DDR or fabric reset clear the stop. Clearing `dmactive`

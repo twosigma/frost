@@ -33,7 +33,7 @@
  * GO waits for a clean slice. GO and its target pass through a register.
  * Acknowledgement, module reset, ndmreset, core reset or fatal stop clears GO
  * on that clock edge. The command completes when the hart parks again.
- * Exceptions other than ebreak set cmderr 3.
+ * Exceptions other than ebreak set cmderr 3 unless a busy error takes priority.
  * Unless haltreq is set in the same write, resumereq redirects a halted
  * hart to the resume word. dret leaves Debug Mode, then resumeack asserts.
  * The dret can also be that of a program a deactivation left running in Debug
@@ -47,10 +47,11 @@
  * it reads as unavailable until the reset that clears the stop: dmstatus
  * unavail, not running and not halted (haltsum0 reads 0), also when it was
  * already in Debug Mode. A supported command written then reports cmderr
- * 4. A command in flight ends with cmderr 4 and busy clear. A resumereq
- * without haltreq clears resumeack and starts no resume, and a resume in
- * flight ends with resumeack still 0. haltreq stays a level the module
- * keeps: the hart ignores it while stopped and halts on it after the reset.
+ * 4. An interrupted command clears busy and reports 4 unless a busy
+ * error takes priority. A resumereq without haltreq clears resumeack
+ * and starts no resume. A resume in flight ends with resumeack still 0.
+ * The hart ignores the stored haltreq level while stopped and halts on
+ * it after reset.
  *
  * Register map (DMI addresses): data0/1 0x04-0x05, dmcontrol 0x10, dmstatus
  * 0x11, hartinfo 0x12 (nscratch 2, dataaccess 0, datasize 1, dataaddr
@@ -58,8 +59,8 @@
  * abstractauto 0x18, progbuf0-7 0x20-0x27, haltsum0 0x40; everything else
  * reads zero and ignores writes (sbcs = 0 advertises no system bus).
  * cmderr: 1 busy (an access collided with a running command), 2 not
- * supported (only access register commands without postincrement are
- * accepted, and a transfer must target a GPR at 64 bits, or 32 bits for a
+ * supported (Access Register requires bit 23 and postincrement clear,
+ * and a transfer must target a GPR at 64 bits, or 32 bits for a
  * read), 3 exception (the command's code trapped), 4 halt/resume (the hart
  * was not halted and parked, or was resuming), 7 other (the store mirror
  * overflowed during the command, see debug_slice_writer). dmactive = 0 holds
@@ -70,8 +71,9 @@
  * and it resets this module too, dmactive included. Debug Spec 0.13.2
  * section 3.2 resets the module only at power-up and while dmactive is 0; on
  * an FPGA these resets serve as power-up. A core-only reset aborts resumes
- * and commands awaiting GO acceptance (cmderr 4). ndmreset does so while it
- * is set, without waiting for i_core_in_reset, so a resumereq in the same
+ * and commands awaiting GO acceptance (cmderr 4 unless a busy error
+ * takes priority). ndmreset does so as soon as it is set, without
+ * waiting for i_core_in_reset, so a resumereq in the same
  * write raises no GO. That write also leaves resumeack clear, unless haltreq
  * suppresses the resume, even when an earlier resume completes on its edge.
  * An accepted command can still finish on re-park after SYSRESET.
@@ -363,7 +365,7 @@ module debug_module #(
   assign cmd_regno = cmd_value[15:0];
 
   logic cmd_unsupported;
-  assign cmd_unsupported = (cmd_type != 8'd0) || cmd_postinc ||
+  assign cmd_unsupported = (cmd_type != 8'd0) || cmd_value[23] || cmd_postinc ||
       (cmd_transfer && ((cmd_regno[15:5] != 11'h080) ||  // GPRs x0..x31 only
       (cmd_aarsize != 3'd2 && cmd_aarsize != 3'd3) || (cmd_write && cmd_aarsize != 3'd3)));
 
@@ -455,6 +457,11 @@ module debug_module #(
       (addr == AddrData0 || addr == AddrData1 || sel_progbuf)) ||
       (dmi_write && (addr == AddrCommand || addr == AddrAbstractcs || addr == AddrAbstractauto));
 
+  // A busy collision, including one on the last busy edge, hides the
+  // executing command's error. The command itself must still finish.
+  logic report_cmd_error;
+  assign report_cmd_error = (cmderr_q == CmderrNone) && !busy_access;
+
   logic [SliceWords-1:0] coherent_dirty_next;
   always_ff @(posedge i_clk) begin
     if (i_rst || dm_clear) begin
@@ -540,8 +547,10 @@ module debug_module #(
         CmdCheck: begin
           // The extra cycle catches a refused mirror push in the park cycle.
           // i_cmd_err and overflow_seen_q retain earlier errors.
-          if (i_cmd_err) cmderr_q <= CmderrException;
-          else if (overflow_seen_q || i_slice_overflow) cmderr_q <= CmderrOther;
+          if (report_cmd_error) begin
+            if (i_cmd_err) cmderr_q <= CmderrException;
+            else if (overflow_seen_q || i_slice_overflow) cmderr_q <= CmderrOther;
+          end
           cmd_state_q <= CmdIdle;
         end
         default: cmd_state_q <= CmdIdle;
@@ -554,7 +563,7 @@ module debug_module #(
         if (cmd_state_q == CmdSync || cmd_state_q == CmdGo ||
             (i_hart_fatal_stop &&
              (cmd_state_q == CmdWaitStart || cmd_state_q == CmdWaitDone))) begin
-          if (cmderr_q == CmderrNone) cmderr_q <= CmderrHaltResume;
+          if (report_cmd_error) cmderr_q <= CmderrHaltResume;
           cmd_state_q <= CmdIdle;
         end
         // Losing Debug Mode to reset or fatal stop is not a DRET.

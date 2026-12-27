@@ -8840,7 +8840,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "DMI reset, activation, resume acknowledgement, GO cancellation on reset and "
             "deactivation, first halt after publication and dirty-word priority, "
-            "busy errors, slice stalls and program-buffer store lanes"
+            "busy error priority, Access Register bit 23, slice stalls and "
+            "program-buffer store lanes"
         ),
         verilator_extra_args=("--assert",),
     ),

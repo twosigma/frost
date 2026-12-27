@@ -558,6 +558,77 @@ async def test_busy_error_survives_clear_until_idle(dut: Any) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(halted=(False, True), transfer=(False, True))
+async def test_access_register_reserved_bit(
+    dut: Any, halted: bool, transfer: bool
+) -> None:
+    """A nonzero Access Register bit 23 must fail before transfer or postexec."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    await _go_edge(dut, i_debug_mode=int(halted), i_parked=int(halted))
+    # Execute the program buffer with or without a preceding write to x5.
+    command = 0x0037_1005 if transfer else COMMAND_POSTEXEC
+    dut.i_slice_req_ready.value = 0
+    await _request(dut, OP_WRITE, DM_COMMAND, command | (1 << 23))
+    assert await _abstractcs(dut) == (0, 2)
+    assert not dut.o_slice_req_valid.value and not dut.o_go.value
+    # A supported request cannot get past the sticky error.
+    await _request(dut, OP_WRITE, DM_COMMAND, command)
+    assert await _abstractcs(dut) == (0, 2)
+    await _clear_cmderr(dut)
+    dut.i_slice_req_ready.value = 1
+    if halted:
+        await _prepare_go(dut, resume=False, command=command)
+        assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+        await _complete_go(dut, resume=False)
+        assert await _abstractcs(dut) == (0, 0)
+    else:
+        await _request(dut, OP_WRITE, DM_COMMAND, command)
+        assert await _abstractcs(dut) == (0, CMDERR_HALT_RESUME)
+
+
+@cocotb.test()
+@cocotb.parametrize(
+    result=("exception", "overflow", "stop"),
+    collision=("none", "executing", "completion"),
+)
+async def test_busy_error_at_completion(dut: Any, result: str, collision: str) -> None:
+    """A second command during busy takes precedence over the first command's error."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    await _prepare_go(dut, resume=False, command=COMMAND_POSTEXEC)
+    assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+    await _go_edge(dut, i_go_taken=1)
+    await _go_edge(dut, i_go_taken=0, i_parked=0)
+    second = 0x0032_1005  # Read x5 at XLEN.
+    if collision == "executing":
+        await _request(dut, OP_WRITE, DM_COMMAND, second)
+    assert (await _abstractcs(dut))[0] == 1
+    if result == "stop":
+        # _abstractcs returns on a falling edge. Advance past the next
+        # rising edge so _request drives valid before the stop is sampled.
+        await _go_edge(dut)
+        dut.i_hart_fatal_stop.value = 1
+    else:
+        # The final busy cycle checks the re-park result and mirror overflow.
+        await _go_edge(
+            dut,
+            i_parked=1,
+            i_cmd_err=int(result == "exception"),
+            i_slice_overflow=int(result == "overflow"),
+        )
+    if collision == "completion":
+        await _request(dut, OP_WRITE, DM_COMMAND, second)
+    else:
+        await _go_edge(dut)
+    status = {"exception": 3, "overflow": 7, "stop": CMDERR_HALT_RESUME}
+    assert await _abstractcs(dut) == (0, status[result] if collision == "none" else 1)
+    assert not dut.o_go.value and not dut.o_slice_req_valid.value
+    await _clear_cmderr(dut)
+    assert await _abstractcs(dut) == (0, 0)
+
+
+@cocotb.test()
 async def test_program_buffer_byte_lanes(dut: Any) -> None:
     """Only selected program-buffer bytes change and no mirror is reissued."""
     await _setup(dut)
