@@ -31,6 +31,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
 from cocotb_tests.boundary import Bins, masks
+from cocotb_tests.clock_start import start_clock_low
 
 
 def pack(values: list[int], width: int) -> int:
@@ -45,8 +46,7 @@ async def unwritten_reads(dut: Any) -> None:
     width = len(dut.i_wdata) // nw
     nr = len(dut.o_rdata) // width
     abits = len(dut.i_waddr) // nw
-    dut.i_we.value = 0
-    Clock(dut.i_clk, 2, unit="ns").start(start_high=False)
+    start_clock_low(dut, 2, i_we=0)
 
     async def read(rows: list[int]) -> int:
         dut.i_raddr.value = pack(rows, abits)
