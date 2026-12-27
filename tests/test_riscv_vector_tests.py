@@ -20,10 +20,10 @@ The suite's Go generator splits each instruction form into assembly programs.
 Spike then runs each test once to record the expected results,
 the merger folds them into the test, and the finished test checks itself. The
 image carries the generator, merger and patcher in /opt/riscv-vector-tests
-(override with RISCV_VECTOR_TESTS_DIR). The unordered FP sums may add in any
-order, so before Spike records their results rvv_sum_operands.py gives them
-operands for which every order has one answer, and a check of fflags. Run in
-the frost image from the repository root:
+(override with RISCV_VECTOR_TESTS_DIR). Before Spike records the unordered FP
+sums, rvv_sum_operands.py gives cases with vl > 0 operands with one result and
+one flag set across reduction trees. Every sum checks fflags. Run the commands
+below from the repository root in the frost image.
 
     ./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --pattern '^vadd\.vv$'
     ./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --vlen 256 --shard 1/20
@@ -1592,9 +1592,48 @@ def test_sum_operands_have_one_answer(sew: int, dw: int) -> None:
                 if kind in ("invalid", "quiet_nan", "signaling_nan"):
                     assert value == canonical, what
                 if kind == "overflow":
-                    assert flags == 0x05 if sew == dw else flags & 0x01, what
+                    negative = bool(seed >> (dw - 1))
+                    away = rvv_sum_operands.RDN if negative else rvv_sum_operands.RUP
+                    expected = 0x05 if sew == dw or rm == away else 0x01
+                    assert flags == expected, what
                 else:
                     assert flags == raised.get(kind, 0), what
+
+
+@pytest.mark.parametrize("sew,dw", [(16, 16), (32, 32), (64, 64), (16, 32), (32, 64)])
+def test_sum_sticky_avoids_repeated_rmm_rounding(sew: int, dw: int) -> None:
+    """Keep a sticky RMM perturbation from growing at halfway rounds."""
+    rng = random.Random(f"sum RMM perturbation {sew} {dw}")
+    sign_bit = 1 << (dw - 1)
+    for count in (1, 6, 64, 128, 256):
+        for _ in range(4):
+            seed, elements = rvv_sum_operands.operands(
+                "sticky", rng, sew, dw, count, rvv_sum_operands.RMM
+            )
+            leaves, _ = _sum_leaves(seed, elements, sew, dw)
+            tiny, *large = sorted(leaves, key=lambda value: value & (sign_bit - 1))
+            assert all((value ^ tiny) & sign_bit for value in large)
+
+
+@pytest.mark.parametrize("sew,dw", [(16, 32), (32, 64)])
+def test_sum_widening_avoids_repeated_nearest_rounding(sew: int, dw: int) -> None:
+    """At the end of the wider range, use one perturbation with one set bit."""
+    rng = random.Random(f"sum range end {sew} {dw}")
+    rmm = rvv_sum_operands.RMM
+    fraction_mask = (1 << rvv_sum_operands.FORMATS[sew][1]) - 1
+    sign_bit = 1 << (sew - 1)
+    for count in (1, 6, 64, 128, 256):
+        for rm in (rvv_sum_operands.RNE, rmm):
+            seed, elements = rvv_sum_operands.operands(
+                "overflow", rng, sew, dw, count, rm
+            )
+            nonzero = [value for value in elements if value & (sign_bit - 1)]
+            assert len(nonzero) == 1
+            (tiny,) = nonzero
+            magnitude = tiny & (sign_bit - 1)
+            assert magnitude < rvv_sum_operands.infinity(0, sew)
+            assert not magnitude & fraction_mask
+            assert ((seed >> (dw - 1)) != bool(tiny & sign_bit)) == (rm == rmm)
 
 
 @needs_suite
