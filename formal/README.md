@@ -389,6 +389,12 @@ The transition proofs check local invariants with recurrent reset.
 The phase, stream and refill proofs compare each 32-bit slice's word,
 position and load enable with the shared decision. This includes an
 inductive check that a missed take preserves all three banks.
+In `vec_fp_refill_identity` the two-lane induction with read-ahead
+checks that only the selected single-precision FMA enters predecode,
+no dedicated BF16 snapshot is active or installed, and no rolling
+group has just one beat. These are asserted invariants. In particular,
+an installed BF16 snapshot could otherwise explain skipping the
+address stage after a rejected response in an arbitrary induction state.
 The bounded traces check additional reset-to-drain schedules. The stream
 and fixed-service models have symbolic arithmetic results and flags.
 The service model uses nine clocks for a native FMA, eleven for

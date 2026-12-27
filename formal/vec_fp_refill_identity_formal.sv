@@ -29,6 +29,7 @@ module vec_fp_refill_identity_formal #(
     input logic [3:0][255:0] arbitrary_data,
     input logic [3:0] fault
 );
+  localparam logic [31:0] Instruction = {6'h2c, 1'b1, 5'd12, 5'd4, 3'd1, 5'd8, 7'h57};
   logic past = 0;
   logic [6:0] cycle;
   wire rst = !past || (LOCAL_CHECK && reset);
@@ -92,7 +93,7 @@ module vec_fp_refill_identity_formal #(
       .i_clk(clk),
       .i_rst(rst),
       .i_valid(valid),
-      .i_insn({6'h2c, 1'b1, 5'd12, 5'd4, 3'd1, 5'd8, 7'h57}),
+      .i_insn(Instruction),
       .i_overlap(1),
       .i_sew(2),
       .i_vl(32),
@@ -144,6 +145,14 @@ module vec_fp_refill_identity_formal #(
     end
     if (past && !rst) begin
       p_phase : assert (dut.issue_q == (dut.state == 15));
+      if (EXPECT_ROLLING) begin
+        // Only this FMA can enter PRE. A saved BF16 snapshot from a
+        // different instruction would let STREAM skip the retry address.
+        p_decode : assert (dut.state != 1 || dut.insn_q == Instruction);
+        p_no_bf : assert (!dut.bf_roll_q && !dut.bf_roll_installed_q);
+        // A two-lane reader never uses single-beat read-ahead.
+        p_two_lane_pairs : assert (!(dut.roll_q || dut.roll_retry_q) || dut.last_pair_q != 3'd0);
+      end
       // In an arbitrary induction state a local word or position copy
       // could disagree with the shared decision. Prove the relation on
       // every edge so that a missed take also holds every data slice.
