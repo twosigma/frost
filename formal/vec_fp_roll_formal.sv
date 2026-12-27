@@ -253,10 +253,18 @@ module vec_fp_roll_formal #(
     end
   end
   if (!LOCAL_CHECK) begin : g_walk
-    logic [7:0] idx;
+    logic [7:0] idx, launches;
     logic canceled;
     wire op_4 = (LANES == 4) && (shape != 4'd6);
     wire [7:0] step_w = op_4 ? 8'd4 : 8'd2;
+    // Ordinary masked reads skip empty pairs. In the repeated f3 mask
+    // each hole is exactly one pair, followed by two active elements.
+    // Rolling reads visit every position even after a canceled request.
+    wire [7:0] next_idx = idx + step_w;
+    wire skip_pair = !vec_pkg::FpRolling && !op_4 && next_idx < vl && !(|v0[next_idx+:2]);
+    // The final partial pair keeps its low element, so every mask byte
+    // contributes three launches in the ordinary two-lane walks.
+    wire count_ok = vec_pkg::FpRolling || launches == (maximum >> 3) * 8'd3;
     wire [7:0] word_index = idx >> (5 - dest);
     wire [7:0] a_index = idx >> (5 - aw_w);
     wire [7:0] b_index = idx >> (5 - bw_w);
@@ -276,16 +284,18 @@ module vec_fp_roll_formal #(
     always @(posedge clk) begin
       if (rst) begin
         idx <= 0;
+        launches <= 0;
         canceled <= 0;
       end else begin
-        if (step) idx <= idx + step_w;
+        if (step) idx <= next_idx + (skip_pair ? 8'd2 : 8'd0);
+        if (dut.stream_launch) launches <= launches + 1'b1;
         if (cancel) canceled <= 1;
         if (dut.state == 7) canceled <= 0;
         if (valid) assert (ready);
         if (dut.issue_q) begin
           p_index : assert (dut.idx_q == idx && idx < vl);
           p_active : assert (dut.stream_active_q == live);
-          p_empty : assert (live != 0 || (step && !dut.stream_launch));
+          p_empty : assert (live != 0 || (vec_pkg::FpRolling && step && !dut.stream_launch));
           p_mode : assert (dut.roll_q == (vec_pkg::FpRolling && !canceled));
           for (int k = 0; k < int'(LANES); k++) begin
             assert (!(k < 2 || op_4) || dut.stream_a_q[k] == (dest_a_s ? exp_c : exp_a));
@@ -308,11 +318,15 @@ module vec_fp_roll_formal #(
           p_b : assert (!uses_b_s || addr[1] == 24 + (dut.addr_tag_q.word_idx >> (dest - bw_w)));
           p_d : assert (addr[2] == 16 + dut.addr_tag_q.word_idx);
         end
-        p_drain : assert (t < 140 || (idx == maximum && idle && !we));
+        p_drain : assert (t < 140 || (idx == maximum && count_ok && idle && !we));
         c_q2 : cover (dest == 3 && dut.issue_q && word_index == 7);
         c_q4 : cover (dest == 2 && dut.issue_q && word_index == 7);
         c_q8 : cover (dest == 1 && dut.issue_q && word_index == 7);
-        c_empty : cover (step && live == 0);
+        if (vec_pkg::FpRolling) begin
+          c_empty : cover (step && live == 0);
+        end else begin
+          c_skip : cover (step && dut.idx_q == 4 && idx == 4 && launches == 1 && live == 3);
+        end
         c_tail :
         cover (LANES == 4 ? (step && idx + step_w > vl && (|live)) :
                (step && live == 1 && idx + 1 == vl));

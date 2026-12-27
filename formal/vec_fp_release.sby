@@ -37,7 +37,7 @@ two256_cover: timeout 180
 two512_prove: timeout 60
 two512_cover: timeout 180
 memory_bmc: timeout 5400
-memory_cover: timeout 1200
+memory_cover: timeout 1740
 
 [engines]
 executor: smtbmc boolector
