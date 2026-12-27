@@ -35,12 +35,21 @@ smoke = importlib.import_module("cocotb_tests.test_random_start_smoke")
 def test_seed_sets_rotate_and_keep_reproducible_prefixes() -> None:
     """Changing the job rotates seeds without changing a replayed prefix."""
     first = sweep.startup_seeds("run-job-a", 16)
+    assert len(first) == 16
     assert first == sweep.startup_seeds("run-job-a", 201)[:16]
     assert set(first).isdisjoint(sweep.startup_seeds("run-job-b", 16))
-    assert all(0 < seed < 2**31 for seed in first)
-    assert sweep.startup_seeds(sweep.DEFAULT_BASE, 16) == sweep.startup_seeds(
-        sweep.DEFAULT_BASE, 16
-    )
+
+    # Pin draws across the short sweep boundary and at the last full-sweep
+    # index. Reusing one seed for the whole job also gives a stable prefix.
+    for base, expected in (
+        ("run-job-a", [1172051788, 1936323545, 390878990, 127927553, 757716395]),
+        ("run-job-b", [987786092, 424111038, 1121629545, 1890431256, 129093857]),
+        (sweep.DEFAULT_BASE, [234030759, 264148630, 248317010, 1704594034, 377702611]),
+    ):
+        seeds = sweep.startup_seeds(base, 201)
+        assert len(seeds) == len(set(seeds)) == 201
+        assert all(0 < seed < 2**31 for seed in seeds)
+        assert [seeds[i] for i in (0, 1, 15, 16, 200)] == expected
 
 
 @pytest.mark.parametrize(
