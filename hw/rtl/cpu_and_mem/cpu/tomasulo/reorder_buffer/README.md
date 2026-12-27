@@ -89,6 +89,14 @@ order, which retirement and checkpoint age comparisons rely on. Slot 2
 allocates only with slot 1, and only when two entries are free
 (`full_for_2`). Allocation is gated off in flush cycles.
 
+The flip-flops that hold the instruction class for retirement use one
+write enable per entry. Consecutive tags have opposite parity, even when
+the second tag wraps to zero. The low bit of the tail therefore selects
+which slot supplies the even entries and which supplies the odd ones.
+Each entry accepts slot 1 at the tail or slot 2 at the next tag, subject
+to the same allocation and flush checks as the metadata RAM. A valid bit
+qualifies each entry, so the class bits need no reset.
+
 Dispatch stalls on registered full flags (`o_full`, `o_full_for_2`, and the
 `full` field of each allocation response). They count this cycle's
 allocations but not its retirements, so they err toward stalling; on a flush
