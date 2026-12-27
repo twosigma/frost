@@ -693,3 +693,95 @@ async def test_full_window_forward_then_recover(dut: Any, recovery: str) -> None
     assert (
         port.empty and not dut.o_issue_staged.value and not dut.o_issue_2_staged.value
     )
+
+
+@cocotb.test()
+async def test_four_wake_sources_on_one_edge(dut: Any) -> None:
+    """Both ports capture ALU forwards and both CDB lanes on the same edge."""
+    iface = await setup_rs(dut)
+    mask = (1 << 64) - 1
+    # Two producers issue first: tag 2 on port 0 (ALU lane 0) and tag 3 on
+    # port 1 (lane 1). Tags 20 and 21 belong to units outside the station
+    # and arrive on CDB lanes 0 and 1 on the edge after the producers issue.
+    left = (0x7FFF_FFFF_0000_0010, 0x0123_4567_89AB_CDEF)
+    right = (0x0000_0001_FFFF_FFF0, 0xF0F0_0F0F_1234_5678)
+    words = {
+        "b0": (left[0] + right[0]) & mask,
+        "b1": left[1] ^ right[1],
+        "c0": 0x8000_0000_C0C0_0000,
+        "c1": 0x4000_0000_C1C1_0001,
+    }
+    tags = {"b0": 2, "b1": 3, "c0": 20, "c1": 21}
+    order = ("b0", "b1", "c0", "c1")
+    # Each source feeds each of the four operand positions once, beside a
+    # different source. Two more cases wake both operands from one result.
+    cases = [tuple(order[(k + n) % 4] for n in range(4)) for k in range(4)]
+    cases += [("c1", "c1", "b0", "b0"), ("c0", "b1", "c0", "b1")]
+    for case in cases:
+        await iface.reset_dut()
+        dut.i_b2b_allow.value = 1
+        dut.i_b2b_allow_next.value = 1
+        dut.i_rob_head_tag.value = 16
+        dut.i_fu_ready.value = 0
+        dut.i_fu_ready_2.value = 0
+        iface.drive_dispatch(
+            rob_tag=2,
+            op=OPS["ADD"],
+            src1_ready=True,
+            src1_value=left[0],
+            src2_ready=True,
+            src2_value=right[0],
+        )
+        iface.drive_dispatch_2(
+            intent_1=True,
+            rob_tag=3,
+            op=OPS["XOR"],
+            src1_ready=True,
+            src1_value=left[1],
+            src2_ready=True,
+            src2_value=right[1],
+        )
+        await iface.step()
+        for drive, tag, (src1, src2) in (
+            (iface.drive_dispatch, 4, case[:2]),
+            (lambda **kw: iface.drive_dispatch_2(intent_1=True, **kw), 5, case[2:]),
+        ):
+            drive(
+                rob_tag=tag,
+                op=OPS["ADD"],
+                src1_ready=False,
+                src1_tag=tags[src1],
+                src2_ready=False,
+                src2_tag=tags[src2],
+            )
+        await iface.step()
+        iface.clear_dispatch()
+        iface.clear_dispatch_2()
+        assert iface.count == 4
+
+        dut.i_fu_ready.value = 1
+        dut.i_fu_ready_2.value = 1
+        await iface.step()
+        assert iface.read_issue()["rob_tag"] == 2 and read_issue2(dut)["rob_tag"] == 3
+
+        dut.i_b2b_value.value = words["b0"]
+        dut.i_b2b_value_2.value = words["b1"]
+        iface.drive_cdb(tags["c0"], words["c0"])
+        iface.drive_cdb_2(tags["c1"], words["c1"])
+        await iface.step()
+        dut.i_b2b_value.value = 0
+        dut.i_b2b_value_2.value = 0
+        iface.clear_cdb()
+        iface.clear_cdb_2()
+        for packet, tag, (src1, src2) in (
+            (iface.read_issue(), 4, case[:2]),
+            (read_issue2(dut), 5, case[2:]),
+        ):
+            assert packet["valid"] and packet["rob_tag"] == tag, (case, packet)
+            assert (packet["src1_value"], packet["src2_value"]) == (
+                words[src1],
+                words[src2],
+            ), (case, tag, hex(packet["src1_value"]), hex(packet["src2_value"]))
+        assert iface.empty
+        await iface.step()
+        assert not iface.issue_valid and not read_issue2(dut)["valid"]

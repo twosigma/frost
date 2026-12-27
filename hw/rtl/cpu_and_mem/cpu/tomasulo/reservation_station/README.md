@@ -596,6 +596,8 @@ station does:
   INT_RS configuration. With all 16 rows full it forwards to a branch and a
   shift, holds the shift, and then cuts, resets or drains while CDB results
   arrive for the older rows.
+  Both issue ports also capture ALU forwards from both lanes and both CDB
+  lanes on one edge, each source in each operand position.
 - `rs_b2b_wakeup` (formal) builds INT_RS with back-to-back wakeup and the two
   ALU shims that compute its forwarded results, with four entries for the
   bounded checks (`bmc`, `bmc_age_p1`) and eight for the covers (`cover`,
