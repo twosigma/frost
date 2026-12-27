@@ -236,6 +236,10 @@ always_ff @(posedge i_clk) first_state <= initial_state;
     end \
   end
 
+// Check the current FIFO even when the old executor uses a different
+// issue clock. The separate control induction uses the same assertions.
+`include "bf16_tag_checks.svh"
+
 // The executor.
 if (1) begin : g_executor
   `CLEARED(`EXEC_CLEARED(gold), `EXEC_CLEARED(dut))

@@ -141,5 +141,6 @@ bf16_reference/baseline_vec_fp_exec.sv
 bf16_reference/baseline_fp_engine.sv
 bf16_off_equiv.sv
 bf16_off_state.svh
+bf16_tag_checks.svh
 initial_state.v
 free_undefined.ys

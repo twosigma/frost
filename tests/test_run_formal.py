@@ -12330,6 +12330,11 @@ LOCAL_FORMAL_TARGETS.extend(
             ),
         ),
         FormalTarget(
+            "bf16_off_control.sby",
+            "Two-lane non-iterative issue and registered FP tag head",
+            tasks=("prove", "cover"),
+        ),
+        FormalTarget(
             "bf16_off_equiv.sby",
             "Frozen decoder, geometry, scalar engine and vector executor comparison",
             tasks=(
@@ -18263,6 +18268,26 @@ def test_registered_formal_input_contracts() -> None:
     assert not HIGH_IMPEDANCE_PENDING, (
         "registered proofs require an empty predicate exemption list"
     )
+
+
+def test_bf16_off_control_profile() -> None:
+    """Keep the independent tag proof on the default comparison profile."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    reference = sby_config.source(directory / "bf16_off_equiv.sby")
+    control = sby_config.source(directory / "bf16_off_control.sby")
+    induction = reference.task("bf16_absent_prove")
+
+    def profile(commands: list[list[str]]) -> list[str]:
+        (reader,) = [cmd for cmd in commands if cmd[0] == "read_slang"]
+        return [word for word in reader if word.startswith("-D")]
+
+    expected = profile(induction.commands(directory))
+    assert "-DFROST_VEC_FP_ROLLING=0" in expected
+    for task in ("prove", "cover"):
+        check = control.task(task)
+        assert profile(check.commands(directory)) == expected
+        for path in ("vec_fp_exec.sv", "vec_fp_lane.sv", "bf16_tag_checks.svh"):
+            assert check.files[path] == induction.files[path]
 
 
 def test_bf16_timeout_reporting() -> None:
