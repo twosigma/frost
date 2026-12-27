@@ -640,6 +640,10 @@ The `perf_counter_aggregator` cocotb bench checks event counting, snapshots,
 the preceding cache bank, and out-of-range selects; `perf_csr_half` checks the
 CSR read path against a plain full-width read and predicts commit qualification,
 selector latency and snapshot contents from raw requests and event inputs.
+It also checks a pair of simultaneous HPM overflows when software writes
+one event or count on the wrapping edge. The pre-write OF bit controls
+the interrupt request for a wrapping count. A selector write installs the
+new OF bit, while a count write replaces the increment.
 `perf_off_test` and the `csr_file` task `bmc_perf_off` check the build without
 counters. The component cache benches check hit and miss accounting, maintenance
 exclusion, and the L2's write-fill and write-wait events. The coherent cluster
