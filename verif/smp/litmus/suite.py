@@ -16,9 +16,9 @@
 
 Each test names the values it observes in its final condition.  An outcome is
 written as one character per observed value: a digit, or the name of a location for
-its address.  ``allowed`` lists every outcome that RVWMO admits and ``forbidden``
-every other combination of the listed values.  The tables are written by hand, from
-the ISA manual's own litmus tests where it has one, and
+its address. ``allowed`` lists the outcomes the solver must admit.
+``forbidden`` lists outcomes selected for rejection checks. The tables are
+written by hand, drawing on the ISA manual's litmus tests where available, and
 ``tests/test_smp_order.py`` compares them with the solver.
 """
 

@@ -4065,7 +4065,9 @@ package riscv_pkg;
 
   // Rounding policy for admitted OPFVV/OPFVF encodings. Legality, including
   // the available precisions, is checked separately. Exact widenings can
-  // still signal invalid. Reciprocal estimate needs frm on overflow.
+  // still signal invalid. BF16 widening (selector 13) checks frm;
+  // FP widening (selector 12) is mode-independent. Reciprocal estimate
+  // needs frm on overflow.
   function automatic logic vector_fp_uses_frm(input logic [31:0] insn);
     case (insn[31:26])
       6'h04, 6'h05, 6'h06, 6'h07, 6'h08, 6'h09, 6'h0a, 6'h0e, 6'h0f, 6'h10,

@@ -16,9 +16,10 @@
 
 // Read slots of full packed dots issued back to back, after a gap, or as the
 // first operation. Register file data is arbitrary except two clocks after an
-// announced slot, where each word names its register and lane. Every product
-// input and every destination beat must still come from its own row, and an
-// independent beat counter fixes the slot, write and handoff clocks.
+// announced slot, where each word names its register and lane. Induction
+// admits a new dot at every legal handoff and checks the low 32 bits of each
+// product input and every destination lane. The cover task zeroes unannounced
+// data. An independent beat counter fixes the slot, write and handoff clocks.
 module vec_mul_lane (
     input  logic                     i_clk,
     input  logic                     i_rst,

@@ -658,7 +658,7 @@ control: chformal -assert2assume c:p_bounded_rd_store_match
 # Partition coh_l1d_multi_bmc into seven disjoint subsets with no assumptions
 # between them: 12 hold/local-atomic/endpoint-distinctness + 59 early unnamed
 # (71), 9 atomic, 19 store, 14 grant, 8 acquire/request, 37 path/read/shadow +
-# 16 4xxx unnamed (53), and the remaining 38 unnamed assertions in
+# 16 unnamed path checks (53), and the remaining 38 unnamed assertions in
 # coh_l1d_multi_bmc.
 multiparts: select -assert-count 212 t:$check r:FLAVOR=assert %i
 multihold: select -assert-count 71 t:$check r:FLAVOR=assert %i c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data c:p_local_addr_stable c:p_local_read_stable c:p_local_size_stable c:p_local_tag_stable c:p_local_way_stable c:p_bounded_local_atomic_idle c:p_bounded_ep_distinct %u %u %u %u %u %u %u %u %u %u %u %i t:$check r:FLAVOR=assert %i c:p_* %d a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* c:$assert$coherence_l1d.sv:2* %u %u %u %u %i %u

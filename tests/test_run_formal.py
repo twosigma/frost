@@ -3826,8 +3826,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_due.sby",
-        "The FP read-ahead position and BF16 narrowing row strides agree with the next state, "
-        "with both read-ahead paths, without port sharing, and without BF16 read-ahead",
+        "Four-lane FP read-ahead phase and BF16 narrowing row strides. Checks the default, "
+        "pairing disabled, and the two-lane BF16 read-ahead option set to zero",
         tasks=(
             "prove",
             "cover",
@@ -12104,7 +12104,7 @@ LOCAL_FORMAL_TARGETS.extend(
         ),
         FormalTarget(
             "bf16_mac_equiv.sby",
-            "Exact integer results, flags, acceptance, kill and latency for BF16 mac",
+            "BF16 multiply-add operand routing, lane result, flags and return age",
             tasks=("bmc1", "bmc", "prove", "cover"),
         ),
     ]
