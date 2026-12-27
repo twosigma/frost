@@ -4435,3 +4435,50 @@ async def test_zvvm_tile_elements_across_pages(dut: Any) -> None:
                     checked += 1
     dut._log.info("%d faulting pages checked", checked)
     assert checked == {128: 116, 256: 124}[vlen]
+
+
+@cocotb.test()
+async def test_mask_and_whole_store_restart(dut: Any) -> None:
+    """Restart byte stores with the skipped prefix on an unmapped page."""
+    vlenb = len(dut.i_vrf_read_data) // 8
+    data = bytes(range(0x20, 0x20 + 2 * vlenb))
+    regs = {
+        8: int.from_bytes(data[:vlenb], "little"),
+        9: int.from_bytes(data[vlenb:], "little"),
+    }
+    # vsm.v v8,(a0) has three bytes at vl=17. vs2r.v v8,(a0) uses both
+    # registers even at vl=0. The last two bytes start on the next page.
+    for insn, vl, evl in ((0x02B50427, 17, 3), (0x22850427, 0, 2 * vlenb)):
+        start = evl - 2
+        for restart, error in ((start, None), (start, 1), (evl, None)):
+            res = await _uncached_case(
+                dut,
+                insn=insn,
+                base=0x401000 - start,
+                vl=vl,
+                vlmul=1,
+                vstart=restart,
+                eew_log2=0,
+                store=1,
+                store_vregs=regs,
+                translate=1,
+                page_map={0x400: {"fault_kind": 2}, 0x401: {"ppn": 0x18}},
+                bus_err_beat=error,
+                port_ready_mod=3,
+            )
+            where = (hex(insn), restart, error)
+            assert not res["cached_descs"] and not res["vrf_writes"], where
+            if error is None:
+                assert res["exc"] is None and res["freed"], (where, res["exc"])
+            else:
+                assert res["exc"] == (7, 0x401001, 1, start + 1), (where, res["exc"])
+            if restart == evl:
+                # The whole-register case is reserved. FROST treats it as empty.
+                assert not res["unc_beats"] and not res["walks"], where
+                continue
+            assert set(res["walks"]) == {0x401}, (where, res["walks"])
+            assert len(res["unc_beats"]) == 2, where
+            for lane, beat in enumerate(res["unc_beats"]):
+                assert beat["addr"] == 0x18000 + lane and beat["size"] == 0, where
+                assert beat["wstrb"] == 1 << lane, where
+                assert (beat["wdata"] >> (8 * lane)) & 0xFF == data[start + lane], where
