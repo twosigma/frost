@@ -148,10 +148,24 @@ def test_small_configuration(small: str, row: list[str]) -> None:
 
 
 def test_small_configurations_take_every_kind_of_step(small: str) -> None:
-    """An invariant that holds says little about a step that never happens."""
+    """Every explored transition appears in the per-kind report for its run."""
     taken: dict[str, int] = {}
-    for kind, count in re.findall(r"^  (.+): (\d+)$", small, re.MULTILINE):
-        taken[kind] = taken.get(kind, 0) + int(count)
+    sections = re.split(
+        r"^(\w+ S=\d+): \d+ states, (\d+) transitions, depth \d+\n",
+        small,
+        flags=re.MULTILINE,
+    )
+    for case, total, report in zip(
+        sections[1::3], sections[2::3], sections[3::3], strict=True
+    ):
+        rows = re.findall(r"^  (.+): (\d+)$", report, re.MULTILINE)
+        by_kind = {name: int(count) for name, count in rows}
+        assert len(by_kind) == len(rows), f"{case} repeated a step count"
+        assert sum(by_kind.values()) == int(total), (
+            f"{case} step counts do not cover all transitions"
+        )
+        for kind, count in by_kind.items():
+            taken[kind] = taken.get(kind, 0) + count
     assert {kind for kind, count in taken.items() if not count} == RARE_STEPS
 
 
@@ -577,10 +591,10 @@ def test_replay_takes_a_cbo_release_and_a_later_grant_in_one_cycle(
         for order in itertools.permutations((grant, CBO_G, CBO_C))
     ]
     orders.append([CBO_G, probe, reply, grant, CBO_C])
-    for order in orders:
-        records = log(*cbo_clean(), request, order, CBO_U, *rest)
+    for late_order in orders:
+        records = log(*cbo_clean(), request, late_order, CBO_U, *rest)
         reason = replay.refused(model, records)
-        assert reason.startswith("line 11: "), [p["packet"] for p in order]
+        assert reason.startswith("line 11: "), [p["packet"] for p in late_order]
         assert "the cbo's G is taken after the rest" in reason
 
 
