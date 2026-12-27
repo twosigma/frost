@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_mul_div_equiv_w8_bmc]": {
-    "memory_peak_bytes": 9350340608,
-    "memory_source": "local-vector-carry-extension",
+    "memory_peak_bytes": 11058081792,
+    "memory_source": "local-vector-divide-cutpoints",
     "observations": [
       {
         "seconds": 90.177,
@@ -27,6 +27,12 @@
         "source": "local-vector-packed-fixed",
         "memory_peak_bytes": 6634599629,
         "memory_source": "ci-50897768355"
+      },
+      {
+        "memory_peak_bytes": 11058081792,
+        "memory_source": "local-vector-divide-cutpoints",
+        "seconds": 90.283333,
+        "source": "local-vector-divide-cutpoints"
       }
     ],
     "seconds": 97.497383,

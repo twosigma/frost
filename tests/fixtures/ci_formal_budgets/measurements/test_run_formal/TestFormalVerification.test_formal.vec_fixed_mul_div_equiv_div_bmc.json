@@ -21,9 +21,15 @@
         "source": "local-vector-integrated-tasks",
         "memory_peak_bytes": 2041475072,
         "memory_source": "local-vec-fixed-split"
+      },
+      {
+        "memory_peak_bytes": 11077222400,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 92.810406,
+        "source": "local-vector-carry-extension"
       }
     ],
-    "seconds": 92.810406,
-    "source": "local-vector-carry-extension"
+    "seconds": 96.845474,
+    "source": "local-vector-divide-cutpoints"
   }
 }

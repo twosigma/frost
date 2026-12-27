@@ -1,0 +1,5 @@
+{
+  "local-vector-divide-cutpoints": {
+    "description": "CPU seconds for the complete registered runner and descendants in frost. Memory uses the shared container peak at completion as an upper bound. Retain larger earlier costs and peaks."
+  }
+}

@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_mixed_mac_w32_mixed_bmc]": {
-    "seconds": 29.466,
-    "source": "local-vec-mixed-mac",
-    "memory_peak_bytes": 709820416,
-    "memory_source": "local-vec-mixed-mac"
+    "memory_peak_bytes": 11058081792,
+    "memory_source": "local-vector-divide-cutpoints",
+    "observations": [
+      {
+        "seconds": 29.466,
+        "source": "local-vec-mixed-mac",
+        "memory_peak_bytes": 709820416,
+        "memory_source": "local-vec-mixed-mac"
+      }
+    ],
+    "seconds": 32.586434,
+    "source": "local-vector-divide-cutpoints"
   }
 }

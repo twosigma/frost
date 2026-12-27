@@ -28,6 +28,7 @@ module vec_fixed_div_txn (
     input logic [127:0] lhs,
     rhs,
     old_vd,
+    input logic [63:0] scalar_rhs,
     input logic [5:0] delay,
     input logic [63:0] answer
 );
@@ -35,7 +36,8 @@ module vec_fixed_div_txn (
   logic [1:0] sew, op;
   logic vx, active;
   logic [127:0] a, b, c;
-  logic [5:0] latency;
+  logic [63:0] x;
+  logic [ 5:0] latency;
   logic [3:0][127:0] pipe, rd;
   logic [3:0][4:0] addr;
   logic [4:0] wa;
@@ -72,7 +74,7 @@ module vec_fixed_div_txn (
       .i_lmul(0),
       .i_vl(1),
       .i_vstart(0),
-      .i_scalar(b[63:0]),
+      .i_scalar(x),
       .i_vxrm(rounding),
       .o_raddr(addr),
       .i_rdata(rd),
@@ -87,7 +89,9 @@ module vec_fixed_div_txn (
   always @(posedge clk) begin
     cycle <= cycle + 1;
     if (rst) begin
-      {sew, op, vx, active, a, b, c} <= {size, mode, scalar, enabled, lhs, rhs, old_vd};
+      {sew, op, vx, active, a, b, c, x} <= {
+        size, mode, scalar, enabled, lhs, rhs, old_vd, scalar_rhs
+      };
       latency <= delay >= 2 && delay <= 36 ? delay : 6'd2;
     end
     for (int p = 0; p < 4; p++) begin
@@ -106,7 +110,7 @@ module vec_fixed_div_txn (
       assert (dut.u_div.i_valid == (active && cycle == 6));
       if (dut.u_div.i_valid) begin
         assert (dut.u_div.i_signed == op[0] && dut.u_div.i_rem == op[1]);
-        assert (dut.u_div.i_a == extend(a[63:0]) && dut.u_div.i_b == extend(b[63:0]));
+        assert (dut.u_div.i_a == extend(a[63:0]) && dut.u_div.i_b == extend(vx ? x : b[63:0]));
       end
       assert (dut.div_lane_ovalid == 4'(due) && dut.div_valid == due);
       if (due) begin
