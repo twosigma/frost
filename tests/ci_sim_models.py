@@ -75,6 +75,7 @@ CACHE_COMPILER_ENV_VARS = (
 )
 CACHE_BUILD_FILES = (
     "tests/Makefile",
+    "tests/cocotb_test_filter.mk",
     "tests/ci_sim_models.py",
     "tests/coverage_toggle.py",
     "tests/coverage_toggle.json",

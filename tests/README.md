@@ -7318,6 +7318,10 @@ simulation reuse keys. `test_run_cocotb.py` cleans a build made by the other
 compiler (and `hw/sim/native/Makefile` cleans stale objects and precompiled
 headers when `.build-config` changes). A direct `make` in `tests/` does not, so
 run `make -C tests clean` after switching.
+Both the Tier-1 non-RTL digest (`tests/ci_config_identity.py`) and the
+model bundle cache key (`tests/ci_sim_models.py`) include
+`tests/cocotb_test_filter.mk`. `tests/ci_sim_reuse.py` also tracks it
+through `tests/Makefile` and `tests/net10g/Makefile`.
 
 The CI and multi-config sweep workflows pass `FROST_VERILATOR_PREBUILT_RT`
 to both the image build and the simulation jobs. Leave it at `0` until hosted
