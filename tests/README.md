@@ -5834,6 +5834,11 @@ file or in a package that the file imports or names, or with a named type
 and packed dimensions of its own. It matches source text and is not a full
 SystemVerilog parser.
 
+Yosys 0.70 can also reject a multidimensional packed local in an unnamed
+procedural block. The integer executor declares its three multiply operand
+views at module scope. The wide crypto bypass uses an unpacked array of
+three-bit selectors and assigns and reads each selector by index.
+
 `test_vec_engine_byte_enables` and `test_axi_bridge_read_ids`, also marked
 `synthesis`, evaluate two selects of the design whose index is computed from
 a loop variable. A size cast keeps the sign of its operand, so an index cast
