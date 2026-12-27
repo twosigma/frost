@@ -55,6 +55,8 @@ from collections.abc import Iterable, Iterator, Mapping
 
 import pytest
 
+import suite_guard
+
 from cocotb_report import OptionalCasesSkippedError, check_cocotb_report
 from coverage_report import record_run
 from irq_latency_limits import stream_limit as irq_stream_limit
@@ -91,6 +93,9 @@ try:
     from fpga.common.bf16 import Profile as Bf16Profile
     from fpga.common.zvvm import (
         SWITCHES as ZVVM_SWITCHES,
+        ZVVM_STATE_APPS,
+        simulator_parameters,
+        uint32_parameter,
         Profile as ZvvmProfile,
         parse_verilator_switches as parse_zvvm_switches,
         sync_cflags as sync_zvvm_cflags,
@@ -463,24 +468,6 @@ def _dot_fp_isolated_args(pair: int) -> tuple[str, ...]:
         *_bf16_defines("_off", _BF16_ROWS["_off"]),
     )
 
-
-# Software tests whose C expectations adapt to FROST_VECTOR_ZVVM_*.
-ZVVM_STATE_APPS = frozenset(
-    {
-        "vec_vsetvl_test",
-        "vec_cfg_recovery_test",
-        "vec_alloc_fault_test",
-        "vec_bf16_test",
-        "vec_crypto_irq_test",
-        "vec_csr_order_test",
-        "vec_smoke",
-        "vec_state_test",
-        "vec_vstart_reload_test",
-        "vec_vtype_handoff_test",
-        "vec_mem_reserved_forms_test",
-        "vec_tile_lsu_test",
-    }
-)
 
 # Single source of truth for every runnable test, keyed by test name.
 TEST_REGISTRY: dict[str, CocotbRunConfig] = {
@@ -1971,6 +1958,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=True,
         nic_mac_clocks=False,
         verilator_extra_args=(
+            *suite_guard.BASE_RVV_ARGS,
             "-GVECTOR=1",
             "-GVLEN=256",
             "-GVECTOR_ADVERTISE=1",
@@ -2013,6 +2001,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=True,
         nic_mac_clocks=False,
         verilator_extra_args=(
+            *suite_guard.BASE_RVV_ARGS,
             "-GVECTOR=1",
             "-GVLEN=256",
             "-GVECTOR_ADVERTISE=1",
@@ -2245,6 +2234,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "-GVECTOR=1",
                 f"-GVLEN={vlen}",
                 "-DFROST_VECTOR_ZVVM_STATE=1",
+                "-DFROST_VECTOR_ZVVM_TILE=0",
+                "-DFROST_VECTOR_ZVVM_INT=0",
+                "-DFROST_VECTOR_ZVVM_BF16=0",
             ),
             extra_env=(
                 ("EXTRA_CFLAGS", f"-DVEC_VLEN={vlen} -DFROST_VECTOR_ZVVM_STATE=1"),
@@ -2326,6 +2318,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Packed 4-bit matrix-vector kernels at VLEN 256 in cached DDR: FP32 words and flags "
             "against a scalar reference, then cycles per 512 weights; CLI-only"
+        ),
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
+        extra_env=(
+            ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+            ("COCOTB_MAX_CYCLES", "5000000"),
+        ),
+    ),
+    "vec_matrix_bench_v256": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="vec_matrix_bench",
+        nic_mac_clocks=False,
+        description=(
+            "Check 8x128 by 128x8 int4, int8 and BF16 products and measure Zvvm, "
+            "packed dots and widening BF16 with warm and streaming operands"
         ),
         include_in_pytest=False,
         rerun_after_reset=False,
@@ -3095,12 +3104,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Unit-stride and whole-register legality with FROST_VECTOR_ZVVM_TILE=1 "
-            "(256 legal tile encodings execute, illegal overrides and other mew=1 trap) at VLEN 256; CLI-only"
+            "(256 legal tile encodings execute, illegal overrides and other mew=1 trap) at VLEN 256"
         ),
         verilator_extra_args=(
             "-GVECTOR=1",
             "-GVLEN=256",
             "-DFROST_VECTOR_ZVVM_TILE=1",
+            "-DFROST_VECTOR_ZVVM_INT=0",
+            "-DFROST_VECTOR_ZVVM_BF16=0",
         ),
         extra_env=(
             (
@@ -3108,7 +3119,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "-DVEC_VLEN=256 -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1",
             ),
         ),
-        include_in_pytest=False,
+        include_in_pytest=True,
     ),
     **{
         f"vec_tile_lsu_test_v{vlen}": CocotbRunConfig(
@@ -3118,20 +3129,19 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             nic_mac_clocks=False,
             description=(
                 f"Zvvm 0.9.0 tile load/store (vmtl/vmts/vmttl/vmtts) geometries, linear spans, "
-                f"uncached BRAM, Sv39/Svpbmt, faults and timer IRQ resume at VLEN {vlen}; CLI-only"
+                f"uncached BRAM, Sv39/Svpbmt, faults and timer IRQ resume at VLEN {vlen}"
             ),
             verilator_extra_args=(
                 "-GVECTOR=1",
                 f"-GVLEN={vlen}",
-                "-DFROST_VECTOR_ZVVM_TILE=1",
             ),
             extra_env=(
                 (
                     "EXTRA_CFLAGS",
-                    f"-DVEC_VLEN={vlen} -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1",
+                    f"-DVEC_VLEN={vlen}",
                 ),
             ),
-            include_in_pytest=False,
+            include_in_pytest=True,
         )
         for vlen in (128, 256)
     },
@@ -5376,6 +5386,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "--assert",
                 f"-GVLEN={vlen}",
                 "-DFROST_VECTOR_ZVVM_STATE=1",
+                "-DFROST_VECTOR_ZVVM_TILE=0",
+                "-DFROST_VECTOR_ZVVM_INT=0",
+                "-DFROST_VECTOR_ZVVM_BF16=0",
             ),
             extra_env=(("FROST_TEST_VLEN", str(vlen)),),
             required_cases=("configuration_matrix",),
@@ -5388,7 +5401,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_matrix_int",
             hdl_toplevel_module="vec_matrix_exec",
             description=(
-                f"Standalone Zvvm integer matrix multiply sweep at VLEN {vlen}; CLI-only"
+                f"Standalone Zvvm integer matrix multiply sweep at VLEN {vlen}"
             ),
             verilator_extra_args=(
                 "--assert",
@@ -5397,7 +5410,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "-GBF16_EN=0",
             ),
             required_cases=("integer_matrix_sweep",),
-            include_in_pytest=False,
+            unit_shard="e",
         )
         for vlen in (128, 256)
     },
@@ -5426,6 +5439,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "--assert",
                 f"-GVLEN={vlen}",
                 "-DFROST_VECTOR_ZVVM_INT=1",
+                "-DFROST_VECTOR_ZVVM_TILE=0",
+                "-DFROST_VECTOR_ZVVM_BF16=0",
             ),
             required_cases=("vec_engine_matrix_integration",),
             include_in_pytest=False,
@@ -5435,14 +5450,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_matrix_engine_off_v256": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_matrix_engine",
         hdl_toplevel_module="vec_engine",
-        description="Zvvm integer matrix off-mode trap and baseline ALU check in vec_engine at VLEN 256; CLI-only",
+        description="Zvvm integer matrix off-mode trap and baseline ALU check in vec_engine at VLEN 256",
         verilator_extra_args=(
             "--assert",
             "-GVLEN=256",
             "-DFROST_VECTOR_ZVVM_INT=0",
+            "-DFROST_VECTOR_ZVVM_TILE=0",
+            "-DFROST_VECTOR_ZVVM_BF16=0",
         ),
         required_cases=("vec_engine_matrix_integration",),
-        include_in_pytest=False,
+        unit_shard="e",
     ),
     **{
         f"vec_matrix_unit_v{vlen}": CocotbRunConfig(
@@ -5455,6 +5472,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "--assert",
                 f"-GVLEN={vlen}",
                 "-DFROST_VECTOR_ZVVM_INT=1",
+                "-DFROST_VECTOR_ZVVM_TILE=0",
+                "-DFROST_VECTOR_ZVVM_BF16=0",
             ),
             required_cases=(
                 "vec_unit_matrix_flow_and_hazards",
@@ -5467,11 +5486,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_matrix_bf16_pair": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_matrix_bf16",
         hdl_toplevel_module="vec_matrix_bf16_pair",
-        description="Standalone Zvvm BF16 shared-B two-product RTO pair unit test; CLI-only",
+        description="Standalone Zvvm BF16 shared-B two-product RTO pair unit test",
         verilator_extra_args=("--assert",),
         extra_env=(("COCOTB_TEST_FILTER", "bf16_pair_exhaustive_corners_and_random$"),),
         required_cases=("bf16_pair_exhaustive_corners_and_random",),
-        include_in_pytest=False,
+        unit_shard="e",
     ),
     **{
         f"vec_matrix_bf16_exec_v{vlen}": CocotbRunConfig(
@@ -5501,7 +5520,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_matrix_bf16",
             hdl_toplevel_module="vec_matrix_exec",
             description=(
-                f"Standalone Zvvm dual INT+BF16 matrix multiply sweep at VLEN {vlen}; CLI-only"
+                f"Standalone Zvvm dual INT+BF16 matrix multiply sweep at VLEN {vlen}"
             ),
             verilator_extra_args=(
                 "--assert",
@@ -5515,7 +5534,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 ("FROST_MATRIX_BF16_EN", "1"),
             ),
             required_cases=("bf16_matrix_exec_sweep",),
-            include_in_pytest=False,
+            unit_shard="e",
         )
         for vlen in (128, 256)
     },
@@ -5530,6 +5549,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "--assert",
                 f"-GVLEN={vlen}",
                 "-DFROST_VECTOR_ZVVM_BF16=1",
+                "-DFROST_VECTOR_ZVVM_TILE=0",
+                "-DFROST_VECTOR_ZVVM_INT=0",
             ),
             required_cases=("vec_engine_matrix_integration",),
             include_in_pytest=False,
@@ -5540,15 +5561,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"vec_matrix_dual_engine_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_matrix_engine",
             hdl_toplevel_module="vec_engine",
-            description=f"Zvvm dual INT+BF16 matrix multiply interleaved in vec_engine at VLEN {vlen}; CLI-only",
+            description=f"Zvvm dual INT+BF16 matrix multiply interleaved in vec_engine at VLEN {vlen}",
             verilator_extra_args=(
                 "--assert",
                 f"-GVLEN={vlen}",
-                "-DFROST_VECTOR_ZVVM_INT=1",
-                "-DFROST_VECTOR_ZVVM_BF16=1",
             ),
             required_cases=("vec_engine_matrix_integration",),
-            include_in_pytest=False,
+            unit_shard="e",
         )
         for vlen in (128, 256)
     },
@@ -5563,6 +5582,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "--assert",
                 f"-GVLEN={vlen}",
                 "-DFROST_VECTOR_ZVVM_BF16=1",
+                "-DFROST_VECTOR_ZVVM_TILE=0",
+                "-DFROST_VECTOR_ZVVM_INT=0",
             ),
             required_cases=(
                 "vec_unit_matrix_flow_and_hazards",
@@ -5576,18 +5597,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"vec_matrix_dual_unit_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_matrix_unit",
             hdl_toplevel_module="vec_unit",
-            description=f"Zvvm dual INT+BF16 matrix head service, traps, flags, hazards and memory ordering in vec_unit at VLEN {vlen}; CLI-only",
+            description=f"Zvvm dual INT+BF16 matrix head service, traps, flags, hazards and memory ordering in vec_unit at VLEN {vlen}",
             verilator_extra_args=(
                 "--assert",
                 f"-GVLEN={vlen}",
-                "-DFROST_VECTOR_ZVVM_INT=1",
-                "-DFROST_VECTOR_ZVVM_BF16=1",
             ),
             required_cases=(
                 "vec_unit_matrix_flow_and_hazards",
                 "vec_unit_matrix_memory_order",
             ),
-            include_in_pytest=False,
+            unit_shard="e",
         )
         for vlen in (128, 256)
     },
@@ -6302,7 +6321,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_head_mmu",
             hdl_toplevel_module="vec_head_mmu",
             description=(
-                f"Zvvm 0.9.0 tile load/store legality, linear spans, span-exit redirects, "
+                f"Zvvm 0.9.0 tile-only load/store legality, linear spans, span-exit redirects, "
                 f"TileWalk oracle, split-page faults, Ssnpm, reuse, IRQ resume and bus errors at VLEN {vlen}"
             ),
             verilator_extra_args=(
@@ -6310,6 +6329,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"-GVLEN={vlen}",
                 f"-GSTRIDE_SPAN={int(vlen == 128)}",
                 "-DFROST_VECTOR_ZVVM_TILE=1",
+                "-DFROST_VECTOR_ZVVM_INT=0",
+                "-DFROST_VECTOR_ZVVM_BF16=0",
             ),
             unit_shard="e",
         )
@@ -6320,7 +6341,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_head_mmu",
         description=(
             "Zvvm 0.9.0 tile load/store with STRIDE_SPAN=1 at VLEN 256 "
-            "(tiles never take stride-8 span or sector shortcuts); CLI-only"
+            "(tiles never take stride-8 span or sector shortcuts)"
         ),
         verilator_extra_args=(
             "--assert",
@@ -6328,7 +6349,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GSTRIDE_SPAN=1",
             "-DFROST_VECTOR_ZVVM_TILE=1",
         ),
-        include_in_pytest=False,
+        unit_shard="e",
     ),
     "vec_page_reuse": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_page_reuse",
@@ -6524,14 +6545,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_unit",
             description=(
                 f"Zvvm 0.9.0 tile load/store memory ordering beside vector arithmetic, "
-                f"VMU and uncached fallback at VLEN {vlen}; CLI-only"
+                f"VMU and uncached fallback at VLEN {vlen}"
             ),
             verilator_extra_args=(
                 "--assert",
                 f"-GVLEN={vlen}",
                 "-DFROST_VECTOR_ZVVM_TILE=1",
             ),
-            include_in_pytest=False,
+            unit_shard="e",
         )
         for vlen in (128, 256)
     },
@@ -6541,7 +6562,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_unit",
             description=(
                 f"Zvvm 0.9.0 tile load/store memory ordering beside vector arithmetic, "
-                f"VMU and uncached fallback with early load, stride span and fast turn disabled at VLEN {vlen}; CLI-only"
+                f"VMU and uncached fallback with early load, stride span and fast turn disabled at VLEN {vlen}"
             ),
             verilator_extra_args=(
                 "--assert",
@@ -6551,7 +6572,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "-GFAST_TURN=0",
                 "-DFROST_VECTOR_ZVVM_TILE=1",
             ),
-            include_in_pytest=False,
+            unit_shard="e",
         )
         for vlen in (128, 256)
     },
@@ -9531,9 +9552,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "--assert",
                 "-GVECTOR=1",
                 f"-GVLEN={vlen}",
-                "-DFROST_VECTOR_ZVVM_TILE=1",
-                "-DFROST_VECTOR_ZVVM_INT=1",
-                "-DFROST_VECTOR_ZVVM_BF16=1",
                 "-GENABLE_COHERENCE=1",
                 "-GENABLE_CACHED_TIER=1",
                 "-GCACHE_NORMAL_MEMORY=1",
@@ -12606,10 +12624,10 @@ def check_simulation_report(
 def misa_expectations(arguments: str) -> dict[str, str]:
     """Derive the planner and runner's misa checks from the final -G overrides."""
     parameters = {"VECTOR": 0, "VECTOR_ADVERTISE": 0, "PERF_COUNTERS": 0}
-    for argument in arguments.split():
+    for argument in tokenize_zvvm_args(arguments):
         name, _, value = argument.removeprefix("-G").partition("=")
         if argument.startswith("-G") and name in parameters:
-            parameters[name] = int(value, 0)
+            parameters[name] = CocotbRunner._uint32_parameter(value)
     if parameters["VECTOR_ADVERTISE"] and not parameters["VECTOR"]:
         raise ValueError("VECTOR_ADVERTISE=1 requires VECTOR=1")
     return {
@@ -12796,20 +12814,14 @@ class CocotbRunner:
     def _zvvm_profile(self) -> ZvvmProfile:
         """Resolve the effective Zvvm Profile once from runner, env, and raw args."""
         arguments = self._raw_arguments()
-        vlen = (
-            int(os.environ["FROST_TEST_VLEN"], 0)
+        vector, vlen, _ = simulator_parameters(
+            arguments,
+            vector=self.hdl_toplevel_module.startswith("vec_")
+            or self.hdl_toplevel_module == "x3_frost",
+            vlen=int(os.environ["FROST_TEST_VLEN"], 0)
             if "FROST_TEST_VLEN" in os.environ
-            else 256
+            else None,
         )
-        vector = 0 if self.hdl_toplevel_module in {"frost", "cpu_ooo"} else 1
-        for argument in tokenize_zvvm_args(arguments):
-            if not argument.startswith("-G"):
-                continue
-            name, _, value = argument[2:].partition("=")
-            if name == "VLEN" and value:
-                vlen = int(value, 0)
-            elif name == "VECTOR" and value:
-                vector = int(value, 0)
         return ZvvmProfile.from_runner(
             os.environ, arguments, vector=bool(vector), vlen=vlen
         )
@@ -12828,6 +12840,20 @@ class CocotbRunner:
     def _verilator_extra_args_string(self) -> str:
         """Canonicalize winning pins only. Never pass superseded literals to Make."""
         arguments = self._raw_arguments()
+        # Canonicalize geometry literals before Make passes shell arguments
+        # to Verilator. Preserve unrelated flags, including paths with spaces.
+        arguments = re.sub(
+            r"""(?<!\S)(-G(?:VECTOR|VLEN|VECTOR_ADVERTISE|PERF_COUNTERS)=)("[^"]+"|'[^']+'|\S+)""",
+            lambda match: (
+                match[1]
+                + str(
+                    self._uint32_parameter(
+                        tokenize_zvvm_args(match[0])[0].partition("=")[2]
+                    )
+                )
+            ),
+            arguments,
+        )
         if self.app_name == "uart_echo":
             normalized = []
             for argument in arguments.split():
@@ -12948,6 +12974,8 @@ class CocotbRunner:
                     flags.append(f"-DSTREAM_LIMIT_CYCLES={budget}")
                 os.environ["EXTRA_CFLAGS"] = shlex.join(flags)
             zvvm_profile = self._zvvm_profile()
+            if self.app_name == "opensbi_smoke":
+                zvvm_profile = zvvm_profile.for_opensbi(bool(self._expected_misa_v()))
             caller_cflags = self._environment_before_overrides.get("EXTRA_CFLAGS")
             if caller_cflags is not None:
                 sync_zvvm_cflags(zvvm_profile, caller_cflags, emit=False)
@@ -12958,6 +12986,11 @@ class CocotbRunner:
             )
             if zvvm_cflags is not None:
                 os.environ["EXTRA_CFLAGS"] = zvvm_cflags
+            matrix_switches = None
+            if self.app_name in {"linux_boot", "opensbi_smoke"}:
+                matrix_switches = dict(
+                    definition.split("=") for definition in zvvm_profile.defines
+                )
             return compile_app(
                 self.app_name,
                 verbose=True,
@@ -12966,6 +12999,7 @@ class CocotbRunner:
                 simulation_memory=memory,
                 opensbi_vector=self.app_name == "opensbi_smoke"
                 and bool(self._expected_misa_v()),
+                matrix_switches=matrix_switches,
             )
         finally:
             if previous_cflags is None:
@@ -12974,31 +13008,7 @@ class CocotbRunner:
                 os.environ["EXTRA_CFLAGS"] = previous_cflags
             sys.path.pop(0)
 
-    @staticmethod
-    def _uint32_parameter(value: str) -> int:
-        """Read a known unsigned 32-bit decimal or based Verilog constant."""
-        value = value.strip()
-        literal = re.fullmatch(r"(?:(\d+))?'([sS]?)([bBoOdDhH])([0-9a-fA-F_]+)", value)
-        if literal:
-            width, signed, base, digits = literal.groups()
-            bits = int(width) if width else 32
-            if bits < 1:
-                raise ValueError("Parameter literal width must be positive")
-            number = int(
-                digits.replace("_", ""),
-                {"b": 2, "o": 8, "d": 10, "h": 16}[base.lower()],
-            )
-            if number.bit_length() > bits:
-                raise ValueError("Parameter literal exceeds its declared width")
-            if signed and number.bit_length() == bits:
-                raise ValueError("DDR model parameters must be nonnegative")
-        elif re.fullmatch(r"\+?[0-9][0-9_]*", value):
-            number = int(value.replace("_", ""), 10)
-        else:
-            number = int(value, 0)
-        if not 0 <= number <= 0xFFFFFFFF:
-            raise ValueError("Parameters must be unsigned 32-bit values")
-        return number
+    _uint32_parameter = staticmethod(uint32_parameter)
 
     @staticmethod
     def _irq_cflags_without_overrides(cflags: str) -> list[str]:
@@ -13164,7 +13174,9 @@ class CocotbRunner:
             }
             for name in ZVVM_SWITCHES:
                 if name in zvvm_explicit or resolved_zvvm[name] == "1":
-                    environment_variables[name] = resolved_zvvm[name]
+                    environment_variables[name] = zvvm_explicit.get(
+                        name, resolved_zvvm[name]
+                    )
 
         if self.hdl_toplevel_module in ddr_timing.TOPS:
             profile = self._ddr_profile

@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvvm_bf16_equiv_zvvm_bf16_exec_v256_m3_lm2_bmc]": {
+    "seconds": 54.73,
+    "source": "local-zvvm-default",
+    "memory_peak_bytes": 7476334592
+  }
+}

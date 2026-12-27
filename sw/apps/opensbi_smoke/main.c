@@ -476,21 +476,24 @@ static void check_misaligned_vector(void)
     check("masked misaligned vse32 preserves inactive lanes and guards", store_ok);
     check("masked transfers preserve vl and clear vstart", !g_trap_count && vl == elems && !vstart);
 
+    /* Ask the emulator to preserve nonzero matrix formats as well as SEW. */
+    const uint64_t request = (2ul << 3) | (FROST_SMOKE_ZVVM ? 5ul << 57 : 0);
+    const uint64_t expected = request | (FROST_SMOKE_ZVVM ? 1ul << 60 : 0);
     __asm__ volatile(".option push\n.option arch, +v\n"
-                     "vsetivli zero, 3, e32, m1, tu, mu\n"
+                     "vsetvl zero, %[avl], %[request]\n"
                      "vl2re32.v v16, (%[src])\n"
                      "csrr %[vl], vl\n"
                      "csrr %[vt], vtype\n"
                      "vs2r.v v16, (%[out])\n"
                      ".option pop\n"
                      : [vl] "=&r"(vl), [vt] "=&r"(vtype)
-                     : [src] "r"(src), [out] "r"(whole)
+                     : [src] "r"(src), [out] "r"(whole), [avl] "r"(3ul), [request] "r"(request)
                      : "memory");
     int whole_ok = 1;
     for (unsigned i = 0; i < sizeof(whole); i++)
         whole_ok &= whole[i] == src[i];
     check("misaligned vl2re32 transfers both registers", whole_ok && !g_trap_count);
-    check("vl2re32 preserves vl and vtype", vl == 3 && vtype == (2ul << 3));
+    check("vl2re32 preserves vl and vtype", vl == 3 && vtype == expected);
 
     const uint64_t vill = 1ul << 63;
     __asm__ volatile(".option push\n.option arch, +v\n"

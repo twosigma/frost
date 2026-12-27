@@ -172,7 +172,7 @@ def test_fpga_build_option(tmp_path: Path, name: str) -> None:
     cases = loop_cases(name, defaults[name])
     harness = tmp_path / "options.tcl"
     harness.write_text(
-        f"proc apply_options {{current_verilog_defines}} {{\n{loops[0]}\n"
+        f"proc apply_options {{current_verilog_defines}} {{\n    set matrix_supported 1\n{loops[0]}\n"
         "    return $current_verilog_defines\n}\n"
         "foreach name [array names env FROST_*] {unset env($name)}\n"
         + "".join(

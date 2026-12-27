@@ -23,6 +23,8 @@ import cocotb
 from cocotb.handle import Force, Release
 from cocotb.triggers import FallingEdge, RisingEdge
 
+from .vector_options import matrix_profile
+
 
 class CryptoIrqWatch:
     """Coordinate WFI gates and check accepted traps while crypto executes."""
@@ -370,7 +372,8 @@ class GrantWatch:
             return (((value & mask) ^ sign) - sign) & ((1 << 64) - 1)
 
         assert q.reads[self.pc + 4] == scalar(self.result)
-        values = [q.mepc, 4, 25 if self.sew == 64 else 17, 0, scalar(image)]
+        vt = matrix_profile(self.vlen).expected_vtype(25 if self.sew == 64 else 17)
+        values = [q.mepc, 4, vt, 0, scalar(image)]
         if self.vlen == 128 and self.sew == 64:
             values.append(scalar(image >> 128))
         assert [

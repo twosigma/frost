@@ -39,6 +39,8 @@ from pathlib import Path
 
 import pytest
 
+import suite_guard
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "hw" / "sim" / "vector_reference"
 HEADERS = Path("/usr/local/include/riscv")
@@ -103,6 +105,7 @@ def build(build_dir: Path, form_set: str = "integer", vlen: int = 256) -> Path:
         "--top-module",
         "vec_legality_reference",
         f"-GVLEN={vlen}",
+        *suite_guard.BASE_RVV_ARGS,
         "--Mdir",
         str(build_dir / "obj"),
         "-CFLAGS",

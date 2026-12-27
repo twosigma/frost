@@ -20,7 +20,14 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 from typing import Any, TypedDict
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
+try:
+    from zvvm import Profile as ZvvmProfile
+finally:
+    sys.path.pop(0)
 
 X3_NETLIST_CONFIG_NAME = "netlist_config.json"
 X3_NETLIST_SCHEMA = "x3_netlist_config_v8"
@@ -46,9 +53,9 @@ FP_SWITCHES = {
     "FROST_VEC_FAST_TURN": 1,
     "FROST_VEC_SUM_UNIT": 1,
     "FROST_VECTOR_ZVVM_STATE": 0,
-    "FROST_VECTOR_ZVVM_TILE": 0,
-    "FROST_VECTOR_ZVVM_INT": 0,
-    "FROST_VECTOR_ZVVM_BF16": 0,
+    "FROST_VECTOR_ZVVM_TILE": 1,
+    "FROST_VECTOR_ZVVM_INT": 1,
+    "FROST_VECTOR_ZVVM_BF16": 1,
 }
 
 # Report prefix in the main work directory.
@@ -196,6 +203,11 @@ def selected_fp_switches(
         selected["FROST_VECTOR_BF16_ROLLING"] = (
             1 if target_v256 and selected["FROST_VECTOR_ZVFBFMIN"] == 1 else 0
         )
+    # Scalar stamps may use zero as the absent width.
+    matrix = ZvvmProfile.from_env(env, vector=vector, vlen=vlen if vector else 256)
+    for definition in matrix.defines:
+        key, value = definition.split("=")
+        selected[key] = int(value)
     return selected
 
 

@@ -1210,6 +1210,11 @@ if {$step eq "synth"} {
             lappend current_verilog_defines $define_name
         }
     }
+    set matrix_supported [expr {
+        ($board_name eq "x3" && [getenv_default FROST_VECTOR 1] eq "1") ||
+        ($board_name eq "vcu118" && [vcu118_vector_enabled] eq "1" &&
+         [getenv_default FROST_VLEN 256] in {128 256})
+    }]
     # Apply the same package options to every compilation unit. Each takes 0 or 1
     # from the environment, or its default when unset, as build.py records it. A
     # definition already in the fileset must agree.
@@ -1219,9 +1224,13 @@ if {$step eq "synth"} {
                             FROST_DOT_FP_PAIR 1 FROST_VEC_EARLY_LOAD 1
                             FROST_VEC_STRIDE_SPAN 1 FROST_VEC_FAST_TURN 1
                             FROST_VEC_SUM_UNIT 1
-                            FROST_VECTOR_ZVVM_STATE 0 FROST_VECTOR_ZVVM_TILE 0
-                            FROST_VECTOR_ZVVM_INT 0 FROST_VECTOR_ZVVM_BF16 0} {
+                            FROST_VECTOR_ZVVM_STATE 0 FROST_VECTOR_ZVVM_TILE 1
+                            FROST_VECTOR_ZVVM_INT 1 FROST_VECTOR_ZVVM_BF16 1} {
         set value $default
+        set matrix [string match FROST_VECTOR_ZVVM_* $name]
+        if {$matrix && !$matrix_supported} {
+            set value 0
+        }
         if {$name eq "FROST_VECTOR_BF16_ROLLING"} {
             set value [expr {[lsearch -exact $current_verilog_defines FROST_VECTOR_ZVFBFMIN=1] >= 0 ? 1 : 0}]
         }
@@ -1229,6 +1238,9 @@ if {$step eq "synth"} {
             set value $::env($name)
         }
         if {$value ni {0 1}} {error "$name must be 0 or 1"}
+        if {$matrix && !$matrix_supported && $value eq "1"} {
+            error "$name requires a vector unit at VLEN 128 or 256"
+        }
         foreach old $current_verilog_defines {
             if {[lindex [split $old =] 0] eq $name && $old ne "$name=$value"} {
                 error "Conflicting or invalid $name definition"

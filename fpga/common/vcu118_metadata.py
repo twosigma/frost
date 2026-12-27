@@ -24,7 +24,13 @@ import json
 from pathlib import Path
 import re
 import struct
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+try:
+    from . import zvvm
+except ImportError:
+    if not TYPE_CHECKING:
+        import zvvm
 
 VCU118_VECTOR_VLENS = (128, 256, 512)
 VCU118_DEFAULT_VECTOR_VLEN = 256
@@ -166,6 +172,7 @@ def validate_vcu118_metadata(
         gty_rx_eq = data["gty_rx_eq"]
         if not isinstance(gty_rx_eq, str) or gty_rx_eq not in VCU118_GTY_RX_EQ_MODES:
             raise ValueError(f"VCU118 gty_rx_eq must be LPM or DFE, not {gty_rx_eq!r}")
+    zvvm.recorded_switches(data)
     return dict(data)
 
 
@@ -233,6 +240,7 @@ def write_vcu118_bitstream_metadata(
     cpu_clock_hz: int,
     vector_fp_lanes: int = 2,
     gty_rx_eq: str | None = None,
+    fp_switches: Mapping[str, int] | None = None,
 ) -> Path:
     """Write ``<bitstream>.json`` beside a generated VCU118 bitstream."""
     digest = file_sha256(bitstream)
@@ -242,6 +250,7 @@ def write_vcu118_bitstream_metadata(
             "board": "vcu118",
             "bitstream": bitstream.name,
             "bitstream_sha256": digest,
+            **({"fp_switches": dict(fp_switches)} if fp_switches is not None else {}),
             "vector": vector,
             "vlen": vlen if vector else 0,
             "vector_fp_lanes": vector_fp_lanes if vector else 0,
@@ -648,6 +657,8 @@ def verify_dtb_vector_properties(
     expected_vector: bool | None,
     expected_vlen: int,
     source: str,
+    matrix: zvvm.Profile | None = None,
+    zvvm_policy: bool | None = None,
 ) -> dict[str, set[str]]:
     """Validate hart 0's vector configuration and return per-property ISA tokens."""
     try:
@@ -680,7 +691,13 @@ def verify_dtb_vector_properties(
                     f"{source}: DTB {label} advertises VLEN {max_zvl}, "
                     f"expected VLEN {expected_vlen}"
                 )
-    return {label: set(tokens) for label, tokens in properties.items()}
+    result = {label: set(tokens) for label, tokens in properties.items()}
+    if matrix is None:
+        matrix = zvvm.Profile.from_env(
+            {}, expected_vector, expected_vlen if expected_vector else 256
+        )
+    matrix.check_isa(result, source, zvvm_policy)
+    return result
 
 
 def verify_dtb_vector_config(
@@ -689,6 +706,8 @@ def verify_dtb_vector_config(
     expected_vector: bool | None,
     expected_vlen: int,
     source: str,
+    matrix: zvvm.Profile | None = None,
+    zvvm_policy: bool | None = None,
 ) -> set[str]:
     """Validate hart 0's vector configuration and return its advertised extensions."""
     properties = verify_dtb_vector_properties(
@@ -696,6 +715,8 @@ def verify_dtb_vector_config(
         expected_vector=expected_vector,
         expected_vlen=expected_vlen,
         source=source,
+        matrix=matrix,
+        zvvm_policy=zvvm_policy,
     )
     return {token for tokens in properties.values() for token in tokens}
 

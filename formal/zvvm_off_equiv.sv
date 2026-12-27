@@ -521,6 +521,7 @@ module zvvm_off_equiv #(
   instr_op_e dec_vec_op, dec_novec_op, gold_dec_vec_op, gold_dec_novec_op;
   logic dec_vec_illegal, dec_novec_illegal, gold_dec_vec_illegal, gold_dec_novec_illegal;
   instr_decoder #(
+      .VLEN  (VLEN),
       .VECTOR(1'b1)
   ) u_dec_vec (
       .i_instr          (instr_t'(i_insn)),
@@ -529,6 +530,7 @@ module zvvm_off_equiv #(
       .o_illegal        (dec_vec_illegal)
   );
   instr_decoder #(
+      .VLEN  (VLEN),
       .VECTOR(1'b0)
   ) u_dec_novec (
       .i_instr          (instr_t'(i_insn)),
@@ -575,9 +577,9 @@ module zvvm_off_equiv #(
     // A bounded run restores only checkpoints saved after reset.
     if (!INDUCTION && i_trk_restore) assume (ckpt_saved_q[i_trk_restore_id]);
 
-    assert (!ZvvmState);
+    assert (!zvvm_state_enabled(1'b1, VLEN));
     assert (ZvvmLanded == 3'b111);
-    assert (!ZvvmTileEnabled && !ZvvmIntEnabled && !ZvvmBf16Enabled);
+    assert (zvvm_datapaths(1'b1, VLEN) == 3'b000);
 
     // Full instr_decoder bit-exact equivalence across every arbitrary 32-bit word.
     assert (dec_vec_op == gold_dec_vec_op);
@@ -1373,10 +1375,14 @@ module zvvm_vhead_off_equiv #(
   always_comb begin
     if (!past_valid) assume (i_rst);
     if (TILE_ON) begin
-      assert (ZvvmState && ZvvmTileEnabled);
+      assert (zvvm_state_enabled(1'b1, VLEN) && ((zvvm_datapaths(1'b1, VLEN) & 3'b001) != 0));
       assume (!vector_tile_ok(i_head_insn, 1'b1));
     end else begin
-      assert (!ZvvmState && !ZvvmTileEnabled && (ZvvmLanded == 3'b111));
+      assert (!zvvm_state_enabled(
+          1'b1, VLEN
+      ) && (zvvm_datapaths(
+          1'b1, VLEN
+      ) == 3'b000) && (ZvvmLanded == 3'b111));
       assert (!u_dut.head_is_tile && !u_dut.prepare_tile && !u_dut.dec_tile);
       assert (!u_dut.tile_mode && !u_dut.tile_trans && !u_dut.tile_span_ok);
       assert ((u_dut.tile_desc_elem == 8'd0) && (u_dut.tile_next_addr == '0));

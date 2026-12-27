@@ -47,6 +47,8 @@ module vec_arith_legality #(
     input  logic [15:0] i_vstart,
     output logic        o_illegal
 );
+  localparam logic [2:0] ZvvmEnabled = riscv_pkg::zvvm_datapaths(1'b1, VLEN);
+  localparam bit ZvvmComputeEnabled = riscv_pkg::zvvm_compute_enabled(1'b1, VLEN);
 
   logic [5:0] f6;
   logic [2:0] f3;
@@ -494,13 +496,11 @@ module vec_arith_legality #(
   // Zvvm 0.9.0 matrix compute dispatch legality (vstart checked via dispatch
   // restart_forbidden and ROB head matrix_head_illegal, matching vector_arith_illegal).
   logic mx_ok, mx_bad;
-  if (riscv_pkg::ZvvmComputeEnabled) begin : gen_mx_legality
+  if (ZvvmComputeEnabled) begin : gen_mx_legality
     localparam logic [1:0] Ec = (VLEN == 128) ? 2'd2 : 2'd3;
     logic [1:0] ov_idx;
     assign ov_idx = (VLEN == 128) ? {1'b1, &p0} : 2'd3;
-    assign mx_ok = riscv_pkg::vector_matrix_ok(
-        i_insn, riscv_pkg::ZvvmIntEnabled, riscv_pkg::ZvvmBf16Enabled
-    );
+    assign mx_ok = riscv_pkg::vector_matrix_ok(i_insn, ZvvmEnabled[1], ZvvmEnabled[2]);
     assign mx_bad = (VLEN != 128 && VLEN != 256) || vill || (i_vtype[5:3] != 3'd2) || lmul[2] ||
         misaligned(
         vd[2:0], Ec

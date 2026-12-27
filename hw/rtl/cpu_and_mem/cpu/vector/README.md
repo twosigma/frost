@@ -789,23 +789,31 @@ misa bit.
 
 Four numeric compilation switches control the Integrated Matrix Extension
 (`Zvvm` 0.9.0) across the RTL build. Each switch accepts only the literal `0`
-or `1` and defaults to `0`.
+or `1`. The three datapaths default to `1` when the vector unit is present
+and VLEN is 128 or 256. They default to `0` in scalar builds and at VLEN 512.
+The state switch adds the upper fields independently. Any enabled datapath
+also needs those fields, even with the state switch at zero.
 
 | Switch | Default | Effect |
 | --- | --- | --- |
-| `FROST_VECTOR_ZVVM_STATE` | 0 | Enables the upper `vtype` fields (`lambda`, `bs`, `altfmt_A`, `altfmt_B`) without decoding matrix or tile instructions |
-| `FROST_VECTOR_ZVVM_TILE` | 0 | Tile load and store instructions (`Zvvmtls` and `Zvvmttls`) through the vector memory path |
-| `FROST_VECTOR_ZVVM_INT` | 0 | Enables integer matrix multiply-accumulate (`Zvvi16i32mm`, `Zvvi8i32mm`, `Zvvi4i32mm`: `vwmmacc.vv`, `vqmmacc.vv`, `v8wmmacc.vv`) on `vec_matrix_exec` |
-| `FROST_VECTOR_ZVVM_BF16` | 0 | Enables BF16-to-FP32 matrix multiply-accumulate (`Zvvbf16fp32mm`: `vfwmmacc.vv`) on `vec_matrix_exec` and `vec_matrix_bf16_pair` |
+| `FROST_VECTOR_ZVVM_STATE` | 0 | Requests the upper `vtype` fields (`lambda`, `bs`, `altfmt_A`, `altfmt_B`) even with all datapaths disabled |
+| `FROST_VECTOR_ZVVM_TILE` | By geometry | Tile load and store instructions (`Zvvmtls` and `Zvvmttls`) through the vector memory path |
+| `FROST_VECTOR_ZVVM_INT` | By geometry | Enables integer matrix multiply-accumulate (`Zvvi16i32mm`, `Zvvi8i32mm`, `Zvvi4i32mm`: `vwmmacc.vv`, `vqmmacc.vv`, `v8wmmacc.vv`) on `vec_matrix_exec` |
+| `FROST_VECTOR_ZVVM_BF16` | By geometry | Enables BF16-to-FP32 matrix multiply-accumulate (`Zvvbf16fp32mm`: `vfwmmacc.vv`) on `vec_matrix_exec` and `vec_matrix_bf16_pair` |
 
 Elaboration of `cpu_ooo` fails if a switch is neither `0` nor `1`, if any
 switch is `1` with `VECTOR=0` or a `VLEN` other than `128` or `256`, or if a
-datapath switch is `1` while its `riscv_pkg::ZvvmLanded` bit is `0`. With all
-four switches at `0`, `VLEN=512` elaborates without restriction. The switches
-are independent of packed-dot and scalar/vector BF16 switches, and no matrix
-extension is advertised in `misa`, the device tree, or target manifests.
+datapath switch is `1` while its `riscv_pkg::ZvvmLanded` bit is `0`. Set
+all four switches to `0` to restore ordinary vector state and reject all
+eight instruction forms. Set only STATE to `1` in that configuration to
+exercise the fields alone. The selection is independent of packed dots,
+scalar and vector BF16 and the number of FP lanes. VLEN 128 uses two
+lanes. Both two and four lanes support Zvvm at VLEN 256. Neither lane
+count enables it at VLEN 512. `misa` has no separate matrix bit. See
+[Linux discovery](../../../../../linux/README.md#integrated-matrix-extension)
+for the device tree names and the execution probe.
 
-When `riscv_pkg::ZvvmState` is `1`, `vsetvl` accepts bits `62:57` of `rs2`,
+With matrix state enabled, `vsetvl` accepts bits `62:57` of `rs2`,
 while bit `63` and bits `56:8` (including bit `8`) set `vill`. `csr_file`
 stores `bs` (`vtype[59]`), `altfmt_A` (`vtype[58]`), and `altfmt_B`
 (`vtype[57]`): reset and `vill` clear them, legal `vsetvl` loads them, and
@@ -818,7 +826,7 @@ provide the shared settings, option oracle, and bit-exact reference.
 
 ### Tile load and store datapath (`Zvvmtls` and `Zvvmttls`)
 
-When `FROST_VECTOR_ZVVM_TILE=1`, `instr_decoder` accepts `vmtl.v`, `vmts.v`,
+With tile transfers enabled, `instr_decoder` accepts `vmtl.v`, `vmts.v`,
 `vmttl.v`, and `vmtts.v` as `VLOAD`/`VSTORE` operations. The vector head
 coordinates the memory tracker and register file. Cached transfers use
 `vec_vmu`. Uncached beats use the head's own port. `vec_head_mmu` checks tile
@@ -845,12 +853,12 @@ non-empty tile.
   with no staging transpose buffer. Translation, permission, PMA, alignment,
   and checked element bus errors report exact `vstart = i`; tail, prestart, and
   masked-off bytes remain undisturbed. Stride-8 span and sector shortcuts are
-  disabled for tiles. When `FROST_VECTOR_ZVVM_TILE=0`, all tile registers and
+  disabled for tiles. With tile transfers disabled, all tile registers and
   their `always_ff` are omitted via `gen_zvvm_tile`.
 
 ### Integer matrix multiply-accumulate
 
-When `FROST_VECTOR_ZVVM_INT=1` (`riscv_pkg::ZvvmIntEnabled`), unmasked
+With integer products enabled, unmasked
 (`vm = 1`) integer matrix multiply-accumulate instructions (`vwmmacc.vv`,
 `vqmmacc.vv`, `v8wmmacc.vv`) decode as `VARITH_M`, check `vtype`, alignment,
 overlap, and `vstart == 0` at dispatch, check `vl % LMUL == 0` and capture
@@ -878,8 +886,7 @@ The executor registers the pair sums and the dot sums separately.
 
 ### BF16 matrix multiply-accumulate
 
-When `FROST_VECTOR_ZVVM_BF16=1`
-(`riscv_pkg::ZvvmBf16Enabled`), unmasked (`vm = 1`) `vfwmmacc.vv`
+With BF16 products enabled, unmasked (`vm = 1`) `vfwmmacc.vv`
 (`Zvvbf16fp32mm`, independent of `Zfbfmin`/`Zvfbfmin`/`Zvfbfwma`) decodes as
 `VARITH_M`, requires `mstatus.FS != Off`, `mstatus.VS != Off`, valid dynamic
 `frm`, and `altfmt_A == altfmt_B == 1` at the ROB head (otherwise raising an
@@ -910,8 +917,20 @@ disjoint half-register byte enables `o_wbe`, C read at `t6`, `vec_ordered_add`
 passes and one active column, slots 0 and 1 carry the first pass and
 slots 7 and 8 carry the next. All four `(FROST_VECTOR_ZVVM_INT, FROST_VECTOR_ZVVM_BF16)`
 combinations elaborate cleanly at `VLEN` 128 and 256; when both are `0`,
-`vec_matrix_exec` is not instantiated and all matrix encodings trap as illegal
-instructions.
+`vec_matrix_exec` is absent and all four compute instructions trap. Tile transfers
+remain independently selectable.
+
+### Simulated matrix throughput
+
+[vec_matrix_bench](../../../../../sw/apps/vec_matrix_bench) compares an
+8 × 128 × 8 product at VLEN 256 with packed byte dots and widening BF16
+multiply-adds. Each timed call loads the panels and stores 64 results.
+Packing and scalar validation are outside the timer. The dot kernels
+use sign-extended bytes for int4, which doubles input storage. The
+benchmark measures prepacked panels and excludes block scales.
+
+Reproduce the simulation with
+`FROST_COCOTB_MEM_CONFIG=ddr FROST_DDR_MODEL_SEED=20261226 FROST_RANDOM_START_SEED=20261226 ./scripts/frost.py cocotb vec_matrix_bench_v256`.
 
 ## Packed byte dot products
 

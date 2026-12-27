@@ -26,7 +26,15 @@ import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
-from .variants import FOCUSED, OPTIONS, PERIOD, Case, Features, require
+from .variants import (
+    FOCUSED,
+    MATRIX_OPTIONS,
+    ALL_OPTIONS,
+    PERIOD,
+    Case,
+    Features,
+    require,
+)
 
 HERE = Path(__file__).resolve().parent
 NARROW = [
@@ -439,7 +447,7 @@ def normalized_case(case, staged):
     capabilities = case.get("capabilities") if isinstance(case, dict) else None
     if not isinstance(capabilities, dict):
         return case
-    older = asdict(Features()).keys() - {"has_deep_ras", "has_ddr31_alias"}
+    older = asdict(Features()).keys() - {"has_deep_ras", "has_ddr31_alias", "has_zvvm"}
     options = {"has_rolling", "has_dot_pair", "has_bf16"}
     if capabilities.keys() | options == older:
         require(
@@ -556,7 +564,7 @@ def capabilities(root):
 
     def reads(package, *options):
         # A macro that no source reads would leave the option silently off.
-        names = [macro for option in options for macro in OPTIONS[option]]
+        names = [macro for option in options for macro in ALL_OPTIONS[option]]
         text = bare(files[package])
         return all(re.search(rf"`ifdef\s+{name}\b", text) for name in names)
 
@@ -582,6 +590,8 @@ def capabilities(root):
         reads(VEC_PKG, "dot_pair"),
         reads(NARROW[0], "bf16", "bf16_rolling"),
         has_ddr31_alias=has_ddr31_alias(files[NARROW[0]]),
+        has_zvvm=reads(NARROW[0], *MATRIX_OPTIONS)
+        and "zvvm_datapaths" in bare(files[NARROW[0]]),
     )
     for owner in ("platform_top", "cpu_top", "frost_cluster_memory"):
         require(param(owner, "L2_VECTOR_PREFETCH_INFLIGHT") == f.has_vector, owner)
@@ -1214,6 +1224,20 @@ def owner_checks(c, f, plan):
         )
     if c.h not in (1, *FOCUSED):
         checks["vec_unit"] = dict(VLEN=c.width, CACHED_TIER_EN=c.cached_tier)
+        if f.has_zvvm:
+            tile, integer, bf16 = (
+                eff[k] for k in ("zvvm_tile", "zvvm_int", "zvvm_bf16")
+            )
+            checks["vec_head_mmu"] = {"ZvvmEnabled[0]": tile}
+            for owner in ("vec_unit", "vec_engine"):
+                checks.setdefault(owner, {}).update(
+                    ZvvmEnabled=tile | (integer << 1) | (bf16 << 2),
+                    ZvvmComputeEnabled=integer | bf16,
+                )
+            if c.h != 6:
+                checks["csr_file"] = {
+                    "riscv_pkg::zvvm_state_enabled(VECTOR, VLEN)": eff["zvvm_state"]
+                }
         if f.has_vector:
             checks["vec_vmu"] = dict(ANY_FREE=eff["any_free"])
     # A requested option must take effect in the executor, not just set a macro.
@@ -1492,9 +1516,13 @@ def projections(case, action):
     )
     # Earlier sealed stages can lack these fields. The alias is used for the
     # count check and the native runner consumes the existing scalar fields.
-    later = dict.fromkeys(OPTIONS)
+    later = dict.fromkeys(ALL_OPTIONS)
     later.update(
-        has_rolling=False, has_dot_pair=False, has_bf16=False, has_ddr31_alias=False
+        has_rolling=False,
+        has_dot_pair=False,
+        has_bf16=False,
+        has_ddr31_alias=False,
+        has_zvvm=False,
     )
     require(
         asdict(c) | asdict(f) == later | case["shape"] | case["capabilities"],
@@ -1531,9 +1559,9 @@ def projections(case, action):
     for name in ("has_vector_events", "has_uncached_pbmt"):
         if not values[name]:
             del values[name]
-    # For the same reason, name an h6 option only when the case requests it.
+    # For the same reason, name a vector option only when the case requests it.
     for name in later:
-        if name not in OPTIONS or values[name] is None:
+        if name not in ALL_OPTIONS or values[name] is None:
             del values[name]
     scalars = [
         f"{k} {int(v) if type(v) is bool else 'default' if v is None else v}"

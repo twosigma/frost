@@ -4849,7 +4849,9 @@ def _synthesis_fp_defines(
     )
     block = tcl[start : tcl.index(end_marker, start) + len(end_marker)]
     pre_ddr = block[: block.index("    if {$board_has_ddr} {")]
-    names = set(re.findall(r"\bFROST_\w+", pre_ddr))
+    names = set(re.findall(r"\bFROST_\w*?[A-Z0-9]\b", pre_ddr))
+    assert {"FROST_VECTOR", "FROST_VLEN"} <= names
+    names -= {"FROST_VECTOR", "FROST_VLEN"}
     # A switch that synthesis reads but no record names could not be checked.
     assert names - {"FROST_XILINX_PRIMS", "FROST_VIVADO_SYNTH"} == set(
         fpga_build.FP_SWITCHES
@@ -4904,6 +4906,32 @@ def test_recorded_fp_switches_are_the_ones_synthesis_uses(
     else:
         assert used == recorded
     assert name is None or recorded != fpga_build.FP_SWITCHES
+
+
+@pytest.mark.parametrize("vector,vlen", [(0, 256), (1, 128), (1, 256), (1, 512)])
+def test_matrix_switch_stamp(tmp_path: Path, vector: int, vlen: int) -> None:
+    """The fileset and the checkpoint select the same matrix groups."""
+    env = {"FROST_VECTOR": str(vector), "FROST_VLEN": str(vlen)}
+    supported = bool(vector and vlen in (128, 256))
+    for key in fpga_build.FP_SWITCHES:
+        if not key.startswith("FROST_VECTOR_ZVVM_"):
+            continue
+        for setting in (None, "0", "1"):
+            selected = env if setting is None else env | {key: setting}
+            result = _synthesis_fp_defines(tmp_path, selected, board="vcu118")
+            if setting == "1" and not supported:
+                assert result.returncode and key in result.stderr
+                with pytest.raises(ValueError, match="requires"):
+                    fpga_build.selected_fp_switches(selected)
+            else:
+                assert result.returncode == 0, result.stderr
+                expected = (
+                    int(setting)
+                    if setting
+                    else int(supported and not key.endswith("STATE"))
+                )
+                assert _defined_switches(result)[key] == expected
+                assert fpga_build.selected_fp_switches(selected)[key] == expected
 
 
 def test_fp_switch_auto_gating_and_explicit_preservation(tmp_path: Path) -> None:
@@ -5469,7 +5497,8 @@ def test_resume_needs_the_synthesized_fp_switches(
     name: str,
 ) -> None:
     """A checkpoint continues only with the value each switch had at synthesis."""
-    target_vector = board == "x3"
+    # Exercise both settings of each matrix switch on supported hardware.
+    target_vector = board == "x3" or name.startswith("FROST_VECTOR_ZVVM_")
     target_defaults = fpga_build.selected_fp_switches(
         {}, vector=target_vector, vlen=256
     )
@@ -5493,6 +5522,8 @@ def test_resume_needs_the_synthesized_fp_switches(
 
     monkeypatch.setattr(fpga_build, "run_vivado_step", run_vivado)
     command = ["build.py", board, "--build-dir", str(tmp_path)]
+    if board == "vcu118" and target_vector:
+        command.append("--vector")
     resume = [*command, "--start-at", "opt", "--stop-after", "opt"]
     stamp = (
         tmp_path

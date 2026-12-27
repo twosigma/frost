@@ -82,41 +82,19 @@ LOCAL_GROUPS = {
         ),
         "vec_dot_fp_pair_sum",
     ],
-    "Integrated Matrix Extension state and config checks, an option that is off by default": [
+    "Isolated matrix state, redirect and disabled leaf configurations": [
         "vec_vsetvl_test_zvvm_v128",
         "vec_vsetvl_test_zvvm_v256",
         "vec_cfg_unit_zvvm_v128",
         "vec_cfg_unit_zvvm_v256",
-    ],
-    "Explicit Zvvm tile configurations and memory-order checks": [
-        "vec_mem_reserved_forms_test_zvvm_tile_v256",
-        "vec_head_mmu_zvvm_tile_stride_span_v256",
-        *(
-            f"{bench}_v{width}"
-            for bench in (
-                "vec_unit_memorder_zvvm_tile",
-                "vec_unit_memorder_zvvm_tile_legacy",
-                "vec_tile_lsu_test",
-                "cpu_top_debug_zvvm",
-            )
-            for width in (128, 256)
-        ),
-    ],
-    "Zvvm integer execution and explicit disabled configurations": [
+        "cpu_top_debug_zvvm_v128",
+        "cpu_top_debug_zvvm_v256",
         "vec_matrix_exec_off_v256",
-        "vec_matrix_engine_off_v256",
+    ],
+    "Single-datapath alternatives to the combined executor and issue tests": [
         *(
             f"vec_matrix_{bench}_v{width}"
-            for bench in ("exec", "engine", "unit")
-            for width in (128, 256)
-        ),
-    ],
-    "Zvvm BF16 and combined integer and BF16 configurations": [
-        "vec_matrix_bf16_pair",
-        *(
-            f"vec_matrix_{mode}_{bench}_v{width}"
-            for mode in ("bf16", "dual")
-            for bench in ("exec", "engine", "unit")
+            for bench in ("engine", "unit", "bf16_exec", "bf16_engine", "bf16_unit")
             for width in (128, 256)
         ),
     ],
@@ -257,6 +235,9 @@ LOCAL_GROUPS = {
     "Quantized kernel measurements compare two vector widths and DDR latencies": [
         "vec_dot_macs_v256",
         "vec_dot_macs_v512",
+    ],
+    "Matrix throughput with warm and streaming operands": [
+        "vec_matrix_bench_v256",
     ],
     "Vector bring-up, performance and unsplit crypto cases": [
         "vec_crypto_exec_test_v512",

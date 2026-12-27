@@ -742,11 +742,20 @@ def check_boot(
         libraries: set[str],
         timebase: int,
         expected_vlenb: int,
+        *,
+        matrix_state: bool,
     ) -> None:
         assert timebase == TIMEBASE
         assert expected_vlenb == vlenb
         if row["stage"] == "policy":
-            real_cell(row, entry, libraries, timebase, expected_vlenb)
+            real_cell(
+                row,
+                entry,
+                libraries,
+                timebase,
+                expected_vlenb,
+                matrix_state=matrix_state,
+            )
 
     monkeypatch.setattr(qemu, "cell", cell)
     manifest = tmp_path / "build.json"
@@ -1664,10 +1673,16 @@ def _patch_campaign_state(monkeypatch: pytest.MonkeyPatch, qemu: Any) -> None:
     real_cell = qemu.cell
 
     def fake_cell(
-        row: dict[str, Any], entry: Any, libraries: set[str], timebase: int, vlenb: int
+        row: dict[str, Any],
+        entry: Any,
+        libraries: set[str],
+        timebase: int,
+        vlenb: int,
+        *,
+        matrix_state: bool,
     ) -> None:
         if row["stage"] == "policy":
-            real_cell(row, entry, libraries, timebase, vlenb)
+            real_cell(row, entry, libraries, timebase, vlenb, matrix_state=matrix_state)
 
     monkeypatch.setattr(qemu, "bundle", fake_bundle)
     monkeypatch.setattr(qemu, "cell", fake_cell)
@@ -2241,3 +2256,20 @@ def test_campaign_rejects_faults(
     assert summary["status"] == "fail" and any(
         expected_error in err for err in summary["errors"]
     ), summary["errors"]
+
+
+def test_deployed_state_vtype(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hardware and stock QEMU fixtures differ only in the e32 lambda code."""
+    import rva23_qemu as qemu
+    from fpga.common.zvvm import SWITCHES
+
+    for key in SWITCHES:
+        monkeypatch.delenv(key, raising=False)
+    assert linux.deployed_matrix_state()
+    for index in range(3):
+        raw = bytearray(qemu.owner_bytes(index))
+        raw[31] |= 0x10
+        assert qemu.owner_bytes(index, matrix_state=True) == raw
+    for key in SWITCHES:
+        monkeypatch.setenv(key, "0")
+    assert not linux.deployed_matrix_state()

@@ -1101,7 +1101,7 @@ def test_real_program_lookups_leave_all_tier_selections_intact(
     lookups = []
     for (builders, rows), counts in zip(
         enabled,
-        [(18, 25, 52, 51, 27), (3, 13, 22, 22, 0), (8, 21, 43, 42, 22)],
+        [(18, 27, 54, 53, 27), (3, 13, 22, 22, 0), (8, 21, 43, 42, 22)],
         strict=True,
     ):
         selected = {}

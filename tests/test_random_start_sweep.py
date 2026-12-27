@@ -986,7 +986,7 @@ def test_load_startup_loop_handles_soc_dii_and_rvfi_memory() -> None:
         ("bram", "Zicboz", 2, 69),
         ("ddr", "CoreMark", 2, 33),
         ("ddr", "Vector programs", 4, 29),
-        ("ddr", "Vector programs, memory and strides", 3, 62),
+        ("ddr", "Vector programs, memory and strides", 5, 18),
         ("ddr", "Zicboz", 2, 69),
         ("ddr", "Runtime and other", 6, 15),
     ],
@@ -1031,6 +1031,15 @@ def test_native_startup_controls_cover_each_cached_profile(
     plan = json.loads((tmp_path / "startup_sweep/plan.json").read_text())
     assert plan["builds"] == plan["control_builds"] == groups
     assert plan["count"] == seeds
+    if shard == "Vector programs, memory and strides":
+        # Check the explicit CI sample floor as well as automatic sizing.
+        requested = row["shard"]["startup_seeds"][tier]
+        assert requested == 31
+        monkeypatch.setenv("FROST_STARTUP_SEEDS", str(requested))
+        sweep.plan_startup_sweeps(registry_tests(row))
+        pinned = json.loads((tmp_path / "startup_sweep/plan.json").read_text())
+        assert pinned["builds"] == pinned["control_builds"] == groups
+        assert pinned["count"] == requested
     if shard == "Runtime and other":
         # irq_take_latency uses its own DDR profile on the shared scalar model.
         assert plan["estimated_seconds"] == 180 + 2 * (15 + 3) * 0.25

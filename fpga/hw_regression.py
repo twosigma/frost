@@ -114,6 +114,7 @@ from sweep_coremark_pro import (  # noqa: E402
     read_available,
     serial_holders,
 )
+import zvvm  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
     fdt_cpu_isa_info,
     read_vcu118_bitstream_metadata,
@@ -2228,9 +2229,10 @@ LINUX_ISA_PROBE_MIN_VLENB = 16
 LINUX_ISA_PROBE_MAX_VLENB = 256
 LINUX_ISA_PROBE_TIMEOUT_S = {"absent": 45, "present": 420}
 LINUX_ISA_PROBE_CASES: dict[str, tuple[str, ...]] = {
-    "absent": ("discover", "illegal", "signal", "ptrace"),
+    "absent": ("discover", "zvvm", "illegal", "signal", "ptrace"),
     "present": (
         "discover",
+        "zvvm",
         "switch",
         "signal",
         "ptrace",
@@ -2345,10 +2347,15 @@ def isa_probe_command(
     run_id: str,
     expect: str = LINUX_ISA_EXPECT_DEFAULT,
     vlenb: int | None = None,
+    zvvm_mask: int | None = None,
 ) -> str:
     """Return one shell command that runs frost_isa_probe and prints its exit line."""
     limit = LINUX_ISA_PROBE_TIMEOUT_S[expect]
     vlenb_arg = f"--vlenb {vlenb} " if vlenb is not None else ""
+    if zvvm_mask is not None:
+        if type(zvvm_mask) is not int or not 0 <= zvvm_mask <= 7:
+            raise ValueError("Expected a three-bit Zvvm mask")
+        vlenb_arg += f"--zvvm-mask {zvvm_mask} "
     return (
         f"timeout -k 5 {limit} {LINUX_ROOT_BIN}/{LINUX_ISA_PROBE_PROGRAM} "
         f"suite {vlenb_arg}--run-id {run_id}; "
@@ -2357,7 +2364,11 @@ def isa_probe_command(
 
 
 def _isa_case_problems(
-    case: str, fields: Mapping[str, str], expect: str, vlenb: int | None
+    case: str,
+    fields: Mapping[str, str],
+    expect: str,
+    vlenb: int | None,
+    zvvm_mask: int | None = None,
 ) -> list[str]:
     """Validate required positive coverage fields for one passing case record."""
 
@@ -2366,6 +2377,33 @@ def _isa_case_problems(
         return int(raw) if raw is not None and raw.isdigit() else None
 
     problems: list[str] = []
+    if case == "zvvm":
+        hw = want_int("hw_mask")
+        dt = want_int("dt_mask")
+        state = want_int("state")
+        if hw is None or hw > 7 or (zvvm_mask is not None and hw != zvvm_mask):
+            return [f"zvvm hw_mask={hw}"]
+        if (
+            state not in (0, 1)
+            or (hw and not state)
+            or ((expect == "absent" or vlenb not in (16, 32)) and (hw or state))
+        ):
+            problems.append(f"zvvm state={state}")
+        # Four tile operations, three integer dot widths and one BF16 form.
+        checked = (
+            (15 if hw & 1 else 0) | (112 if hw & 2 else 0) | (128 if hw & 4 else 0)
+        )
+        allowed = (48 if hw & 1 else 0) | (14 if hw & 2 else 0) | (1 if hw & 4 else 0)
+        if dt is None or dt & ~allowed:
+            problems.append(f"zvvm dt_mask={dt}")
+        for key, expected in (
+            ("checked", checked),
+            ("absent", 255 ^ checked),
+            ("pc_match", 255 ^ checked),
+        ):
+            if want_int(key) != expected:
+                problems.append(f"zvvm {key}={fields.get(key)!r}")
+        return problems
     if expect == "absent":
         if case == "discover" and fields.get("mode") != "absent":
             problems.append(f"discover mode={fields.get('mode')!r}")
@@ -2465,6 +2503,7 @@ def isa_probe_verdict(
     run_id: str,
     expect: str = LINUX_ISA_EXPECT_DEFAULT,
     vlenb: int | None = None,
+    zvvm_mask: int | None = None,
 ) -> tuple[bool, bool, str]:
     """Return ``(terminal_failure, passed, note)`` for ``frost_isa_probe`` output.
 
@@ -2576,7 +2615,7 @@ def isa_probe_verdict(
     bad: list[str] = []
     for case in expected_cases:
         _, fields = cases[case]
-        bad.extend(_isa_case_problems(case, fields, expect, effective_vlenb))
+        bad.extend(_isa_case_problems(case, fields, expect, effective_vlenb, zvvm_mask))
     if bad:
         return True, False, f"{LINUX_ISA_PROBE_PROGRAM}: " + "; ".join(bad)
 
@@ -2798,6 +2837,7 @@ def linux_stage(
     isa_expect: str = LINUX_ISA_EXPECT_DEFAULT,
     isa_run_id: str | None = None,
     isa_vlenb: int | None = None,
+    isa_zvvm_mask: int | None = None,
 ) -> UartStage:
     """Build UART checks for Debian booting from the NFS root.
 
@@ -2862,7 +2902,7 @@ def linux_stage(
                 f"sync exited {alive}"
             )
         isa_fail, _, isa_note = isa_probe_verdict(
-            serial_buf, run_id, isa_expect, isa_vlenb
+            serial_buf, run_id, isa_expect, isa_vlenb, isa_zvvm_mask
         )
         if isa_fail:
             hit.append(isa_note)
@@ -2882,7 +2922,9 @@ def linux_stage(
             return False
         if not set(counter_values(serial_buf)) >= set(LINUX_COUNTER_EVENTS):
             return False
-        if not isa_probe_verdict(serial_buf, run_id, isa_expect, isa_vlenb)[1]:
+        if not isa_probe_verdict(
+            serial_buf, run_id, isa_expect, isa_vlenb, isa_zvvm_mask
+        )[1]:
             return False
         if not supm_probe_verdict(serial_buf, run_id)[1]:
             return False
@@ -2967,7 +3009,7 @@ def linux_stage(
         if memerr_bad:
             return False, f"{LINUX_MEMERR_TOKEN}: " + "; ".join(memerr_bad)
         _, isa_ok, isa_note = isa_probe_verdict(
-            serial_buf, run_id, isa_expect, isa_vlenb
+            serial_buf, run_id, isa_expect, isa_vlenb, isa_zvvm_mask
         )
         if not isa_ok:
             return False, isa_note
@@ -3031,7 +3073,7 @@ def linux_stage(
             (LINUX_SHELL_PROMPT, LINUX_MEMERR_COMMAND + "\r"),
             (
                 LINUX_SHELL_PROMPT,
-                isa_probe_command(run_id, isa_expect, isa_vlenb) + "\r",
+                isa_probe_command(run_id, isa_expect, isa_vlenb, isa_zvvm_mask) + "\r",
             ),
             (
                 LINUX_SHELL_PROMPT,
@@ -4849,25 +4891,35 @@ def _main() -> int:
                         isa_expect = default_linux_isa_expect(
                             board, vector=vcu118_vector, vlen=args.vlen
                         )
-                    if linux_root.dtb is not None:
-                        expected_linux_vector = True if board == "x3" else vcu118_vector
-                        if not expected_linux_vector:
-                            expected_linux_vlen = 0
-                        elif board == "vcu118" and args.vlen is not None:
-                            expected_linux_vlen = args.vlen
-                        elif vcu118_meta is not None and vcu118_meta["vector"]:
-                            expected_linux_vlen = int(vcu118_meta["vlen"])
-                        else:
-                            expected_linux_vlen = 256
-                        try:
+                    expected_linux_vector = True if board == "x3" else vcu118_vector
+                    if not expected_linux_vector:
+                        expected_linux_vlen = 0
+                    elif board == "vcu118" and args.vlen is not None:
+                        expected_linux_vlen = args.vlen
+                    elif vcu118_meta is not None and vcu118_meta["vector"]:
+                        expected_linux_vlen = int(vcu118_meta["vlen"])
+                    else:
+                        expected_linux_vlen = 256
+                    try:
+                        switches = (
+                            zvvm.recorded_switches(vcu118_meta) if vcu118_meta else {}
+                        )
+                        profile = zvvm.Profile.from_env(
+                            switches or os.environ,
+                            expected_linux_vector,
+                            expected_linux_vlen or 256,
+                        )
+                        if linux_root.dtb is not None:
                             verify_dtb_vector_config(
                                 linux_root.dtb.read_bytes(),
                                 expected_vector=expected_linux_vector,
                                 expected_vlen=expected_linux_vlen,
                                 source=f"linux_dtb ({linux_root.dtb})",
+                                matrix=profile,
+                                zvvm_policy=zvvm.publication_policy(os.environ),
                             )
-                        except (OSError, ValueError) as error:
-                            parser.error(str(error))
+                    except (OSError, ValueError) as error:
+                        parser.error(str(error))
                     stage = linux_stage(
                         linux_root,
                         net_repeat,
@@ -4875,6 +4927,7 @@ def _main() -> int:
                         driver_version=source_driver_version(args.repo),
                         board=board,
                         isa_expect=isa_expect,
+                        isa_zvvm_mask=profile.mask,
                         isa_vlenb=resolve_isa_vlenb(
                             args.repo,
                             board,

@@ -2160,6 +2160,9 @@ jobs:
               or test_formal[vec_pair_bf16_
               or test_formal[zvvm_int_equiv_
               or test_formal[zvvm_bf16_equiv_
+              or test_formal[zvvm_decode_equiv_
+              or test_formal[zvvm_off_equiv_
+              or test_formal[vec_fp_roll_csr_prove]
               or test_formal[vec_fp_mem_overlap_queue_cover]
               or test_formal[vec_fp_mem_overlap_queue_cover_release]
               or test_formal[vec_fp_stream_
@@ -2344,6 +2347,9 @@ jobs:
               or test_formal[zvvm_tile_equiv_
               or test_formal[zvvm_int_equiv_
               or test_formal[zvvm_bf16_equiv_
+              or test_formal[zvvm_decode_equiv_
+              or test_formal[zvvm_off_equiv_
+              or test_formal[vec_fp_roll_csr_prove]
               or test_fp_forward_wake_mutations
               or test_lq_port1_amo_mutations
               or test_predictor_mutations

@@ -109,6 +109,19 @@ endif
 
 shell_quote = '$(subst ','"'"',$(1))'
 
+# The same arguments reach the model cache key, Verilator and stage-app.
+# Explicit environment selections must also reach the HDL compiler.
+export FROST_VERILATOR_EXTRA_ARGS
+zvvm_settings := $(filter FROST_VECTOR_ZVVM_%,$(.VARIABLES))
+ifneq ($(zvvm_settings),)
+export $(zvvm_settings)
+override zvvm_defines := $(shell python3 "$(ROOT)/fpga/common/zvvm.py" --native-defines)
+ifneq ($(.SHELLSTATUS),0)
+$(error Invalid matrix configuration)
+endif
+override export FROST_VERILATOR_EXTRA_ARGS := $(strip $(FROST_VERILATOR_EXTRA_ARGS) $(zvvm_defines))
+endif
+
 # Validate a Make variable's raw value as an unsigned ASCII decimal integer in
 # [lo, hi] (normalizing leading zeros). Exporting via the environment preserves
 # embedded newlines that $(shell ...) command interpolation would strip.
@@ -556,7 +569,7 @@ $(MODEL_BIN): $(MODEL_DIR)/Vtop.mk $(MODEL_DIR)/native_warnings.mk $(CHECKPOINT_
 
 stage-app:
 	@set -euo pipefail; \
-	python3 "$(ROOT)/sw/apps/compile_app.py" "$(APP)" --mem-config "$(MEM_CONFIG)"; \
+	python3 "$(ROOT)/sw/apps/compile_app.py" "$(APP)" --native --mem-config "$(MEM_CONFIG)"; \
 	app_dir="$$(python3 -c 'import sys; sys.path.insert(0, "$(ROOT)/sw/apps"); from software_registry import app_build_directory_name; print(app_build_directory_name(sys.argv[1]))' "$(APP)")"; \
 	mkdir -p "$(APP_STAGE_DIR)"; \
 	cp -f "$(ROOT)/sw/apps/$$app_dir/sw.mem" "$(APP_STAGE_DIR)/sw.mem"; \

@@ -17,7 +17,8 @@
 // Bind to the CPU so that the raw registered commit, vector unit, CSR
 // address, scalar reports and trap/step controls share the same history.
 module vec_fp_roll_csr_formal #(
-    parameter int unsigned ClassW = 3
+    parameter int unsigned ClassW = 3,
+    parameter logic [2:0] Matrix = 0
 ) (
     input logic clk,
     rst,
@@ -62,6 +63,7 @@ module vec_fp_roll_csr_formal #(
     raw_meta,
     head_meta,
     input logic [ClassW-1:0] alloc_class,
+    input logic mx_report,
     input logic [31:0] staged_insn,
     raw_insn,
     input logic head_valid,
@@ -168,6 +170,7 @@ module vec_fp_roll_csr_formal #(
         p_pending : assert ((!fp_report || pending) && ring_ok && capacity && owners && metadata);
         p_nonzero : assert (!fp_report || fp_flags != 0);
         c_issue : cover (issuing);
+        if (Matrix[2]) c_matrix_report : cover (mx_report && pending);
         c_report : cover (fp_report && scalar_report);
         c_clear : cover (access_flags && accrued != 0 && next_flags == 0);
         c_frm : cover (csr_commit && address == riscv_pkg::CsrFrm && pending);
@@ -181,7 +184,8 @@ module vec_fp_roll_csr_formal #(
 endmodule
 
 bind cpu_ooo vec_fp_roll_csr_formal #(
-    .ClassW(riscv_pkg::ZvvmComputeEnabled ? 4 : 3)
+    .ClassW(riscv_pkg::zvvm_compute_enabled(1'b1, VLEN) ? 4 : 3),
+    .Matrix(riscv_pkg::zvvm_datapaths(1'b1, VLEN))
 ) fp_status (
     .clk(i_clk),
     .rst(rst_self),
@@ -225,6 +229,7 @@ bind cpu_ooo vec_fp_roll_csr_formal #(
     .fp_live(gen_vector_unit.u_vec_unit.pair_fp_q ||
         gen_vector_unit.u_vec_unit.u_engine.u_fp_exec.context_busy ||
         gen_vector_unit.u_vec_unit.u_engine.clients.mx_fp_live),
+    .mx_report(gen_vector_unit.u_vec_unit.u_engine.mx_flags_valid),
     .entries(gen_vector_unit.u_vec_unit.viq_q),
     // Seven register footprint bits below the class in each metadata record.
     .staged_meta(gen_vector_unit.u_vec_unit.cpush_meta_q),
@@ -368,7 +373,7 @@ module vec_fp_roll_clients #(
 endmodule
 
 bind vec_engine vec_fp_roll_clients #(
-    .MatrixFp(riscv_pkg::ZvvmBf16Enabled)
+    .MatrixFp(ZvvmEnabled[2])
 ) clients (
     .clk(i_clk),
     .rst(i_rst),

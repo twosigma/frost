@@ -83,7 +83,9 @@ The firmware emulates misaligned `FLH` and `FSH` alongside the wider scalar
 floating-point loads and stores. For masked vector accesses it copies at
 most 128 bytes of `v0` at a time (32 bytes at VLEN=256). Whole-register
 transfers use their own element count and preserve the caller's `vl`
-and `vtype`, including on a redirected fault.
+and `vtype`, including on a redirected fault. OpenSBI does not emulate
+misaligned tile elements in low BRAM or device space and can report an
+illegal instruction for these accesses.
 
 ## Memory map
 
@@ -249,6 +251,11 @@ general FP read-ahead for eligible operations. Setting
 `FROST_VECTOR_BF16_ROLLING=0` keeps the same ISA.
 Use matching RTL switches when packaging.
 
+VLEN 128 and 256 also support Zvvmtls, Zvvmttls, Zvvi4i32mm,
+Zvvi8i32mm, Zvvi16i32mm and Zvvbf16fp32mm. The
+[matrix switches](#integrated-matrix-extension) select those names
+independently of the vector BF16 pipeline.
+
 Those builds set `misa.V` and have `ELEN=64` (with `VLEN=256` on X3 and
 default VCU118 `--vector`, or `VLEN` 128/256/512 with VCU118 `--vlen`). These entries describe the vector capabilities for Linux ISA
 discovery. In the pinned Debian 7.3 kernel, the RISC-V vector-crypto (`Zvkned`,
@@ -299,6 +306,45 @@ device tree advertisement. The probe reports `dt_zvdot4a8i` for the claim in
 hart 0's `riscv,isa-extensions` and `hw_zvdot4a8i` for successful
 execution. A trap with either advertised name fails in every mode with
 `dt_claims_zvdot4a8i_but_sigill`.
+
+### Integrated Matrix Extension
+
+Vector trees at VLEN 128 and 256 advertise the enabled groups of Zvvm
+0.9.0 in both `riscv,isa` and `riscv,isa-extensions`. All three groups
+are enabled by default. Scalar and VLEN 512 trees omit them.
+
+| Group | Device tree names | Probe mask |
+| --- | --- | --- |
+| Tile transfers | `zvvmtls`, `zvvmttls` | 1 |
+| Integer products | `zvvi4i32mm`, `zvvi8i32mm`, `zvvi16i32mm` | 2 |
+| BF16 products | `zvvbf16fp32mm` | 4 |
+
+`frost_boot_image.py --no-zvvm` omits the names. Use
+`FROST_LINUX_ZVVM=0` for the same effect with Make. The hardware
+switches still determine which instructions firmware may use.
+`--zvvm` requires all three groups. A supplied DTB may omit supported
+extensions. Each ISA property present must agree on the matrix names,
+must omit unsupported groups and must match an explicit request to list
+all or none. The vector BF16 read-ahead setting does not affect the
+BF16 matrix product.
+
+Run `frost_isa_probe zvvm` to check all four transfers and all four
+compute forms in separate children. It checks results, `fflags`, `vstart`
+and exact fault PCs, and rejects advertisements for absent instructions.
+In automatic mode a supported group may execute even when hidden. Use
+`--expect present` for all eight instructions, `--expect absent` for none,
+or `--zvvm-mask N` with the sum of the group values for a partial build.
+The suite includes the check. For ptrace the probe records the kernel
+response to a full-width write, writes the standard eight bits, then
+checks the canonical value after restore. All other vector context cases
+compare the complete `vtype`, including the upper fields.
+
+On the pinned Debian kernel a debugger can read a process's vector
+registers but can write them only with the upper `vtype` bits cleared.
+The kernel rejects values above 255. Builds without the extension
+do not have this limit.
+
+### Other device tree properties
 
 The generated DTB declares the
 [implemented extensions and profile properties](../README.md#supported-risc-v-extensions),

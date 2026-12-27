@@ -35,22 +35,40 @@ DATAPATH_SWITCHES = (
     ("FROST_VECTOR_ZVVM_BF16", 2, "BF16 matrix multiply datapath"),
 )
 EXTENSIONS = (
+    "zvvbf16fp32mm",
+    "zvvi16i32mm",
+    "zvvi4i32mm",
+    "zvvi8i32mm",
     "zvvmtls",
     "zvvmttls",
-    "zvvi16i32mm",
-    "zvvi8i32mm",
-    "zvvi4i32mm",
-    "zvvbf16fp32mm",
 )
 # Implemented datapath mask matching riscv_pkg::ZvvmLanded ({bf16, int, tile}).
 LANDED_MASK = 0b111
-# No Zvvm extension is published for software discovery before qualification.
-QUALIFIED: frozenset[tuple[bool, bool, bool, bool]] = frozenset()
 
 TILE_FORMS = frozenset({"vmtl.v", "vmts.v", "vmttl.v", "vmtts.v"})
 INT_FORMS = frozenset({"vwmmacc.vv", "vqmmacc.vv", "v8wmmacc.vv"})
 BF16_FORMS = frozenset({"vfwmmacc.vv"})
 VILL = 1 << 63
+
+
+# Software tests whose C expectations adapt to FROST_VECTOR_ZVVM_*.
+ZVVM_STATE_APPS = frozenset(
+    {
+        "vec_vsetvl_test",
+        "vec_cfg_recovery_test",
+        "vec_alloc_fault_test",
+        "vec_bf16_test",
+        "vec_crypto_irq_test",
+        "vec_csr_order_test",
+        "vec_smoke",
+        "vec_state_test",
+        "vec_vstart_reload_test",
+        "vec_vtype_handoff_test",
+        "vec_mem_reserved_forms_test",
+        "vec_tile_lsu_test",
+        "opensbi_smoke",
+    }
+)
 
 
 def frost_lambda(sew: int) -> int:
@@ -125,6 +143,61 @@ def tokenize_verilator_args(verilator_args: str | Iterable[str]) -> list[str]:
     return tokens
 
 
+def uint32_parameter(value: str) -> int:
+    """Read a known unsigned 32-bit decimal or based Verilog constant."""
+    value = value.strip()
+    literal = re.fullmatch(r"(?:(\d+))?'([sS]?)([bBoOdDhH])([0-9a-fA-F_]+)", value)
+    if literal:
+        width, signed, base, digits = literal.groups()
+        bits = int(width) if width else 32
+        if bits < 1:
+            raise ValueError("Parameter literal width must be positive")
+        number = int(
+            digits.replace("_", ""),
+            {"b": 2, "o": 8, "d": 10, "h": 16}[base.lower()],
+        )
+        if number.bit_length() > bits:
+            raise ValueError("Parameter literal exceeds its declared width")
+        if signed and number.bit_length() == bits:
+            raise ValueError("DDR model parameters must be nonnegative")
+    elif re.fullmatch(r"\+?[0-9][0-9_]*", value):
+        number = int(value.replace("_", ""), 10)
+    else:
+        number = int(value, 0)
+    if not 0 <= number <= 0xFFFFFFFF:
+        raise ValueError("Parameters must be unsigned 32-bit values")
+    return number
+
+
+def simulator_parameters(
+    arguments: str | Iterable[str], *, vector: bool = False, vlen: int | None = None
+) -> tuple[bool, int, bool]:
+    """Use frost.sv defaults unless the test or model selects another width."""
+    parameters = {} if vlen is None else {"VLEN": vlen}
+    for token in tokenize_verilator_args(arguments):
+        name, _, text = token.removeprefix("-G").partition("=")
+        if not token.startswith("-G") or name not in {
+            "VECTOR",
+            "VLEN",
+            "VECTOR_ADVERTISE",
+        }:
+            continue
+        value = uint32_parameter(text)
+        if name != "VLEN" and value not in (0, 1):
+            raise ValueError(f"{name} must be 0 or 1")
+        if name == "VLEN" and name in parameters and parameters[name] != value:
+            raise ValueError(
+                f"Conflicting VLEN settings: {sorted([parameters[name], value])}"
+            )
+        # Profiles precede command-line overrides of VECTOR and VECTOR_ADVERTISE.
+        parameters[name] = value
+    return (
+        bool(parameters.get("VECTOR", int(vector))),
+        parameters.get("VLEN", 256),
+        bool(parameters.get("VECTOR_ADVERTISE", 0)),
+    )
+
+
 def parse_verilator_switches(
     env: Mapping[str, str], verilator_args: str | Iterable[str] = ""
 ) -> dict[str, str]:
@@ -136,7 +209,7 @@ def parse_verilator_switches(
     (``-D<NAME>=<0|1>`` or ``+define+...+<NAME>=<0|1>``). Raises ValueError on
     malformed quoting, ``-U<NAME>`` / ``-U <NAME>`` undefines, separated
     ``-D <NAME>...`` spellings, bare defines, non-binary values, or conflicting
-    definitions.
+    definitions. Double-dash spellings follow the same rules.
     """
     tokens = tokenize_verilator_args(verilator_args)
     switch_set = frozenset(SWITCHES)
@@ -146,6 +219,8 @@ def parse_verilator_switches(
     idx = 0
     while idx < len(tokens):
         tok = tokens[idx]
+        if tok.startswith(("--D", "--U")):
+            tok = tok[1:]
         if tok == "-U":
             nxt = tokens[idx + 1] if idx + 1 < len(tokens) else ""
             undef_name = nxt.partition("=")[0]
@@ -280,7 +355,11 @@ def base_vtype_illegal(low8: int) -> bool:
 
 @dataclass(frozen=True)
 class Profile:
-    """Zvvm 0.9.0 build settings and expected vtype formatting."""
+    """Resolved Zvvm 0.9.0 bits and expected vtype formatting.
+
+    Use from_env or from_runner for switch defaults. The constructor takes
+    concrete feature bits for a reference model or an isolated configuration.
+    """
 
     state: bool = False
     tile: bool = False
@@ -326,8 +405,13 @@ class Profile:
         vlen: int = 256,
         landed_mask: int = LANDED_MASK,
     ) -> "Profile":
-        """Parse the four numeric Zvvm switches with default 0."""
-        bits = [env.get(name, "0") for name in SWITCHES]
+        """Resolve omitted datapaths for this instance. STATE alone defaults off."""
+        defaults = landed_mask if vector and vlen in (128, 256) else 0
+        bits = [env.get(SWITCHES[0], "0")]
+        bits.extend(
+            env.get(name, str((defaults >> index) & 1))
+            for name, index, _ in DATAPATH_SWITCHES
+        )
         if any(bit not in ("0", "1") for bit in bits):
             raise ValueError("Zvvm switches must be 0 or 1")
         return cls(
@@ -358,6 +442,14 @@ class Profile:
             vlen=vlen,
             landed_mask=landed_mask,
         )
+
+    def for_opensbi(self, advertise: bool) -> "Profile":
+        """Build the scalar smoke payload and DT when misa.V is hidden."""
+        if not self.vector or not advertise:
+            return Profile.from_env({}, vector=False)
+        if self.vlen != 256:
+            raise ValueError("The X3 OpenSBI vector smoke image requires VLEN 256")
+        return self
 
     @property
     def defines(self) -> tuple[str, ...]:
@@ -393,11 +485,47 @@ class Profile:
 
     @property
     def published(self) -> tuple[str, ...]:
-        """List extensions approved for software discovery."""
-        key = (self.state, self.tile, self.integer, self.bf16)
-        if key not in QUALIFIED:
-            return ()
-        return self.enabled
+        """Publish exactly the groups implemented by this configuration."""
+        return tuple(name for name in EXTENSIONS if name in self.enabled)
+
+    @property
+    def mask(self) -> int:
+        """Report the datapath mask in RTL order, with tile at bit zero."""
+        return int(self.tile) | (int(self.integer) << 1) | (int(self.bf16) << 2)
+
+    def advertised(self, policy: bool | None) -> tuple[str, ...]:
+        """Select automatic, forced or suppressed device-tree discovery."""
+        if policy and self.mask != LANDED_MASK:
+            raise ValueError("--zvvm requires all three datapaths at VLEN 128 or 256")
+        return () if policy is False else self.published
+
+    def check_isa(
+        self,
+        properties: Mapping[str, set[str]],
+        source: str,
+        policy: bool | None = None,
+    ) -> None:
+        """Reject unsupported claims and disagreement between hart ISA properties."""
+        try:
+            allowed = set(self.advertised(policy))
+        except ValueError as exc:
+            raise ValueError(f"{source}: {exc}") from exc
+        previous = None
+        for label, tokens in properties.items():
+            names = tokens.intersection(EXTENSIONS)
+            if policy is not None and names != allowed:
+                flag = "--zvvm" if policy else "--no-zvvm"
+                raise ValueError(f"{source}: DTB {label} does not match {flag}")
+            if names - allowed:
+                raise ValueError(
+                    f"{source}: DTB {label} advertises disabled Zvvm extensions "
+                    + ", ".join(sorted(names - allowed))
+                )
+            if previous is not None and previous != names:
+                raise ValueError(
+                    f"{source}: DTB ISA properties disagree on Zvvm extensions"
+                )
+            previous = names
 
     def expected_vtype(
         self,
@@ -458,9 +586,9 @@ def elaboration_oracle(
     vector: int,
     landed_mask: int = LANDED_MASK,
     zvvm_state: int = 0,
-    zvvm_tile: int = 0,
-    zvvm_int: int = 0,
-    zvvm_bf16: int = 0,
+    zvvm_tile: int | None = None,
+    zvvm_int: int | None = None,
+    zvvm_bf16: int | None = None,
     zfbfmin: int = 0,
     zvfbfmin: int = 0,
     zvfbfwma: int = 0,
@@ -474,6 +602,15 @@ def elaboration_oracle(
     reject = lambda reason: ElaborationResult(False, False, frozenset(), reason)  # noqa: E731
     if vlen not in (128, 256, 512):
         return reject("unsupported VLEN")
+    if not 0 <= landed_mask <= 7:
+        return reject("landed_mask must be in 0..7")
+    defaults = landed_mask if vector and vlen in (128, 256) else 0
+    if zvvm_tile is None:
+        zvvm_tile = defaults & 1
+    if zvvm_int is None:
+        zvvm_int = (defaults >> 1) & 1
+    if zvvm_bf16 is None:
+        zvvm_bf16 = (defaults >> 2) & 1
     binary_switches = {
         "VECTOR": vector,
         "FROST_VECTOR_ZVVM_STATE": zvvm_state,
@@ -493,9 +630,7 @@ def elaboration_oracle(
         if type(value) is not int or value not in (0, 1):
             return reject(f"{name} must be 0 or 1")
     # Existing base rules from riscv_pkg.sv and cpu_ooo.sv.
-    if zvfbfmin and not vector:
-        return reject("FROST_VECTOR_ZVFBFMIN=1 requires VECTOR=1")
-    if zvfbfwma and not (zfbfmin and zvfbfmin):
+    if vector and zvfbfwma and not (zfbfmin and zvfbfmin):
         return reject("FROST_VECTOR_ZVFBFWMA=1 requires Zfbfmin and Zvfbfmin")
     if bf16_rolling and not (zvfbfmin and vector and vlen == 256):
         return reject("FROST_VECTOR_BF16_ROLLING=1 requires Zvfbfmin at VLEN 256")
@@ -529,3 +664,86 @@ def elaboration_oracle(
     if zvvm_bf16:
         forms |= BF16_FORMS
     return ElaborationResult(True, has_state, frozenset(forms), None)
+
+
+def publication_policy(
+    env: Mapping[str, str], requested: bool | None = None
+) -> bool | None:
+    """Resolve the Make and command-line forms of the discovery policy."""
+    if "FROST_LINUX_ZVVM" not in env:
+        return requested
+    value = env["FROST_LINUX_ZVVM"]
+    if value not in ("0", "1"):
+        raise ValueError("FROST_LINUX_ZVVM must be 0 or 1")
+    enabled = value == "1"
+    if requested is not None and enabled != requested:
+        raise ValueError("Conflicting Zvvm option and FROST_LINUX_ZVVM")
+    return enabled
+
+
+def recorded_switches(record: Mapping[str, object]) -> dict[str, str]:
+    """Read all four hardware switches together. Older images may omit the set."""
+    switches = record.get("fp_switches", {})
+    if not isinstance(switches, Mapping):
+        raise ValueError("Invalid fp_switches in image metadata")
+    if not any(key in switches for key in SWITCHES):
+        return {}
+    if any(
+        type(switches.get(key)) is not int or switches[key] not in (0, 1)
+        for key in SWITCHES
+    ):
+        raise ValueError("Expected four integer Zvvm switches in image metadata")
+    result = {key: str(switches[key]) for key in SWITCHES}
+    vector = bool(record["vector"])
+    Profile.from_env(result, vector, int(str(record["vlen"])) if vector else 256)
+    return result
+
+
+def native_defines(env: Mapping[str, str]) -> list[str]:
+    """Pass explicit environment settings to Verilator exactly once."""
+    args = env.get("FROST_VERILATOR_EXTRA_ARGS", "")
+    combined = parse_verilator_switches(env, args)
+    supplied = parse_verilator_switches({}, args)
+    return [f"-D{k}={v}" for k, v in combined.items() if k not in supplied]
+
+
+def native_firmware(app: str, env: dict[str, str]) -> bool:
+    """Match stage-app to the native model and return its advertised misa.V."""
+    args = env.get("FROST_VERILATOR_EXTRA_ARGS", "")
+    vector, vlen, advertise = simulator_parameters(args)
+    profile = Profile.from_runner(env, args, vector=vector, vlen=vlen)
+    if app == "opensbi_smoke":
+        profile = profile.for_opensbi(advertise)
+    flags = sync_cflags(profile, env.get("EXTRA_CFLAGS"), emit=app in ZVVM_STATE_APPS)
+    if vector and app in ZVVM_STATE_APPS:
+        flags = f"{flags or ''} -UVEC_VLEN -DVEC_VLEN={vlen}".strip()
+    if flags is not None:
+        env["EXTRA_CFLAGS"] = flags
+    if app in {"opensbi_smoke", "linux_boot"}:
+        for definition in profile.defines:
+            name, value = definition.split("=")
+            env[name] = value
+    return vector and advertise
+
+
+if __name__ == "__main__":
+    import argparse
+    import os
+
+    parser = argparse.ArgumentParser(description="Resolve the matrix configuration")
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--state", nargs=2, metavar=("VECTOR", "VLEN"))
+    action.add_argument("--native-defines", action="store_true")
+    args = parser.parse_args()
+    try:
+        if args.native_defines:
+            print(*native_defines(os.environ))
+        else:
+            enabled, width = args.state
+            if enabled not in ("0", "1"):
+                parser.error("VECTOR must be 0 or 1")
+            print(
+                int(Profile.from_env(os.environ, enabled == "1", int(width)).has_state)
+            )
+    except ValueError as error:
+        parser.error(str(error))

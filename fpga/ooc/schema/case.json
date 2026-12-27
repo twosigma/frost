@@ -189,6 +189,34 @@
             0,
             1
           ]
+        },
+        "zvvm_state": {
+          "enum": [
+            null,
+            0,
+            1
+          ]
+        },
+        "zvvm_tile": {
+          "enum": [
+            null,
+            0,
+            1
+          ]
+        },
+        "zvvm_int": {
+          "enum": [
+            null,
+            0,
+            1
+          ]
+        },
+        "zvvm_bf16": {
+          "enum": [
+            null,
+            0,
+            1
+          ]
         }
       },
       "required": [
@@ -258,6 +286,9 @@
           "type": "boolean"
         },
         "has_ddr31_alias": {
+          "type": "boolean"
+        },
+        "has_zvvm": {
           "type": "boolean"
         }
       },

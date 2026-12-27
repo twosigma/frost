@@ -84,6 +84,10 @@ clock and DDR size:
 ./fpga/load_software/load_software.py x3 linux_boot
 ```
 
+The packer selects matrix names from the vector width and effective Zvvm
+switches. Pass `FROST_LINUX_ZVVM=0` to omit the names when preparing a
+Linux boot image for an older vector configuration.
+
 It sets `FPGA_CPU_CLK_FREQ` and `FROST_LINUX_MEM_SIZE` (1 GiB on X3). A
 standalone build derives the clock from `FROST_LINUX_BOARD` (default
 `x3`) and `FROST_LINUX_VECTOR`. VCU118 uses 200 MHz for scalar builds and

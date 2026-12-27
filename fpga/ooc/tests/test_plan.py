@@ -24,6 +24,7 @@ import pytest
 from fpga.ooc import manifest as mf
 from fpga.ooc.variants import (
     OPTIONS,
+    MATRIX_OPTIONS,
     Case,
     Features,
     comparisons,
@@ -128,7 +129,9 @@ def test_options_match_the_board_build():
     from fpga.build.build_reports import FP_SWITCHES
     from fpga.common.bf16 import Profile
 
-    macros = [macro for option in OPTIONS.values() for macro in option]
+    macros = [
+        macro for option in (OPTIONS | MATRIX_OPTIONS).values() for macro in option
+    ]
     # These have no option here. Zvfh is on by default alongside the three BF16 ISA switches.
     other = [
         "FROST_VECTOR_DOT4",
@@ -137,10 +140,6 @@ def test_options_match_the_board_build():
         "FROST_VEC_STRIDE_SPAN",
         "FROST_VEC_FAST_TURN",
         "FROST_VEC_SUM_UNIT",
-        "FROST_VECTOR_ZVVM_STATE",
-        "FROST_VECTOR_ZVVM_TILE",
-        "FROST_VECTOR_ZVVM_INT",
-        "FROST_VECTOR_ZVVM_BF16",
     ]
     assert sorted([*macros, *other]) == sorted(FP_SWITCHES)
     for level, rolling in ((0, None), (1, None), (1, 1), (2, 0), (2, 1)):
@@ -1436,3 +1435,42 @@ def test_bind_stage_before_depth(tmp_path, monkeypatch, capsys):
     assert mf.inventory(out, bound)[0] == case
     for name in ("variant.json", "variant"):
         assert (out / name).read_bytes() == (source / name).read_bytes()
+
+
+@pytest.mark.parametrize("h", range(2, 8))
+@pytest.mark.parametrize("width", [128, 256, 512])
+def test_matrix_projection(h, width):
+    """The cuts check actual consumers and keep omitted options implicit."""
+    plan = {"counts": [0] * 4, "ports": []}
+    c = Case(h, width=width)
+    enabled = int(width != 512)
+    assert {k: c.effective(EVERY)[k] for k in MATRIX_OPTIONS} == dict.fromkeys(
+        MATRIX_OPTIONS, enabled
+    )
+    assert not any("ZVVM" in flag for flag in c.flags(EVERY)[0])
+    checks = mf.owner_checks(c, EVERY, plan)
+    assert checks["vec_head_mmu"] == {"ZvvmEnabled[0]": enabled}
+    assert checks["vec_engine"]["ZvvmEnabled"] == 7 * enabled
+    assert ("csr_file" in checks) == (h != 6)
+    zero = Case(h, width=width, **dict.fromkeys(MATRIX_OPTIONS, 0))
+    assert zero.effective(EVERY)["zvvm_state"] == 0
+    assert mf.owner_checks(zero, EVERY, plan)["vec_unit"]["ZvvmEnabled"] == 0
+    for key in MATRIX_OPTIONS:
+        options = {**dict.fromkeys(MATRIX_OPTIONS, 0), key: 1}
+        single = Case(h, width=width, **options)
+        if enabled:
+            assert single.effective(EVERY)["zvvm_state"] == 1
+            assert all(
+                f"{next(iter(macros))}={options[k]}" in single.flags(EVERY)[0]
+                for k, macros in MATRIX_OPTIONS.items()
+            )
+        else:
+            with pytest.raises(ValueError, match=key):
+                single.flags(EVERY)
+
+
+@pytest.mark.parametrize("h", [1, 8, 9])
+def test_nonvector_cut_rejects_matrix_option(h):
+    """Reject matrix settings on cuts without vector state."""
+    with pytest.raises(ValueError, match="zvvm_tile"):
+        Case(h, zvvm_tile=1).flags(EVERY)

@@ -3124,7 +3124,9 @@ def test_loader_builds_bf16_program_for_x3(
     )
     loader.main()
     assert [app for app, _ in builds] == ["vec_bf16_test"]
-    assert "EXTRA_CFLAGS" not in (builds[0][1] or {})
+    assert (builds[0][1] or {})["EXTRA_CFLAGS"].split() == [
+        f"-DFROST_VECTOR_ZVVM_{key}=1" for key in ("STATE", "TILE", "INT", "BF16")
+    ]
 
 
 def test_board_vector_config_reads_rtl_defaults_and_variants(tmp_path: Path) -> None:
@@ -3212,6 +3214,12 @@ def test_board_vector_config_respects_explicit_sv_width(tmp_path: Path) -> None:
         )
         with pytest.raises(ValueError, match="cannot parse VLEN parameter expression"):
             loader.board_vector_config("x3", project_root=tmp_path)
+
+
+MATRIX_DEFAULT_FLAGS = (
+    " -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
+    " -DFROST_VECTOR_ZVVM_INT=1 -DFROST_VECTOR_ZVVM_BF16=1"
+)
 
 
 @pytest.mark.parametrize(
@@ -3306,6 +3314,14 @@ def test_loader_vector_options_build_expected_make_vars(
         loader, "select_target", lambda *a, **k: pytest.fail("cable touched")
     )
     loader.main()
+    if app in {
+        "vec_mem_reserved_forms_test",
+        "vec_vsetvl_test",
+        "vec_state_test",
+        "vec_vstart_reload_test",
+        "vec_vtype_handoff_test",
+    } and ("-DVEC_VLEN=128" in expected_cflags or "-DVEC_VLEN=256" in expected_cflags):
+        expected_cflags += MATRIX_DEFAULT_FLAGS
     assert builds == [{"EXTRA_CFLAGS": expected_cflags}]
 
 
@@ -3443,7 +3459,10 @@ def test_loader_preserves_unrelated_extra_cflags_with_vector_settings(
         environment={"EXTRA_CFLAGS": "-DMY_FLAG=1 -DVEC_VLEN=128"},
         project_root=tmp_path,
     )
-    assert make_vars == {"EXTRA_CFLAGS": "-DMY_FLAG=1 -DVEC_VLEN=128 -DVEC_ADVERTISE=1"}
+    assert make_vars == {
+        "EXTRA_CFLAGS": "-DMY_FLAG=1 -DVEC_VLEN=128 -DVEC_ADVERTISE=1"
+        + MATRIX_DEFAULT_FLAGS
+    }
 
 
 def test_vec_state_test_vlen_and_advertise_reach_program_and_build_identity(
@@ -3818,7 +3837,7 @@ def test_vcu118_vector_loader_options_and_clocks(
         (
             ["vcu118", "vec_state_test", "--vector", "--build-only"],
             162_500_000,
-            {"EXTRA_CFLAGS": "-DVEC_VLEN=256 -DVEC_ADVERTISE=1"},
+            {"EXTRA_CFLAGS": "-DVEC_VLEN=256 -DVEC_ADVERTISE=1" + MATRIX_DEFAULT_FLAGS},
             True,
         ),
         (
@@ -4739,3 +4758,30 @@ def test_upper_vcu118_ddr_needs_an_image() -> None:
         loader.inspect_debug_elf(
             elf, True, empty_ddr=True, ddr_bytes=loader.board_ddr_bytes("vcu118")
         )
+
+
+def test_loader_matrix_profiles(tmp_path: Path) -> None:
+    """Keep the effective state and the per-group firmware options synchronized."""
+    _write_vector_board_repo(tmp_path, x3_vlen=256, x3_advertise=True)
+    zero = {key: "0" for key in loader.MATRIX_SWITCHES}
+
+    def flags(env: dict[str, str], width: int = 256) -> str:
+        return loader.vector_app_make_vars(
+            "vec_mem_reserved_forms_test",
+            "x3",
+            vlen=width,
+            environment=env,
+            project_root=tmp_path,
+        )["EXTRA_CFLAGS"]
+
+    assert flags({}) == "-DVEC_VLEN=256" + MATRIX_DEFAULT_FLAGS
+    assert flags(zero) == "-DVEC_VLEN=256"
+    assert flags({**zero, "FROST_VECTOR_ZVVM_TILE": "1"}) == (
+        "-DVEC_VLEN=256 -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
+    )
+    assert flags({}) != flags({"FROST_VECTOR_ZVVM_TILE": "0"})
+    assert flags({}, 512) == "-DVEC_VLEN=512"
+    with pytest.raises(ValueError, match="VLEN 128 or 256"):
+        flags({"FROST_VECTOR_ZVVM_INT": "1"}, 512)
+    with pytest.raises(ValueError, match="conflicts"):
+        flags({"EXTRA_CFLAGS": "-DFROST_VECTOR_ZVVM_TILE=0"})

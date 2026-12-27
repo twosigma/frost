@@ -1234,10 +1234,9 @@ the delayed ROB in-flight indication, architectural reload, full flushes
 and checkpoint restore. `vec_vtype_handoff_test_v128/v256/v512` execute a
 register-form `vsetvl` immediately followed by `vadd.vv` from the reset
 `vill` state and check that no spurious trap occurs. With the vector unit,
-a simulation check in `cpu_ooo` compares the tracked `vtype` at the
-allocation of every vector arithmetic and vector-to-scalar instruction with
-the CSR file's `vtype` when it retires, so every vector program checks the
-tracker.
+a simulation check in `cpu_ooo` compares the tracked nine-bit geometry at
+allocation with the CSR geometry at retirement. Configuration and CSR
+tests check the architectural upper bits separately.
 
 `vec_vstart_reload_test_v128/v256/v512` check that register/immediate
 configuration and a CSR write of nonzero vstart, followed by a vector load
@@ -1278,22 +1277,16 @@ against the architectural reference.
 `vec_mem_reserved_forms_test_v128/v256/v512` exhaustively enumerate the 8,192
 unit-stride-class (`mop = 00`) vector load and store encodings across both
 opcodes, all 32 `lumop`/`sumop` values, all 8 `nf` values, both `mew` values,
-all four vector widths and both `vm` values against the specification's table
-of 214 defined combinations (checking fault PC, illegal-instruction cause and `mtval` for
-all 7,978 reserved encodings and execution for all 214 defined ones), enumerate
-all 256 whole-register load and store alignments across all 32 register numbers
-and defined `nf` values under `vill = 1`, and verify unchanged memory,
-destination registers, `vstart` and `mstatus.VS` for every reserved class
-beside legal data transfers. Passing requires all four table counts
-(7,978, 214, 136 and 120). The first mismatch survives diagnostic replay.
-A Spike negative control forces a trap only in the fast legal table and
-requires failure even when replay succeeds. Because `instr_decoder` has no `VLEN` parameter
-and `vec_head_mmu`'s legality predicate reads only the instruction fields and
-`vtype`, legality of these encodings cannot depend on `VLEN`; CI's vector
-real-program shard therefore runs `vec_mem_reserved_forms_test_v256` alone
-while the 128- and 512-bit entries remain CLI targets, and
-`tests/test_vector_reference.py` checks the program at all three vector lengths
-on both Spike and Sail.
+all four vector widths and both `vm` values. The sweep checks the fault PC,
+cause and `mtval` for every reserved word and executes every defined word.
+With tile transfers enabled at e64,m1 the counts are 7,722 reserved and
+470 defined. Otherwise they are 7,978 and 214. All configurations test
+256 whole-register alignments under `vill = 1` (136 legal and 120 illegal),
+including unchanged memory, destination registers, `vstart` and `mstatus.VS`
+on traps. A Spike negative control forces a trap in the fast legal table
+and requires failure even when diagnostic replay succeeds. CI runs the
+default and tile-only cases at VLEN 256. The other lengths are available
+by name. Spike and Sail use base vector encodings at all three lengths.
 
 Whole-register transfers under `vill` and mask transfers at partial-byte
 lengths check the exact write extent, adjacent registers and guard bytes.
@@ -8292,7 +8285,7 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 603 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 30 in E,
+The ten jobs run 618 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 45 in E,
 120 in F, 93 in G, 126 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
@@ -8320,7 +8313,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
 | Unit Tests C | 4 | 16 | 2,408 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 68 | 2,366 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
-| Unit Tests E | 4 | 30 | 2,579 | Includes `dmmu_pa56` and the tile head tests |
+| Unit Tests E | 4 | 45 | 3,211 | Includes `dmmu_pa56`, tile and matrix tests |
 | Unit Tests F | 4 | 120 | 6,660 | Retains conservative prior budgets for failed `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,377 | Scalar-only; coalesces `platform_dma_reset_async` + `memory_cdc_late_alias_core_reset` |
 | Unit Tests H | 4 | 126 | 2,446 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
@@ -9530,17 +9523,20 @@ bit-exact `verif/models/zvvm_ref.py` reference, `CocotbRunner` and
 `vec_cfg_unit_zvvm_v128` and `vec_cfg_unit_zvvm_v256` exercise `vec_cfg_unit`
 with `FROST_VECTOR_ZVVM_STATE=1`. The low-byte and single-upper-bit sweep
 accepts 94 sampled `vsetvl` values and 88 for each immediate form.
-`vec_vsetvl_test_zvvm_v128` and `vec_vsetvl_test_zvvm_v256` check `vtype`
-field transitions and eight illegal-instruction trap probes, one per matrix
-or tile mnemonic. `zvvm_decode_equiv` checks every matrix and tile encoding
-against the decoder and proves the enabled `vec_cfg_unit` and `csr_file`
-`vtype` state rules. `zvvm_off_equiv` compares the modules against frozen
-baseline copies with default settings at VLEN 128, 256 and 512 and with
-explicit zeros at VLEN 256 and 512.
-The two immediate tests also require a completed but unretired producer
-for the encoded register number x19.
+`vec_vsetvl_test_zvvm_v128` and `vec_vsetvl_test_zvvm_v256`
+run `vec_vsetvl_test` with only the state switch enabled, including the `vtype`
+field transitions and illegal-instruction traps on each disabled group of
+matrix and tile words. The two immediate tests also require a completed
+but unretired producer for the encoded register number x19.
+`zvvm_off_equiv` compares against frozen sources with all four switches at
+zero for VLEN 128 and 256 and with the VLEN 512 defaults.
+`zvvm_decode_equiv` proves the package decode and legality predicates and
+the enabled `vec_cfg_unit`/`csr_file` `vtype` state rules. Its default cases
+check all three datapaths and the state at VLEN 128 and 256.
 
-The explicit tile configurations run with `FROST_VECTOR_ZVVM_TILE=1`.
+The ordinary vector build enables all three datapaths at VLEN 128 and
+256. Setting all four switches to zero selects base vector state. The
+tile-only configurations isolate transfers from both compute groups.
 Use `vec_head_mmu_zvvm_tile_v128` or `_v256` for the address and register
 walk, `vec_unit_memorder_zvvm_tile_v128` or `_v256` for dependencies and
 `vec_tile_lsu_test_v128` or `_v256` for whole-core transfer, fault and
@@ -9554,6 +9550,9 @@ the physical page, fault address and restart index for either half.
 The tile profile admits 470 encodings and rejects 7,722. With tiles
 disabled it admits 214 and rejects 7,978. The runner supplies
 the effective switches to firmware that checks the full `vtype` value.
+The RVV architecture, reference and random differential tests run with
+the matrix extension switched off. They do not check the shipped
+configuration with the upper `vtype` fields active.
 `zvvm_tile_equiv` checks decode priority, walk progression and span
 eligibility in the vector formal job. The span-exit and run covers are
 explicit CLI tasks. The default PMA map reaches eleven exits. The remaining
@@ -9588,9 +9587,9 @@ and after retirement, then read every accumulator register.
 
 `vec_matrix_bf16_pair` checks the round-to-odd pair sum. The
 `vec_matrix_bf16_{exec,engine,unit}_v{128,256}` checks cover BF16 alone.
-Replace `bf16` with `dual` for both compute units and set
-`FROST_VECTOR_ZVVM_TILE=1` to include tile memory in the vector unit.
-`zvvm_bf16_equiv` proves the paired multiply and both lanes in the vector
-formal job. Run the same target explicitly for the accumulator and flag
-schedule, mixed integer and floating-point execution and covers.
+The `dual` unit and engine cases use the default build. CI checks both
+widths and the disabled engine at 256. The BF16 formal selection includes
+the pair, both lanes, a VLEN 256 sequencer partition and the shared
+integer/BF16 ownership check. Use the CLI for additional partitions,
+the debug sweeps, isolated BF16 execution and the arithmetic covers.
 The `zvvm_decode_all` tasks exercise the three datapaths together.

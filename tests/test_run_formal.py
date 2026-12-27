@@ -1508,18 +1508,6 @@ class FormalTarget:
 LOCAL_FORMAL_TARGETS.extend(
     [
         FormalTarget(
-            "vec_fp_roll_csr.sby",
-            "Vector FP completion and CSR observation ordering",
-            tasks=(
-                "prove",
-                "bmc",
-                "cover",
-                "original_prove",
-                "original_bmc",
-                "original_cover",
-            ),
-        ),
-        FormalTarget(
             "vec_fp_roll_lanes.sby",
             "FP lane acceptance, latency and ordered returns",
             tasks=(
@@ -3802,6 +3790,18 @@ FORMAL_TARGETS = [
         "overrides across both slots and all stage outputs, without and with the vector "
         "floating-point decode",
         tasks=("id_kill_equiv", "id_kill_equiv_vector"),
+    ),
+    FormalTarget(
+        "vec_fp_roll_csr.sby",
+        "Vector and BF16 matrix flag ownership, CPU completion and CSR observation ordering",
+        tasks=("prove",),
+        local_tasks=(
+            "bmc",
+            "cover",
+            "original_prove",
+            "original_bmc",
+            "original_cover",
+        ),
     ),
     FormalTarget(
         "vec_csr_pending.sby",
@@ -6144,28 +6144,29 @@ FORMAL_TARGETS = [
     FormalTarget(
         "zvvm_off_equiv.sby",
         "Option-off equivalence of vector config, tracker, shim, CSR, decode and head MMU across VLEN 128/256/512",
-        tasks=(),
+        tasks=(
+            "zvvm_off_v128_prove",
+            "zvvm_off_v256_prove",
+            "zvvm_off_v512_prove",
+            "zvvm_vhead_off_v128_prove",
+            "zvvm_vhead_off_v256_prove",
+            "zvvm_vhead_on_v128_stride_prove",
+            "zvvm_vhead_on_v256_stride_prove",
+            "zvvm_vhead_off_v256_stride_prove",
+        ),
         local_tasks=(
             "zvvm_off_v128_bmc",
-            "zvvm_off_v128_prove",
             "zvvm_off_v128_cover",
             "zvvm_off_v256_bmc",
-            "zvvm_off_v256_prove",
             "zvvm_off_v256_cover",
             "zvvm_off_v512_bmc",
-            "zvvm_off_v512_prove",
             "zvvm_off_v512_cover",
             "zvvm_zero_v256_prove",
             "zvvm_zero_v512_prove",
             "zvvm_vhead_off_v128_bmc",
-            "zvvm_vhead_off_v128_prove",
             "zvvm_vhead_off_v256_bmc",
-            "zvvm_vhead_off_v256_prove",
             "zvvm_vhead_off_v256_cover",
-            "zvvm_vhead_on_v128_stride_prove",
-            "zvvm_vhead_on_v256_stride_prove",
             "zvvm_vhead_off_v128_stride_prove",
-            "zvvm_vhead_off_v256_stride_prove",
             "zvvm_vhead_off_v512_stride_prove",
             "zvvm_vhead_off_v512_prove",
             "zvvm_vhead_zero_v256_prove",
@@ -6175,23 +6176,28 @@ FORMAL_TARGETS = [
     FormalTarget(
         "zvvm_decode_equiv.sby",
         "Zvvm 0.9.0 decode predicates, legality oracles, integer/BF16 decode and vtype state",
-        tasks=(),
-        local_tasks=(
+        tasks=(
             "zvvm_decode_off_prove",
+            "zvvm_decode_tile_prove",
+            "zvvm_decode_all_prove",
+            "zvvm_default_v128_prove",
+            "zvvm_default_v128_cover",
+            "zvvm_default_v256_prove",
+            "zvvm_default_v256_cover",
+            "zvvm_state_v128_prove",
+            "zvvm_state_v256_prove",
+        ),
+        local_tasks=(
             "zvvm_decode_off_cover",
             "zvvm_decode_on_prove",
             "zvvm_decode_on_cover",
-            "zvvm_decode_tile_prove",
             "zvvm_decode_tile_cover",
             "zvvm_decode_int_prove",
             "zvvm_decode_int_cover",
             "zvvm_decode_bf16_prove",
             "zvvm_decode_bf16_cover",
-            "zvvm_decode_all_prove",
             "zvvm_decode_all_cover",
-            "zvvm_state_v128_prove",
             "zvvm_state_v128_cover",
-            "zvvm_state_v256_prove",
             "zvvm_state_v256_cover",
         ),
     ),
@@ -6240,6 +6246,8 @@ FORMAL_TARGETS = [
             "zvvm_bf16_dsp_prove",
             "zvvm_bf16_lane_lo_prove",
             "zvvm_bf16_lane_hi_prove",
+            "zvvm_bf16_dual_bmc",
+            "zvvm_bf16_exec_v256_m3_lm2_bmc",
         ),
         local_tasks=(
             "zvvm_bf16_dsp_cover",
@@ -6255,9 +6263,7 @@ FORMAL_TARGETS = [
             "zvvm_bf16_exec_v256_m2_bmc",
             "zvvm_bf16_exec_v256_m3_lm0_bmc",
             "zvvm_bf16_exec_v256_m3_lm1_bmc",
-            "zvvm_bf16_exec_v256_m3_lm2_bmc",
             "zvvm_bf16_exec_v256_cover",
-            "zvvm_bf16_dual_bmc",
             "zvvm_bf16_dual_cover",
         ),
     ),
@@ -11829,10 +11835,26 @@ SBY_TASKS = [
     ("zvvm_decode_bf16_cover", "Zvvm BF16 matrix decode reachability with BF16=1"),
     ("zvvm_decode_all_prove", "Zvvm combined tile, integer and BF16 decode"),
     ("zvvm_decode_all_cover", "Zvvm combined decode reachability"),
-    ("zvvm_state_v128_prove", "Zvvm vtype state induction at VLEN 128"),
-    ("zvvm_state_v128_cover", "Zvvm vtype state reachability at VLEN 128"),
-    ("zvvm_state_v256_prove", "Zvvm vtype state induction at VLEN 256"),
-    ("zvvm_state_v256_cover", "Zvvm vtype state reachability at VLEN 256"),
+    (
+        "zvvm_default_v128_prove",
+        "Default Zvvm datapaths and vtype state induction at VLEN 128",
+    ),
+    ("zvvm_state_v128_prove", "State-only Zvvm vtype state induction at VLEN 128"),
+    (
+        "zvvm_default_v128_cover",
+        "Default Zvvm datapaths and vtype state reachability at VLEN 128",
+    ),
+    ("zvvm_state_v128_cover", "State-only Zvvm vtype state reachability at VLEN 128"),
+    (
+        "zvvm_default_v256_prove",
+        "Default Zvvm datapaths and vtype state induction at VLEN 256",
+    ),
+    ("zvvm_state_v256_prove", "State-only Zvvm vtype state induction at VLEN 256"),
+    (
+        "zvvm_default_v256_cover",
+        "Default Zvvm datapaths and vtype state reachability at VLEN 256",
+    ),
+    ("zvvm_state_v256_cover", "State-only Zvvm vtype state reachability at VLEN 256"),
     (
         "tile_decode_v128_prove",
         "Zvvm tile decode priority over legacy terms at VLEN 128",
@@ -16975,7 +16997,7 @@ TWIN_COMPARISONS = {
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv csr_file.sv",
             "chparam -set VECTOR 1 -set VLEN 256 csr_file",
         ),
-        registers=131,
+        registers=134,
         clock="i_clk",
         gold_only_free=250,
         gate_only_free=250,
@@ -17231,9 +17253,9 @@ TWIN_COMPARISONS = {
         gate_inputs=(ID_KILL_READ, "chparam -set VECTOR 1 id_stage"),
         registers=2,
         clock="i_clk",
-        paired_free=1228,
-        gold_only_free=280,
-        gate_only_free=280,
+        paired_free=1288,
+        gold_only_free=300,
+        gate_only_free=300,
         name_free=True,
         hide_wires=ID_KILL_HIDE_WIRES,
         clean_hidden=True,
@@ -32324,6 +32346,7 @@ def test_vector_memory_measured_allowances() -> None:
             "vec_head_stride_span",
         }
         for task in target.tasks
+        if (target.name, task) != ("vec_fp_roll_csr", "prove")
     }
     connected |= {("vec_pair_bf16", f"pair_{order}_bmc") for order in ("first", "last")}
     # Only the head comparisons in zvvm_off_equiv elaborate the MMU.
@@ -32331,16 +32354,11 @@ def test_vector_memory_measured_allowances() -> None:
         ("zvvm_off_equiv", f"zvvm_vhead_{task}")
         for task in (
             "off_v128_bmc",
-            "off_v128_prove",
             "off_v128_stride_prove",
             "off_v256_bmc",
             "off_v256_cover",
-            "off_v256_prove",
-            "off_v256_stride_prove",
             "off_v512_prove",
             "off_v512_stride_prove",
-            "on_v128_stride_prove",
-            "on_v256_stride_prove",
             "zero_v256_prove",
             "zero_v512_prove",
         )

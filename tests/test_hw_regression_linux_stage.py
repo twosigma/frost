@@ -190,7 +190,8 @@ ISA_ABSENT_LINES = (
     f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=illegal verdict=PASS sigill=1 pc_match=1 scalar_pre=1\r\r\n"
     f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=signal verdict=PASS rounds=4 end_magic=0 end_size=0\r\r\n"
     f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=ptrace verdict=PASS gpr_ok=1 einval=1\r\r\n"
-    f"{hw.LINUX_ISA_PROBE_SUMMARY_TOKEN} id={ISA_RUN_ID} mode=absent passed=4 failed=0 verdict=PASS\r\r\n"
+    f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=zvvm verdict=PASS dt_mask=0 hw_mask=0 checked=0 absent=255 pc_match=255 state=0\r\r\n"
+    f"{hw.LINUX_ISA_PROBE_SUMMARY_TOKEN} id={ISA_RUN_ID} mode=absent passed=5 failed=0 verdict=PASS\r\r\n"
     f"{hw.LINUX_ISA_PROBE_EXIT_TOKEN} id={ISA_RUN_ID} rc=0\r\r\n{PROMPT}"
 )
 ISA_PRESENT_ECHO = hw.isa_probe_command(ISA_RUN_ID, "present") + "\r\r\n"
@@ -203,7 +204,8 @@ ISA_PRESENT_LINES = (
     f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=fork verdict=PASS ctrl_ok=1 inactive_einval=1 init_zero=1 isolated=1\r\r\n"
     f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=exec verdict=PASS on_ok=1 off_sigill=1\r\r\n"
     f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=first-use verdict=PASS traps_before=0 traps_phase1=1 traps_phase2=1 missed=0 init_zero=1\r\r\n"
-    f"{hw.LINUX_ISA_PROBE_SUMMARY_TOKEN} id={ISA_RUN_ID} mode=present passed=8 failed=0 verdict=PASS\r\r\n"
+    f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=zvvm verdict=PASS dt_mask=63 hw_mask=7 checked=255 absent=0 pc_match=0 state=1\r\r\n"
+    f"{hw.LINUX_ISA_PROBE_SUMMARY_TOKEN} id={ISA_RUN_ID} mode=present passed=9 failed=0 verdict=PASS\r\r\n"
     f"{hw.LINUX_ISA_PROBE_EXIT_TOKEN} id={ISA_RUN_ID} rc=0\r\r\n{PROMPT}"
 )
 SUPM_ECHO = hw.supm_probe_command(ISA_RUN_ID) + "\r\r\n"
@@ -2162,6 +2164,15 @@ def assert_captured_linux_console_passes(
     assert release is not None
     console = raw_console.replace(release[1], hw.KERNEL_RELEASE)
     run_id = fixture_isa_run_id(console)
+    # The scalar capture predates matrix discovery. Require the new case
+    # before using the recording to exercise the rest of the UART stage.
+    if "case=zvvm " not in console and isa_expect == "absent":
+        assert hw.isa_probe_verdict(console, run_id)[0:2] == (True, False)
+        console = console.replace(
+            f"FROST_ISA_PROBE_SUMMARY id={run_id} mode=absent passed=4",
+            f"FROST_ISA_PROBE id={run_id} case=zvvm verdict=PASS dt_mask=0 hw_mask=0 checked=0 absent=255 pc_match=255 state=0\r\n"
+            f"FROST_ISA_PROBE_SUMMARY id={run_id} mode=absent passed=5",
+        )
     root = dataclasses.replace(BOARD_ROOT, nfsroot=nfsroot)
     linux = hw.linux_stage(
         root, isa_expect=isa_expect, isa_run_id=run_id, isa_vlenb=isa_vlenb
@@ -2300,7 +2311,8 @@ def test_linux_stage_accepts_real_probe_capture() -> None:
         f"FROST_ISA_PROBE id={synthetic_id} case=illegal verdict=PASS sigill=1 pc_match=1 scalar_pre=1\r\n"
         f"FROST_ISA_PROBE id={synthetic_id} case=signal verdict=PASS rounds=4 end_magic=0 end_size=0\r\n"
         f"FROST_ISA_PROBE id={synthetic_id} case=ptrace verdict=PASS gpr_ok=1 einval=1\r\n"
-        f"FROST_ISA_PROBE_SUMMARY id={synthetic_id} mode=absent passed=4 failed=0 verdict=PASS\r\n"
+        f"FROST_ISA_PROBE id={synthetic_id} case=zvvm verdict=PASS dt_mask=0 hw_mask=0 checked=0 absent=255 pc_match=255 state=0\r\n"
+        f"FROST_ISA_PROBE_SUMMARY id={synthetic_id} mode=absent passed=5 failed=0 verdict=PASS\r\n"
         f"FROST_ISA_PROBE_EXIT id={synthetic_id} rc=0\r\n"
     )
     transcript = (
@@ -3054,7 +3066,13 @@ def test_stage_loader_extra_forwards_vector_options_selectively() -> None:
             {
                 "vec_arith_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=128"},
                 "vec_fp_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=128"},
-                "vec_state_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=128 -DVEC_ADVERTISE=1"},
+                "vec_state_test": {
+                    "EXTRA_CFLAGS": (
+                        "-DVEC_VLEN=128 -DVEC_ADVERTISE=1"
+                        " -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
+                        " -DFROST_VECTOR_ZVVM_INT=1 -DFROST_VECTOR_ZVVM_BF16=1"
+                    )
+                },
             },
         ),
         (
@@ -3088,7 +3106,15 @@ def test_stage_loader_extra_forwards_vector_options_selectively() -> None:
             "vcu118",
             ["--vlen", "256", "--vec-advertise"],
             ["vec_state_test"],
-            {"vec_state_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=256 -DVEC_ADVERTISE=1"}},
+            {
+                "vec_state_test": {
+                    "EXTRA_CFLAGS": (
+                        "-DVEC_VLEN=256 -DVEC_ADVERTISE=1"
+                        " -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
+                        " -DFROST_VECTOR_ZVVM_INT=1 -DFROST_VECTOR_ZVVM_BF16=1"
+                    )
+                }
+            },
         ),
     ],
 )
@@ -6005,7 +6031,7 @@ def test_isa_probe_command_carries_no_verdict_tokens_and_resists_wrapping() -> N
 
 
 def test_isa_probe_present_transcript_passes_with_present_expectation() -> None:
-    """All eight present-mode cases pass when the stage expects present."""
+    """All nine present-mode cases pass when the stage expects present."""
     linux = hw.linux_stage(ROOT, isa_expect="present", isa_run_id=ISA_RUN_ID)
     transcript = (
         MEMERR_TRANSCRIPT
@@ -6022,7 +6048,7 @@ def test_isa_probe_present_transcript_passes_with_present_expectation() -> None:
     assert not linux.failure_done(transcript)
     ok, note = linux.judge(transcript)
     assert ok, note
-    assert "isa probe present (8/8 cases)" in note
+    assert "isa probe present (9/9 cases)" in note
 
 
 def test_isa_probe_rejects_mode_mismatch_in_both_directions() -> None:
@@ -6453,6 +6479,12 @@ def test_isa_probe_accepts_vlen_128_256_512_and_resolves_from_dtb_or_rtl(
         regset_bytes = 40 + 32 * vlenb
         lines = (
             ISA_PRESENT_LINES.replace("vlenb=32", f"vlenb={vlenb}")
+            .replace(
+                "dt_mask=63 hw_mask=7 checked=255 absent=0 pc_match=0 state=1",
+                "dt_mask=0 hw_mask=0 checked=0 absent=255 pc_match=255 state=0"
+                if vlenb == 64
+                else "dt_mask=63 hw_mask=7 checked=255 absent=0 pc_match=0 state=1",
+            )
             .replace("active_bytes=1064", f"active_bytes={regset_bytes}")
             .replace("note_bytes=1064", f"note_bytes={regset_bytes}")
         )
@@ -6630,6 +6662,38 @@ def test_frost_isa_probe_dot4_encoding(tmp_path: Path) -> None:
     )
     assert re.search(r"<isa_probe_dot4_insn>:\s+[0-9a-f]+:\s+b2882c57\b", code), code
 
+    # The signal handler compares the fault PC with these exact labels.
+    # Decode both tile directions and transpose, then the four compute forms.
+    code = hw.subprocess.check_output(
+        [cross + "objdump", "-d", binary], text=True, timeout=15
+    )
+    words = {}
+    for transpose, suffix in enumerate(("m", "mt")):
+        for store, op in enumerate(("l", "s")):
+            words[f"v{suffix}t{op}"] = (
+                0x12 << 24
+                | transpose << 26
+                | 11 << 20
+                | 10 << 15
+                | 7 << 12
+                | 2 << 7
+                | (0x27 if store else 0x07)
+            )
+    for op, f6 in (("vw", 57), ("vq", 58), ("v8w", 59), ("vfw", 21)):
+        words[op + "mmacc"] = (
+            f6 << 26
+            | 1 << 25
+            | 4 << 20
+            | 2 << 15
+            | int(op == "vfw") << 12
+            | 8 << 7
+            | 0x57
+        )
+    for label, expected in words.items():
+        assert re.search(
+            rf"<isa_probe_{label}_insn>:\s+[0-9a-f]+:\s+{expected:08x}\b", code
+        ), label
+
 
 def test_frost_isa_probe_host_selftest_and_sources(tmp_path: Path) -> None:
     """Exercise the ISA parsers, BF16 property checks and dot product verdicts."""
@@ -6670,6 +6734,7 @@ def test_frost_isa_probe_host_selftest_and_sources(tmp_path: Path) -> None:
         "dot4",
         "core-valid",
         "core-scalar",
+        "zvvm",
         "core-owner",
         "core-truncated",
         "cpuinfo-zero",
@@ -6682,7 +6747,9 @@ def test_frost_isa_probe_host_selftest_and_sources(tmp_path: Path) -> None:
     # Untraced present-mode cases must run before tracefs-based first-use in run_suite.
     src = ISA_PROBE_SOURCE.read_text(encoding="utf-8")
     suite_body = src[src.index("if (disc.mode == OBS_PRESENT) {") :]
-    suite_body = suite_body[: suite_body.index("/* Stock / absent matrix")]
+    suite_body = suite_body[
+        : suite_body.index("/* Scalar suite with labelled negative controls")
+    ]
     first_use_pos = suite_body.index("run_first_use(")
     for fn in (
         "run_switch(",
@@ -6751,6 +6818,7 @@ def test_linux_stage_passes_with_synthetic_slow_first_use_setup() -> None:
     """Untraced cases precede first-use and a slow tracefs setup still passes."""
     assert hw.LINUX_ISA_PROBE_CASES["present"] == (
         "discover",
+        "zvvm",
         "switch",
         "signal",
         "ptrace",
@@ -6819,7 +6887,8 @@ def test_linux_stage_passes_with_synthetic_slow_first_use_setup() -> None:
         f"FROST_ISA_PROBE_INFO id={ISA_RUN_ID} case=first-use step=cleanup t=65.431s\r\r\n"
         f"FROST_ISA_PROBE_INFO id={ISA_RUN_ID} case=first-use step=done t=82.100s\r\r\n"
         f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=first-use verdict=PASS traps_before=0 traps_phase1=1 traps_phase2=1 missed=0 init_zero=1\r\r\n"
-        f"{hw.LINUX_ISA_PROBE_SUMMARY_TOKEN} id={ISA_RUN_ID} mode=present passed=8 failed=0 verdict=PASS\r\r\n"
+        f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=zvvm verdict=PASS dt_mask=63 hw_mask=7 checked=255 absent=0 pc_match=0 state=1\r\r\n"
+        f"{hw.LINUX_ISA_PROBE_SUMMARY_TOKEN} id={ISA_RUN_ID} mode=present passed=9 failed=0 verdict=PASS\r\r\n"
         f"{hw.LINUX_ISA_PROBE_EXIT_TOKEN} id={ISA_RUN_ID} rc=0\r\r\n{PROMPT}"
     )
     transcript = (
@@ -6841,7 +6910,7 @@ def test_linux_stage_passes_with_synthetic_slow_first_use_setup() -> None:
     assert not linux.failure_done(transcript)
     ok, note = linux.judge(transcript)
     assert ok, note
-    assert "isa probe present (8/8 cases)" in note
+    assert "isa probe present (9/9 cases)" in note
 
 
 def test_run_uart_stage_reads_console_for_60s_after_isa_case_fail_and_records_output(
@@ -7321,3 +7390,24 @@ def test_sweep_forwards_loader_options_as_values(
     hw.run_sweep_stage(
         REPO_ROOT, "vcu118", "tty", "target", 1, ["--vector", "--ddr"], 1
     )
+
+
+@pytest.mark.parametrize(
+    ("key", "bad"),
+    [
+        ("hw_mask", "6"),
+        ("dt_mask", "64"),
+        ("checked", "254"),
+        ("absent", "1"),
+        ("pc_match", "1"),
+        ("state", "0"),
+    ],
+)
+def test_matrix_case_coverage(key: str, bad: str) -> None:
+    """Each checked opcode and each negative PC must agree with the selected profile."""
+    ok = hw.console_text(MEMERR_TRANSCRIPT + ISA_PRESENT_ECHO + ISA_PRESENT_LINES)
+    assert "--zvvm-mask 7" in hw.isa_probe_command(ISA_RUN_ID, "present", 32, 7)
+    assert hw.isa_probe_verdict(ok, ISA_RUN_ID, "present", 32, 7)[1]
+    assert hw.isa_probe_verdict(ok, ISA_RUN_ID, "present", 32, 0)[0]
+    corrupted = re.sub(rf"(case=zvvm .*?{key}=)\d+", rf"\g<1>{bad}", ok)
+    assert hw.isa_probe_verdict(corrupted, ISA_RUN_ID, "present", 32, 7)[0]

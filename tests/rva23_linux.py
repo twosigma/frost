@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import struct
@@ -893,6 +894,13 @@ _CAMPAIGN_ERRORS = (
 )
 
 
+def deployed_matrix_state() -> bool:
+    """Check full vtype against the X3 build selected by the caller."""
+    from fpga.common.zvvm import Profile
+
+    return Profile.from_env(os.environ, vector=True, vlen=256).has_state
+
+
 def verify_campaign(
     campaign_path: Path, *, require_full: bool = False
 ) -> dict[str, Any]:
@@ -1136,7 +1144,10 @@ def verify_campaign(
                 )
                 seen_state_canonical.add(state_canonical)
                 state_report = verify_single_boot(
-                    state_manifest_path, state_records_path, nonce
+                    state_manifest_path,
+                    state_records_path,
+                    nonce,
+                    matrix_state=deployed_matrix_state(),
                 )
                 assert state_report["records"] > 0, f"{slot}: state zero records"
                 state_count = state_report["records"]
@@ -1300,7 +1311,10 @@ if __name__ == "__main__":
         from rva23_qemu import verify_single_boot
 
         report = verify_single_boot(
-            args.manifest.resolve(), args.records.resolve(), args.nonce
+            args.manifest.resolve(),
+            args.records.resolve(),
+            args.nonce,
+            matrix_state=deployed_matrix_state(),
         )
         print(json.dumps(report, indent=2))
     else:

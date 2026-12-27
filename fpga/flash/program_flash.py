@@ -22,6 +22,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
 from hw_target import add_target_args, select_target, validate_target_args
+from zvvm import Profile as MatrixProfile, recorded_switches
 from vcu118_metadata import (
     VCU118_DEFAULT_VECTOR_VLEN,
     VCU118_VECTOR_VLENS,
@@ -91,11 +92,17 @@ def main() -> None:
             f"VCU118 configuration metadata is required for VLEN {expected_vlen}"
         )
     try:
+        switches = recorded_switches(bit_meta) if bit_meta is not None else {}
         verify_dtb_vector_config(
             extract_dtb_from_flash_image(boot),
             expected_vector=expected_vector,
             expected_vlen=expected_vlen,
             source=f"flash boot image {boot}",
+            matrix=MatrixProfile.from_env(
+                switches, bool(expected_vector), expected_vlen or 256
+            )
+            if switches
+            else None,
         )
     except (OSError, ValueError) as error:
         parser.error(str(error))

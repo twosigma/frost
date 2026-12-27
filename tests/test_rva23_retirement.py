@@ -526,11 +526,11 @@ def test_twin_arithmetic_is_independent() -> None:
     assert w["va"][8][17:25] == [17, 34, 68, 136, 1, 2, 4, 8]
     assert w["vm"][4][17:25] == [ONES] * 8 and w["vm"][2][17:25] == [0] * 8
     assert w["vm"][8][17:25] == [17, 34, 68, 136] * 2
-    # The vector configuration of each chain is recorded with the window.
+    # SEW 64, 8 and 32 give lambda codes 1, 3 and 1 in vtype[62:60].
     assert [w[c][2][25:27] for c in ("va", "vm", "vs")] == [
-        [4, 0xD8],
-        [256, 0xC3],
-        [8, 0xD0],
+        [4, 0x10000000000000D8],
+        [256, 0x30000000000000C3],
+        [8, 0x10000000000000D0],
     ]
     # Every compared pair is eligible by construction: B differs from A on both result paths.
     for c, chain in enumerate(ret.CHAINS):

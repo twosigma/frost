@@ -240,6 +240,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "name": "Real Programs (RVA23 privilege properties)",
             "workers": 4,
             "coverage": [],
+            # Preserve the samples per build across base-vtype and native vector profiles.
+            "startup_seeds": {"bram": 62, "ddr": 62},
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[rva23_priv_test] or [rva23_vm_test] or [rva23_u_exec] or [rva23_u_state] or [rva23_u_mem] or [rva23_u_edge] or [walk_epoch_cross] or [parcel_publish_16_32] or [rva23_dma_progress] or [operand_retirement]",
         },
@@ -441,12 +443,15 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "name": "Real Programs (Vector programs, memory and strides)",
             "workers": 4,
             "coverage": ["bram"],
+            # Preserve the samples per build across ordinary and tile-only memory configurations.
+            "startup_seeds": {"bram": 18, "ddr": 31},
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": (
                 "[vec_state_test] or [vec_order_test_v256] or [vec_mem_test_v256] or "
                 "[vec_index_test_v256] or [vec_ff_test_v256] or [vec_ptw_bus_error_test_v256] or "
                 "[vec_segment_test_v256] or [vec_stride_test_v256] or "
-                "[vec_vstart_irq_test_v256] or [vec_debug_partial]"
+                "[vec_vstart_irq_test_v256] or [vec_debug_partial] or "
+                "[vec_tile_lsu_test_ or [vec_mem_reserved_forms_test_zvvm_tile_v256]"
             ),
         },
         {
@@ -478,7 +483,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "or [vec_ptw_bus_error_test_v256] "
                 "or [vec_segment_test_v256] or [vec_stride_test_v256] or "
                 "[vec_vstart_irq_test_v256] or [vec_debug_partial] or "
-                "[vec_csr_order_test_v256] or [vec_bf16_test_absent_v256] or "
+                "[vec_csr_order_test_v256] or [vec_bf16_test_absent_v256] or [vec_tile_lsu_test_ or "
+                "[vec_mem_reserved_forms_test_zvvm_tile_v256] or "
                 "[vec_crypto_irq_test_v128_sha512] or [vec_crypto_irq_test_v128_aes_sha256] or "
                 "[vec_crypto_irq_test_v256_sha512] or [vec_crypto_irq_test_v256_aes_sha256] or "
                 "[vec_arch_test_ or [vec_perf_bench_ or [vec_util_matrix] or [vec_string_)"

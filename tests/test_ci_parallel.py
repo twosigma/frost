@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-import importlib.util
+import importlib
 import json
 import os
 import signal
@@ -117,18 +117,6 @@ def launched_workers(
             if worker.poll() is None:
                 worker.kill()
                 worker.wait(timeout=60)
-
-
-def _load_crypto_irq_watch() -> Any:
-    path = (
-        Path(__file__).resolve().parents[1]
-        / "verif/cocotb_tests/vector/crypto_irq_watch.py"
-    )
-    spec = importlib.util.spec_from_file_location("crypto_irq_watch_under_test", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.CryptoIrqWatch
 
 
 def test_order_longest_first_uses_estimates_and_stable_tiebreak() -> None:
@@ -565,7 +553,10 @@ def test_crypto_irq_case_mask_partitions_sha_expectations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Case masks select disjoint SHA-512 and SHA-256 verification sets."""
-    watch_cls = _load_crypto_irq_watch()
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "verif"))
+    watch_cls = importlib.import_module(
+        "cocotb_tests.vector.crypto_irq_watch"
+    ).CryptoIrqWatch
     monkeypatch.delenv("FROST_CRYPTO_IRQ_CASE_MASK", raising=False)
     full = watch_cls.expected_sha_cases()
     assert full == {(f6, sew) for f6 in (0x2D, 0x2E, 0x2F) for sew in (2, 3)}

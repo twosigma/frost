@@ -27,7 +27,8 @@
   illegal here.
  */
 module instr_decoder #(
-    parameter bit VECTOR = 1'b0
+    parameter bit VECTOR = 1'b0,
+    parameter int unsigned VLEN = 256
 ) (
     input  riscv_pkg::instr_t    i_instr,
     // cbo.inval executes as cbo.flush (CBIE = 01 at a less privileged level,
@@ -36,6 +37,7 @@ module instr_decoder #(
     output riscv_pkg::instr_op_e o_instr_op,
     output logic                 o_illegal
 );
+  localparam logic [2:0] ZvvmEnabled = riscv_pkg::zvvm_datapaths(VECTOR, VLEN);
 
   // The enabled tile forms use mew 1 and take priority over ordinary
   // vector memory decode. The following VLOAD and VSTORE forms use a
@@ -62,7 +64,7 @@ module instr_decoder #(
     umop = insn[24:20];
     width = insn[14:12];
     vector_mem_ok = 1'b0;
-    if (VECTOR && riscv_pkg::vector_tile_ok(insn, riscv_pkg::ZvvmTileEnabled)) begin
+    if (VECTOR && riscv_pkg::vector_tile_ok(insn, ZvvmEnabled[0])) begin
       vector_mem_ok = 1'b1;
     end else if (!insn[28] && (insn[27:26] == 2'b00)) begin
       unique case (umop)
@@ -533,7 +535,7 @@ module instr_decoder #(
         // vcpop.m, vfirst.m, vmv.x.s (unmasked only)
         o_instr_op = riscv_pkg::VTOX;
       end else if (VECTOR && riscv_pkg::vector_matrix_ok(
-              32'(i_instr), riscv_pkg::ZvvmIntEnabled, riscv_pkg::ZvvmBf16Enabled
+              32'(i_instr), ZvvmEnabled[1], ZvvmEnabled[2]
           )) begin
         o_instr_op = riscv_pkg::VARITH_M;
       end else if (VECTOR && riscv_pkg::vector_fp_ok(32'(i_instr))) begin

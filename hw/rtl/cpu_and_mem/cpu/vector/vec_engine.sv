@@ -153,6 +153,8 @@ module vec_engine #(
     input  logic [ VLEN-1:0] i_xw_data,
     input  logic [Bytes-1:0] i_xw_be
 );
+  localparam logic [2:0] ZvvmEnabled = riscv_pkg::zvvm_datapaths(1'b1, VLEN);
+  localparam bit ZvvmComputeEnabled = riscv_pkg::zvvm_compute_enabled(1'b1, VLEN);
 
   // --------------------------------------------------------------------------
   // Register file: reads 0 vs2, 1 vs1, 2 old vd, 3 v0, 4 memory side;
@@ -336,14 +338,12 @@ module vec_engine #(
   logic [VLEN-1:0] mx_wdata;
   logic [Bytes-1:0] mx_wbe;
   logic [4:0] mx_flags;
-  if (riscv_pkg::ZvvmComputeEnabled) begin : gen_mx_exec
-    assign d_mx = riscv_pkg::vector_matrix_ok(
-        i_insn, riscv_pkg::ZvvmIntEnabled, riscv_pkg::ZvvmBf16Enabled
-    );
+  if (ZvvmComputeEnabled) begin : gen_mx_exec
+    assign d_mx = riscv_pkg::vector_matrix_ok(i_insn, ZvvmEnabled[1], ZvvmEnabled[2]);
     vec_matrix_exec #(
         .VLEN   (VLEN),
-        .INT_EN (riscv_pkg::ZvvmIntEnabled),
-        .BF16_EN(riscv_pkg::ZvvmBf16Enabled)
+        .INT_EN (ZvvmEnabled[1]),
+        .BF16_EN(ZvvmEnabled[2])
     ) u_matrix_exec (
         .i_clk        (i_clk),
         .i_rst        (i_rst),
@@ -1112,7 +1112,7 @@ module vec_engine #(
         );
       assert (!(!int_exec_idle && !mx_idle))
       else $error("vec_engine: integer and matrix executors busy at once");
-      if (riscv_pkg::ZvvmComputeEnabled) begin
+      if (ZvvmComputeEnabled) begin
         if (mx_busy_q) begin
           p_mx_ports :
           assert (o_group_empty && fp_idle && crypto_idle && !i_pair_fp &&

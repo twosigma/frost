@@ -54,8 +54,9 @@ module vec_vtype_tracker_formal (
   logic clears;
   assign clears = (alloc_op == riscv_pkg::VARITH) || (alloc_op == riscv_pkg::VARITH_X) ||
       (alloc_op == riscv_pkg::VARITH_F) || (alloc_op == riscv_pkg::VARITH_C) ||
-      (riscv_pkg::ZvvmComputeEnabled && (alloc_op == riscv_pkg::VARITH_M)) ||
-      (alloc_op == riscv_pkg::VTOX) ||
+      (riscv_pkg::zvvm_compute_enabled(
+      1'b1, 256
+  ) && (alloc_op == riscv_pkg::VARITH_M)) || (alloc_op == riscv_pkg::VTOX) ||
       (alloc_op == riscv_pkg::VTOF) || (alloc_op == riscv_pkg::VLOAD) ||
       (alloc_op == riscv_pkg::VSTORE);
   // Full-depth shadows keep every ID-indexed read defined (no x bits for the aig engine).

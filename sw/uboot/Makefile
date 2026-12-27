@@ -83,9 +83,9 @@ firmware: all dtb
 
 
 dtb: $(VCU118_DTB)
-ifeq ($(VECTOR),1)
-# The ISA properties also depend on environment switches.
+# The profile and ISA switches can change between invocations.
 .PHONY: $(VCU118_DTB)
+ifeq ($(VECTOR),1)
 $(VCU118_DTB): $(VCU118_DTS) build_vector_dtb.py
 	python3 build_vector_dtb.py "$<" "$@" --vlen $(VCU118_VLEN)
 else

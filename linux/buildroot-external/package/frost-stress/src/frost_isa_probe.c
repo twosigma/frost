@@ -31,6 +31,9 @@
  *     its exact PC, that signal frames carry no extended state record, and
  *     that the extended ptrace regset returns EINVAL.
  *
+ * The zvvm command and both suites check all eight matrix forms, including
+ * negative controls at the exact instruction addresses.
+ *
  * The standalone dot4 command checks the Zvdot4a8i signed byte dot product
  * (vdot4a.vv) against either spelling in the live device tree, independently
  * of the V discovery matrix.
@@ -264,6 +267,7 @@ _Static_assert(sizeof(struct __riscv_v_ext_state) == 48, "v_ext_state size");
 extern uint64_t isa_probe_first_use_vsetvli(void);
 extern uint64_t isa_probe_phase2_vsetvli(uint64_t avl);
 extern uint64_t isa_probe_read_vlenb(void);
+extern uint64_t isa_probe_matrix_state(void);
 extern void isa_probe_load_state(const struct ext_reg_state *in);
 extern void isa_probe_dump_state(struct ext_reg_state *out);
 extern void isa_probe_rearm_vstart(uint64_t vstart);
@@ -541,6 +545,8 @@ static size_t align_page_size(size_t size)
 }
 #endif
 
+static bool matrix_state;
+
 static void fill_pattern(struct ext_reg_state *st, uint8_t seed, uint64_t vlenb, int tuple_id)
 {
     memset(st, 0, sizeof(*st));
@@ -565,6 +571,10 @@ static void fill_pattern(struct ext_reg_state *st, uint8_t seed, uint64_t vlenb,
         st->vtype = 0x40;
         st->vstart = 2;
         st->vcsr = 5;
+    }
+    if (matrix_state) {
+        static const uint64_t upper[] = {0x26, 0x1a, 0x3c};
+        st->vtype |= upper[tuple_id] << 56;
     }
     st->vlenb = vlenb;
     for (uint64_t reg = 0; reg < 32; reg++) {
@@ -1112,6 +1122,150 @@ static size_t build_synthetic_core(uint8_t *out,
     return hdr_total + npos;
 }
 
+/* The DT mask is in ISA-token order. Hardware mask bits are tile, integer
+ * and BF16. Each hardware bit needs every form in that group to work. */
+static const char *const matrix_names[] = {
+    "zvvbf16fp32mm", "zvvi16i32mm", "zvvi4i32mm", "zvvi8i32mm", "zvvmtls", "zvvmttls"};
+static const unsigned matrix_name_index[] = {4, 4, 5, 5, 1, 3, 2, 0};
+
+static bool matrix_name(const char *tok, size_t size, const char *name, bool legacy)
+{
+    size_t n = strlen(name);
+    if (size < n || strncasecmp(tok, name, n) != 0)
+        return false;
+    if (size == n)
+        return true;
+    if (!legacy || !isdigit((unsigned char) tok[n]))
+        return false;
+    while (n < size && isdigit((unsigned char) tok[n]))
+        n++;
+    if (n < size && tolower((unsigned char) tok[n]) == 'p') {
+        if (++n == size)
+            return false;
+        while (n < size && isdigit((unsigned char) tok[n]))
+            n++;
+    }
+    return n == size;
+}
+
+static int matrix_dt_mask(const char *buf, size_t len, bool legacy)
+{
+    if (!len || buf[len - 1] || (legacy && (len < 6 || strncasecmp(buf, "rv64", 4))))
+        return -1;
+    unsigned mask = 0;
+    size_t start = legacy ? 4 : 0;
+    /* A legacy string can omit the separator after its single-letter run. */
+    if (legacy) {
+        while (start < len - 1 && !strchr("_zZsSxX", buf[start])) {
+            if (!isalnum((unsigned char) buf[start]))
+                return -1;
+            start++;
+        }
+        if (start == len - 1)
+            return 0;
+        if (buf[start] == '_')
+            start++;
+    }
+    for (size_t i = start; i < len; i++) {
+        if (i + 1 != len && buf[i] != (legacy ? '_' : '\0')) {
+            if (!isalnum((unsigned char) buf[i]))
+                return -1;
+            continue;
+        }
+        if (i == start)
+            return -1;
+        for (unsigned k = 0; k < 6; k++) {
+            if (matrix_name(buf + start, i - start, matrix_names[k], legacy)) {
+                if (mask & (1u << k))
+                    return -1;
+                mask |= 1u << k;
+            }
+        }
+        start = i + 1;
+    }
+    return (int) mask;
+}
+
+struct matrix_status {
+    unsigned checked, absent, pc_match, hw;
+    int failed_op;
+};
+
+static const char *matrix_failure(struct matrix_status *s, unsigned dt, int wanted)
+{
+    if (s->checked & s->absent || (s->checked | s->absent) != 255)
+        return "incomplete_forms";
+    if (s->absent != s->pc_match)
+        return "sigill_mismatch";
+    for (int i = 0; i < 8; i++) {
+        if ((s->absent & (1u << i)) && (dt & (1u << matrix_name_index[i]))) {
+            s->failed_op = i;
+            return "dt_claims_zvvm_but_sigill";
+        }
+    }
+    static const unsigned forms[] = {15, 112, 128};
+    s->hw = 0;
+    for (int group = 0; group < 3; group++) {
+        if (s->checked & forms[group]) {
+            if ((s->checked & forms[group]) != forms[group])
+                return "partial_group";
+            s->hw |= 1u << group;
+        }
+    }
+    if (wanted >= 0 && s->hw != (unsigned) wanted)
+        return "unexpected_zvvm_mask";
+    return NULL;
+}
+
+/* Stop 2 writes the low byte of the e32 pattern. On resume vsetvl
+ * regenerates lambda from SEW and clears the three optional format bits. */
+static uint64_t ptrace_restored_e32(uint64_t vtype, bool matrix)
+{
+    return (vtype & 0xff) | (matrix ? 0x1000000000000000ULL : 0);
+}
+
+static bool ptrace_full_result(long rc, int error, size_t bytes, size_t want)
+{
+    return (rc == 0 && bytes == want) || (rc == -1 && error == EINVAL);
+}
+
+static bool matrix_selftest(void)
+{
+    if (ptrace_restored_e32(0x1a000000000000d0ULL, true) != 0x10000000000000d0ULL ||
+        ptrace_restored_e32(0xd0, false) != 0xd0 || !ptrace_full_result(0, 0, 512, 512) ||
+        !ptrace_full_result(-1, EINVAL, 512, 512) || ptrace_full_result(-1, EIO, 512, 512) ||
+        ptrace_full_result(0, 0, 256, 512))
+        return false;
+    const char list[] = "v\0zvvmtls\0zvvi8i32mm\0zvvbf16fp32mm";
+    const char isa[] = "rv64imafdcv_zvvmtls0p9_zvvi8i32mm1_zvvbf16fp32mm";
+    const char other[] = "xzvvmtls\0zvvmtls1\0zvvmtlsx";
+    const char broken[] = "rv64iv_zvvmtls\0_zvvmttls";
+    if (matrix_dt_mask(list, sizeof(list), false) != 25 ||
+        matrix_dt_mask(isa, sizeof(isa), true) != 25 ||
+        matrix_dt_mask(other, sizeof(other), false) != 0 ||
+        matrix_dt_mask(broken, sizeof(broken), true) >= 0 ||
+        matrix_dt_mask(list, sizeof(list) - 1, false) >= 0)
+        return false;
+    for (int wanted = 0; wanted <= 7; wanted++) {
+        unsigned forms =
+            ((wanted & 1) ? 15 : 0) | ((wanted & 2) ? 112 : 0) | ((wanted & 4) ? 128 : 0);
+        struct matrix_status s = {.checked = forms, .absent = 255 ^ forms, .pc_match = 255 ^ forms};
+        if (matrix_failure(&s, 0, -1) || matrix_failure(&s, 0, wanted) ||
+            !matrix_failure(&s, 0, wanted ^ 1))
+            return false;
+    }
+    struct matrix_status bad = {.absent = 255, .pc_match = 255};
+    const char *why = matrix_failure(&bad, 1, -1);
+    if (!why || strcmp(why, "dt_claims_zvvm_but_sigill") || bad.failed_op != 7)
+        return false;
+    bad.pc_match = 254;
+    if (!matrix_failure(&bad, 0, 0))
+        return false;
+    bad.checked = 1;
+    bad.absent = 254;
+    return matrix_failure(&bad, 0, -1) != NULL;
+}
+
 struct dot4_result {
     uint32_t value;
     uint64_t vstart;
@@ -1250,6 +1404,11 @@ static int run_selftest(void)
         }
     }
     printf("FROST_ISA_SELFTEST dot4: pass\n");
+    if (!matrix_selftest()) {
+        printf("FROST_ISA_SELFTEST zvvm: FAIL\n");
+        return 1;
+    }
+    printf("FROST_ISA_SELFTEST zvvm: pass\n");
 
     /* 4. ELF64 core and regset encode/compare across VLEN 128, 256, and 512. */
     const uint64_t test_vlenbs[3] = {16U, 32U, 64U};
@@ -1947,7 +2106,6 @@ static int worker_first_use(int shm_fd, uint64_t expected_vlenb)
                                      0);
     if (pat == MAP_FAILED)
         return 22;
-    fill_pattern(pat, 0x3c, expected_vlenb, 0);
     uint64_t p2_avl = (expected_vlenb / 4U) - 1U;
     shm->child_pid = getpid();
 
@@ -1973,6 +2131,8 @@ static int worker_first_use(int shm_fd, uint64_t expected_vlenb)
 
     /* Phase 2: second instruction must not re-enter the first-use handler. */
     shm->vl2 = isa_probe_phase2_vsetvli(p2_avl);
+    matrix_state = isa_probe_matrix_state() == 0x1000000000000010ULL;
+    fill_pattern(pat, 0x3c, expected_vlenb, 0);
     isa_probe_load_state(pat);
     isa_probe_dump_state(&shm->p2_snap);
     if (compare_state(&shm->p2_snap, pat, expected_vlenb, shm->diff, sizeof(shm->diff)))
@@ -3061,6 +3221,8 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
     struct ext_reg_state written;
     fill_pattern(&expected, 0x69, vlenb, 0);
     fill_pattern(&written, 0x96, vlenb, 1);
+    struct ext_reg_state restored = written;
+    restored.vtype = ptrace_restored_e32(written.vtype, matrix_state);
 
     pid_t parent_pid = getpid();
     pid_t child = fork();
@@ -3091,27 +3253,26 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         raise(SIGSTOP);
 
         struct ext_reg_state *bufs = mmap(NULL,
-                                          align_page_size(sizeof(*bufs) * 3),
+                                          align_page_size(sizeof(*bufs) * 2),
                                           PROT_READ | PROT_WRITE,
                                           MAP_PRIVATE | MAP_ANONYMOUS,
                                           -1,
                                           0);
         if (bufs == MAP_FAILED)
             _exit(52);
-        memset(bufs, 0, sizeof(*bufs) * 3);
+        memset(bufs, 0, sizeof(*bufs) * 2);
         fill_pattern(bufs, 0x69, vlenb, 0);
-        fill_pattern(bufs + 1, 0x96, vlenb, 1);
-        struct ext_reg_state *after = bufs + 2;
+        struct ext_reg_state *after = bufs + 1;
 
         /*
          * Live window 1: seed initial state (0x69), spin for Stop 2 while tracer
          * checks GETREGSET and writes new state (0x96) via SETREGSET, then resume
-         * with signal 0 and verify hardware registers equal the written state.
+         * with signal 0 and verify the complete restored state, including lambda.
          */
         isa_probe_load_state(bufs);
         isa_probe_spin_until_flag(&shm->ready, &shm->stop);
         isa_probe_dump_state(after);
-        if (!compare_state(after, bufs + 1, vlenb, shm->diff, sizeof(shm->diff)))
+        if (!compare_state(after, &restored, vlenb, shm->diff, sizeof(shm->diff)))
             _exit(53);
         shm->setregset_seen = 1;
 
@@ -3122,7 +3283,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         isa_probe_load_state(after);
         isa_probe_spin_until_flag(&shm->ready2, &shm->stop2);
         isa_probe_dump_state(after);
-        if (!compare_state(after, bufs + 1, vlenb, shm->diff, sizeof(shm->diff)))
+        if (!compare_state(after, &restored, vlenb, shm->diff, sizeof(shm->diff)))
             _exit(54);
         shm->resumed_ok = 1;
         _exit(0);
@@ -3268,7 +3429,27 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         goto fail_pos;
     }
 
-    /* Write a distinct register state via PTRACE_SETREGSET and verify readback. */
+    /* Record whether the kernel accepts an extended vtype. The Debian
+     * kernel rejects values above 255 even when GETREGSET returns them. */
+    if (matrix_state) {
+        encode_regset_bytes(set_buf, &written, vlenb);
+        struct iovec full = {.iov_base = set_buf, .iov_len = want_bytes};
+        errno = 0;
+        long rc = ptrace(PTRACE_SETREGSET, child, (void *) (uintptr_t) NT_RISCV_VECTOR, &full);
+        int error = errno;
+        printf("%s id=%s case=ptrace full_vtype_rc=%ld full_vtype_errno=%d\n",
+               TOKEN_INFO,
+               run_id,
+               rc,
+               error);
+        if (!ptrace_full_result(rc, error, full.iov_len, want_bytes)) {
+            snprintf(reason, sizeof(reason), "stop2_full_errno_%d_len_%zu", error, full.iov_len);
+            goto fail_pos;
+        }
+    }
+
+    /* Verify the kernel's saved bytes before the hart restores this state. */
+    written.vtype &= 0xff;
     encode_regset_bytes(set_buf, &written, vlenb);
     struct iovec vi_set = {.iov_base = set_buf, .iov_len = want_bytes};
     if (ptrace(PTRACE_SETREGSET, child, (void *) (uintptr_t) NT_RISCV_VECTOR, &vi_set) != 0 ||
@@ -3318,7 +3499,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         snprintf(reason, sizeof(reason), "stop3_vregset_errno_%d", errno);
         goto fail_pos;
     }
-    if (!compare_regset_bytes(vec_buf, vi3.iov_len, &written, vlenb, diff, sizeof(diff))) {
+    if (!compare_regset_bytes(vec_buf, vi3.iov_len, &restored, vlenb, diff, sizeof(diff))) {
         snprintf(reason, sizeof(reason), "stop3_readback_mismatch_%s", diff);
         goto fail_pos;
     }
@@ -4068,6 +4249,7 @@ worker_exec_mode(const char *mode, const char *cookie_str, int shm_fd, uint64_t 
             return 94;
         shm->init_zero = 1;
 
+        matrix_state = isa_probe_matrix_state() == 0x1000000000000010ULL;
         fill_pattern(bufs, 0x99, expected_vlenb, 1);
         isa_probe_load_state(bufs);
         isa_probe_dump_state(bufs + 1);
@@ -4261,7 +4443,10 @@ static int run_exec_case(const char *run_id, uint64_t vlenb)
 
 /* --- Full suite driver --- */
 
+static int run_matrix(const char *run_id, int wanted);
+
 static int run_suite(const char *run_id,
+                     int matrix_mask,
                      enum expect_mode expect,
                      uint64_t vlenb,
                      int cpu,
@@ -4280,6 +4465,10 @@ static int run_suite(const char *run_id,
 
     int passed = 1;
     int failed = 0;
+    if (run_matrix(run_id, matrix_mask) == 0)
+        passed++;
+    else
+        failed++;
 
     if (disc.mode == OBS_PRESENT) {
         /* Run every untraced case before tracefs-based first-use. */
@@ -4324,11 +4513,11 @@ static int run_suite(const char *run_id,
                run_id,
                passed,
                failed,
-               (failed == 0 && passed == 8) ? "PASS" : "FAIL");
-        return (failed == 0 && passed == 8) ? 0 : 1;
+               (failed == 0 && passed == 9) ? "PASS" : "FAIL");
+        return (failed == 0 && passed == 9) ? 0 : 1;
     }
 
-    /* Stock / absent matrix: 4 cases. */
+    /* Scalar suite with labelled negative controls. */
     uint64_t absent_vlenb = (vlenb != 0) ? vlenb : 32U;
     if (run_illegal(run_id) == 0)
         passed++;
@@ -4350,8 +4539,8 @@ static int run_suite(const char *run_id,
            run_id,
            passed,
            failed,
-           (failed == 0 && passed == 4) ? "PASS" : "FAIL");
-    return (failed == 0 && passed == 4) ? 0 : 1;
+           (failed == 0 && passed == 5) ? "PASS" : "FAIL");
+    return (failed == 0 && passed == 5) ? 0 : 1;
 }
 
 static enum expect_mode parse_expect_arg(const char *s)
@@ -4367,6 +4556,161 @@ static bool quick_kernel_present(void)
 {
     int ctrl = prctl(PR_RISCV_V_GET_CONTROL);
     return ctrl >= 0;
+}
+
+/* Use a separate child so discovery never consumes the parent's first use.
+ * The state-only build has canonical lambda even without any matrix opcode. */
+static bool detect_matrix_state(void)
+{
+    if (!quick_kernel_present() && !(getauxval(AT_HWCAP) & COMPAT_HWCAP_ISA_V))
+        return true;
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (quick_kernel_present() && prctl(PR_RISCV_V_SET_CONTROL, PR_RISCV_V_VSTATE_CTRL_ON) < 0)
+            _exit(2);
+        uint64_t type = isa_probe_matrix_state();
+        _exit(type == 16 ? 0 : type == 0x1000000000000010ULL ? 1 : 2);
+    }
+    int status;
+    if (pid < 0 || wait_child_deadline(pid, &status, mono_ms() + 5000ULL) || !WIFEXITED(status) ||
+        WEXITSTATUS(status) > 1)
+        return false;
+    matrix_state = WEXITSTATUS(status) == 1;
+    return true;
+}
+
+typedef void matrix_fn(uint32_t *, uint64_t, uint32_t *, uint64_t *);
+#define DECLARE_FORM(name)                                                                         \
+    extern matrix_fn isa_probe_##name;                                                             \
+    extern const uint8_t isa_probe_##name##_insn[]
+DECLARE_FORM(vmtl);
+DECLARE_FORM(vmts);
+DECLARE_FORM(vmttl);
+DECLARE_FORM(vmtts);
+DECLARE_FORM(vwmmacc);
+DECLARE_FORM(vqmmacc);
+DECLARE_FORM(v8wmmacc);
+DECLARE_FORM(vfwmmacc);
+
+static const struct {
+    const char *name;
+    matrix_fn *fn;
+    const uint8_t *pc;
+} matrix_forms[] = {
+#define FORM(name) {#name, isa_probe_##name, isa_probe_##name##_insn}
+    FORM(vmtl),
+    FORM(vmts),
+    FORM(vmttl),
+    FORM(vmtts),
+    FORM(vwmmacc),
+    FORM(vqmmacc),
+    FORM(v8wmmacc),
+    FORM(vfwmmacc),
+};
+
+static int matrix_form_child(int op)
+{
+    bool control = quick_kernel_present();
+    bool has_v = control || (getauxval(AT_HWCAP) & COMPAT_HWCAP_ISA_V) != 0;
+    if ((control && prctl(PR_RISCV_V_SET_CONTROL, PR_RISCV_V_VSTATE_CTRL_ON) < 0) ||
+        !install_sigill_handler())
+        return 2;
+    if (sigsetjmp(g_sigill_jmp, 1)) {
+        uintptr_t pc = g_sigill_pc;
+        uintptr_t expected =
+            has_v ? (uintptr_t) matrix_forms[op].pc : (uintptr_t) matrix_forms[op].fn;
+        return g_sigill_code == ILL_ILLOPC && g_sigill_addr == pc && pc == expected ? 1 : 3;
+    }
+    const uint32_t before[] = {11, 22, 33, 44};
+    uint32_t memory[4] __attribute__((aligned(64)));
+    uint32_t image[MAX_PROBE_VLENB / 4] __attribute__((aligned(64))) = {55, 66};
+    uint64_t result[] = {UINT64_MAX, UINT64_MAX, 0};
+    memcpy(memory, before, sizeof(before));
+    if (has_v && isa_probe_read_vlenb() > MAX_PROBE_VLENB)
+        return 4;
+    matrix_forms[op].fn(memory, 2, image, result);
+    if (!has_v || !matrix_state || result[0] || result[1])
+        return 4;
+    if (op < 4) {
+        unsigned second = op < 2 ? 2 : 1;
+        bool store = op & 1;
+        if (result[2] != 2 || image[0] != (store ? 55 : before[0]) ||
+            image[1] != (store ? 66 : before[second]))
+            return 4;
+        for (unsigned i = 0; i < 4; i++) {
+            uint32_t want = store && i == 0 ? 55 : store && i == second ? 66 : before[i];
+            if (memory[i] != want)
+                return 4;
+        }
+    } else {
+        if (result[2] != isa_probe_read_vlenb() / 4 || (result[2] != 4 && result[2] != 8))
+            return 4;
+        for (unsigned i = 0; i < result[2]; i++)
+            if (image[i] != (op == 7 ? 0x40000000U : 1U))
+                return 4;
+    }
+    return 0;
+}
+
+static int read_matrix_dt(void)
+{
+    const char *paths[] = {"/sys/firmware/devicetree/base/cpus/cpu@0/riscv,isa",
+                           "/sys/firmware/devicetree/base/cpus/cpu@0/riscv,isa-extensions"};
+    int seen = -1;
+    for (int i = 0; i < 2; i++) {
+        char buf[4096];
+        ssize_t n = read_file_bounded(paths[i], buf, sizeof(buf));
+        if (n < 0 && errno == ENOENT)
+            continue;
+        if (n <= 0 || (size_t) n == sizeof(buf))
+            return -1;
+        int mask = matrix_dt_mask(buf, (size_t) n, i == 0);
+        if (mask < 0 || (seen >= 0 && seen != mask))
+            return -1;
+        seen = mask;
+    }
+    return seen < 0 ? 0 : seen;
+}
+
+static int run_matrix(const char *run_id, int wanted)
+{
+    int dt = read_matrix_dt();
+    struct matrix_status s = {.failed_op = -1};
+    const char *reason = dt < 0 ? "invalid_matrix_dt" : NULL;
+    for (int i = 0; i < 8 && !reason; i++) {
+        pid_t pid = fork();
+        if (pid == 0)
+            _exit(matrix_form_child(i));
+        int status;
+        if (pid < 0 || wait_child_deadline(pid, &status, mono_ms() + 5000ULL) || !WIFEXITED(status))
+            reason = "child_failed";
+        else if (WEXITSTATUS(status) == 0)
+            s.checked |= 1u << i;
+        else if (WEXITSTATUS(status) == 1) {
+            s.absent |= 1u << i;
+            s.pc_match |= 1u << i;
+        } else
+            reason = WEXITSTATUS(status) == 3 ? "sigill_mismatch" : "setup_or_result_failed";
+        if (reason)
+            s.failed_op = i;
+    }
+    if (!reason)
+        reason = matrix_failure(&s, (unsigned) dt, wanted);
+    printf("%s id=%s case=zvvm verdict=%s", TOKEN_PREFIX, run_id, reason ? "FAIL" : "PASS");
+    if (reason)
+        printf(" reason=%s", reason);
+    if (s.failed_op >= 0)
+        printf(" ext=%s op=%s",
+               matrix_names[matrix_name_index[s.failed_op]],
+               matrix_forms[s.failed_op].name);
+    printf(" dt_mask=%d hw_mask=%u checked=%u absent=%u pc_match=%u state=%d\n",
+           dt,
+           s.hw,
+           s.checked,
+           s.absent,
+           s.pc_match,
+           matrix_state);
+    return reason ? 1 : 0;
 }
 
 static void dot4_child(struct dot4_result *r)
@@ -4493,6 +4837,7 @@ int main(int argc, char **argv)
     uint64_t vlenb = DEFAULT_VLENB;
     int cpu = 0;
     int rounds = -1;
+    int matrix_mask = -1;
     int mode_override = -1; /* -1=auto, 0=absent, 1=present */
 
     for (int i = 2; i < argc; i++) {
@@ -4508,9 +4853,18 @@ int main(int argc, char **argv)
             stack_mode = argv[++i];
         } else if (strcmp(argv[i], "--dir") == 0 && i + 1 < argc) {
             core_dir = argv[++i];
+        } else if (strcmp(argv[i], "--zvvm-mask") == 0 && i + 1 < argc) {
+            const char *value = argv[++i];
+            if (matrix_mask != -1 || strlen(value) != 1 || *value < '0' || *value > '7' ||
+                (strcmp(cmd, "suite") && strcmp(cmd, "zvvm"))) {
+                fprintf(stderr,
+                        "frost_isa_probe: --zvvm-mask requires a single value from 0 to 7\n");
+                return 2;
+            }
+            matrix_mask = *value - '0';
         } else if (strcmp(argv[i], "--expect") == 0 && i + 1 < argc) {
             expect = parse_expect_arg(argv[++i]);
-            if (strcmp(cmd, "dot4") == 0 && expect == EXPECT_AUTO && strcmp(argv[i], "auto") != 0) {
+            if (expect == EXPECT_AUTO && strcmp(argv[i], "auto") != 0) {
                 fprintf(stderr, "frost_isa_probe: --expect requires auto, present or absent\n");
                 return 2;
             }
@@ -4535,8 +4889,25 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    if (strcmp(cmd, "zvvm") == 0 && expect != EXPECT_AUTO) {
+        int wanted = expect == EXPECT_PRESENT ? 7 : 0;
+        if (matrix_mask != -1 && matrix_mask != wanted) {
+            fprintf(stderr, "frost_isa_probe: conflicting --zvvm-mask and --expect\n");
+            return 2;
+        }
+        matrix_mask = wanted;
+    }
+    if (strcmp(cmd, "dot4") && strcmp(cmd, "illegal") && !detect_matrix_state()) {
+        printf("%s id=%s case=zvvm verdict=FAIL reason=state_detection_failed\n",
+               TOKEN_PREFIX,
+               run_id);
+        return 1;
+    }
+    if (strcmp(cmd, "zvvm") == 0)
+        return run_matrix(run_id, matrix_mask);
     if (strcmp(cmd, "suite") == 0) {
         return run_suite(run_id,
+                         matrix_mask,
                          expect,
                          vlenb,
                          cpu,

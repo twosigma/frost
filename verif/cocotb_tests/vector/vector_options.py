@@ -14,7 +14,23 @@
 
 """Build options of the vector units, read from the design under test."""
 
+import os
+import sys
+from pathlib import Path
 from typing import Any
+
+_ROOT = str(Path(__file__).resolve().parents[3])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from fpga.common.zvvm import Profile  # noqa: E402
+
+
+def matrix_profile(vlen: int) -> Profile:
+    """Resolve the switches that built this vector instance."""
+    return Profile.from_runner(
+        os.environ, os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""), vlen=vlen
+    )
 
 
 def vector_option(dut: Any, name: str) -> bool:

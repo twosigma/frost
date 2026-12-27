@@ -283,9 +283,9 @@ must be `0` or `1`, and an unset variable has its default:
 | `FROST_VEC_FAST_TURN` | `1` |
 | `FROST_VEC_SUM_UNIT` | `1` |
 | `FROST_VECTOR_ZVVM_STATE` | `0` |
-| `FROST_VECTOR_ZVVM_TILE` | `0` |
-| `FROST_VECTOR_ZVVM_INT` | `0` |
-| `FROST_VECTOR_ZVVM_BF16` | `0` |
+| `FROST_VECTOR_ZVVM_TILE` | `1` with vectors at VLEN 128 or 256, otherwise `0` |
+| `FROST_VECTOR_ZVVM_INT` | `1` with vectors at VLEN 128 or 256, otherwise `0` |
+| `FROST_VECTOR_ZVVM_BF16` | `1` with vectors at VLEN 128 or 256, otherwise `0` |
 
 ```bash
 FROST_VEC_FP_ROLLING=0 ./fpga/build/build.py x3 --stop-after synth
@@ -298,6 +298,14 @@ BF16 read-ahead and four lanes can use general FP read-ahead.
 Setting `FROST_VECTOR_BF16_ROLLING=0` disables dedicated read-ahead with
 two lanes and has no effect with four lanes.
 Use the same switches for the build and packaging.
+
+The three matrix datapaths make independent requests for the upper
+`vtype` fields. Set all four `FROST_VECTOR_ZVVM_*` switches to `0` for the
+base vector configuration. An explicit `1` requires a vector unit and VLEN
+128 or 256. The default vector builds at those widths publish all six
+matrix extensions, including `Zvvbf16fp32mm` independently of BF16 rolling.
+See [Linux discovery](../linux/README.md#integrated-matrix-extension) for
+the packaging override and ISA probe.
 
 The `vec_bf16_test` program loads on X3 only: it needs `VLEN=256`, which a
 VCU118 vector build need not select. It expects each BF16 instruction to run or

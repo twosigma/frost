@@ -46,7 +46,8 @@ module dispatch #(
     // The decoded queue supplies same-edge station selects and registered vector restart permissions.
     parameter bit REGISTERED_QUEUE_CLASSES = 1'b0,
     // The decoded bundle carries its instruction-only restart check.
-    parameter bit QUEUED_RESTART_CHECK = 1'b0
+    parameter bit QUEUED_RESTART_CHECK = 1'b0,
+    parameter int unsigned VLEN = 256
 ) (
     input logic i_clk,
     input logic i_rst_n,
@@ -269,6 +270,7 @@ module dispatch #(
     output riscv_pkg::dispatch_status_t o_status,
     output logic o_stall
 );
+  localparam bit ZvvmComputeEnabled = riscv_pkg::zvvm_compute_enabled(VECTOR, VLEN);
 
   // ===========================================================================
   // Instruction Classification
@@ -792,14 +794,14 @@ module dispatch #(
       (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_X) ||
       (VECTOR && ((i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_F) ||
                   (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_C) ||
-                  (riscv_pkg::ZvvmComputeEnabled &&
+                  (ZvvmComputeEnabled &&
                    (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_M))));
   assign vec_op_extract_fp = VECTOR &&
       (i_from_id_to_ex.instruction_operation == riscv_pkg::VTOF);
   logic op_is_vtof;
   assign slot1_is_varith = (op == riscv_pkg::VARITH) || (op == riscv_pkg::VARITH_X) ||
       (VECTOR && ((op == riscv_pkg::VARITH_F) || (op == riscv_pkg::VARITH_C) ||
-                  (riscv_pkg::ZvvmComputeEnabled && (op == riscv_pkg::VARITH_M))));
+                  (ZvvmComputeEnabled && (op == riscv_pkg::VARITH_M))));
   assign op_is_vtof = VECTOR && (op == riscv_pkg::VTOF);
   assign slot2_fp_compute_serialized = (rs_type_2 == riscv_pkg::RS_FP);
   assign slot2_op_is_vector = (op_2 == riscv_pkg::VSETVLI) || (op_2 == riscv_pkg::VSETIVLI) ||
@@ -808,7 +810,7 @@ module dispatch #(
       (op_2 == riscv_pkg::VLOAD) || (op_2 == riscv_pkg::VSTORE) ||
       (op_2 == riscv_pkg::VARITH_F) || (op_2 == riscv_pkg::VTOF) ||
       (op_2 == riscv_pkg::VARITH_C) ||
-      (riscv_pkg::ZvvmComputeEnabled && (op_2 == riscv_pkg::VARITH_M));
+      (ZvvmComputeEnabled && (op_2 == riscv_pkg::VARITH_M));
   assign slot2_vector_serialized = VECTOR &&
       (SLOT2_VALID_FROM_BUNDLE ? i_slot2_is_vector : (i_slot2_is_vector || slot2_op_is_vector));
   assign dispatch_valid_2 = i_valid_2 && !i_flush &&
@@ -987,7 +989,7 @@ module dispatch #(
 `ifdef DISPATCH_EXCEPTION_LOCAL_PROOF
   always_comb begin
     assume (i_vec_restart_forbidden ==
-        riscv_pkg::vector_restart_forbidden(i_from_id_to_ex, VECTOR));
+        riscv_pkg::vector_restart_forbidden(i_from_id_to_ex, VECTOR, VLEN));
     if (VECTOR && REGISTERED_QUEUE_CLASSES)
       assume (i_vec_restart_ok == riscv_pkg::vector_restart_ok(i_from_id_to_ex.insn_bits));
     p_vector_exception_equivalent :
@@ -1011,7 +1013,7 @@ module dispatch #(
   // vtype.
   logic f_arith_illegal, f_arith_illegal_ref;
   logic f_vec_illegal_ref, f_vstart_forbidden;
-  vec_arith_legality u_f_arith_legality (
+  vec_arith_legality #(.VLEN(VLEN)) u_f_arith_legality (
       .i_vtype  (i_vtype_spec),
       .i_insn   (32'(i_from_id_to_ex.instruction)),
       .i_vl(16'd0),
@@ -1019,7 +1021,7 @@ module dispatch #(
       .o_illegal(f_arith_illegal)
   );
   assign f_arith_illegal_ref = riscv_pkg::vector_arith_illegal(
-      i_vtype_spec, 32'(i_from_id_to_ex.instruction), 256, 0, 0
+      i_vtype_spec, 32'(i_from_id_to_ex.instruction), VLEN, 0, 0
   );
   // Check the registered geometry combined with the architectural bounds
   // tested at the ROB head, including the two-register SHA-512 group.

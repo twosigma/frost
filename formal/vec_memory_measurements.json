@@ -1125,6 +1125,60 @@
       "task": "tile_walk_v256_prove",
       "seconds": 876.17,
       "source": "local-zvvm-tile"
+    },
+    {
+      "target": "zvvm_off_equiv",
+      "task": "zvvm_off_v128_prove",
+      "seconds": 21.063,
+      "source": "local-zvvm-default"
+    },
+    {
+      "target": "zvvm_off_equiv",
+      "task": "zvvm_off_v256_prove",
+      "seconds": 20.139,
+      "source": "local-zvvm-default"
+    },
+    {
+      "target": "zvvm_off_equiv",
+      "task": "zvvm_off_v512_prove",
+      "seconds": 20.571,
+      "source": "local-zvvm-default"
+    },
+    {
+      "target": "zvvm_off_equiv",
+      "task": "zvvm_vhead_off_v128_prove",
+      "seconds": 24.355,
+      "source": "local-zvvm-default"
+    },
+    {
+      "target": "zvvm_off_equiv",
+      "task": "zvvm_vhead_off_v256_prove",
+      "seconds": 30.224,
+      "source": "local-zvvm-default"
+    },
+    {
+      "target": "zvvm_off_equiv",
+      "task": "zvvm_vhead_off_v256_stride_prove",
+      "seconds": 27.323,
+      "source": "local-zvvm-default"
+    },
+    {
+      "target": "zvvm_off_equiv",
+      "task": "zvvm_vhead_on_v128_stride_prove",
+      "seconds": 49.589,
+      "source": "local-zvvm-default"
+    },
+    {
+      "target": "zvvm_off_equiv",
+      "task": "zvvm_vhead_on_v256_stride_prove",
+      "seconds": 57.213,
+      "source": "local-zvvm-default"
+    },
+    {
+      "target": "vec_fp_roll_csr",
+      "task": "prove",
+      "seconds": 203.819,
+      "source": "local-zvvm-default"
     }
   ],
   "mutations": [

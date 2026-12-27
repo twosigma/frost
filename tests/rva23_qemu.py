@@ -310,7 +310,7 @@ def extract(stdout: bytes) -> bytes:
     return raw
 
 
-def frame(record: list[str], vlenb: int) -> None:
+def frame(record: list[str], vlenb: int, *, matrix_state: bool = False) -> None:
     """Validate the native siginfo prefix, descriptor and bounded V data span."""
     n, sender, sp, ra, pc, lo, hi, orig = map(int, record[1:9])
     buf, trash, got = map(bytes.fromhex, record[9:])
@@ -330,7 +330,7 @@ def frame(record: list[str], vlenb: int) -> None:
         and (sp + h + 56) % 16 == 0
     )
     assert buf[end : end + 8] == bytes(8)
-    expected = owner_bytes(n // 2, vlenb)
+    expected = owner_bytes(n // 2, vlenb, matrix_state=matrix_state)
     assert (
         got == expected
         and buf[h + 56 : end] == expected[304:]
@@ -350,6 +350,8 @@ def cell(
     libraries: set[str],
     timebase: int = 10000000,
     vlenb: int = 32,
+    *,
+    matrix_state: bool = False,
 ) -> None:
     """Require a live mapping and exact PC, result, process and trace evidence.
 
@@ -468,7 +470,7 @@ def cell(
         owner = (i // 2 + i % 2) % 3
         assert int(j) == owner and int(private) == 0x1122334400000050 + owner
         assert owners.setdefault(owner, who) == who and int(start) < int(end)
-        expected = bytearray(owner_bytes(owner, vlenb))
+        expected = bytearray(owner_bytes(owner, vlenb, matrix_state=matrix_state))
         for k in range(32):
             expected[48 + 8 * k + 3] |= int(n)
         expected[304:] = bytes((v + int(n)) & 255 for v in expected[304:])
@@ -515,7 +517,7 @@ def cell(
                 r"(?m)^([a-f0-9]+)-([a-f0-9]+) r-x.*\[vdso\]$", maps
             )
         ), "trampoline"
-        frame(tokens, vlenb)
+        frame(tokens, vlenb, matrix_state=matrix_state)
 
 
 def _is_int(value: Any) -> bool:
@@ -788,7 +790,9 @@ def verify_loader_record(
     )
 
 
-def transcript(raw: bytes, manifest: Path, lock: dict[str, Any]) -> None:
+def transcript(
+    raw: bytes, manifest: Path, lock: dict[str, Any], *, matrix_state: bool = False
+) -> None:
     """Require exactly one discovery, ordered matrix and terminal per boot.
 
     A ``deployed`` lock is one hardware boot with V enabled. Its V-off evidence
@@ -900,11 +904,16 @@ def transcript(raw: bytes, manifest: Path, lock: dict[str, Any]) -> None:
             set(audit["libraries"].values()) | {data["fixture"]},
             timebase,
             vlenb,
+            matrix_state=matrix_state and vlenb in (16, 32),
         )
 
 
 def verify_single_boot(
-    manifest: Path, records: Path, nonce: str | None = None
+    manifest: Path,
+    records: Path,
+    nonce: str | None = None,
+    *,
+    matrix_state: bool = True,
 ) -> dict[str, Any]:
     """Check one hardware boot, whose V-off control is the per-process policy cell.
 
@@ -919,7 +928,7 @@ def verify_single_boot(
     run = first["run"]
     assert re.fullmatch("[0-9a-f]{32}-deployed", run), "run"
     assert nonce is None or run == nonce + "-deployed", "nonce"
-    transcript(raw, manifest, dict(mode="deployed", run=run))
+    transcript(raw, manifest, dict(mode="deployed", run=run), matrix_state=matrix_state)
     return dict(suite="rva23_u_state", run=run, records=len(lines))
 
 

@@ -32,6 +32,7 @@ module vec_legality_reference #(
   assign o_vlen = VLEN;
   riscv_pkg::instr_op_e op;
   instr_decoder #(
+      .VLEN  (VLEN),
       .VECTOR(1'b1)
   ) decoder (
       .i_instr(riscv_pkg::instr_t'(i_insn)),

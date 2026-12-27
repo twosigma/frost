@@ -2733,7 +2733,8 @@ package riscv_pkg;
   endfunction
 
   // Integrated Matrix Extension (Zvvm 0.9.0) switches. Each switch accepts
-  // only the literal 0 or 1 and defaults to 0.
+  // only the literal 0 or 1. Datapath defaults depend on the instance's
+  // vector configuration. STATE requests format state even without compute or tiles.
 `ifdef FROST_VECTOR_ZVVM_STATE
   localparam bit ZvvmStateValue0Bit = 1'b0;
   localparam bit ZvvmStateValue1Bit = 1'b1;
@@ -2745,43 +2746,66 @@ package riscv_pkg;
 `endif
 
 `ifdef FROST_VECTOR_ZVVM_TILE
+  localparam bit ZvvmTileExplicit  = 1'b1;
   localparam bit ZvvmTileValue0Bit = 1'b0;
   localparam bit ZvvmTileValue1Bit = 1'b1;
   `define FROST_ZVVM_TILE_LITERAL(x) ZvvmTileValue``x``Bit
   localparam bit VectorZvvmTile = `FROST_ZVVM_TILE_LITERAL(`FROST_VECTOR_ZVVM_TILE);
   `undef FROST_ZVVM_TILE_LITERAL
 `else
-  localparam bit VectorZvvmTile = 1'b0;
+  localparam bit VectorZvvmTile   = 1'b1;
+  localparam bit ZvvmTileExplicit = 1'b0;
 `endif
 
 `ifdef FROST_VECTOR_ZVVM_INT
+  localparam bit ZvvmIntExplicit  = 1'b1;
   localparam bit ZvvmIntValue0Bit = 1'b0;
   localparam bit ZvvmIntValue1Bit = 1'b1;
   `define FROST_ZVVM_INT_LITERAL(x) ZvvmIntValue``x``Bit
   localparam bit VectorZvvmInt = `FROST_ZVVM_INT_LITERAL(`FROST_VECTOR_ZVVM_INT);
   `undef FROST_ZVVM_INT_LITERAL
 `else
-  localparam bit VectorZvvmInt = 1'b0;
+  localparam bit VectorZvvmInt   = 1'b1;
+  localparam bit ZvvmIntExplicit = 1'b0;
 `endif
 
 `ifdef FROST_VECTOR_ZVVM_BF16
+  localparam bit ZvvmBf16Explicit  = 1'b1;
   localparam bit ZvvmBf16Value0Bit = 1'b0;
   localparam bit ZvvmBf16Value1Bit = 1'b1;
   `define FROST_ZVVM_BF16_LITERAL(x) ZvvmBf16Value``x``Bit
   localparam bit VectorZvvmBf16 = `FROST_ZVVM_BF16_LITERAL(`FROST_VECTOR_ZVVM_BF16);
   `undef FROST_ZVVM_BF16_LITERAL
 `else
-  localparam bit VectorZvvmBf16 = 1'b0;
+  localparam bit VectorZvvmBf16   = 1'b1;
+  localparam bit ZvvmBf16Explicit = 1'b0;
 `endif
 
-  // Common vtype state exists when any matrix switch is enabled.
-  localparam bit ZvvmState = VectorZvvmState || VectorZvvmTile || VectorZvvmInt || VectorZvvmBf16;
-  // Implemented datapath mask: bit 0 tile, bit 1 integer multiply, bit 2 BF16 multiply.
+  // Bit 0 selects tile memory, bit 1 integer products and bit 2 BF16 products.
   localparam logic [2:0] ZvvmLanded = 3'b111;
-  localparam bit ZvvmTileEnabled = VectorZvvmTile && ZvvmLanded[0];
-  localparam bit ZvvmIntEnabled = VectorZvvmInt && ZvvmLanded[1];
-  localparam bit ZvvmBf16Enabled = VectorZvvmBf16 && ZvvmLanded[2];
-  localparam bit ZvvmComputeEnabled = ZvvmIntEnabled || ZvvmBf16Enabled;
+  localparam logic [2:0] ZvvmRequested = {VectorZvvmBf16, VectorZvvmInt, VectorZvvmTile};
+  localparam logic [2:0] ZvvmExplicitOn =
+      ZvvmRequested & {ZvvmBf16Explicit, ZvvmIntExplicit, ZvvmTileExplicit};
+  localparam bit ZvvmRequired = VectorZvvmState || (|ZvvmExplicitOn);
+
+  function automatic bit zvvm_supported(input bit vector_enabled, input int unsigned vlen);
+    zvvm_supported = vector_enabled && (vlen == 128 || vlen == 256);
+  endfunction
+
+  function automatic logic [2:0] zvvm_datapaths(input bit vector_enabled, input int unsigned vlen);
+    zvvm_datapaths = zvvm_supported(vector_enabled, vlen) ? (ZvvmRequested & ZvvmLanded) : 3'b000;
+  endfunction
+
+  function automatic bit zvvm_compute_enabled(input bit vector_enabled, input int unsigned vlen);
+    logic [2:0] paths;
+    paths = zvvm_datapaths(vector_enabled, vlen);
+    zvvm_compute_enabled = |paths[2:1];
+  endfunction
+
+  function automatic bit zvvm_state_enabled(input bit vector_enabled, input int unsigned vlen);
+    zvvm_state_enabled = (zvvm_supported(vector_enabled, vlen) && VectorZvvmState) ||
+        (|zvvm_datapaths(vector_enabled, vlen));
+  endfunction
 
   // Supported Zvvm lambda code for each legal SEW: 4, 2, 1, 1 -> codes 3, 2, 1, 1.
   function automatic logic [2:0] zvvm_lambda_code(input logic [2:0] vsew);
@@ -2880,15 +2904,15 @@ package riscv_pkg;
   // Instruction-only vector exception classes used by the equivalence checks.
   // Dispatch samples vill, LMUL legality and vstart from the current state.
   // Bits 0/1/2 request vill/arithmetic/nonzero-vstart checks respectively.
-  function automatic logic [2:0] vector_exception_checks(input from_id_to_ex_t d,
-                                                         input logic vector_enabled);
+  function automatic logic [2:0] vector_exception_checks(
+      input from_id_to_ex_t d, input logic vector_enabled, input int unsigned vlen);
     logic arithmetic, extract_int, extract_fp, restart_forbidden;
     arithmetic = (d.instruction_operation == riscv_pkg::VARITH) ||
         (d.instruction_operation == riscv_pkg::VARITH_X) ||
         (vector_enabled && ((d.instruction_operation == riscv_pkg::VARITH_F) ||
                             (d.instruction_operation == riscv_pkg::VARITH_C) ||
-                            (ZvvmComputeEnabled &&
-                             (d.instruction_operation == riscv_pkg::VARITH_M))));
+                            (zvvm_compute_enabled(vector_enabled, vlen) &&
+        (d.instruction_operation == riscv_pkg::VARITH_M))));
     extract_int = d.instruction_operation == riscv_pkg::VTOX;
     extract_fp = vector_enabled && (d.instruction_operation == riscv_pkg::VTOF);
     restart_forbidden =
@@ -2904,10 +2928,10 @@ package riscv_pkg;
 
   // Only restart eligibility needs instruction-bit classification before the
   // queue. The vill and arithmetic classes use the registered operation.
-  function automatic logic vector_restart_forbidden(input from_id_to_ex_t d,
-                                                    input logic vector_enabled);
+  function automatic logic vector_restart_forbidden(
+      input from_id_to_ex_t d, input logic vector_enabled, input int unsigned vlen);
     logic [2:0] checks;
-    checks = vector_exception_checks(d, vector_enabled);
+    checks = vector_exception_checks(d, vector_enabled, vlen);
     vector_restart_forbidden = checks[2];
   endfunction
 
@@ -4147,6 +4171,7 @@ package riscv_pkg;
   function automatic logic vector_arith_illegal(input logic [8:0] vt, input logic [31:0] insn,
                                                 input int unsigned vlen, input logic [15:0] vl,
                                                 input logic [15:0] vstart);
+    logic [2:0] paths;
     int ml, sew, da, sa, sb, nd, na, nb, de, ae, be, dm, am, bm;
     logic [5:0] f6;
     logic [2:0] f3;
@@ -4238,7 +4263,8 @@ package riscv_pkg;
           !(sb == 0 || sb == 1 || sb == 3 || sb == 7) ||
           ((da & (nd - 1)) != 0) || ((sa & (nd - 1)) != 0);
     end
-    if (ZvvmComputeEnabled && vector_matrix_ok(insn, ZvvmIntEnabled, ZvvmBf16Enabled))
+    paths = zvvm_datapaths(1'b1, vlen);
+    if (vector_matrix_ok(insn, paths[1], paths[2]))
       vector_arith_illegal = vector_matrix_illegal(vt, insn, vlen, 1'b0);
     else if (insn[6:0] == 7'h77 || vector_crypto_ok(insn))
       vector_arith_illegal = vector_crypto_illegal(vt, insn, vlen, vl, vstart);
@@ -4333,8 +4359,8 @@ package riscv_pkg;
       // VARITH_C, VARITH_M, VLOAD and VSTORE complete from the vector unit at
       // the ROB head; VTOX and VTOF complete in its off-head path. VARITH_F
       // captures its scalar operand through FP_RS (above).
-      JAL, WFI, MRET, SRET, DRET, VTOX, VTOF, VARITH_C, VLOAD, VSTORE: get_rs_type = RS_NONE;
-      VARITH_M: get_rs_type = ZvvmComputeEnabled ? RS_NONE : RS_INT;
+      JAL, WFI, MRET, SRET, DRET, VTOX, VTOF, VARITH_C, VARITH_M, VLOAD, VSTORE:
+      get_rs_type = RS_NONE;
 
       default: get_rs_type = RS_INT;  // Default fallback
     endcase
@@ -4489,9 +4515,8 @@ package riscv_pkg;
         LUI, AUIPC, JAL, ECALL, EBREAK, FENCE, FENCE_I, WFI, MRET, SRET, DRET, PAUSE, CSR_IMM, MOP,
         // Zfa FLI: rs1 is the constant index, not a register
         FLI_S, FLI_D, FLI_H, ILLEGAL, FETCH_FAULT, FETCH_PAGE_FAULT, VSETIVLI,
-        VARITH, VARITH_F, VARITH_C, VTOX, VTOF, VLOAD, VSTORE:
+        VARITH, VARITH_F, VARITH_C, VARITH_M, VTOX, VTOF, VLOAD, VSTORE:
         uses_int_rs1 = 1'b0;
-        VARITH_M: uses_int_rs1 = !ZvvmComputeEnabled;
         default: uses_int_rs1 = 1'b1;
       endcase
     end

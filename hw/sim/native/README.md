@@ -217,6 +217,13 @@ FROST_VERILATOR_EXTRA_ARGS='-GVECTOR=1 -GVLEN=128 -GVECTOR_ADVERTISE=1' \
     ./scripts/frost.py native vec_smoke
 ```
 
+The native runner and `make stage-app` use the model's `VECTOR`, `VLEN`
+and `FROST_VECTOR_ZVVM_*` settings for programs that check `vtype`. To
+disable matrix support, set all four switches to zero in the environment
+or in `FROST_VERILATOR_EXTRA_ARGS`. Conflicting settings fail the build.
+The X3 vector OpenSBI smoke image requires VLEN 256 and advertised V.
+With V hidden the smoke test uses the scalar payload and device tree.
+
 `stage-app` compiles the application for `bram` or `ddr` and copies `sw.mem`,
 `sw64.mem`, and `sw_ddr.mem` into
 `hw/sim/native/sim_build/apps/<app>_<mem_config>/`. All build directories stay

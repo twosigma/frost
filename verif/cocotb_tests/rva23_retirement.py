@@ -37,6 +37,7 @@ import sys
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from .vector.vector_options import matrix_profile
 from .rva23_common import Image, Layout, POISON
 from .rva23_order import Event, Trial, equal, flip, pack, reject, sites
 
@@ -577,7 +578,9 @@ def twin_words(chain: str, o: Operands) -> list[Cell]:
         a2 = (a1 + o.a5) & MASK
     row: list[Cell] = [a1, a2, o.a3, o.a4, o.a5, 1, 9, (f"site_{chain}_ecall", 0), 0]
     row += (
-        [*o.v0, *o.v1, *v2, *v3, o.avl, o.vtype] if chain in VECTOR_CHAINS else [0] * 18
+        [*o.v0, *o.v1, *v2, *v3, o.avl, matrix_profile(256).expected_vtype(o.vtype)]
+        if chain in VECTOR_CHAINS
+        else [0] * 18
     )
     row.append(0)
     assert len(row) == WINW

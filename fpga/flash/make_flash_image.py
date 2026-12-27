@@ -24,6 +24,7 @@ SPI Flash Layout:
 """
 
 import argparse
+import os
 from pathlib import Path
 import struct
 import sys
@@ -35,6 +36,7 @@ sys.path.insert(
 )
 # These standalone tools live on the two paths added above at runtime.
 from frost_boot_image import DDR_BASE, dtb_memory_size  # type: ignore[import-not-found]  # noqa: E402
+from zvvm import Profile as MatrixProfile, publication_policy  # type: ignore[import-not-found]  # noqa: E402
 from vcu118_metadata import (  # type: ignore[import-not-found]  # noqa: E402
     VCU118_DEFAULT_VECTOR_VLEN,
     VCU118_VECTOR_VLENS,
@@ -110,6 +112,7 @@ def build_flash_image(
     *,
     vector: bool = False,
     vlen: int | None = None,
+    zvvm: bool | None = None,
 ) -> None:
     """Pack validated payloads into four nonoverlapping flash partitions."""
     if vlen is not None and not vector:
@@ -143,6 +146,10 @@ def build_flash_image(
                 expected_vector=vector,
                 expected_vlen=effective_vlen,
                 source=str(source),
+                matrix=MatrixProfile.from_env(
+                    os.environ, vector, effective_vlen or 256
+                ),
+                zvvm_policy=publication_policy(os.environ, zvvm),
             )
         header = make_header(
             int(part["load_addr"]),
@@ -164,6 +171,11 @@ def main() -> None:
     parser.add_argument("--opensbi", type=Path)
     parser.add_argument("--dtb", type=Path)
     parser.add_argument("--uboot", type=Path)
+    parser.add_argument(
+        "--zvvm",
+        action=argparse.BooleanOptionalAction,
+        help="Require all or none of the matrix extensions in the DTB",
+    )
     parser.add_argument(
         "--vector",
         action="store_true",
@@ -193,6 +205,7 @@ def main() -> None:
             components,
             vector=args.vector,
             vlen=args.vlen,
+            zvvm=args.zvvm,
         )
     except (ValueError, OSError) as error:
         parser.error(str(error))

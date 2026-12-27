@@ -15,7 +15,7 @@
  */
 
 // Formal verification suite for the Zvvm 0.9.0 tile load/store datapath
-// (Zvvmtls & Zvvmttls) in vec_head_mmu.sv with FROST_VECTOR_ZVVM_TILE=1:
+// (Zvvmtls & Zvvmttls) in vec_head_mmu.sv with default switches:
 //   1. zvvm_tile_decode_equiv: p_tile_never_ordinary across all 10 legacy
 //      decode terms, VLEN 128/256, STRIDE_SPAN 0/1.
 //   2. zvvm_tile_walk_equiv: inductive comparison with the separate line
@@ -411,7 +411,7 @@ module zvvm_tile_decode_equiv #(
   always_comb begin
     if (!past_valid) assume (i_rst);
     assume (i_vl <= arch_vlmax(i_vtype));
-    assert (ZvvmTileEnabled);
+    assert (zvvm_datapaths(1'b1, VLEN) == 3'b111);
 
     if (vector_tile_ok(u_dut.head_insn_q, 1'b1)) begin
       p_head_tile_flag : assert (u_dut.head_is_tile);
@@ -1454,7 +1454,7 @@ module zvvm_tile_cover #(
                (i_vl == 16'd2) && (i_rs1 == XLEN'(DdrBase)) && (i_rs2 == 64'd5)));
       assume (i_vstart == (irq_flushed_q ? saved_vstart_q : 16'd0));
     end
-    assert (ZvvmTileEnabled);
+    assert (zvvm_datapaths(1'b1, VLEN) == 3'b111);
   end
 
   logic [11:0] span_exit_q, prev_redir_q;

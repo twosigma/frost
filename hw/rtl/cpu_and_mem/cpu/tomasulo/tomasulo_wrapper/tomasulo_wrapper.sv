@@ -4849,8 +4849,7 @@ module tomasulo_wrapper #(
     );
     // Plain vectors: native Yosys drops the array dimension of a variable
     // declared with a packed struct type. Store the four Zvvm bits in a
-    // separate array only when ZvvmState is enabled so default builds add no
-    // storage.
+    // separate array only for configurations with upper vtype fields.
     localparam int unsigned VcfgBaseBits = 1 + 8 + 1 + 16 + 16;
     logic [VcfgBaseBits-1:0] vcfg_record_q[riscv_pkg::ReorderBufferDepth];
     logic [riscv_pkg::ReorderBufferDepth-1:0] tag_is_vcfg_q;
@@ -4869,7 +4868,7 @@ module tomasulo_wrapper #(
       if (i_alloc_req_2.alloc_valid && o_alloc_resp_2.alloc_ready)
         tag_is_vcfg_q[o_alloc_resp_2.alloc_tag] <= i_alloc_req_2.is_vcfg;
     end
-    if (riscv_pkg::ZvvmState) begin : gen_vcfg_zvvm
+    if (riscv_pkg::zvvm_state_enabled(VECTOR, VLEN)) begin : gen_vcfg_zvvm
       logic [3:0] vcfg_zvvm_q[riscv_pkg::ReorderBufferDepth];
       always_ff @(posedge i_clk) begin
         if (vcfg_result_accepted)

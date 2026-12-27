@@ -737,12 +737,12 @@ def test_default_optional_isa(
         "FROST_VECTOR_ZVFBFWMA": ("Bf16Mac", "zvfbfwma"),
         "FROST_VECTOR_ZVFH": ("VectorZvfh", "zvfh"),
         "FROST_VECTOR_DOT4": ("VectorDot4", "zvdot4a8i zvqdotq"),
-        "FROST_VECTOR_ZVVM_TILE": ("ZvvmTileEnabled", "zvvmtls zvvmttls"),
+        "FROST_VECTOR_ZVVM_TILE": ("Paths[0]", "zvvmtls zvvmttls"),
         "FROST_VECTOR_ZVVM_INT": (
-            "ZvvmIntEnabled",
+            "Paths[1]",
             "zvvi16i32mm zvvi8i32mm zvvi4i32mm",
         ),
-        "FROST_VECTOR_ZVVM_BF16": ("ZvvmBf16Enabled", "zvvbf16fp32mm"),
+        "FROST_VECTOR_ZVVM_BF16": ("Paths[2]", "zvvbf16fp32mm"),
     }
     internal = {
         "FROST_VEC_FP_ROLLING",
@@ -798,19 +798,22 @@ def test_default_optional_isa(
         expected.update(vector_group)
         expected.update(f"zvl{bits}b" for bits in lengths if bits <= vlen)
     optional = {"svpbmt"} | vector_group | {f"zvl{bits}b" for bits in lengths}
+    geometry = f"{int(vector)}, {vlen if vector else 256}"
     checks = [
+        f"localparam logic [2:0] Paths = riscv_pkg::zvvm_datapaths({geometry});",
+        f'if (riscv_pkg::zvvm_state_enabled({geometry}) != (|Paths)) $error("matrix state");',
         f'if (riscv_pkg::DdrCapacityLog2Bytes != {ddr_log2}) $error("DDR capacity");',
         f'if (riscv_pkg::PbmtAliasEnabled != {int(pbmt)}) $error("svpbmt");',
     ]
     for switch, (param, names) in extensions.items():
         optional.update(names.split())
-        if switch.startswith("FROST_VECTOR_") and not vector:
+        matrix = switch.startswith("FROST_VECTOR_ZVVM_")
+        if switch.startswith("FROST_VECTOR_") and not vector and not matrix:
             continue
         if defaults[switch]:
             expected.update(names.split())
-        checks.append(
-            f'if (riscv_pkg::{param} != {defaults[switch]}) $error("{switch}");'
-        )
+        expression = param if matrix else f"riscv_pkg::{param}"
+        checks.append(f'if ({expression} != {defaults[switch]}) $error("{switch}");')
     # Use the board's DDR aperture and leave all ISA switches at their RTL defaults.
     check = tmp_path / "isa_defaults.sv"
     check.write_text("module isa_defaults;\n" + "\n".join(checks) + "\nendmodule\n")
@@ -898,6 +901,12 @@ def test_vector_device_tree_matches_board(board: str, tmp_path: Path) -> None:
         "zvknhb",
         "zvkt",
         "zvqdotq",
+        "zvvbf16fp32mm",
+        "zvvi16i32mm",
+        "zvvi4i32mm",
+        "zvvi8i32mm",
+        "zvvmtls",
+        "zvvmttls",
         "zvl32b",
         "zvl64b",
         "zvl128b",
@@ -1041,6 +1050,86 @@ def test_dot4_build_switch(
     with pytest.raises(SystemExit):
         packer.parse_args(args)
     assert "FROST_VECTOR_DOT4 must be 0 or 1" in capsys.readouterr().err
+
+
+def test_matrix_isa_per_hart_property(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Match both ISA properties against the hardware and the publication policy."""
+    packer = _load_module(SBI_PACKER)
+    matrix = {
+        "zvvi16i32mm",
+        "zvvi8i32mm",
+        "zvvi4i32mm",
+        "zvvbf16fp32mm",
+        "zvvmtls",
+        "zvvmttls",
+    }
+    assert set(packer.ZVVM_EXTENSIONS) == matrix
+    fw = tmp_path / "fw"
+    image = tmp_path / "Image"
+    fw.write_bytes(b"fw")
+    image.write_bytes(_linux_image(packer, 0x400000))
+    monkeypatch.setattr(packer, "write_images", lambda *args: 0)
+
+    def pack(name: str, *args: str) -> Path:
+        out = tmp_path / name
+        assert (
+            packer.main(
+                [
+                    "--firmware",
+                    str(fw),
+                    "--payload",
+                    str(image),
+                    "--out",
+                    str(out),
+                    *args,
+                ]
+            )
+            == 0
+        )
+        return out / "frost.dtb"
+
+    full = pack("default")
+    enabled = full.read_bytes()
+    for token in matrix:
+        assert token.encode() + b"\0" in enabled and b"_" + token.encode() in enabled
+    assert pack("explicit", "--zvvm").read_bytes() == enabled
+    hidden = pack("hidden", "--no-zvvm")
+    disabled = hidden.read_bytes()
+    assert not any(name.encode() in disabled for name in matrix)
+    assert pack("hidden-auto", "--dtb", str(hidden)).read_bytes() == disabled
+    with pytest.raises(ValueError, match="does not match --no-zvvm"):
+        pack("wrong-off", "--dtb", str(full), "--no-zvvm")
+    with pytest.raises(ValueError, match="does not match --zvvm"):
+        pack("wrong-on", "--dtb", str(hidden), "--zvvm")
+
+    def edit(name: str, old: str, new: str) -> str:
+        text = full.with_suffix(".dts").read_text()
+        assert text.count(old) == 1
+        dest = tmp_path / name
+        dest.mkdir()
+        packer.compile_dtb(text.replace(old, new), dest, "dtc")
+        return str(dest / "frost.dtb")
+
+    for name, old in (("legacy", "_zvvmtls"), ("list", '"zvvmtls"')):
+        supplied = edit(name, old, old.replace("zvvmtls", "xother"))
+        with pytest.raises(ValueError, match="properties disagree"):
+            pack("partial-" + name, "--dtb", supplied)
+    versioned = edit("version", "_zvvmtls", "_zvvmtls0p9")
+    pack("version-on", "--zvvm", "--dtb", versioned)
+    monkeypatch.setenv("FROST_VECTOR_ZVVM_TILE", "0")
+    some = pack("partial").read_bytes()
+    for token in matrix:
+        assert (token.encode() in some) == (token not in {"zvvmtls", "zvvmttls"})
+    with pytest.raises(ValueError, match="disabled Zvvm"):
+        pack("version-off", "--dtb", versioned)
+    with pytest.raises(SystemExit):
+        pack("force", "--zvvm")
+    monkeypatch.setenv("FROST_LINUX_ZVVM", "0")
+    assert pack("policy").read_bytes() == disabled
+    with pytest.raises(SystemExit):
+        pack("conflict", "--zvvm")
 
 
 def test_packer_dot4_flags_with_supplied_dtb(
@@ -1793,6 +1882,8 @@ def test_vcu118_vector_device_tree_names_zvl_up_to_vlen(vlen: int) -> None:
         if not re.fullmatch(r"zvl\d+b", ext)
     ]
     assert set(packer.BF16_EXTENSIONS) <= set(plain)
+    if vlen == 512:
+        base = [ext for ext in base if ext not in packer.ZVVM_EXTENSIONS]
     assert plain == base
     if vlen == 256:
         assert isa == packer.X3_ISA_STRING
@@ -2216,7 +2307,7 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
         assert "_svpbmt" in isa_str
         zv_slice = tuple(ext for ext in ext_tokens if ext.startswith("zv"))
         assert zv_slice == packer.X3_VECTOR_EXTENSIONS
-        assert len(zv_slice) == 26
+        assert len(zv_slice) == 32
         zv_binding = [ext for ext in zv_slice if not ext.startswith("zvl")]
         assert zv_binding == sorted(zv_binding)
         assert ext_tokens[ext_tokens.index("zkt") + 1] == "zvbb"
@@ -2687,8 +2778,8 @@ def test_advertised_isa_lists_agree() -> None:
     }
     # Sail enables Zvkb implicitly via Zvbb, and models V's Zve*/Zvl* subsets
     # and the NIST Zvk* aggregate names without separate toggle entries. It does
-    # not model the packed byte dot products.
-    unmodeled = set(packer.DOT4_EXTENSIONS)
+    # not model packed byte dot products or the matrix extension.
+    unmodeled = set(packer.DOT4_EXTENSIONS) | set(packer.ZVVM_EXTENSIONS)
     assert not sail_v256_enabled & unmodeled
     assert (
         sail_v256_enabled

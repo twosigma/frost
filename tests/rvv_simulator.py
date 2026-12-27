@@ -25,6 +25,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+import suite_guard
 from native_result import (
     IMAGE_FILES as IMAGE_FILES,
     RESET_PREFIX,
@@ -210,7 +211,7 @@ class VectorSimulator:
             ):
                 raise ValueError(f"conflicting {key} in FROST_VERILATOR_EXTRA_ARGS")
             args = [arg for arg in args if not arg.startswith(prefix)]
-        args.extend(("-GVECTOR=1", f"-GVLEN={vlen}"))
+        args.extend(("-GVECTOR=1", f"-GVLEN={vlen}", *suite_guard.BASE_RVV_ARGS))
         if backend == "native":
             # The runner includes drawn and pinned timing in its -G options.
             # Use its resolved values at launch so all seeds share one binary.
