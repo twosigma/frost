@@ -67,6 +67,12 @@ streaming, stalls and reset clearing across all five channels, and
 address handshakes before reset, one OKAY response with all eight bytes zero,
 and a successful readback after reset.
 
+`soc_vcu118` checks both NIC windows, flash transfers and executable SRAM.
+It drives all five interrupt sources through the SoC, including each input
+to shared source 2 and a stalled DDR error. It checks direct claims in the
+supervisor APLIC, switches to MSI with the same five active levels, and
+checks identities, order and selective rearming.
+
 `soc_axil` and its asynchronous variants check byte and halfword timer
 stores across the CLINT and native aliases, tick and compare timing, and
 narrow stores to the local, memory-error, DMA and NIC registers. The
@@ -129,6 +135,8 @@ cause, including a carry out of the low four word-address bits.
 The `mops` bench executes every Zimop and Zcmop variant in M, S and U modes,
 checks dependent consumers and unchanged register, CSR and memory state, and
 checks the original compressed encoding in `mtval` for reserved neighbors.
+It also runs uncontended LR.D/SC.D retry loops with each native and
+compressed NTL hint immediately before the SC, alongside NOP controls.
 The decompressor bench compares all 65,536 inputs with a specification oracle
 and the Python predecode mirror.
 
@@ -202,7 +210,8 @@ To select the added cases in the existing fixtures, use
 | --- | --- |
 | `debug_slice_writer` | Mixed writes and mirrors across FIFO and counter wrap with random loader occupancy. Compare every physical write and check `o_all_done` on every core edge after two programming edges and two return samples. The independent 4 ns and 10.6 ns clocks exercise digital edge order only. Hardware still requires phase-related clocks for the binary `dc_fifo` pointers. |
 | `dma_test_engine_axi` | Program copies over AXI4-Lite. Score every strobe and selected byte on full-line transfers and four-beat bursts with AW or W leading. Poison unused read lanes and rotate through all WRAP starts. Check CTRL, IRQ, completed lines, ACK and absence of later requests on errors at each R position, a data B or the status B. |
-| `uart_rx_backpressure` | At 16 clocks per bit, vary start phase and bit duration by ±1.75%. Check valid at the synchronized stop midpoint, false starts, bad stops and retention through a second frame. |
+| `uart_rx_backpressure` | At 16 clocks per bit, vary start phase and bit duration by ±1.75%. Check valid at the synchronized stop midpoint, false starts, bad stops and retention through a second frame. Move ready and clear across normal and BREAK publication and reset during a stalled frame. |
+| `dc_fifo` | Use the UART transmit FIFO's write-side clear snapshot at a reduced depth of 128. Clear a stalled output at every phase of the divided clock, discard any concurrent write and drain the following bytes in order. |
 | `uart_tx_min`, `uart_tx` | Decode 8N1 on the pin at one and 699 clocks per bit. Check every cycle from acceptance through the extra mark clock at the end of stop, continuous offers, ready and a reset in a low data bit. |
 | `jtag_tap` | Traverse both TMS choices in all 16 states. Check five-high reset, instruction capture and installation, all 32 opcodes, bypass latency, TDO after every falling edge in every state, pause and exactly one DR update per data scan. The TAP has no TDO output enable, so a pad on a shared scan chain must add one. |
 | `imsic_decode`, `imsic_decode_limits` | Compare the registered hart, level and identity before and after each edge. Sweep both byte orders and every 64-ID boundary on three harts with 191 IDs and four harts with 2047 IDs. Reject unimplemented pages, registers and out-of-range identities. |
@@ -3351,6 +3360,11 @@ count. Each process gets at most 120 seconds or the remaining job allowance,
 whichever is smaller. A timeout fails the check and identifies the limit
 that expired.
 
+For a successful cocotb start, including the control with assertions withheld,
+the fresh simulator report must show `startup_smoke` as the sole executed
+case. A skipped or unrelated case cannot satisfy the check even if the log
+contains a pass marker.
+
 Each seed comes from `random.Random(f"{base}:startup:{index}")`, with a draw
 from 1 through 2**31 - 1. The base is `FROST_RANDOM_START_SEED`, or
 `frost-startup` when that variable is absent. CI preserves the job's base in
@@ -3885,6 +3899,11 @@ fault-only-first load, the masked and translated uncached beat addresses with
 their mid-run faults, and a mid-run interrupt that resumes from the same tagged
 base and `vstart`.
 
+`test_fault_only_first_runs` checks eight-field e16,mf4 segments with a
+page fault or a cached read error on field seven. The first active segment
+traps at index zero and trims `vl` at a later index even if all earlier
+segments were masked off or before `vstart`. An empty mask skips the walk.
+
 `test_line_stride_read_routing` checks a load from four consecutive 64-byte
 lines. Only cached DDR produces VMU descriptors that can train the L2.
 BRAM, device and Svpbmt NC/IO reads issue exact-width uncached beats.
@@ -3895,6 +3914,11 @@ in the cycle before every beat and check alignment, PMA, Svpbmt NC/IO and
 bus-error faults with exact `xtval` and `vstart`, fault-only-first trimming,
 the pending head-fault flag (`o_vmem_head_fault`) and mid-run interrupt
 boundaries (`vstart == last_beat_elem + 1`).
+`test_segment_device_replay` checks that a fault in translation, permission
+or alignment on a later field prevents all transfers for that segment. It
+also models a device that fails the second field after accepting the first.
+Reissuing the store at the reported `vstart` repeats a FIFO write, and
+continuing after a fault-only-first trim repeats a FIFO read.
 `test_checked_stride_to_svpbmt_io` follows a masked stride-eight load
 from the last cached sector of one page to a Svpbmt IO page. It stalls the
 uncached grant and checks the two active IO words' addresses, widths, register
@@ -4192,9 +4216,10 @@ frame, fault on a noncanonical first or second page whose 27-bit page number
 is in the table, and invalidate in a page-0 check holding a hit, in each walk
 wait, after page 0 took a hit and before the arm.
 
-The `vec_vmt` bench checks all six distinct completion pairs, simultaneous
-retirement/completion/flush, pre-edge allocation, generation wrap and random
-lifecycle traffic. The composed formal proof uses the production two-producer
+The `vec_vmt` bench retires in order and checks all six distinct completion
+pairs on a retirement edge with and without a simultaneous flush. It checks
+pre-edge allocation, generation wrap, random lifecycle traffic and a one-edge
+reset with a retired entry and pending flushes. The composed formal proof uses the production two-producer
 completion merger; its dropped-completion mutation must produce a safety
 counterexample.
 
@@ -4450,18 +4475,20 @@ fault-only-first instructions. Directed tests also exercise faults, `vstart`,
 and register overlap.
 
 The unordered floating-point sums, `vfredusum.vs` and `vfwredusum.vs`, may
-add the seed and the active elements along any binary tree, rounding at each
-node, so most operands have several legal results. Spike adds in element order
-and FROST in a tree. Before Spike records the results of these two
-instructions, [`rvv_sum_operands.py`](rvv_sum_operands.py) replaces their
-operands (for `vl > 0`) with ones that every tree adds to one value with one
-set of flags: exact sums, one tiny or half-ulp operand for the rounding modes,
-overflow (range-end inexact for widening), infinities, NaNs, signed zeros and
-subnormals, with signaling NaNs in the inactive and tail elements. It also
-makes each program check `fflags` after each sum.
-`pytest tests/test_riscv_vector_tests.py -k sum_` checks small sums against
-every binary tree, larger sums against sampled trees and both folds, and the
-flag checks on Spike.
+add the seed and active elements along any binary tree and round each node in a
+format with range and precision at least as great as the destination format.
+Arbitrary operands can have several legal results.
+Spike adds in element order and FROST adds in a tree. Before Spike records the
+results, [`rvv_sum_operands.py`](rvv_sum_operands.py) replaces operands for
+`vl > 0` with ones that give one result and flag set across reduction trees.
+The cases exercise exact sums, tiny and half-ulp addends, overflow, infinities,
+NaNs, signed zeros and subnormals. Widening range-end sums with active elements
+raise NX. They also raise OF when rounding toward infinity of the seed's sign.
+Inactive and tail slots in the rewritten cases hold signaling NaNs. Every sum
+checks `fflags`, including when `vl = 0`.
+`pytest tests/test_riscv_vector_tests.py -k sum_` enumerates small trees and
+samples larger trees, including both folds, at destination precision. It also
+checks the operand constraints for higher precision and the flag checks on Spike.
 
 ```bash
 # Run one class in full on the native RTL simulator.
@@ -4949,7 +4976,7 @@ runs all six with coverage.
 
 | Key | Direct check |
 | --- | --- |
-| `vec_cfg_unit_v128`, `vec_cfg_unit_v256`, `vec_cfg_unit_v512` | All three vset forms, all 256 low bytes of `vtype`, every reserved bit, all immediate AVLs and register AVL boundaries. Check `vill`, type, x0 selection, VLMAX and VL before the CSR file handles `rd=x0`. |
+| `vec_cfg_unit_v128`, `vec_cfg_unit_v256`, `vec_cfg_unit_v512` | All three vset forms, all 256 low bytes of `vtype`, every reserved bit, all immediate AVLs and every register AVL from zero through twice VLMAX, plus high-bit probes. Check `vill`, type, x0 selection, VLMAX and VL before the CSR file handles `rd=x0`. |
 | `vec_fixed_lane` | All 65,536 byte pairs in each `vxrm` mode for each binary operation at SEW 8, with both carry and borrow settings where applicable. Clips use a double-width source. Wider boundaries include every effective scaling and clipping shift, halfway neighbors, signed limits, multiply saturation and extensions. Check each full result and saturation bit four clocks after launch, including gaps in the stream. |
 | `vec_div_lane` | Signed and unsigned division and remainder at SEW 8 through 64 with extended operands. Check exact variable radix-4, power-of-two, and fast-path latencies, SEW worst-case cycle bounds, 67-bit high-divisor thresholds, mid-flight reset in every state, and immediate reuse. |
 | `vec_ordered_sum` | Alternate native FP16, FP32 and FP64 with FP16-to-FP32 and FP32-to-FP64 sums. Also issue same-width adds on consecutive cycles at each width, checking bubbles and reset with results in flight. Compare every step with SoftFloat in all five rounding modes, including signed zeros, NaNs and ties. Pause between launches, feed back each observed result and check the running OR of the returned flags. Widening requests hold their operands until they return, and same-width ones change them a cycle after launch. The FP executor checks the final hardware flag pulse. |
@@ -7118,11 +7145,13 @@ STATUS clear. The board peer permits only ECC_ON_OFF before core release.
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
 and lock loss and sweeps calibration bounces around the release threshold
-at all four CPU/4 phases.
+at all four CPU/4 phases. It checks all four LED outputs across heartbeat
+transitions, button presses and lock loss.
 `x3_frost_reset` and `x3_frost_reset_div2` exercise the GTY clock path.
 `x3_frost_reset_div3` and `x3_frost_reset_div4` select the MMCM. They stop
 and restart clocks with pending writes and ECC reads, check the resets
-and AXI offers at the interconnect, and test recalibration. The X3 peer
+and AXI offers at the interconnect, and test recalibration. A second UI reset
+interrupts both the last divided hold edge and the release sequence. The X3 peer
 shortens the poll interval to 16 cycles. It binds the production BRAM
 loader, with models of its two generated AXI cores and a quiet time of 16 CPU
 clocks. The bench checks the first uninterrupted reset interval, offers
@@ -8272,6 +8301,10 @@ shard checks require each unit bench to appear once.
 | Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
 
+The `vec_cfg_unit_v*` budgets keep the hosted allowance and add 2.2 times
+the measured local simulation time for the full AVL sweep, rounded up.
+The expanded checks reuse the same RTL build.
+
 The estimate benches in F and H share a 2 GB reservation for
 `vec_fp_estimate_multi`. This conservative estimate allows for the wider
 pipeline above the 1.2 GB allowance of the single-format top. The hosted
@@ -9184,7 +9217,24 @@ source/source EEW reservation in the vector specification's Vector Operands
 section. The comparator checks that rule separately from the instruction
 functions, using operand names and the reference's SEW/LMUL, and reports those
 cases as `reserved_width`. Those counts are specification checks, not agreements
-with Spike. Every other legality outcome must agree with the reference. Use
+with Spike. All other outcomes in the Spike sweep must agree with the reference.
+The integer comparator also checks `vl=0` directly against the register
+rules for `vrgatherei16.vv`, `vwaddu.vv`, `vwmaccu.vv`, `vnsrl.wv` and
+`vmseq.vv`. Each `EMPTY` line counts all register triples and both mask
+settings across the 22 legal SEW/LMUL pairs with undisturbed policies.
+
+The crypto comparator checks every OP-V bits 31:12 pattern against the
+three reference form lists plus configuration, BF16 and packed dots. It
+also checks 32,768 vector load/store control combinations (including mew
+and all four addressing modes) for rejection or routing as a load or store.
+This is decode only, before register geometry and memory permissions.
+
+The same run checks all 32,768 combinations of OP-VE funct6,
+vm, funct3 and vs1 against the supported reference match masks at e32,m1.
+Each of the 202 recognized combinations also exercises lengths zero through
+four and start indices zero through three. This checks both decode and the
+final legality decision, including rejection of unsupported SM instructions.
+These checks are separate from the Spike execution totals. Use
 `--negative-control` to check that a flipped outcome fails the comparison.
 
 `python3 tests/test_vector_integer_corners.py --vlen 256 --rtl` adds fixed-point
