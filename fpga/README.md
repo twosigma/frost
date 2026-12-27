@@ -613,6 +613,18 @@ HALT messages, validation failures and trap diagnostics fail the stage.
 Its timeout is at least 600 seconds, including compilation, loading, DDR
 preparation and flash reads. A larger `--timeout` extends that budget.
 
+On X3 and vector VCU118 builds, the default list includes
+`vec_tile_lsu_test` when tile transfers are available and `vec_matrix_test`
+when the image has integer or BF16 matrix arithmetic. Each runs as a
+bare-metal program and checks its own answers. To run just these stages
+on an X3 with the default extensions, use
+`./fpga/hw_regression.py --board x3 vec_tile_lsu_test vec_matrix_test`.
+For VCU118, pass `--board vcu118 --vector`. Recorded width and matrix
+options select the tests for that image. An explicit request for an
+unavailable stage fails before loading the program. The tile test uses
+cached DDR, page tables and uncached BRAM even when the program boots
+from BRAM.
+
 On X3, `vec_crypto_exec_test` uses cached DDR for its vector operands.
 To place the program in cached DDR as well, select the stage with
 `./fpga/hw_regression.py --board x3 --loader-extra=--ddr vec_crypto_exec_test`.

@@ -2760,6 +2760,7 @@ def test_default_stages_match_board(board: str, board_apps: list[str]) -> None:
                 "vec_fp_test",
                 "vec_index_test",
                 "vec_integer_test",
+                "vec_matrix_test",
                 "vec_mem_reserved_forms_test",
                 "vec_mem_source_eew_test",
                 "vec_mem_test",
@@ -2768,6 +2769,7 @@ def test_default_stages_match_board(board: str, board_apps: list[str]) -> None:
                 "vec_source_eew_test",
                 "vec_state_test",
                 "vec_stride_test",
+                "vec_tile_lsu_test",
                 "vec_vsetvl_test",
                 "vec_vstart_reload_test",
                 "vec_vtype_handoff_test",
@@ -3027,6 +3029,34 @@ def test_vcu118_accepts_explicit_bootrom_stage(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(hw.sys, "argv", ["runner", "--board", "vcu118", "bootrom"])
     assert hw.main() == 0
     assert list(seen) == ["bootrom"]
+
+
+@pytest.mark.parametrize("mask", range(8))
+def test_matrix_stages_follow_datapaths(mask: int) -> None:
+    """State alone must not select tile or arithmetic instructions."""
+    settings = dict(
+        zip(hw.zvvm.SWITCHES, (1, mask & 1, (mask >> 1) & 1, mask >> 2), strict=True)
+    )
+    metadata = {"vector": True, "vlen": 256, "fp_switches": settings}
+    missing = hw.unavailable_matrix_tests(None, metadata)
+    assert ("vec_tile_lsu_test" not in missing) == bool(mask & 1)
+    assert ("vec_matrix_test" not in missing) == bool(mask & 6)
+    for app in ("vec_matrix_test", "vec_tile_lsu_test"):
+        assert hw.stage_loader_extra(app, [], vlen=128) == ["--vlen", "128"]
+
+
+@pytest.mark.parametrize("stage", ["vec_matrix_test", "vec_tile_lsu_test"])
+def test_state_only_image_rejects_matrix_stage(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stage: str
+) -> None:
+    """An explicit request must fail before the loader runs."""
+    for name in hw.zvvm.SWITCHES:
+        monkeypatch.setenv(name, "1" if name.endswith("STATE") else "0")
+    monkeypatch.setattr(hw.sys, "argv", ["runner", "--board", "x3", stage])
+    with pytest.raises(SystemExit) as exc:
+        hw.main()
+    assert exc.value.code == 2
+    assert f"unavailable on this image: {stage}" in capsys.readouterr().err
 
 
 def test_stage_loader_extra_forwards_vector_options_selectively() -> None:

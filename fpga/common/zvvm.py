@@ -65,6 +65,7 @@ ZVVM_STATE_APPS = frozenset(
         "vec_vstart_reload_test",
         "vec_vtype_handoff_test",
         "vec_mem_reserved_forms_test",
+        "vec_matrix_test",
         "vec_tile_lsu_test",
         "opensbi_smoke",
     }

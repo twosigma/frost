@@ -82,6 +82,10 @@ LOCAL_GROUPS = {
         ),
         "vec_dot_fp_pair_sum",
     ],
+    "Board matrix arithmetic replay with timer interrupts": [
+        "vec_matrix_test_v128",
+        "vec_matrix_test_v256",
+    ],
     "Isolated matrix state, redirect and disabled leaf configurations": [
         "vec_vsetvl_test_zvvm_v128",
         "vec_vsetvl_test_zvvm_v256",
