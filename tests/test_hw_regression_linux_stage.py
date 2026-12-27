@@ -26,20 +26,25 @@ stub cross compiler. The initramfs driver-version check uses stand-in
 test requires both tools, and stand-ins also exercise its PATH prerequisite.
 The debug_port stage uses canned OpenOCD transcripts, a stand-in OpenOCD
 executable, and OpenOCD Jim Tcl mocks. No board or NFS export is required.
+Tool timeout cases inject the subprocess timeout after the stand-in has
+recorded its invocation and emitted any partial output.
 """
 
 import dataclasses
+import fcntl
 import gzip
 import importlib.util
 import json
 import os
 import random
 import re
+import select
 import shutil
 import signal
 import socket
 import stat
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -1280,8 +1285,8 @@ def _stub_rpc_server(accept_stat: int | None) -> tuple[str, int, threading.Threa
 def test_the_nfsv3_probe_accepts_a_server_that_answers() -> None:
     """A NULL reply of SUCCESS for program 100003 version 3 is the whole test."""
     host, port, thread = _stub_rpc_server(hw.RPC_SUCCESS)
-    assert hw.probe_nfs3_tcp(host, port, timeout_s=5.0) is None
-    thread.join(timeout=5)
+    assert hw.probe_nfs3_tcp(host, port, timeout_s=60.0) is None
+    thread.join(timeout=60)
 
 
 @pytest.mark.parametrize(
@@ -1298,9 +1303,9 @@ def test_the_nfsv3_probe_explains_what_the_server_said(
 ) -> None:
     """An NFSv4-only or silent server gets an operator-readable reason."""
     host, port, thread = _stub_rpc_server(accept_stat)
-    reason = hw.probe_nfs3_tcp(host, port, timeout_s=5.0)
+    reason = hw.probe_nfs3_tcp(host, port, timeout_s=60.0)
     assert reason is not None and expected in reason
-    thread.join(timeout=5)
+    thread.join(timeout=60)
 
 
 @pytest.mark.parametrize(
@@ -1409,14 +1414,12 @@ def _install_initrd_tools(
     dirs: dict[str, int] | None = None,
     unmk_exit: int = 0,
     unmk_stderr: bytes = b"",
-    unmk_hang: bool = False,
     unmk_present: bool = True,
     unmk_enoexec: bool = False,
     modinfo_versions: dict[str, str] | None = None,
     modinfo_stdout: bytes | None = None,
     modinfo_stderr: bytes = b"",
     modinfo_exit: int = 0,
-    modinfo_hang: bool = False,
     modinfo_present: bool = True,
     modinfo_enoexec: bool = False,
 ) -> Path:
@@ -1439,7 +1442,6 @@ def _install_initrd_tools(
         "dirs": dirs or {},
         "exit": unmk_exit,
         "stderr_hex": unmk_stderr.hex(),
-        "hang": unmk_hang,
     }
     (tool_dir / "unmk_spec.json").write_text(json.dumps(unmk_spec))
 
@@ -1448,7 +1450,6 @@ def _install_initrd_tools(
         "stdout_hex": None if modinfo_stdout is None else modinfo_stdout.hex(),
         "stderr_hex": modinfo_stderr.hex(),
         "exit": modinfo_exit,
-        "hang": modinfo_hang,
     }
     (tool_dir / "modinfo_spec.json").write_text(json.dumps(modinfo_spec))
 
@@ -1461,14 +1462,12 @@ def _install_initrd_tools(
         else:
             unmk_path.write_text(
                 f"#!{sys.executable}\n"
-                "import json, os, sys, time\n"
+                "import json, os, sys\n"
                 "from pathlib import Path\n"
                 f"tool_dir = Path({str(tool_dir)!r})\n"
                 "with (tool_dir / 'unmkinitramfs_calls.jsonl').open('a') as log:\n"
                 "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
                 "spec = json.loads((tool_dir / 'unmk_spec.json').read_text())\n"
-                "if spec['hang']:\n"
-                "    time.sleep(30)\n"
                 "if spec['stderr_hex']:\n"
                 "    sys.stderr.buffer.write(bytes.fromhex(spec['stderr_hex']))\n"
                 "    sys.stderr.buffer.flush()\n"
@@ -1500,14 +1499,12 @@ def _install_initrd_tools(
         else:
             modinfo_path.write_text(
                 f"#!{sys.executable}\n"
-                "import json, sys, time\n"
+                "import json, sys\n"
                 "from pathlib import Path\n"
                 f"tool_dir = Path({str(tool_dir)!r})\n"
                 "with (tool_dir / 'modinfo_calls.jsonl').open('a') as log:\n"
                 "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
                 "spec = json.loads((tool_dir / 'modinfo_spec.json').read_text())\n"
-                "if spec['hang']:\n"
-                "    time.sleep(30)\n"
                 "if spec['stderr_hex']:\n"
                 "    sys.stderr.buffer.write(bytes.fromhex(spec['stderr_hex']))\n"
                 "    sys.stderr.buffer.flush()\n"
@@ -3395,6 +3392,7 @@ def _run_repeated(
     drop_caches_fails: bool = False,
     alive_status: int = 0,
     poke_s: int = 0,
+    poke_gate: int | None = None,
     interface: str = "eth0",
 ) -> tuple[str, Path, Path]:
     """Run the repeated command in sh against stand-in files and programs."""
@@ -3415,13 +3413,13 @@ def _run_repeated(
     program.write_text(FAKE_NETTEST)
     program.chmod(0o755)
     timeout = source / "timeout"
-    # The poke's timeout runs long in the background; the root check's exits
-    # with the status asked for.
-    timeout.write_text(
-        "#!/bin/sh\n"
-        'case "$*" in *frost_poke*) exec sleep 5;; esac\n'
-        f"exit {alive_status}\n"
+    # The background poke waits for EOF on the test's gate.
+    wait_for_release = (
+        f'case "$*" in *frost_poke*) exec cat /dev/fd/{poke_gate};; esac\n'
+        if poke_gate is not None
+        else ""
     )
+    timeout.write_text(f"#!/bin/sh\n{wait_for_release}exit {alive_status}\n")
     timeout.chmod(0o755)
     monkeypatch.setenv("PATH", f"{source}:{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_FAIL_REP", str(fail_rep))
@@ -3434,7 +3432,12 @@ def _run_repeated(
         .replace("/proc/sys/vm/drop_caches", str(drop))
     )
     done = hw.subprocess.run(
-        ["sh", "-c", command], check=True, capture_output=True, text=True, timeout=20
+        ["sh", "-c", command],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        pass_fds=() if poke_gate is None else (poke_gate,),
     )
     # The restore ran after every repetition.
     assert (sysfs / "mtu").read_text() == "1500\n"
@@ -3562,7 +3565,7 @@ def test_a_root_that_does_not_come_back_ends_the_repetitions(
     assert hw.linux_stage(ROOT, 3, isa_run_id=ISA_RUN_ID).failure_done(transcript)
 
 
-def test_the_rest_of_a_failure_line_is_read() -> None:
+def test_the_rest_of_a_failure_line_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """A failure that ends the capture mid-line still gets its whole line."""
     read_end, write_end = os.pipe()
     try:
@@ -3570,15 +3573,23 @@ def test_the_rest_of_a_failure_line_is_read() -> None:
         head = f"{hw.LINUX_NET_TOKEN_FAIL} statistics before jumbo traffic: tx +1 r"
         rest = "x +1 rxerr +0 txerr +0 with nothing sent\r\r\nFROST_ROOT_ALIVE=0\r\r\n"
 
-        def write_later() -> None:
-            os.write(write_end, rest[:20].encode())
-            threading.Event().wait(0.2)
-            os.write(write_end, rest[20:].encode())
+        fragments = iter((rest[:20], rest[20:]))
+        now = 0.0
 
-        writer = threading.Thread(target=write_later)
-        writer.start()
+        def next_fragment(
+            readers: list[int], writers: list[int], errors: list[int], wait: float
+        ) -> tuple[list[int], list[int], list[int]]:
+            nonlocal now
+            fragment = next(fragments, "")
+            if fragment:
+                os.write(write_end, fragment.encode())
+            else:
+                now += wait
+            return select.select(readers, writers, errors, 0)
+
+        monkeypatch.setattr(hw, "select", SimpleNamespace(select=next_fragment))
+        monkeypatch.setattr(hw, "time", SimpleNamespace(monotonic=lambda: now))
         text = hw.finish_line(read_end, head, 5.0)
-        writer.join()
         assert (head + text).startswith(
             head + "x +1 rxerr +0 txerr +0 with nothing sent"
         )
@@ -3722,10 +3733,17 @@ def test_the_poke_is_scheduled_before_each_test_run_and_does_not_block(
     linux = hw.linux_stage(ROOT, 3, 30, isa_run_id=ISA_RUN_ID)
     assert linux.stimuli[-1][1] == repeated.replace("eth0", ROOT.interface) + "\r"
 
-    started = time.monotonic()
-    output, _, _ = _run_repeated(tmp_path, monkeypatch, 3, poke_s=30)
-    # Each poke's stand-in sleeps 5 s in the background; nothing waits for it.
-    assert time.monotonic() - started < 4
+    read_end, release = os.pipe()
+    # The command closes console descriptors 3 through 5 in the background job.
+    gate = fcntl.fcntl(read_end, fcntl.F_DUPFD_CLOEXEC, 6)
+    try:
+        output, _, _ = _run_repeated(
+            tmp_path, monkeypatch, 3, poke_s=30, poke_gate=gate
+        )
+    finally:
+        os.close(release)
+        os.close(read_end)
+        os.close(gate)
     lines = output.split("\r\r\n")
     scheduled = "FROST_NET_DIAG: nfs poke scheduled at +30 s"
     assert lines.count(scheduled) == 3
@@ -3978,10 +3996,45 @@ def test_missing_or_unexecutable_initrd_tools_are_env_fails(
     assert tool_name in message and f"version {_driver_version()}" in message
 
 
-@pytest.mark.parametrize(
-    "case",
-    ["nonzero", "non_utf8_stderr", "timeout"],
-)
+# The limit each tool or OpenOCD procedure has to be run with.
+_TIMEOUT_CONSTANTS = {
+    "unmkinitramfs": "UNMKINITRAMFS_TIMEOUT_S",
+    "modinfo": "MODINFO_TIMEOUT_S",
+    "frost_debug_check": "DEBUG_TIMEOUT_S",
+    "frost_debug_recover": "DEBUG_RECOVERY_TIMEOUT_S",
+}
+
+
+def _time_out_after_tool_output(
+    monkeypatch: pytest.MonkeyPatch, *tools_or_procedures: str
+) -> None:
+    """Inject a timeout at the subprocess boundary, with the tool's output.
+
+    The call must pass the limit ``_TIMEOUT_CONSTANTS`` names for it.
+    """
+    run = hw.subprocess.run
+    selected = set(tools_or_procedures)
+
+    def run_with_timeout(
+        command: list[str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[bytes]:
+        named = selected.intersection([Path(command[0]).name, *command[1:]])
+        if not named:
+            return run(command, **kwargs)
+        (name,) = named
+        limit = kwargs.get("timeout")
+        expected = getattr(hw, _TIMEOUT_CONSTANTS[name])
+        assert limit == expected, f"{name} was run with timeout={limit}"
+        result = run(command, **kwargs)
+        assert result.returncode == 0
+        raise subprocess.TimeoutExpired(
+            command, limit, output=result.stdout, stderr=result.stderr
+        )
+
+    monkeypatch.setattr(hw.subprocess, "run", run_with_timeout)
+
+
+@pytest.mark.parametrize("case", ["nonzero", "non_utf8_stderr", "timeout"])
 def test_a_failing_or_timed_out_unmkinitramfs_is_an_env_fail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -3989,7 +4042,7 @@ def test_a_failing_or_timed_out_unmkinitramfs_is_an_env_fail(
     export = _fake_export(tmp_path)
     root = _fake_root(export)
     if case == "timeout":
-        monkeypatch.setattr(hw, "UNMKINITRAMFS_TIMEOUT_S", 0.3)
+        _time_out_after_tool_output(monkeypatch, "unmkinitramfs")
     tool_dir = _install_initrd_tools(
         tmp_path,
         monkeypatch,
@@ -3997,7 +4050,6 @@ def test_a_failing_or_timed_out_unmkinitramfs_is_an_env_fail(
         unmk_stderr=b"bad header \xff\xfe\n"
         if case == "non_utf8_stderr"
         else b"corrupt archive\n",
-        unmk_hang=(case == "timeout"),
     )
     with pytest.raises(hw.LinuxEnvironmentError) as raised:
         hw.check_initrd_driver_version(root.initrd, REPO_ROOT)
@@ -4059,7 +4111,7 @@ def test_a_failing_or_timed_out_unmkinitramfs_is_an_env_fail(
             {"modinfo_stdout": b"\x1b[31m0.9\x1b[0m\n"},
             "\\x1b[31m0.9\\x1b[0m",
         ),
-        ("timeout", {"modinfo_hang": True}, "modinfo timed out"),
+        ("timeout", {}, "modinfo timed out"),
     ],
 )
 def test_a_failing_lying_or_timed_out_modinfo_is_an_env_fail(
@@ -4073,7 +4125,7 @@ def test_a_failing_lying_or_timed_out_modinfo_is_an_env_fail(
     image = tmp_path / "initrd.img"
     image.write_bytes(b"stub")
     if case == "timeout":
-        monkeypatch.setattr(hw, "MODINFO_TIMEOUT_S", 0.3)
+        _time_out_after_tool_output(monkeypatch, "modinfo")
     tool_dir = _install_initrd_tools(
         tmp_path, monkeypatch, files={MODULE_PATH: "stub-ko"}, **kwargs
     )
@@ -4085,6 +4137,7 @@ def test_a_failing_lying_or_timed_out_modinfo_is_an_env_fail(
     assert len(message) < 1000, f"unbounded message length: {len(message)}"
     assert "\x1b" not in message
     assert MODULE_PATH in message and f"version {_driver_version()}" in message
+    assert len(_tool_calls(tool_dir, "modinfo")) == 1
     unmk_calls = _tool_calls(tool_dir, "unmkinitramfs")
     assert len(unmk_calls) == 1 and not Path(unmk_calls[0][1]).exists()
 
@@ -4291,19 +4344,38 @@ def _transcript(**changes: str | None) -> str:
     return out + "FROST_DEBUG_DONE\n"
 
 
-def _within(seconds: float, call: Callable[[], Any]) -> Any:
-    """Run a call and fail the test if it does not return in time."""
+# Wall-clock limits for the parser mutant tests, whose own limits are processor
+# time. Processor time stands still while a call sleeps or blocks.
+PARSER_CALL_WALL_S = 60.0
+PARSER_LOOP_WALL_S = 120.0
+
+
+def _within(seconds: float, call: Callable[[], Any], *, cpu_only: bool = False) -> Any:
+    """Run a call and fail the test if it does not return in time.
+
+    ``seconds`` is wall-clock time. With ``cpu_only`` it is processor time, and
+    ``PARSER_CALL_WALL_S`` of wall-clock time stops a call that sleeps or blocks.
+    """
 
     def alarm(signum: int, frame: Any) -> None:
         raise TimeoutError("the call did not return in time")
 
-    previous = signal.signal(signal.SIGALRM, alarm)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
+    limits = [(signal.ITIMER_REAL, signal.SIGALRM, seconds)]
+    if cpu_only:
+        limits = [
+            (signal.ITIMER_REAL, signal.SIGALRM, PARSER_CALL_WALL_S),
+            (signal.ITIMER_PROF, signal.SIGPROF, seconds),
+        ]
+    previous = [(signum, signal.signal(signum, alarm)) for _, signum, _ in limits]
     try:
+        for timer, _, limit in limits:
+            signal.setitimer(timer, limit)
         return call()
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
+        for timer, _, _ in limits:
+            signal.setitimer(timer, 0)
+        for signum, handler in previous:
+            signal.signal(signum, handler)
 
 
 def test_a_good_debug_transcript_passes() -> None:
@@ -4462,7 +4534,7 @@ def _fake_openocd(
     script = tmp_path / "openocd"
     script.write_text(
         f"#!{sys.executable}\n"
-        "import fcntl, os, signal, sys, time\n"
+        "import fcntl, os, signal, sys\n"
         "from pathlib import Path\n"
         f"root = Path({str(tmp_path)!r})\n"
         "with (root / 'calls.txt').open('a') as f:\n"
@@ -4488,7 +4560,8 @@ def _fake_openocd(
         "    if (root / 'kill_recover').exists():\n"
         "        os.kill(os.getpid(), signal.SIGKILL)\n"
         "    if (root / 'hang_recover').exists():\n"
-        "        time.sleep(30)\n"
+        "        signal.alarm(120)\n"
+        "        signal.pause()\n"
         "    if (root / 'recover_exit.txt').exists():\n"
         "        raise SystemExit(int((root / 'recover_exit.txt').read_text().strip()))\n"
         "    raise SystemExit(0)\n"
@@ -4501,7 +4574,8 @@ def _fake_openocd(
         "if (root / 'kill').exists():\n"
         "    os.kill(os.getpid(), signal.SIGKILL)\n"
         "if (root / 'hang').exists():\n"
-        "    time.sleep(30)\n"
+        "    signal.alarm(120)\n"
+        "    signal.pause()\n"
         "if (root / 'exit.txt').exists():\n"
         "    raise SystemExit(int((root / 'exit.txt').read_text().strip()))\n"
         "raise SystemExit(0)\n"
@@ -4818,8 +4892,7 @@ def test_r1_d1_failing_runs_with_state_left_running_always_confirm(
     elif case == "sigkill_after_full_stdout":
         (tmp_path / "kill").touch()
     elif case == "timeout_after_full_stdout":
-        (tmp_path / "hang").touch()
-        monkeypatch.setattr(hw, "DEBUG_TIMEOUT_S", 0.3)
+        _time_out_after_tool_output(monkeypatch, "frost_debug_check")
 
     result = hw.run_debug_stage(REPO_ROOT, "x3", environment)
     expected = "TIMEOUT" if case == "timeout_after_full_stdout" else "FAIL"
@@ -4868,17 +4941,16 @@ def test_r1_d2_confirmation_requires_clean_exit_no_errors_and_exact_running_line
         "killed_recover": RECOVER_GOOD,
     }
     environment = debug_env(primary_out, recover_outputs[confirm_failure])
+    timed_out = []
     if primary_kind == "timeout":
-        (tmp_path / "hang").touch()
-        monkeypatch.setattr(hw, "DEBUG_TIMEOUT_S", 0.3)
+        timed_out.append("frost_debug_check")
     if confirm_failure == "exit_nonzero_with_good_stdout":
         (tmp_path / "recover_exit.txt").write_text("7")
         (tmp_path / "recover_stderr.txt").write_text(
             "Error: JTAG failed on TESTSERIAL\n"
         )
     elif confirm_failure == "timeout_with_good_stdout":
-        (tmp_path / "hang_recover").touch()
-        monkeypatch.setattr(hw, "DEBUG_RECOVERY_TIMEOUT_S", 0.3)
+        timed_out.append("frost_debug_recover")
     elif confirm_failure == "stderr_error_with_good_stdout":
         (tmp_path / "recover_stderr.txt").write_text(
             "Error: JTAG failed on TESTSERIAL\n"
@@ -4888,11 +4960,17 @@ def test_r1_d2_confirmation_requires_clean_exit_no_errors_and_exact_running_line
     elif confirm_failure == "killed_recover":
         (tmp_path / "kill_recover").touch()
 
+    if timed_out:
+        _time_out_after_tool_output(monkeypatch, *timed_out)
     result = hw.run_debug_stage(REPO_ROOT, "x3", environment)
     assert result["status"] == "FAIL", result
     assert "UNKNOWN" in result["note"], result
     assert hw.RECOVERY_COMMAND in result["note"], result
     assert "TESTSERIAL" not in result["note"], result
+    if primary_kind == "timeout":
+        assert "OpenOCD did not finish" in result["note"], result
+    if confirm_failure == "timeout_with_good_stdout":
+        assert "confirmation timed out" in result["note"], result
 
 
 @pytest.mark.parametrize("path", ["pass", "fail", "exc_show", "exc_judge", "exc_parse"])
@@ -5377,16 +5455,18 @@ def test_mutated_transcripts_never_pass_unless_still_valid(
     """Seeded mutants: no exception, quick return, PASS only if exactly valid."""
     monkeypatch.setenv(hw.JTAG_SERIAL_ENV, MARKER)
     rng = random.Random(MUTATION_SEED)
-    started = time.monotonic()
+    started = time.process_time()
+    wall_started = time.monotonic()
     for _ in range(600):
         mutant = _mutate_lines(rng, DEBUG_GOOD)
-        ok, note = _within(2, lambda: hw.judge_debug_output(mutant))
+        ok, note = _within(2, lambda: hw.judge_debug_output(mutant), cpu_only=True)
+        assert time.monotonic() - wall_started < PARSER_LOOP_WALL_S
         assert MARKER not in note
         if ok:
             assert _canonical(mutant) == _canonical(DEBUG_GOOD), mutant
         else:
             assert note
-    assert time.monotonic() - started < 5
+    assert time.process_time() - started < 5
 
 
 def test_mutated_confirmation_outputs_never_confirm_unless_exact(
@@ -5395,7 +5475,8 @@ def test_mutated_confirmation_outputs_never_confirm_unless_exact(
     """Seeded confirmation mutants: confirmed ONLY on clean exit 0 and exact output."""
     monkeypatch.setenv(hw.JTAG_SERIAL_ENV, MARKER)
     rng = random.Random(MUTATION_SEED + 2)
-    started = time.monotonic()
+    started = time.process_time()
+    wall_started = time.monotonic()
     stderr_choices = [
         "",
         f"Info : connected {MARKER}\n",
@@ -5414,8 +5495,11 @@ def test_mutated_confirmation_outputs_never_confirm_unless_exact(
         timed_out = rng.random() < 0.1
         exit_code = None if timed_out else rng.choice([0, 0, 0, 1, 7, -9])
         ok, note = _within(
-            2, lambda: hw.judge_debug_recovery(stdout, stderr, timed_out, exit_code)
+            2,
+            lambda: hw.judge_debug_recovery(stdout, stderr, timed_out, exit_code),
+            cpu_only=True,
         )
+        assert time.monotonic() - wall_started < PARSER_LOOP_WALL_S
         assert MARKER not in note
         has_err = any(
             line.rstrip("\r").startswith(("Error:", "FROST_DEBUG_ERR:"))
@@ -5428,7 +5512,7 @@ def test_mutated_confirmation_outputs_never_confirm_unless_exact(
         if ok:
             confirmed_count += 1
     assert 0 < confirmed_count < 600
-    assert time.monotonic() - started < 5
+    assert time.process_time() - started < 5
 
 
 def test_mutated_transcripts_through_the_whole_stage(
@@ -5523,13 +5607,14 @@ def test_f1_interrupt_and_sigterm_confirm_under_lock_at_every_step(
     signal.signal(signal.SIGTERM, sentinel_handler)
 
     threads: list[threading.Thread] = []
+    finished = threading.Event()
 
     def send_when_file(marker: Path) -> None:
-        deadline = time.monotonic() + 10.0
-        while not marker.exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        if marker.exists():
-            os.kill(os.getpid(), sig)
+        while not finished.is_set():
+            if marker.exists():
+                os.kill(os.getpid(), sig)
+                return
+            finished.wait(0.01)
 
     try:
         if step == "before_launch":
@@ -5592,8 +5677,9 @@ def test_f1_interrupt_and_sigterm_confirm_under_lock_at_every_step(
         with pytest.raises(expected_exc):
             hw.run_debug_stage(REPO_ROOT, "x3", environment)
     finally:
+        finished.set()
         for t in threads:
-            t.join(timeout=2.0)
+            t.join()
         restored_sigterm = signal.getsignal(signal.SIGTERM)
         signal.signal(signal.SIGINT, prev_sigint)
         signal.signal(signal.SIGTERM, prev_sigterm)

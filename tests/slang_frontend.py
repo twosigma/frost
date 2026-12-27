@@ -46,7 +46,10 @@ from typing import TypedDict
 import sby_config
 
 ROOT = Path(__file__).resolve().parents[1]
-TIMEOUT_SECONDS = 60
+# Wall-clock watchdogs for a stuck tool. Full RTL lowering can be CPU-heavy
+# even for one view, and several views or fast test files may run together.
+TIMEOUT_SECONDS = 600
+SOURCE_PROJECTION_TIMEOUT_SECONDS = 120
 UNROLL_LIMIT = 1 << 24
 WARNING_ERRORS = (
     "implicit-net",
@@ -560,7 +563,7 @@ def run_case(case: SlangCase, yosys: str = "yosys") -> SlangResult:
                 [sys.executable, str(helper), str(wrapper_source)],
                 cwd=temp,
                 check=True,
-                timeout=10,
+                timeout=SOURCE_PROJECTION_TIMEOUT_SECONDS,
             )
             projected_include = ("-I" + str(temp),)
         options = [

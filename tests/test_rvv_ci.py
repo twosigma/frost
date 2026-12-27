@@ -16,6 +16,7 @@
 
 import csv
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -24,11 +25,13 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 import zipfile
 from collections import Counter
 from graphlib import TopologicalSorter
 from math import ceil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TextIO
 
 import pytest
@@ -1396,10 +1399,35 @@ def test_shard_deadline_keeps_partial_results(
     )
     monkeypatch.setattr(ci, "SUITE", str(driver))
     monkeypatch.setenv("PYTHONPATH", str(ROOT / "tests"))
-    monkeypatch.setattr(ci, "SLICE_SECONDS", 5)
+    wait = subprocess.Popen.wait
+    limits: list[float | None] = []
+
+    def expire_after_uart(
+        process: subprocess.Popen[bytes], timeout: float | None = None
+    ) -> int:
+        argv = process.args
+        if limits or not isinstance(argv, list) or str(driver) not in argv:
+            return wait(process, timeout=timeout)
+        log = Path(argv[argv.index("--workdir") + 1]) / ("images/vsub_vv-0/native.log")
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and process.poll() is None:
+            if log.is_file() and "UART before stall\n" in log.read_text():
+                limits.append(timeout)
+                raise subprocess.TimeoutExpired(argv, timeout or 0)
+            time.sleep(0.01)
+        pytest.fail("stalled model did not emit its UART output")
+
+    # The shard's clock moves a second each time it is read.
+    ticks = itertools.count()
+    monkeypatch.setattr(ci, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(subprocess.Popen, "wait", expire_after_uart)
     assert ci.run_shard(128, "slice", "0", tmp_path, model) == 1
+    # The suite's limit is what is left of the shard's one budget.
+    (limit,) = limits
+    assert limit is not None and ci.SLICE_SECONDS - 60 < limit < ci.SLICE_SECONDS
     summary = (tmp_path / "summary.md").read_text()
-    assert "5-second deadline" in summary and "2 selected, 1 ran, 1 failed" in summary
+    assert f"{ci.SLICE_SECONDS}-second deadline" in summary
+    assert "2 selected, 1 ran, 1 failed" in summary
     assert "--test vsub_vv-0" in summary
     assert "running vsub_vv-0" in (tmp_path / "shard.log").read_text()
     assert (tmp_path / "failures/vsub_vv-0.log").read_text() == "UART before stall\n"
@@ -1407,7 +1435,7 @@ def test_shard_deadline_keeps_partial_results(
         "vadd_vv-0"
     ]
     assert (tmp_path / "active").is_file()
-    subprocess.run(["flock", "-w", "2", str(tmp_path / "active"), "true"], check=True)
+    subprocess.run(["flock", "-w", "30", str(tmp_path / "active"), "true"], check=True)
 
 
 @suite.needs_suite

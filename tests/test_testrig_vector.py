@@ -29,7 +29,6 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -200,7 +199,8 @@ def _compare_two_sail(
                     stderr=subprocess.DEVNULL,
                 )
             )
-        time.sleep(2)
+        for process, port in zip(processes, (port_a, port_b), strict=True):
+            test_testrig.wait_for_sail_listener(process, port)
         return subprocess.run(
             [
                 engine,
@@ -5256,7 +5256,8 @@ def test_zvfhmin_runs_without_zvfh(tmp_path: Path) -> None:
         for port in (port_a, port_b)
     ]
     try:
-        time.sleep(2)
+        for proc, port in zip(procs, (port_a, port_b), strict=True):
+            test_testrig.wait_for_sail_listener(proc, port)
         result = subprocess.run(
             [
                 engine,

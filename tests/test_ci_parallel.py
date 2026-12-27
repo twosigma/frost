@@ -19,9 +19,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import signal
+import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -81,10 +84,39 @@ def test_worker_fails_when_a_slot_is_never_released(
     }
     (tmp_path / "queue.json").write_text(json.dumps(state))
     plugin = ci_parallel_worker._ParallelWorkerPlugin(tmp_path, "0")
-    started = time.monotonic()
+    now = iter((0.0, 0.1, 0.4))
+    polls: list[float] = []
+    monkeypatch.setattr(
+        ci_parallel_worker,
+        "time",
+        SimpleNamespace(monotonic=lambda: next(now), sleep=polls.append),
+    )
     with pytest.raises(RuntimeError, match="never released"):
         plugin._claim_next()
-    assert time.monotonic() - started < 10.0
+    assert polls == [0.01]
+
+
+@pytest.fixture
+def launched_workers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[list[subprocess.Popen[str]]]:
+    """Record real worker exit statuses and clean up workers left by the runner."""
+    popen = ci_parallel.subprocess.Popen
+    workers: list[subprocess.Popen[str]] = []
+
+    def launch(*args: Any, **kwargs: Any) -> subprocess.Popen[str]:
+        process = popen(*args, **kwargs)
+        workers.append(process)
+        return process
+
+    monkeypatch.setattr(ci_parallel.subprocess, "Popen", launch)
+    try:
+        yield workers
+    finally:
+        for worker in workers:
+            if worker.poll() is None:
+                worker.kill()
+                worker.wait(timeout=60)
 
 
 def _load_crypto_irq_watch() -> Any:
@@ -267,7 +299,9 @@ def test_commands_mode_nonzero_exit_returns_failure(tmp_path: Path) -> None:
 
 
 def test_commands_mode_records_worker_exception_and_kills_child(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    launched_workers: list[subprocess.Popen[str]],
 ) -> None:
     """A worker-thread exception kills the child, records an error, and exits non-zero."""
 
@@ -277,7 +311,6 @@ def test_commands_mode_records_worker_exception_and_kills_child(
 
     monkeypatch.setattr(ci_parallel, "_stream_pipe", explode)
     report = tmp_path / "worker_exc.json"
-    started = time.monotonic()
     rc = ci_parallel.main(
         [
             "commands",
@@ -286,13 +319,12 @@ def test_commands_mode_records_worker_exception_and_kills_child(
             "--report-json",
             str(report),
             "--",
-            "sleep 30",
-            "sleep 30",
+            "exec sleep 120",
+            "exec sleep 120",
         ]
     )
-    elapsed = time.monotonic() - started
     assert rc == 1
-    assert elapsed < 10.0
+    assert [worker.returncode for worker in launched_workers] == [-signal.SIGKILL] * 2
     data = json.loads(report.read_text())
     assert data["missing"] == []
     assert len(data["tasks"]) == 2
@@ -367,20 +399,23 @@ def test_named_runner_requires_one_completion_per_key(
 
 
 def test_cocotb_names_mode_handles_non_utf8_and_worker_exception(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    launched_workers: list[subprocess.Popen[str]],
 ) -> None:
     """cocotb-names decodes non-UTF-8 output cleanly and records worker exceptions."""
     fake_tests = tmp_path / "fake_tests"
     fake_tests.mkdir()
     (fake_tests / "test_run_cocotb.py").write_text(
-        "import sys, time\n"
+        "import signal, sys\n"
         "name = sys.argv[1]\n"
         "if name == 'uart_echo':\n"
         "    sys.stdout.buffer.write(b'bad\\xff\\n')\n"
         "    sys.stdout.buffer.flush()\n"
         "    sys.exit(3)\n"
         "if name == 'coremark':\n"
-        "    time.sleep(30)\n"
+        "    signal.alarm(120)\n"
+        "    signal.pause()\n"
     )
     monkeypatch.setattr(ci_parallel, "TESTS", fake_tests)
     monkeypatch.setattr(
@@ -413,7 +448,7 @@ def test_cocotb_names_mode_handles_non_utf8_and_worker_exception(
 
     monkeypatch.setattr(ci_parallel, "_stream_pipe", explode)
     exc_report = tmp_path / "names_exc.json"
-    started = time.monotonic()
+    launched_workers.clear()
     exc_rc = ci_parallel.main(
         [
             "cocotb-names",
@@ -426,7 +461,7 @@ def test_cocotb_names_mode_handles_non_utf8_and_worker_exception(
         ]
     )
     assert exc_rc == 1
-    assert time.monotonic() - started < 10.0
+    assert [worker.returncode for worker in launched_workers] == [-signal.SIGKILL]
     exc_data = json.loads(exc_report.read_text())
     assert exc_data["missing"] == []
     assert exc_data["tasks"][0]["outcome"] == "error"

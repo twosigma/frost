@@ -23,9 +23,11 @@ import select
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml  # type: ignore[import-untyped]
@@ -700,17 +702,26 @@ def test_run_removes_the_container_when_interrupted(
 
 def test_run_logged_reports_while_the_command_is_silent(tmp_path: Path) -> None:
     """Report lines reach the log between the command's own lines."""
+    release = tmp_path / "release"
     child = (
-        "import time\n"
+        "from pathlib import Path\n"
+        "import signal, time\n"
+        "signal.alarm(60)\n"
         "print('first', flush=True)\n"
-        "time.sleep(1.0)\n"
+        f"while not Path({str(release)!r}).exists():\n"
+        "    time.sleep(0.01)\n"
         "print('last', flush=True)\n"
     )
     log = tmp_path / "orfs.log"
-    reports = iter(range(1000))
+    reports = 0
 
     def report() -> str:
-        return f"Memory report {next(reports)}"
+        nonlocal reports
+        lines = log.read_text().splitlines()
+        if "first" in lines and len(lines[lines.index("first") + 1 :]) >= 3:
+            release.touch()
+        reports += 1
+        return f"Memory report {reports}"
 
     status = orfs.run_logged(
         [sys.executable, "-c", child], log, report=report, report_seconds=0.1
@@ -725,6 +736,35 @@ def test_run_logged_reports_while_the_command_is_silent(tmp_path: Path) -> None:
     assert all(
         line.startswith("Memory report ") for line in lines[lines.index("last") + 1 :]
     )
+
+
+def test_run_logged_waits_one_interval_before_each_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reports are ``report_seconds`` apart on a simulated clock."""
+    now = 0.0
+    reported: list[float] = []
+
+    class Done(threading.Event):
+        """The reporter's event: a wait moves the clock, the fourth one ends."""
+
+        def wait(self, timeout: float | None = None) -> bool:
+            nonlocal now
+            assert timeout is not None
+            now += timeout
+            return len(reported) == 3
+
+    def report() -> None:
+        reported.append(now)
+
+    simulated = SimpleNamespace(
+        Event=Done, Lock=threading.Lock, Thread=threading.Thread, Timer=threading.Timer
+    )
+    monkeypatch.setattr(orfs, "threading", simulated)
+    command = [sys.executable, "-c", ""]
+    log = tmp_path / "orfs.log"
+    assert orfs.run_logged(command, log, report=report, report_seconds=90.0) == 0
+    assert reported == [90.0, 180.0, 270.0]
 
 
 def test_run_names_a_container_stopped_for_memory(
