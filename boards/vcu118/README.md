@@ -97,7 +97,7 @@ trees list length guarantees up to the selected VLEN and omit both dot-product
 names when advertisement is disabled. The scalar and vector trees both list
 `svpbmt` and Zfbfmin.
 The default vector tree lists all three BF16
-extensions at VLEN 128, 256 and 512. At VLEN 256, the two-lane default
+extensions at VLEN 128, 256 and 512. At VLEN 256 and 512, the two-lane default
 uses dedicated BF16 read-ahead. Four lanes use general FP read-ahead for
 eligible streams. Both settings advertise the same extensions, even if
 read-ahead is disabled.

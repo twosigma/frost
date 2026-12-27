@@ -273,13 +273,13 @@ accept `0` or `1`. An unset variable uses its default.
 | Variable | Default |
 | --- | --- |
 | `FROST_VEC_MUL_LANES` | `8` at VLEN 512 only |
-| `FROST_VEC_FP_ROLLING` | `1` with 256-bit vectors, otherwise `0` |
+| `FROST_VEC_FP_ROLLING` | `1` with 256-bit or 512-bit vectors, otherwise `0` |
 | `FROST_VECTOR_DOT4` | `1` |
-| `FROST_DOT_FP_PAIR` | `1` with 256-bit vectors and `FROST_VECTOR_DOT4=1`, otherwise `0` |
+| `FROST_DOT_FP_PAIR` | `1` with 256-bit or 512-bit vectors and `FROST_VECTOR_DOT4=1`, otherwise `0` |
 | `FROST_ZFBFMIN` | `1` |
 | `FROST_VECTOR_ZVFBFMIN` | `1` |
 | `FROST_VECTOR_ZVFBFWMA` | `1` |
-| `FROST_VECTOR_BF16_ROLLING` | `1` with 256-bit vectors and `FROST_VECTOR_ZVFBFMIN=1`, otherwise `0` |
+| `FROST_VECTOR_BF16_ROLLING` | `1` with 256-bit or 512-bit vectors and `FROST_VECTOR_ZVFBFMIN=1`, otherwise `0` |
 | `FROST_VECTOR_ZVFH` | `1` |
 | `FROST_VEC_EARLY_LOAD` | `1` |
 | `FROST_VEC_STRIDE_SPAN` | `1` |
@@ -299,10 +299,11 @@ FROST_VEC_FP_ROLLING=0 ./fpga/build/build.py x3 --start-at opt
 ```
 
 The generated tree lists each enabled BF16 extension in both ISA
-properties with either lane count. At VLEN 256, two lanes have dedicated
-BF16 read-ahead and four lanes can use general FP read-ahead.
-Setting `FROST_VECTOR_BF16_ROLLING=0` disables dedicated read-ahead with
-two lanes and has no effect with four lanes.
+properties with either lane count. The default VLEN 256 and 512 vector builds use BF16 read-ahead.
+Two lanes use `FROST_VECTOR_BF16_ROLLING` for the dedicated reader.
+Four lanes use `FROST_VEC_FP_ROLLING` for all BF16 forms.
+X3 defaults to four lanes. VCU118 defaults to two. Both support four
+lanes at VLEN 256 and VCU118 supports four at VLEN 512.
 Use the same switches for the build and packaging.
 
 Vector builds at VLEN 128 and 256 enable all three matrix datapaths and
@@ -314,7 +315,7 @@ or 256. See [Linux discovery](../linux/README.md#integrated-matrix-extension)
 for the device tree names, packaging override and ISA probe.
 
 The Python loader and regression CLI offer `vec_bf16_test` on
-X3 only. The firmware requires `VLEN=256`. Direct Tcl loading uses the
+X3 only. Simulation also supports `VLEN=512`. Direct Tcl loading uses the
 supplied image and application name. The caller selects the matching width.
 The program expects each BF16 instruction to run or
 trap according to the switches compiled into it. Without `EXTRA_CFLAGS`, it

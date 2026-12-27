@@ -1,0 +1,5 @@
+{
+  "local-vector-fp-512-combined": {
+    "description": "Successful local proof tasks in the project image. Combined user and system CPU seconds per invocation, rounded up to milliseconds. Memory is the larger of the worker tree RSS sample and child high-water RSS, plus the 20% sampling margin. Older measurements without a worker sample use the container peak and can include other tasks. Keep larger observations."
+  }
+}

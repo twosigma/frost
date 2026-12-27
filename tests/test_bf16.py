@@ -101,8 +101,8 @@ def test_profiles() -> None:
     assert default == Profile.from_env({"FROST_VECTOR_BF16_ROLLING": "1"}, True)
     assert default.published == ("zfbfmin", "zvfbfmin", "zvfbfwma")
     for vlen in (128, 256, 512):
-        if vlen != 256:
-            with pytest.raises(ValueError, match="requires VLEN 256"):
+        if vlen == 128:
+            with pytest.raises(ValueError, match="requires VLEN 256 or 512"):
                 Profile.from_env({"FROST_VECTOR_BF16_ROLLING": "1"}, True, vlen=vlen)
         for row in ("000", "100", "010", "110", "111"):
             env = dict(
@@ -114,7 +114,7 @@ def test_profiles() -> None:
             )
             implicit = Profile.from_env(env, True, vlen=vlen)
             assert implicit.published == Profile(row).enabled
-            assert implicit.rolling == (vlen == 256 and row[1] == "1")
+            assert implicit.rolling == (vlen in (256, 512) and row[1] == "1")
             assert [
                 ext for ext in implicit.spike.split("_") if ext.startswith("zvl")
             ] == [f"zvl{vlen}b"]

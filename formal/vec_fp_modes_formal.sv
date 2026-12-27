@@ -21,7 +21,7 @@
 // lane results, the read grants and the instruction, so the checks hold for any
 // program. Two facts are assumed about the caller: it presents an instruction
 // only when the executor is ready, and it shares the ports only of vfcvt.f.x.v,
-// vfmacc.vv and vfwmul.vf with 32 unmasked elements. vec_pair_bf16 checks both
+// vfmacc.vv and vfwmul.vf with complete unmasked groups. vec_pair_bf16 checks both
 // on vec_unit for its programs.
 module vec_fp_lane #(
     parameter bit EXECUTOR_ONLY = 1'b0
@@ -125,6 +125,7 @@ module vec_ordered_sum (
 endmodule
 
 module vec_fp_modes_formal #(
+    parameter int unsigned VLEN  = 256,
     parameter int unsigned LANES = 4
 ) (
     input logic i_clk,
@@ -150,14 +151,14 @@ module vec_fp_modes_formal #(
     i_next_a_wr_mask,
     i_next_b_rw_mask,
     i_next_b_wr_mask,
-    input logic [3:0][255:0] i_rdata,
+    input logic [3:0][VLEN-1:0] i_rdata,
     input logic [3:0][4:0] i_selected_addr
 );
   logic past_valid = 1'b0;
   logic ready, req_next, rd_done;
   logic [3:0][4:0] raddr;
   vec_fp_exec #(
-      .VLEN(256),
+      .VLEN(VLEN),
       .LANES(LANES),
       .VRF_REG_DATA(1),
       .REGISTERED_HAZARD(1),
@@ -211,7 +212,8 @@ module vec_fp_modes_formal #(
     if (!past_valid) assume (i_rst);
     if (i_valid) assume (ready);
     if (i_valid && i_pair)
-      assume (i_insn[6:0] == 7'h57 && i_insn[25] && i_vl == 32 && i_vstart == 0 &&
+      assume (i_insn[6:0] == 7'h57 && i_insn[25] && (i_vl == 32 || (VLEN == 512 && i_vl == 64)) &&
+              i_vstart == 0 &&
               ((i_sew == 2 && i_insn[14:12] == 1 && i_insn[31:26] == 6'h2c) ||
                (i_sew == 2 && i_insn[14:12] == 1 && i_insn[31:26] == 6'h12 && i_insn[19:15] == 3) ||
                (i_sew == 1 && i_insn[14:12] == 5 && i_insn[31:26] == 6'h38)));
@@ -234,9 +236,10 @@ module vec_fp_modes_formal #(
                         x.issue_q == (x.state == Stream && !x.sum_q));
       c_pair : cover (x.dot_pair_q && x.state == Stream);
       c_roll : cover (x.roll_q && x.request_next);
+      // No single-beat rows at 512. Witness narrow BF16 on the general reader.
       c_mode_extra :
       cover (LANES == 2 ? (x.bf_roll_q && x.bf_roll_request) :
-             (x.roll_q && x.roll_single && x.request_next));
+             (x.roll_q && (VLEN == 512 ? bf16 && x.narrowing_d : x.roll_single) && x.request_next));
     end
   end
 endmodule

@@ -48,11 +48,11 @@ load/store path for all tile loads and stores.
 1. Measure first. For `Q4_0` and `Q8_0` at VLEN 256 and 512, report useful 8-bit
    integer multiply-accumulates per cycle next to
    [tokens per second](#cpu-integrated-ai-isa).
-2. Give VLEN 512 the same support as VLEN 256. Only VLEN 256 can read ahead to
-   the next group of registers during eligible floating-point and BF16
-   operations, or run selected floating-point instructions alongside packed dot
-   products. Extend those features to VLEN 512, close the gaps in its tests,
-   proofs and boot images, and include it in the design of `Zvvm`.
+2. Give VLEN 512 the same support as VLEN 256. Floating-point read-ahead,
+   BF16 read-ahead and paired dot/FP execution now work at VLEN 512 as well
+   as VLEN 256, with hosted VLEN 512 proofs and simulations in CI. Close
+   the remaining boot-image gaps and include VLEN 512 in the design of
+   `Zvvm`.
 3. Let the integer multiply lanes grow with VLEN. VLEN 512 now defaults to
    eight 64-bit integer multiply lanes (with `FROST_VEC_MUL_LANES=4` kept
    as a reduced-area option).

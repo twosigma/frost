@@ -5446,9 +5446,12 @@ partial final mask byte. The cases check active quiet NaNs, disabled signaling
 NaNs, unchanged masked bits and FROST's preservation of neighbouring tail bits.
 
 Four explicit cocotb selectors check within-instruction FP read-ahead at
-VLEN 256. Run each once with `FROST_VEC_FP_ROLLING=0` and again with
+VLEN 256. Append `_v512` to each name for VLEN 512. The stall bench
+uses four lanes there to preserve two-beat FP64 coverage. The other
+executor benches use two lanes and the unit uses its production lane
+count. Run each once with `FROST_VEC_FP_ROLLING=0` and again with
 `FROST_VEC_FP_ROLLING=1`. The default is `1` (auto-gated off on scalar or
-non-256-bit vector cores). The runner rejects empty,
+128-bit vector cores). The runner rejects empty,
 bare, conflicting and nonnumeric settings before invoking Verilator.
 `test_vec_fp_rolling.py` checks those rejections. It also elaborates `cpu_ooo`
 with default settings and with explicit read-ahead, port sharing and BF16
@@ -5482,18 +5485,33 @@ auto-gating by default and one error for each explicit override.
   loads. The checker follows issue order, source values, per-element
   results, flags, byte writes, pending status and queue drain.
 
-For a CPU and Spike comparison, `vec_fp_transcript_v256` runs
-`sw/apps/vec_fp_transcript` at VLEN 256. The program records complete destination
+Unit Tests H runs `vec_fp_roll_stall_v512` and
+`vec_fp_refill_identity_v512` on the longer registers. The former
+checks cancellation in the two-beat FP64 schedule. The latter checks
+how the two-lane reader handles a response with a stale tag.
+`vec_bf16_stream_short_v512` runs the dedicated two-lane reader with
+`FROST_BF16_BOUNDARIES=1`. It includes the lengths just below, at
+and just above each register boundary. The full stream sweep stays
+available as `vec_bf16_stream_rolling_two_v512`.
+
+For CPU and Spike comparisons, `vec_fp_transcript_v256` and
+`vec_fp_transcript_v512` run `sw/apps/vec_fp_transcript` at the indicated
+width. The program records complete destination
 groups, `fcsr` and `vstart` after each masked operation. The second pass
 seeds DZ and runs the same three instructions without barriers. The
-Spike test in `test_vector_reference.py` checks both passes at VLEN 128, 256
-and 512.
+Spike test in `test_vector_reference.py` checks both passes at VLEN 128, 256 and 512. The next ten
+lines capture two destination groups, vl, fcsr and vstart after seeded
+12-instruction FP32 programs spanning all five rounding modes. Compare
+the `FP` and `RAND` rows byte for byte at the same VLEN.
 
 Four more selectors run `test_vec_dot_fp_pair` on `vec_unit` at VLEN 256.
+Append `_v512` for the full local 512-bit versions.
+Unit Tests H runs `vec_dot_fp_panels_v512` with the three cases
+`directed_conflicts`, `mixed_panels` and `partial_panels`.
 `vec_dot_fp_pair` lets packed dots, FP and group forms share the register file
 ports with FP read-ahead and BF16 disabled. `vec_dot_fp_all` enables port
-sharing, ordinary FP read-ahead and BF16 operations with BF16 read-ahead
-disabled. CI runs both in Unit Tests J. The local `vec_dot_fp_serial` control
+sharing, ordinary FP read-ahead and BF16 operations. Four lanes also use
+ordinary read-ahead for BF16. CI runs both in Unit Tests J. The local `vec_dot_fp_serial` control
 runs the same programs as `vec_dot_fp_pair` with exclusive ports.
 `vec_dot_fp_pair_sum` uses the `vec_dot_fp_pair` arguments and adds
 `-DFROST_VEC_SUM_UNIT=1` for a separate sum write owner. An in-order reference
@@ -5503,30 +5521,36 @@ SoftFloat for the FP results and an exact integer model for BF16.
 - Fourteen directed programs place one register conflict or one restarted dot
   at a time. Each runs twice. In a paired build the second pass flushes a live
   pair in the ten programs that can join. The checks identify the instructions
-  that join or issue beside it.
+  that join or issue beside it. At 512 they run with two and
+  four registers per panel. `mixed_panels` exercises all four size
+  combinations, including a later read of the upper half of an FP result.
+  `partial_panels` checks that a short dot or FP instruction cannot join,
+  even with 32 results in an m4 group.
 - An FP instruction waits behind a live pair, once with separate registers and
   twice with a register in conflict. Event 0x029 must count the wait in the
   last two cases and not in the first.
 - A trap flushes younger instructions while an FP result waits for the write
   port, at five points of that wait. The program then restarts a dot at a
   nonzero `vstart`, which must run without sharing.
-- Nine programs delay an FP instruction clock by clock against the dots around
+- Programs delay an FP instruction clock by clock against the dots around
   it. They hit a held dot, a dot issued at the 32-clock limit and a load
   started while the limit holds. At least one completed write must queue
   and no more than two may wait in these programs.
-- A dot alone blocks the first FP issue for 15 clocks. An FP instruction
-  can join at offsets 2 through 14. The bench sweeps those 13 offsets and
-  two solo controls. With read-ahead enabled, a multiply followed by FP
-  work cannot join at offsets 5 through 14. With a second dot or a load
+- A full m4 dot alone blocks the first FP issue for 15 clocks by default
+  or 19 clocks with four multiplier lanes at VLEN 512. The bench tries
+  every join from offset 2 through 14 or 18 respectively and two solo controls. With read-ahead enabled, a multiply
+  followed by FP work cannot join in the last ten clocks. With a second dot or a load
   in place of the second FP instruction, it must join at all ten offsets.
-- The first FP operation launches at +4. Conversion uses 16 two-lane
-  beats. The two multiply forms use eight four-lane beats at VLEN 256.
+- The first FP operation launches at +4, or +5 for two-beat read-ahead.
+  A conversion takes 16 or 32 two-lane beats. Multiply takes 8 or 16
+  four-lane beats.
   Without read-ahead each of the three refills takes three clocks,
   or four for widening. A dependent follower waits for writeback, adding
   ten clocks for conversion, nine for FP32 multiply-accumulate or eleven
   for widening multiply. A joined instruction always refills and holds
   the pair through writeback and any flag pulse. The bench also checks
-  the lost read grant for the first two join offsets.
+  the lost read grant for the first two join offsets with four dot reads
+  or the first six with eight reads.
 - In `vec_dot_fp_all`, `vfwmul.vf`, a `vfmacc.vv` that reads ahead and a BF16
   accumulate follow one dot in each order, with and without dependencies and a
   full flush. `vfwmul.vf` or `vfmacc.vv` joins the dot when it comes first. The
@@ -5596,9 +5620,12 @@ two live tags, including a younger saved result.
 
 `bf16_narrow_read_ahead` checks launch, write and flag cycles for three
 consecutive conversions at LMUL 1, 2 and 4 at each VLEN and with both
-VRF read configurations. At VLEN 256 with registered reads, the bench
-requires the selected ordinary FP read-ahead mode. The cases include
+VRF read configurations. With registered reads at VLEN 256 or 512,
+the bench requires the selected ordinary FP read-ahead mode. The cases include
 masked tails, in-place conversion and a destination ending at v31.
+With four lanes and read-ahead at VLEN 256 or 512, `bf16_wide_read_ahead`
+repeats the timing and tail checks on widening
+conversions and both multiply-adds.
 
 At every VLEN, `bf16_context_reuse` crosses a narrowing conversion
 with a separate scalar-vector widening MAC, then consumes both results.
@@ -5773,7 +5800,9 @@ composed checks run at VLEN 128, 256 and 512. The same models check BF16
 widening and multiply-accumulate across multiple registers, including the
 launch masks and every destination byte. In addition to the default widths,
 `vec_fp_vmu_two_v256` and `vec_fp_vmu_two_v512` require two FP lanes at the
-executor. At VLEN 256 both variants check which read-ahead path advances.
+executor. At VLEN 256 and 512, both variants check which read-ahead
+path advances. Two lanes use the dedicated reader and four lanes use the
+general reader.
 The synthesis test `test_vec_fma_normalizing_shift` checks the native Yosys
 netlist's stage-9 right-shift amount against signed integer arithmetic for
 FP16, FP32 and FP64. It checks a zero head explicitly and proves the clamp
@@ -8226,7 +8255,7 @@ initramfs validation logic with fixtures.
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards (up to 256 when many variants are unmeasured) with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 73 jobs use 59 two-worker, 7 three-worker and 7 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 74 jobs use 60 two-worker, 7 three-worker and 7 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 48 jobs into a report |
@@ -8737,8 +8766,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 622 benches, with 77 in A, 24 in B, 16 in C, 68 in D, 45 in E,
-121 in F, 93 in G, 128 in H, 48 in I and two in J. Hosted Clang CI run
+The ten jobs run 626 benches, with 77 in A, 24 in B, 16 in C, 68 in D, 45 in E,
+121 in F, 93 in G, 132 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
 random start) measured all 591 benches in Unit Tests A through I (589 passing;
@@ -8768,7 +8797,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests E | 4 | 45 | 3,381 | Includes `dmmu_pa56`, tile and matrix tests |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,410 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
-| Unit Tests H | 4 | 128 | 2,467 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
+| Unit Tests H | 4 | 132 | 3,595 | Four VLEN 512 FP checks plus `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
 | Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
 
@@ -8964,6 +8993,21 @@ benches recorded the larger resident peak of their two runs:
 | `ex_comb_synthesizer_cold_return` | — | 11.47 | 0.97 | 30 | 1.6 |
 | `if_stage_slot2_bimodal` | 38.18 | 67.31 | 1.67 | 149 | 2.0 |
 | `pd_stage_slot2_bimodal` | 19.06 | 34.30 | 1.19 | 76 | 1.6 |
+
+#### Unit Tests H at VLEN 512
+
+Four checks run in both coverage matrices. The local times include a
+clean build with four compiler jobs, one simulation thread, random
+initialization and toggle coverage. Each allowance rounds 2.42 times
+the measured wall time up to a whole minute. The four-worker plan uses
+the measured container peaks and the 11.5 GB concurrent memory limit.
+
+| Bench | Seconds | Peak bytes | Allowance (minutes) |
+| --- | ---: | ---: | ---: |
+| `vec_bf16_stream_short_v512` | 89.212 | 435,830,784 | 4 |
+| `vec_dot_fp_panels_v512` | 590.785 | 2,016,796,672 | 24 |
+| `vec_fp_refill_identity_v512` | 57.187 | 447,852,544 | 3 |
+| `vec_fp_roll_stall_v512` | 120.859 | 507,645,952 | 5 |
 
 #### Unit Tests J and PA56 notes
 
@@ -9846,11 +9890,13 @@ explicit `-DFROST_*BF16*` build overrides.
 The Vector programs, BF16 job runs `vec_bf16_test_absent_v256` in BRAM
 and DDR. Neither the core nor the firmware overrides the BF16 switches.
 The program reports the expected ISA after checking instructions,
-traps and all destination bytes. To repeat with BF16 read-ahead off,
-run `./scripts/frost.py cocotb vec_bf16_test_v256`.
+traps and all destination bytes. To repeat with the dedicated BF16
+reader off, run `./scripts/frost.py cocotb vec_bf16_test_v256` or
+`./scripts/frost.py cocotb vec_bf16_test_v512`. Insert `_absent` before
+`_v512` for the 512-bit default profile.
 Insert `_off`, `_scalar`, `_convert`, `_minima`,
 `_nohalf`, `_convert_nohalf`, `_default_half`, `_convert_default_half`,
-`_novector`, `_disabled_novector` or `_rolling` before `_v256` to select
+`_novector`, `_disabled_novector` or `_rolling` before the width suffix to select
 another profile. The two default half cases omit the Zvfh switch from
 both RTL and firmware. Prefix a listed legacy vector
 case in the BF16 registry loop with `bf16_legacy_` to repeat it with all
@@ -9859,13 +9905,12 @@ three BF16 extensions enabled. These extended and opt-out profiles remain local.
 Use the same wrapper locally for `bf16_scalar_equiv`, `bf16_convert_equiv`,
 `vec_bf16_mac`, `vec_bf16_widths`, `vec_bf16_vmu_v256` and
 `vec_bf16_stream_v256`. The last test has ordinary VLEN 128 and 512
-controls, plus `vec_bf16_stream_rolling_v256` and
-`vec_bf16_stream_unreg_v256`. The rolling case selects two lanes and
-requires the dedicated BF16 reader. The other four cases use the default
-lane count and check that the dedicated reader is inactive.
-With registered reads at VLEN 256, a
-widening conversion starting at element zero can use ordinary FP
-read-ahead beyond eight elements even when BF16 read-ahead is disabled.
+controls. Both 256 and 512 accept the `_rolling` and `_unreg` variants.
+Use `_rolling_two` at either width for the dedicated two-lane reader.
+At 512 also run `vec_bf16_widths_v512` and `vec_bf16_vmu_v512`. With
+registered reads, a widening conversion or MAC starting at zero can use
+ordinary FP read-ahead beyond eight elements at VLEN 256 or 16 at VLEN
+512 when the dedicated reader is off.
 The four-lane executor can also read ahead for narrowing on the
 ordinary path. With two lanes, narrowing uses the dedicated BF16 path.
 BF16 multiply-accumulate can use either path. Set
@@ -9881,7 +9926,10 @@ With the sum unit, the final pair releases the sources while v8 through
 v11 stay reserved for writes. The load sees this change one cycle later.
 Without the sum unit both masks persist until completion. A full-length
 conversion keeps the read reservation live when a load to v23 arrives.
-The bench checks that the held load targets only v23. An early load can
+The bench counts requests and writes to v23. A whole register takes one
+256-bit transfer at VLEN 256 and two at VLEN 512. Each line has distinct
+bytes selected by its address, so the readback checks the order as well
+as the number of writes. An early load can
 fetch its data but must wait to write v23. With early loads disabled the
 descriptor itself waits. After each case slides and scalar reads check
 every word of v8 through v11 and v23. Distinct FP32 inputs, nonzero load

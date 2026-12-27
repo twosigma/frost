@@ -1,0 +1,40 @@
+{
+  "tests/test_run_formal.py::test_vec_fp_512[vec_fp_due-bf16_cover]": {
+    "seconds": 257.228,
+    "source": "local-vector-fp-512-combined",
+    "memory_peak_bytes": 2242899149,
+    "memory_source": "local-vector-fp-512-combined",
+    "observations": [
+      {
+        "seconds": 227.005,
+        "source": "local-vec-fp-512",
+        "memory_peak_bytes": 1605742592,
+        "memory_source": "local-vec-fp-512"
+      },
+      {
+        "seconds": 222.356,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 1941577728,
+        "memory_source": "local-vector-fp-512-combined"
+      },
+      {
+        "seconds": 227.005,
+        "source": "local-vec-fp-512",
+        "memory_peak_bytes": 1941577728,
+        "memory_source": "local-vector-fp-512-combined"
+      },
+      {
+        "seconds": 255.289,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 2182614221,
+        "memory_source": "local-vector-fp-512-combined"
+      },
+      {
+        "seconds": 257.228,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 2242899149,
+        "memory_source": "local-vector-fp-512-combined"
+      }
+    ]
+  }
+}

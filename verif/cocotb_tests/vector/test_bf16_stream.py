@@ -51,16 +51,17 @@ FORMS = (0x4A8E9857, 0x4A869857, 0xEE821857, 0xEE805857)
 def _cases(vlen: int) -> Any:
     rng = random.Random(257)
     data = rng.randbytes(vlen * 4)
-    if vlen == 256:
+    if vlen in (256, 512):
+        size = vlen // 8
         for word in (0x48A69457, 0x488E9457):
-            for vl, start in ((3, 1), (3, 3), (0, 1), (32, 0), (32, 17)):
-                image = probe(word, vt=9, vl=vl, start=start)
+            for vl, start in ((3, 1), (3, 3), (0, 1), (size, 0), (size, size // 2 + 1)):
+                image = probe(word, vlen=vlen, vt=9, vl=vl, start=start)
                 yield image, [word]
                 yield image, [(word & ~(31 << 20)) | (16 << 20)]
         for word in (0x4AA69457, 0x4A8E9457):
-            yield Image(data, vt=9, vl=32), [word]
+            yield Image(data, vt=9, vl=size), [word]
         for vl, start in ((1, 0), (0, 0), (1, 1)):
-            yield probe(0xEC405457, vl=vl, start=start), [0xEC405457]
+            yield probe(0xEC405457, vlen=vlen, vl=vl, start=start), [0xEC405457]
         for scalar in (
             box(0x7F81, 16),
             box(0x3F800000, 32),
@@ -69,11 +70,11 @@ def _cases(vlen: int) -> Any:
             yield Image(bytes([1]) + data[1:], (scalar,) + (0,) * 31), [0xEC405457]
         for x, y, z, mode, _, _ in MAC_CASES:
             for mask, start, vl in ((1, 0, 1), (0, 0, 1), (2, 1, 2), (1, 0, 0)):
-                regs = bytearray(1024)
+                regs = bytearray(32 * size)
                 regs[0] = mask
-                regs[128:130] = y.to_bytes(2, "little")
-                regs[256:258] = x.to_bytes(2, "little")
-                regs[512:516] = z.to_bytes(4, "little")
+                regs[4 * size : 4 * size + 2] = y.to_bytes(2, "little")
+                regs[8 * size : 8 * size + 2] = x.to_bytes(2, "little")
+                regs[16 * size : 16 * size + 4] = z.to_bytes(4, "little")
                 image = Image(
                     bytes(regs), (box(y, 16),) + (0,) * 31, vl=vl, start=start, frm=mode
                 )
@@ -81,12 +82,20 @@ def _cases(vlen: int) -> Any:
                 yield image, [0xEC805857]
         # Three owners wrap the FIFO and reuse slot 0. The second sequence
         # cannot sample old vd until the preceding owner's final physical write.
-        yield Image(data, vt=10, vl=64), [0xEE821857, 0xEE821C57, 0xEE821857]
-        yield Image(data, vt=10, vl=64), [0xEE821857] * 3
+        yield Image(data, vt=10, vl=2 * size), [0xEE821857, 0xEE821C57, 0xEE821857]
+        yield Image(data, vt=10, vl=2 * size), [0xEE821857] * 3
     for lm, (_, _, scale) in GROUPS.items():
         n = vlen // 64 * scale
-        for word, length in product(FORMS, range(n + 1)):
-            for policy in range(4):
+        # The short run keeps the lengths next to each register boundary.
+        step = vlen // 32
+        short = os.getenv("FROST_BF16_BOUNDARIES") == "1"
+        lengths = [
+            length
+            for length in range(n + 1)
+            if not short or length % step in (0, 1, step - 1)
+        ]
+        for word, length in product(FORMS, lengths):
+            for policy in ((length + length // step) % 4,) if short else range(4):
                 # Factor lengths and starts by default. The full sweep crosses
                 # every pair for each mask and tail policy.
                 starts = (
@@ -187,16 +196,18 @@ async def check_stream(dut: Any, cases: Iterable[tuple[Image, list[int]]]) -> No
                     expected = execute(word, image, check=softfloat)
                     assert not expected.trap
                     bw = 4 if (lanes == 4 and op in (VV, VF)) else 2
-                    uses_bf_roll = bf_rolling and image.start == 0 and image.vl > 8
+                    uses_bf_roll = (
+                        bf_rolling and image.start == 0 and image.vl > vlen // 32
+                    )
                     uses_fp_roll = (
                         fp_rolling
                         and not bf_rolling
                         and (lanes == 4 or op in (VV, VF, WIDEN))
                         and image.start == 0
-                        and image.vl > 8
+                        and image.vl > vlen // 32
                     )
                     advance = uses_bf_roll or uses_fp_roll
-                    roll_short = uses_fp_roll and bw == 4
+                    roll_short = uses_fp_roll and vlen // 32 == 2 * bw
                     first = (
                         (6 + 2 * registered)
                         if image.start

@@ -147,11 +147,11 @@ The [FP lane guide](../../../../../docs/vector_fp_lanes.md) lists the
 operation. The optional `vec_fp_fma_lite_lane` instances handle FMA and
 miscellaneous operations.
 
-The numeric build option `FROST_VEC_FP_ROLLING` defaults to `1` at VLEN 256. Set it
+The numeric build option `FROST_VEC_FP_ROLLING` defaults to `1` at VLEN 256 or 512. Set it
 to `0` to disable read-ahead within one instruction. The production engine also
 requires split issue, predecoded overlap, registered hazards, two or four
-lanes, VLEN 256 and registered VRF data.
-An explicit `FROST_VEC_FP_ROLLING=1` requires a vector build at VLEN 256.
+lanes, VLEN 256 or 512 and registered VRF data.
+An explicit `FROST_VEC_FP_ROLLING=1` requires a vector build at VLEN 256 or 512.
 The register file keeps its five reads and two writes. A nonempty stream
 must start at element zero. This applies to same-width
 streaming arithmetic (`vfadd`, `vfsub`, `vfmin`, `vfmax`, `vfsgnj`/`jn`/`jx`,
@@ -160,19 +160,22 @@ same-width `vfcvt` and `vfclass` at FP16, FP32 and FP64, widening arithmetic
 (`vfwadd`, `vfwsub`, `vfwadd.w`, `vfwsub.w`, `vfwmul` and `vfwmacc` through
 `vfwnmsac`) and widening `vfwcvt` at FP16 and FP32, and FP16 `vfwcvtbf16.f.f.v`
 and `vfwmaccbf16.{vv,vf}` when `Zvfbfmin`/`Zvfbfwma` is enabled and
-`Bf16Rolling` is `0` (including four lanes at VLEN 256), whenever
+`Bf16Rolling` is `0` (including four lanes at VLEN 256 and 512), whenever
 overlap is allowed, the widest operand spans multiple registers and neither
 side uses forwarding. Four-lane builds also admit BF16 narrowing under
 these conditions. Operations outside FMA/misc (`vfdiv`, `vfsqrt`, `vfcvt`,
 `vfrec7`, `vfrsqrt7`, and BF16 conversions) dynamically step at `beat_width=2`
-on the two full lanes. Other narrowing conversions (`vfncvt.*`), non-streaming
-operations and iterative operations remain excluded. The executor keeps
-the entire mask and uses absolute element offsets. For multi-beat register
-groups, the penultimate beat saves the last beat and replaces the operand
-snapshot. For effective four-wide streams (`beat_width=4`) whose widest
-operand is FP64 (4-lane FP64 FMA/misc and FP32-to-FP64 widening
-FMA/add/sub/mul, giving `last_pair == 0`, one beat per 256-bit register),
-`roll_single` reads ahead by three words and
+on the two full lanes. Other narrowing conversions (`vfncvt.*`) and non-streaming or
+iterative operations remain excluded. The executor keeps the entire mask and
+uses absolute element offsets. For multi-beat register groups, the penultimate
+beat saves the last beat and replaces the operand snapshot. At VLEN 512,
+FP16, FP32 and FP64 span 16, 8 and 4 beats on two lanes or 8, 4 and 2
+beats on four. The wider operand sets the boundary. A two-beat row uses
+`roll_short`. Longer rows request the next group at the first snapshot
+and at each swap. A full e16 m8 conversion can take 128 beats.
+At VLEN 256, for effective four-wide streams (`beat_width=4`) whose widest operand is FP64 (4-lane FP64
+FMA/misc and FP32-to-FP64 widening FMA/add/sub/mul, giving `last_pair == 0`,
+one beat per 256-bit register), `roll_single` reads ahead by three words and
 extracts each arriving word directly. Conversions producing FP64 step at
 `beat_width=2` on the two full lanes and therefore take two beats per 256-bit
 register (`roll_short`). A masked beat can step without launching a lane.
@@ -731,11 +734,11 @@ the outstanding destination reservations. Retired work survives a flush.
 ## Packed dots beside FP
 
 The numeric build option `FROST_DOT_FP_PAIR` defaults to `1`, letting one FP
-instruction execute beside packed dots at VLEN 256 (set it to `0` to disable
+instruction execute beside packed dots at VLEN 256 and 512 (set it to `0` to disable
 port sharing). The register file keeps its five reads and two writes, and the
 FP executor uses the ports in clocks the integer side leaves free. The cocotb
 runner and the FPGA build accept only an explicit `0` or `1`. On cores without
-the vector unit, packed dots or VLEN 256, the default cleanly gates port
+the vector unit or packed dots, or at VLEN 128, the default gates port
 sharing off while an explicit `FROST_DOT_FP_PAIR=1` fails elaboration of
 `cpu_ooo`.
 
@@ -748,6 +751,13 @@ register groups:
 | FP | `vfcvt.f.x.v`, `vfmacc.vv` at e32, m4 and `vfwmul.vf` at e16, m2 |
 | Group | `vand.vi`, `vsra.vi` at e8, m4 and `vmv.v.x` at e32, m4 |
 
+A full m4 group produces 32 e32 results at VLEN 256 and 64 at 512.
+At 512 the same forms also accept a complete 32-result panel. Use m2
+for e32 and e8 and m1 for e16 in this case. A pair reads and writes
+two or four complete destination registers. The queue uses four 64-bit
+banks per register at 256 and eight at 512. A conversion fills one bank
+per return. A four-lane FP multiply fills two adjacent banks.
+
 An FP instruction joins a running dot when it neither reads nor writes a
 register that the outstanding dots write, and writes none that they read.
 Until it has drained, the arithmetic queue issues only dots and group forms
@@ -759,14 +769,19 @@ a pop clears it. Loads and stores follow the same rules as without sharing:
 they start after all older arithmetic has issued, when no register is in
 conflict.
 
-A 4-lane dot reads the VRF on every beat (`4` beats per e32, m4 instruction)
-and announces each read a clock ahead on `o_rd_slot_next`. When a paired FP
+The dot reads the VRF once per beat and announces each read a clock
+ahead on `o_rd_slot_next`. An e32 m4 dot takes four beats by default.
+At VLEN 512 it takes eight with four multiplier lanes. A 32-result panel
+takes two beats with eight lanes and four with four lanes. When a paired FP
 instruction requests the read ports on `o_rd_req_next`, `vec_engine` asserts
 `i_pair_yield` to suppress `o_rd_slot_next` for that clock, grants FP on the
 next edge (`fp_rd_grant_q`), and asserts `i_pair_grant` to pause the integer
 multiplier read for that single clock (re-announcing the paused beat once it
 resumes). Read-ahead within an instruction is off for an FP instruction that
-shares the ports.
+shares the ports. The request predicts PRE or READ from acceptance, a
+denied read, a live ADDRESS or a register crossing that needs fresh data.
+The executor detects the crossing from the low bits of the last element
+in the aligned beat, including on a restart.
 
 The integer executor and the group pipeline also keep write port 0. A sharing
 FP instruction collects each result register in `vec_fp_pair_queue`, which
@@ -791,10 +806,11 @@ Register results, FP flags and `vxsat` match the exclusive schedule. The gain
 depends on the program. A dot followed by an independent FP instruction runs
 faster if that instruction arrives early. A joined instruction keeps the next
 FP instruction out until it has drained, while two FP instructions that run by
-themselves can overlap. A 4-lane e32, m4 dot accepts a join in 13 successive
-clocks (`ALONE = 15`, `JOINS = 13`). With read-ahead enabled, a multiply does
+themselves can overlap. An e32 m4 dot accepts a join in 13 successive
+clocks (offsets 2 through 14) by default. Four multiplier lanes at VLEN
+512 allow 17 clocks (offsets 2 through 18). With read-ahead enabled, a multiply does
 not join in the last ten of them if an FP instruction is next in the queue. The
-table gives the clocks from the first FP issue to the next FP issue. The
+table gives clocks from the first FP issue to the next at VLEN 256. The
 first two columns of times apply when the first FP instruction runs alone.
 After a join the next FP instruction waits for the first to drain. Dot reads
 can add one clock to the joined time. The table assumes a flag pulse for
@@ -808,6 +824,14 @@ conversion and multiply-accumulate and exact results for widening multiply.
 | `vfcvt.f.x.v`, read-ahead enabled | 30 | 20 | 42 |
 | `vfmacc.vv`, read-ahead enabled | 22 | 13 | 33 |
 | `vfwmul.vf`, read-ahead enabled | 24 | 13 | 37 |
+
+At VLEN 512 and m4, four registers require 32 beats for conversion or
+16 for multiply. With read-ahead, independent issue is at +36 or +20
+respectively. Without it, add nine clocks for three same-width refills
+or twelve for widening. A dependent operation also waits for the same
+lane latency as at 256. Joining disables read-ahead, adds two clocks to
+the dependent schedule for release, and can add one each for a lost
+first read grant and accrued flags.
 
 A joined instruction does not read ahead, so enabling both options makes it more
 expensive for an instruction that would otherwise read ahead to join. For a
@@ -841,11 +865,11 @@ can be used independently. F and the half-width transfers they need are always p
 | `FROST_ZFBFMIN` | 1 | `fcvt.s.bf16` and `fcvt.bf16.s` through the scalar FP engine |
 | `FROST_VECTOR_ZVFBFMIN` | 1 | `vfwcvtbf16.f.f.v` and `vfncvtbf16.f.f.w` with VECTOR |
 | `FROST_VECTOR_ZVFBFWMA` | 1 | `vfwmaccbf16.vv` and `vfwmaccbf16.vf` with both minima |
-| `FROST_VECTOR_BF16_ROLLING` | follows `FROST_VECTOR_ZVFBFMIN` | Look ahead one group with Zvfbfmin on two-lane VLEN 256 builds only |
+| `FROST_VECTOR_BF16_ROLLING` | follows `FROST_VECTOR_ZVFBFMIN` | Look ahead one group with Zvfbfmin on two-lane builds at VLEN 256 and 512 |
 | `FROST_VECTOR_ZVFH` | 1 | Vector binary16 arithmetic, independent of BF16 and Zvfhmin |
 
 Elaboration of `cpu_ooo` fails if a switch is not `0` or `1`, if
-`FROST_VECTOR_BF16_ROLLING=1` is requested outside `VECTOR=1` with `VLEN=256`,
+`FROST_VECTOR_BF16_ROLLING=1` is requested outside a vector core at VLEN 256 or 512,
 or if a vector build enables a switch without its prerequisites in the table.
 When `VECTOR=0`, vector BF16 instructions trap in decode and dispatch and only
 scalar `FROST_ZFBFMIN` takes effect.
@@ -862,20 +886,23 @@ All configured FMA lanes expand raw multiplicands at the direct FP32 FMA input. 
 16-bit source strides. A separate converter on the two full lanes rounds from
 the original input for both the stored result and tininess (BF16 conversions
 step at `beat_width=2`). Both paths return nine clocks after lane acceptance.
-The dedicated `Bf16Rolling` path applies to registered two-lane VLEN 256
-streams starting at zero with more than eight elements. With four lanes
-at VLEN 256, `Bf16Rolling` is disabled. The general `FROST_VEC_FP_ROLLING`
-path covers both BF16 conversions and the MACs when enabled. Narrowing
-consumes four pairs from each FP32 source register. The source advances
-every group and the BF16 destination advances every second group. The
-executor checks both addresses against these strides before installing
-the data. A missing read token falls back to the ordinary register read
+The dedicated `Bf16Rolling` path serves two lanes with registered reads
+at VLEN 256 and 512. A stream must start at zero and use more than one
+register of 32-bit elements (more than eight or sixteen elements,
+respectively). The penultimate pair starts at element 4 or 12 of the row.
+It saves the final operands and installs the next row if the owner and
+group match. Four lanes use the general `FROST_VEC_FP_ROLLING` path
+for both BF16 conversions and both MAC forms. Narrowing consumes four
+or eight pairs per FP32 source register. The source address advances
+every group and the BF16 destination address advances every second
+group. The executor checks both strides before installing the data.
+A missing read token falls back to the ordinary register read
 sequence. Restarts, shorter streams and other configurations use the ordinary
 sequence throughout.
 
 `fpga/common/bf16.py` supplies verification profiles and guards device-tree
 publication. Every BF16 profile publishes its enabled tokens in both ISA
-properties. BF16 read-ahead needs VLEN 256 and does not change the list.
+properties. BF16 read-ahead needs VLEN 256 or 512 and does not change the list.
 These extensions use the existing FP and vector CSRs and have no separate
 misa bit.
 

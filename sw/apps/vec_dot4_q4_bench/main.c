@@ -17,7 +17,7 @@
 /**
  * Packed 4-bit matrix-vector kernels: test and benchmark.
  *
- * VLEN 256 runs dot4_32 and dot4_split. VLEN 512 runs mv4_512. The
+ * Both widths run dot4_32 and dot4_split. VLEN 512 also runs mv4_512. The
  * program compares each with a scalar reference: every FP32 word, the FP
  * flags, the vector CSRs and the words next to the output. It does so for one
  * to four blocks of 32 columns in all five rounding modes, with data that
@@ -26,13 +26,13 @@
  *
  * FROST_Q4_KERNEL in the Makefile selects what is timed:
  *   auto         select the fastest available kernel at startup (default)
- *   dot4_32      select the serial kernel at VLEN 256
- *   dot4_split   select the split kernel at VLEN 256
+ *   dot4_32      select the serial kernel at either width
+ *   dot4_split   select the split kernel at either width
  *   mv4_512      select the panel kernel at VLEN 512
- *   both         time all available kernels and check auto at VLEN 256
+ *   both         time all available kernels and check auto
  *
  * The output reports the selected kernel and the cycles per 512 weights for
- * each timed kernel and matrix. When two kernels are available, auto also
+ * each timed kernel and matrix. The automatic selection also
  * prints the startup comparison.
  */
 
@@ -75,7 +75,7 @@ static uint32_t *volatile const output = output_buf;
 static int32_t dots[MAX_TILE_BLOCKS * Q4_TILE];
 static uint32_t expected[MAX_ROWS];
 
-enum { DOT4_32, DOT4_SPLIT, MAX_KERNELS };
+enum { DOT4_32, DOT4_SPLIT, PANEL, MAX_KERNELS };
 struct kernel {
     const char *name;
     q4_gemv_fn *run;
@@ -98,11 +98,9 @@ static void mv4_512_matrix(int columns,
     }
 }
 
-static const struct kernel kernels_256[] = {{"dot4_32", dot4_32}, {"dot4_split", dot4_split}};
-static const struct kernel kernel_512 = {"mv4_512", mv4_512_matrix};
-static const struct kernel *kernels;
-static unsigned kernel_count;
-static const uint8_t *kernel_activations;
+static const struct kernel kernels[] = {
+    {"dot4_32", dot4_32}, {"dot4_split", dot4_split}, {"mv4_512", mv4_512_matrix}};
+static const unsigned kernel_count = VEC_VLEN == 512 ? MAX_KERNELS : PANEL;
 
 enum { FLAG_NX = 1, FLAG_DZ = 8, FLAG_NV = 16 };
 enum { ROUNDING_MODES = 5 };
@@ -164,7 +162,7 @@ static void make_inputs(struct shape shape, enum data data)
         for (unsigned i = 0; i < Q4_BLOCK; i++)
             x[2 + i] = data == EXACT ? extreme : (uint8_t) vt_rand(&seed);
     }
-    if (kernel_activations == panel_activations) {
+    if (VEC_VLEN == 512) {
         uint8_t *words = panel_activations;
         uint8_t *scales = words + blocks * Q4_BLOCK;
         const uint8_t *raw = activations;
@@ -243,7 +241,7 @@ static inline void run_kernel(unsigned kernel, struct shape shape)
                         (float *) &output[GUARD_WORDS],
                         0,
                         weights,
-                        kernel_activations,
+                        kernel == PANEL ? panel_activations : activations,
                         1,
                         shape.rows);
 }
@@ -351,16 +349,14 @@ static int known_selection(void)
 }
 
 /**
- * Return the requested kernel. With two kernels and auto or both, time them
- * on one tile and choose the faster one. FROST_DOT_FP_PAIR affects the
+ * Return the requested kernel. With auto or both, time the candidates
+ * on one tile and choose the fastest. FROST_DOT_FP_PAIR affects the
  * result and has no CSR setting to read.
  */
 static unsigned select_kernel(void)
 {
     uint64_t cycles[MAX_KERNELS];
 
-    if (kernel_count == 1)
-        return 0;
     for (unsigned i = 0; i < kernel_count; i++)
         if (strcmp(FROST_Q4_KERNEL, kernels[i].name) == 0)
             return i;
@@ -377,7 +373,11 @@ static unsigned select_kernel(void)
         vt_dec(cycles[i]);
     }
     vt_puts(" cyc\r\n");
-    return cycles[DOT4_SPLIT] < cycles[DOT4_32] ? DOT4_SPLIT : DOT4_32;
+    unsigned best = 0;
+    for (unsigned i = 1; i < kernel_count; i++)
+        if (cycles[i] < cycles[best])
+            best = i;
+    return best;
 }
 
 static void report(unsigned kernel, struct shape shape, uint64_t cycles)
@@ -419,9 +419,11 @@ static void run_matrix(struct shape shape, unsigned selected)
         check_words(i, shape);
         report(i, shape, cycles[i]);
     }
-    /* Either choice is fine when the two are within 1/16 of each other. */
-    if (both && kernel_count > 1)
-        VT_TRUE(cycles[selected] <= cycles[1 - selected] * 17 / 16, "auto picks the faster kernel");
+    /* The startup choice must be within 1/16 of every alternative. */
+    if (both)
+        for (unsigned i = 0; i < kernel_count; i++)
+            if (i != selected)
+                VT_TRUE(cycles[selected] <= cycles[i] * 17 / 16, "auto picks the fastest kernel");
 }
 
 int main(void)
@@ -433,16 +435,8 @@ int main(void)
     unsigned long vlenb = vt_vlenb();
     vt_dec(vlenb * 8);
     vt_puts(" FROST_Q4_KERNEL=" FROST_Q4_KERNEL "\r\n");
-    if (vlenb == 32) {
-        kernels = kernels_256;
-        kernel_count = MAX_KERNELS;
-        kernel_activations = activations;
-    } else if (vlenb == 64) {
-        kernels = &kernel_512;
-        kernel_count = 1;
-        kernel_activations = panel_activations;
-    } else {
-        vt_puts("Requires VLEN 256 or 512\r\n<<FAIL>>\r\n");
+    if (vlenb * 8 != VEC_VLEN) {
+        vt_puts("Unexpected VLEN\r\n<<FAIL>>\r\n");
         return 1;
     }
     if (!known_selection()) {

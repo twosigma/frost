@@ -2,8 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_due_unpaired_prove]": {
     "seconds": 23.584,
     "source": "local-vec-fp-refill",
-    "memory_peak_bytes": 298999808,
-    "memory_source": "local-vec-fp-refill",
+    "memory_peak_bytes": 362697524,
+    "memory_source": "local-vector-fp-512-combined",
     "observations": [
       {
         "seconds": 7.34,
@@ -15,6 +15,18 @@
         "source": "local-vec-bf16-narrow",
         "memory_peak_bytes": 299290624,
         "memory_source": "local-vec-bf16-narrow"
+      },
+      {
+        "seconds": 23.584,
+        "source": "local-vec-fp-refill",
+        "memory_peak_bytes": 298999808,
+        "memory_source": "local-vec-fp-refill"
+      },
+      {
+        "seconds": 21.895,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 362697524,
+        "memory_source": "local-vector-fp-512-combined"
       }
     ]
   }

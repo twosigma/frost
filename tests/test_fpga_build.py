@@ -4997,8 +4997,7 @@ def test_fp_switch_auto_gating_and_explicit_preservation(tmp_path: Path) -> None
     assert used["FROST_VECTOR_BF16_ROLLING"] == 0
     assert used == fpga_build.selected_fp_switches(env_opt_out)
 
-    # Non-256 vector targets with ZVFBFMIN=1 omit unset VLEN-256 auto-defaults,
-    # keep FROST_VEC_SUM_UNIT=1, and preserve explicit BF16_ROLLING=1 (env or fileset).
+    # Check width-dependent defaults and preserve explicit BF16 read-ahead.
     for vlen in ("128", "512"):
         env_v = {
             "FROST_VECTOR": "1",
@@ -5008,15 +5007,15 @@ def test_fp_switch_auto_gating_and_explicit_preservation(tmp_path: Path) -> None
         res = _synthesis_fp_defines(tmp_path, env_v, board="vcu118")
         assert res.returncode == 0, res.stderr
         used = _defined_switches(res)
-        assert "FROST_VEC_FP_ROLLING" not in used
-        assert "FROST_DOT_FP_PAIR" not in used
-        assert "FROST_VECTOR_BF16_ROLLING" not in used
+        assert used.get("FROST_VEC_FP_ROLLING") == (1 if vlen == "512" else None)
+        assert used.get("FROST_DOT_FP_PAIR") == (1 if vlen == "512" else None)
+        assert used.get("FROST_VECTOR_BF16_ROLLING") == (1 if vlen == "512" else None)
         assert used["FROST_VEC_SUM_UNIT"] == 1
         assert used["FROST_VECTOR_ZVFBFMIN"] == 1
         recorded = fpga_build.selected_fp_switches(env_v)
-        assert recorded["FROST_VEC_FP_ROLLING"] == 0
-        assert recorded["FROST_DOT_FP_PAIR"] == 0
-        assert recorded["FROST_VECTOR_BF16_ROLLING"] == 0
+        assert recorded["FROST_VEC_FP_ROLLING"] == int(vlen == "512")
+        assert recorded["FROST_DOT_FP_PAIR"] == int(vlen == "512")
+        assert recorded["FROST_VECTOR_BF16_ROLLING"] == int(vlen == "512")
         assert recorded["FROST_VEC_SUM_UNIT"] == 1
 
         res = _synthesis_fp_defines(
@@ -5037,7 +5036,7 @@ def test_fp_switch_auto_gating_and_explicit_preservation(tmp_path: Path) -> None
         assert res.returncode == 0, res.stderr
         assert _defined_switches(res)["FROST_VECTOR_BF16_ROLLING"] == 1
 
-    # 2. X3 scalar omits unset VLEN-256 auto-defaults, but preserves pre-existing
+    # 2. X3 scalar omits unset vector defaults but preserves pre-existing
     #    fileset and explicit env settings so cpu_ooo legality guards still fire.
     res = _synthesis_fp_defines(tmp_path, {"FROST_VECTOR": "0"}, board="x3")
     assert res.returncode == 0, res.stderr
@@ -5087,7 +5086,7 @@ def test_fp_switch_auto_gating_and_explicit_preservation(tmp_path: Path) -> None
     assert used["FROST_DOT_FP_PAIR"] == 1
     assert "FROST_VEC_FP_ROLLING" not in used
 
-    # Default scalar VCU118 also omits VLEN-256 auto-defaults, while VCU118 --vector
+    # Default scalar VCU118 also omits vector defaults, while VCU118 --vector
     # at VLEN=256 defines them.
     res = _synthesis_fp_defines(tmp_path, {}, board="vcu118")
     assert res.returncode == 0, res.stderr
@@ -5282,7 +5281,7 @@ def test_dot4_checkpoint_identity_and_resume_guards(
     assert recorded["FROST_DOT_FP_PAIR"] == 0
     expected_banner = (
         "# Vector and floating-point switches: FROST_VECTOR_DOT4=0 FROST_DOT_FP_PAIR=0\n"
-        if vlen == 256
+        if vlen in (256, 512)
         else "# Vector and floating-point switches: FROST_VECTOR_DOT4=0\n"
     )
     assert expected_banner in synth_out

@@ -32,7 +32,7 @@
 //   5  dot, FP sharing, BF16, FP alone, dot, BF16
 // Each instruction writes its own group and reads either groups that no
 // instruction writes or the destination just before it. The BF16 instructions
-// and the FP form that runs alone take 16 elements, enough to read ahead once.
+// and the FP form that runs alone take two rows, enough to read ahead once.
 `undef SYNTHESIS
 `include "vec_int_exec.sv"
 `include "vec_fp_exec.sv"
@@ -211,6 +211,7 @@ module vec_ordered_sum (
 endmodule
 
 module vec_pair_walk_formal #(
+    parameter int unsigned VLEN = 256,
     // 0: vfmacc.vv, 1: vfwmul.vf, 2: vfcvt.f.x.v, 3: any of them, 4 and 5: BF16 too.
     parameter int FORM = 3,
     // Commit one instruction in every clock, or stall at arbitrary clocks.
@@ -309,9 +310,9 @@ module vec_pair_walk_formal #(
     return f == SCALE ? 9'h009 : f == MASK || f == SHIFT ? 9'h002 : 9'h012;
   endfunction
   function automatic logic [15:0] vl(input form_e f, input logic [2:0] k);
-    if (contended) return k >= 4 ? 16'd16 : 16'd32;
-    if (Bf16) return f >= BfWiden || k == 3'(Alone) ? 16'd16 : 16'd32;
-    return f == MASK || f == SHIFT ? 16'd128 : 16'd32;
+    if (contended) return k >= 4 ? 16'(VLEN / 16) : 16'(VLEN / 8);
+    if (Bf16) return f >= BfWiden || k == 3'(Alone) ? 16'(VLEN / 16) : 16'(VLEN / 8);
+    return f == MASK || f == SHIFT ? 16'(VLEN / 2) : 16'(VLEN / 8);
   endfunction
   form_e alloc_form, commit_form;
   logic [31:0] alloc_insn;
@@ -332,7 +333,7 @@ module vec_pair_walk_formal #(
   logic [1:0] pending;
 
   vec_unit #(
-      .VLEN(256),
+      .VLEN(VLEN),
       .CACHED_TIER_EN(1),
       .VMU_CONCURRENT(1),
       .DOT_FP_PAIR(1)
@@ -398,8 +399,8 @@ module vec_pair_walk_formal #(
   // The executor's inputs hold one of the three sharing forms.
   wire [31:0] fp_insn = u.u_engine.u_fp_exec.i_insn;
   wire [1:0] fp_sew = u.u_engine.u_fp_exec.i_sew;
-  wire sharing_form = fp_insn[6:0] == 7'h57 && fp_insn[25] && u.u_engine.u_fp_exec.i_vl == 32 &&
-      u.u_engine.u_fp_exec.i_vstart == 0 &&
+  wire sharing_form = fp_insn[6:0] == 7'h57 && fp_insn[25] &&
+      u.u_engine.u_fp_exec.i_vl == 16'(VLEN/8) && u.u_engine.u_fp_exec.i_vstart == 0 &&
       ((fp_sew == 2 && fp_insn[14:12] == 1 && fp_insn[31:26] == 6'h2c) ||
        (fp_sew == 2 && fp_insn[14:12] == 1 && fp_insn[31:26] == 6'h12 && fp_insn[19:15] == 3) ||
        (fp_sew == 1 && fp_insn[14:12] == 5 && fp_insn[31:26] == 6'h38));
@@ -551,6 +552,7 @@ endmodule
 // one dot can drain before the FMA writes. Its peers keep the write
 // port busy, and the FMA can read ahead after the pair releases the ports.
 module vec_pair_bf16_cover #(
+    parameter int unsigned VLEN = 256,
     parameter int FORM = 4
 ) (
     input logic i_clk,
@@ -563,6 +565,7 @@ module vec_pair_bf16_cover #(
     program_bits[0][12] = i_peers;
   end
   vec_pair_walk_formal #(
+      .VLEN(VLEN),
       .FORM(FORM),
       .STALLS(1'b0),
       .BF16_COVER(1'b1)

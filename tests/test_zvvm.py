@@ -110,9 +110,9 @@ def _independent_base_legal(
     """Independent base-option acceptance predicate from cpu_ooo.sv."""
     if vector and zvfbfwma and not (zfbfmin and zvfbfmin):
         return False
-    if fp_rolling and not (vector and vlen == 256):
+    if fp_rolling and not (vector and vlen in (256, 512)):
         return False
-    if dot_fp_pair and not (vector and vlen == 256 and dot4):
+    if dot_fp_pair and not (vector and vlen in (256, 512) and dot4):
         return False
     return True
 
@@ -206,9 +206,9 @@ def test_complete_option_acceptance_oracle() -> None:
             TILE_FORMS | INT_FORMS | BF16_FORMS if enabled else frozenset()
         )
     assert checked == 36864
-    assert accepted == 2348
+    assert accepted == 2468
     assert off_total_by_vlen == {128: 768, 256: 768, 512: 768}
-    assert off_legal_by_vlen == {128: 156, 256: 276, 512: 156}
+    assert off_legal_by_vlen == {128: 156, 256: 276, 512: 276}
 
     # Independent landing orders without tile datapath still reject TILE=1.
     for mask in extra_masks:

@@ -405,11 +405,18 @@ CONVERSIONS = (
 
 
 def probe(
-    word: int, *, vt: int = 8, vl: int = 1, start: int = 0, flags: int = 0
+    word: int,
+    *,
+    vt: int = 8,
+    vl: int = 1,
+    start: int = 0,
+    flags: int = 0,
+    vlen: int = 256,
 ) -> Image:
     """Make a fresh register image for the directed instruction and alias cases."""
-    regs = bytearray((i * 73 + 17) & 255 for i in range(1024))
-    regs[:32] = bytes(32)
+    size = vlen // 8
+    regs = bytearray((i * 73 + 17) & 255 for i in range(32 * size))
+    regs[:size] = bytes(size)
     fp = [box(0x3F80, 16)] * 32
     if decode(word) == SN:
         fp[2] = box(0x3F808000, 32)
@@ -421,9 +428,9 @@ def probe(
         (6, 0x3F80),
         (8, 0x3F800000),
     ):
-        regs[32 * r : 32 * r + 4] = x.to_bytes(4, "little")
+        regs[size * r : size * r + 4] = x.to_bytes(4, "little")
     if word in (0x48A69457, 0x488E9457, 0x49069457, 0x490E9457):
         regs[0] = 2
-        regs[322:324] = bytes.fromhex("803f")
-        regs[260:264] = bytes.fromhex("0080803f")
+        regs[10 * size + 2 : 10 * size + 4] = bytes.fromhex("803f")
+        regs[8 * size + 4 : 8 * size + 8] = bytes.fromhex("0080803f")
     return Image(bytes(regs), tuple(fp), vt, vl, start, flags=flags)

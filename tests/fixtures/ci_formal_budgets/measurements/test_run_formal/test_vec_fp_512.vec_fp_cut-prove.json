@@ -1,0 +1,28 @@
+{
+  "tests/test_run_formal.py::test_vec_fp_512[vec_fp_cut-prove]": {
+    "seconds": 77.04,
+    "source": "local-vector-fp-512-combined",
+    "memory_peak_bytes": 404579943,
+    "memory_source": "local-vector-fp-512-combined",
+    "observations": [
+      {
+        "seconds": 64.296,
+        "source": "local-vec-fp-512",
+        "memory_peak_bytes": 305762304,
+        "memory_source": "local-vec-fp-512"
+      },
+      {
+        "seconds": 64.996,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 399315764,
+        "memory_source": "local-vector-fp-512-combined"
+      },
+      {
+        "seconds": 77.04,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 404579943,
+        "memory_source": "local-vector-fp-512-combined"
+      }
+    ]
+  }
+}

@@ -1,13 +1,25 @@
 {
   "tests/test_vec_fp_options_mutations.py::test_vec_fp_options_reject_planted_bug[early_idle]": {
-    "memory_peak_bytes": 170651648,
+    "memory_peak_bytes": 3554639872,
     "observations": [
       {
         "seconds": 6.39,
         "source": "local-vec-fp-options"
+      },
+      {
+        "memory_peak_bytes": 170651648,
+        "seconds": 50.97,
+        "source": "local-vec-options-duration"
+      },
+      {
+        "seconds": 11.883,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 3554639872,
+        "memory_source": "local-vector-fp-512-combined"
       }
     ],
     "seconds": 50.97,
-    "source": "local-vec-options-duration"
+    "source": "local-vec-options-duration",
+    "memory_source": "local-vector-fp-512-combined"
   }
 }

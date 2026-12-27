@@ -18,6 +18,7 @@
 // edge. The arithmetic contracts in vec_fp_stream_formal supply arbitrary
 // inputs here. No assumption about their progress is needed for this cut.
 module vec_fp_cut_formal #(
+    parameter int unsigned VLEN = 256,
     parameter int unsigned LANES = 4,
     parameter bit REPLAY = 0
 ) (
@@ -29,12 +30,13 @@ module vec_fp_cut_formal #(
     rw,
     wr,
     input logic [1:0] sew,
-    input logic [7:0] length,
+    input logic [$clog2(VLEN)-1:0] length,
     start,
     input logic [2:0] frm,
     input logic [63:0] scalar,
-    input logic [3:0][255:0] data
+    input logic [3:0][VLEN-1:0] data
 );
+  localparam int unsigned Slices = 3 * (VLEN / 32);
   logic past = 0;
   // Induction and cover use arbitrary instructions and arbitrary service.
   // BMC follows a full eight-word FMA with symbolic data to drain.
@@ -43,11 +45,11 @@ module vec_fp_cut_formal #(
   always @(posedge clk) sent <= !rst;
   logic ready, idle, we;
   wire accept = (REPLAY ? !sent : request) && !rst && ready;
-  logic [31:0] wbe;
+  logic [VLEN/8-1:0] wbe;
   logic [4:0] waddr;
-  logic [255:0] wdata;
+  logic [VLEN-1:0] wdata;
   vec_fp_exec #(
-      .VLEN(256),
+      .VLEN(VLEN),
       .LANES(LANES),
       .VRF_REG_DATA(1),
       .REGISTERED_HAZARD(1)
@@ -58,7 +60,7 @@ module vec_fp_cut_formal #(
       .i_prepare(REPLAY ? 0 : prepare),
       .i_insn(REPLAY ? {6'h2c, 1'b1, 5'd8, 5'd24, 3'd1, 5'd16, 7'h57} : insn),
       .i_sew(REPLAY ? 2'd2 : sew),
-      .i_vl(REPLAY ? 16'd64 : 16'(length)),
+      .i_vl(REPLAY ? 16'(VLEN / 4) : 16'(length)),
       .i_vstart(REPLAY ? 0 : 16'(start)),
       .i_scalar(scalar),
       .i_frm(frm),
@@ -107,14 +109,17 @@ module vec_fp_cut_formal #(
       (dut.lane_kind_q == 2 ? slot && !((oldest | newer) & dut.stream_active_q[1:0]) :
                              !dut.iter_flight_q);
   // Recompute the BF16 load from the saved owner, group and age.
-  // One eight-element group starts every four two-lane steps.
+  // A group spans one FP32 row. Install it two lane pairs before the boundary.
   logic bf_take;
   if (LANES == 2 && riscv_pkg::VectorBf16Rolling && riscv_pkg::VectorZvfbfmin) begin : g_bf
-    wire [15:0] next_base = {dut.beat_idx[15:3], 3'b000} + 16'd8;
-    assign bf_take = dut.bf_roll_q && dut.stream_step && dut.beat_idx[2:0] == 4 &&
+    localparam int unsigned Elements = VLEN / 32;
+    localparam int unsigned Shift = $clog2(Elements);
+    wire [15:0] next_base = 16'(((dut.beat_idx / Elements) + 1) * Elements);
+    assign bf_take = dut.bf_roll_q && dut.stream_step &&
+        dut.beat_idx % Elements == Elements - 4 &&
         next_base < dut.limit_q && !dut.drop_token && dut.g_bf_roll.age_q[2] &&
         dut.g_bf_roll.bf_owner_q == dut.context_q &&
-        dut.g_bf_roll.bf_group_q == next_base[5:3];
+        dut.g_bf_roll.bf_group_q == next_base[Shift+:3];
     always @(posedge clk) c_bf_capture : cover (past && !rst && bf_take);
   end else begin : g_no_bf
     assign bf_take = 1'b0;
@@ -181,13 +186,13 @@ module vec_fp_cut_formal #(
     past <= 1;
     if (past) begin
       p_due :
-      assert (dut.due_q == {3{dut.roll_due}} && dut.slice_due_q == {24{dut.roll_due}} &&
-              (!dut.roll_q || dut.slice_word_q == {24{dut.expected_word_q}}) &&
-              dut.slice_load == {24{capture || dut.roll_swap}});
+      assert (dut.due_q == {3{dut.roll_due}} && dut.slice_due_q == {Slices {dut.roll_due}} &&
+              (!dut.roll_q || dut.slice_word_q == {Slices {dut.expected_word_q}}) &&
+              dut.slice_load == {Slices {capture || dut.roll_swap}});
       // A two-lane group has at least two beats, even for FP64.
       // Four lanes can finish a group in one beat.
       if (LANES == 2 && vec_pkg::FpRolling)
-        p_two_lane_pairs : assert (!(dut.roll_q || dut.roll_retry_q) || dut.last_pair_q != 3'd0);
+        p_two_lane_pairs : assert (!(dut.roll_q || dut.roll_retry_q) || dut.last_pair_q != '0);
       p_idle_phase : assert (dut.idle_port_q == (dut.state == 0));
       p_broadcast_phase : assert (dut.bc_port_q == (dut.state == 17));
       p_serial_phase : assert (dut.serial_we_q == serial);

@@ -621,7 +621,7 @@ module check_lanes;
   {top} #({", ".join(settings)}) dut ();
   if ({fp}.VLEN != {vlen} || {fp}.LANES != {expected})
     $error("wrong FP lane configuration at executor");
-  if ({fp}.Bf16Rolling != {int(vlen == 256 and expected == 2)})
+  if ({fp}.Bf16Rolling != {int(vlen in (256, 512) and expected == 2)})
     $error("wrong BF16 read-ahead at executor");
 endmodule
 """

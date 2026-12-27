@@ -23,9 +23,11 @@ from typing import NamedTuple
 
 import pytest
 
+from run_vec_fp_v512 import script_512
 from sby_config import stage_proof
 
 MUTATION_TIMEOUT_S = 180
+MUTATION_512_TIMEOUT_S = 300
 
 ROOT = Path(__file__).resolve().parents[1]
 VECTOR = Path("hw/rtl/cpu_and_mem/cpu/vector")
@@ -127,14 +129,43 @@ MUTATIONS = {
 }
 
 
+MUTATIONS_512 = {
+    **MUTATIONS,
+    # An extra request can escape the due-position check without changing due_d.
+    "request_after_last_group": PlantedBug(
+        "vec_fp_due",
+        "vec_fp_exec",
+        "roll_q && addr_tag_q.word_idx < last_group_q &&",
+        "roll_q && addr_tag_q.word_idx <= last_group_q &&",
+        16,
+        "p_read_bound",
+    ),
+    # Returning after bank 3 would publish half of a 512-bit register.
+    "half_row": PlantedBug(
+        "vec_fp_pair_queue",
+        "vec_fp_pair_queue",
+        "(&i_beat_bank[BankBits-1:1])",
+        "i_beat_bank[1]",
+        12,
+        "p_count",
+    ),
+}
+
+
 @pytest.mark.formal
 @pytest.mark.parametrize("bug", MUTATIONS)
 def test_vec_fp_options_reject_planted_bug(tmp_path: Path, bug: str) -> None:
     """Each edit must fail its check in a bounded run from reset."""
-    if shutil.which("sby") is None:
-        pytest.skip("SymbiYosys is unavailable")
-    mutation = MUTATIONS[bug]
+    check_mutation(tmp_path, bug, 256)
+
+
+def stage_mutation(tmp_path: Path, bug: str, vlen: int, timeout: int) -> Path:
+    """Set the same timeout inside SBY as in the calling process."""
+    assert vlen in (256, 512) and timeout > 0
+    mutation = (MUTATIONS_512 if vlen == 512 else MUTATIONS)[bug]
     proof = stage_proof(ROOT / f"formal/{mutation.proof}.sby", ROOT, tmp_path)
+    if vlen == 512:
+        proof.write_text(script_512(mutation.proof, proof.read_text()))
     script, modes = re.subn(
         r"(?m)^(prove\w*): mode prove$",
         r"\1: mode bmc",
@@ -143,7 +174,11 @@ def test_vec_fp_options_reject_planted_bug(tmp_path: Path, bug: str) -> None:
     script, depths = re.subn(
         r"(?m)^(prove\w*): depth \d+$", rf"\1: depth {mutation.depth}", script
     )
-    assert (modes, depths) == (1, 1)
+    # Some targets give the cover and the induction separate limits.
+    script, limits = re.subn(
+        r"(?m)^((?:prove\w*: )?timeout )\d+$", rf"\g<1>{timeout}", script
+    )
+    assert (modes, depths, limits) == (1, 1, 1)
     proof.write_text(script, encoding="utf-8")
     path = tmp_path / VECTOR / f"{mutation.module}.sv"
     source = path.read_text(encoding="utf-8")
@@ -151,6 +186,19 @@ def test_vec_fp_options_reject_planted_bug(tmp_path: Path, bug: str) -> None:
     path.write_text(
         source.replace(mutation.original, mutation.planted), encoding="utf-8"
     )
+    return proof
+
+
+def check_mutation(
+    tmp_path: Path, bug: str, vlen: int, timeout: int | None = None
+) -> None:
+    """Each edit must fail its check in a bounded run from reset."""
+    if shutil.which("sby") is None:
+        pytest.skip("SymbiYosys is unavailable")
+    mutation = (MUTATIONS_512 if vlen == 512 else MUTATIONS)[bug]
+    if timeout is None:
+        timeout = MUTATION_512_TIMEOUT_S if vlen == 512 else MUTATION_TIMEOUT_S
+    proof = stage_mutation(tmp_path, bug, vlen, timeout)
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
         result = subprocess.run(
@@ -158,7 +206,7 @@ def test_vec_fp_options_reject_planted_bug(tmp_path: Path, bug: str) -> None:
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=MUTATION_TIMEOUT_S,
+            timeout=timeout,
             check=False,
         )
     with logfile.open(encoding="utf-8") as log:

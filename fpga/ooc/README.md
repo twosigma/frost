@@ -155,8 +155,9 @@ experiments, selected recovery and subsequent landing deltas distinct.
   enables state. Set all four to zero to compare against base vector state.
 * h6 selects vector floating-point options. Omitted options use the source defaults.
   `--rolling 0|1`, `--dot-pair 0|1`, `--bf16 0|1|2` (off, vector conversions,
-  conversions with multiply-accumulate) and `--bf16-rolling 0|1`. Rolling and
-  pairing need `--width 256`, and BF16 rolling also needs `--bf16 1` or `2`.
+  conversions with multiply-accumulate) and `--bf16-rolling 0|1`. FP rolling
+  and pairing accept widths 256 and 512. BF16 rolling accepts those widths
+  with `--bf16 1` or `2`.
   A source that does not read an option's macros rejects it: `--dot-pair`
   needs RTL that reads `FROST_DOT_FP_PAIR`. The lint stage checks that a
   requested option takes effect in the executor. `--controls` does not cross

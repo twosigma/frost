@@ -25,7 +25,7 @@ SWITCHES = (
     "FROST_VECTOR_ZVFH",
 )
 EXTENSIONS = ("zfbfmin", "zvfbfmin", "zvfbfwma")
-# Read-ahead requires the vector minimum and VLEN 256. from_env checks
+# Read-ahead requires the vector minimum and VLEN 256 or 512. from_env checks
 # the width before a build can select one of these profiles.
 QUALIFIED: frozenset[tuple[str, bool, bool]] = frozenset(
     (row, rolling, half)
@@ -69,9 +69,9 @@ class Profile:
         if any(b not in ("0", "1") for b in bits):
             raise ValueError("BF16 and Zvfh switches must be 0 or 1")
         if "FROST_VECTOR_BF16_ROLLING" not in env:
-            bits[3] = bits[1] if vector and vlen == 256 else "0"
-        if bits[3] == "1" and vlen != 256:
-            raise ValueError("FROST_VECTOR_BF16_ROLLING=1 requires VLEN 256")
+            bits[3] = bits[1] if vector and vlen in (256, 512) else "0"
+        if bits[3] == "1" and vlen not in (256, 512):
+            raise ValueError("FROST_VECTOR_BF16_ROLLING=1 requires VLEN 256 or 512")
         return cls("".join(bits[:3]), vector, bits[3] == "1", bits[4] == "1", vlen)
 
     @property

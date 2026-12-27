@@ -3792,10 +3792,12 @@ Behavior:
     FROST_VECTOR_ZVVM_BF16 default to 1 for vector builds at VLEN
     128 and 256, and 0 elsewhere. Each enables the matrix vtype fields.
     FROST_VECTOR_ZVVM_STATE defaults to 0 and can request those fields alone.
-    FROST_VEC_FP_ROLLING defaults to 1 on 256-bit vector targets and 0
-    elsewhere. FROST_DOT_FP_PAIR additionally needs FROST_VECTOR_DOT4=1
-    for that default. FROST_VECTOR_BF16_ROLLING defaults to 1 on 256-bit
-    vector targets with FROST_VECTOR_ZVFBFMIN=1 and 0 elsewhere.
+    FROST_VEC_FP_ROLLING defaults to 1 on 256-bit and 512-bit vector
+    targets and 0 elsewhere. FROST_DOT_FP_PAIR defaults to 1 on 256-bit
+    and 512-bit vector targets with FROST_VECTOR_DOT4=1 and 0 elsewhere.
+    FROST_VECTOR_BF16_ROLLING defaults to 1 on 256-bit and 512-bit vector
+    targets with FROST_VECTOR_ZVFBFMIN=1 and 0 elsewhere. This setting
+    controls the two-lane reader. Four lanes use FROST_VEC_FP_ROLLING.
     Synthesis stops if the Vivado fileset defines a switch differently.
     A resume must set the same values as the checkpoint. A value that this RTL
     does not read is refused. A build with a non-default value does not update

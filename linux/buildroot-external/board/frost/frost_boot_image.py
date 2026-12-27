@@ -147,7 +147,7 @@ X3_VECTOR_EXTENSIONS = (
     "zvkt", "zvqdotq", *ZVVM_EXTENSIONS,
     "zvl32b", "zvl64b", "zvl128b", "zvl256b",
 )  # fmt: skip
-# Default VLEN 256 uses rolling BF16. Select discovery independently of
+# VLEN 256 and 512 default to rolling BF16. Select discovery independently of
 # the scalar extension list and of any environment overrides at import.
 X3_ISA_EXTENSIONS = Bf16Profile.from_env({}, True).device_tree(
     (

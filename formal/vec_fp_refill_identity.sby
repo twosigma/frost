@@ -31,8 +31,8 @@ original_trace: read_slang --single-unit -GEXPECT_ROLLING=0 --top vec_fp_refill_
 hierarchy -top vec_fp_refill_identity_formal
 script free_undefined.ys
 prep -top vec_fp_refill_identity_formal -flatten
-rolling_local: select -assert-count 12 t:$check r:FLAVOR=assert %i
-original_local: select -assert-count 9 t:$check r:FLAVOR=assert %i
+rolling_local: select -assert-count 17 t:$check r:FLAVOR=assert %i
+original_local: select -assert-count 14 t:$check r:FLAVOR=assert %i
 prove_mode: select -assert-count 0 t:$check r:FLAVOR=assume %i
 original_trace: select -assert-count 24 t:$check r:FLAVOR=assert %i
 original_trace: select -assert-count 1 t:$check r:FLAVOR=cover %i

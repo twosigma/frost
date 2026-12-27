@@ -1,0 +1,34 @@
+{
+  "tests/test_run_formal.py::test_vec_fp_512[vec_fp_modes-lanes2_cover]": {
+    "seconds": 16.965,
+    "source": "local-vec-fp-512",
+    "memory_peak_bytes": 466295194,
+    "memory_source": "local-vector-fp-512-combined",
+    "observations": [
+      {
+        "seconds": 16.965,
+        "source": "local-vec-fp-512",
+        "memory_peak_bytes": 360009728,
+        "memory_source": "local-vec-fp-512"
+      },
+      {
+        "seconds": 15.806,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 455712768,
+        "memory_source": "local-vector-fp-512-combined"
+      },
+      {
+        "seconds": 16.965,
+        "source": "local-vec-fp-512",
+        "memory_peak_bytes": 455712768,
+        "memory_source": "local-vector-fp-512-combined"
+      },
+      {
+        "seconds": 16.435,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 466295194,
+        "memory_source": "local-vector-fp-512-combined"
+      }
+    ]
+  }
+}

@@ -15,9 +15,10 @@
  */
 
 module bf16_off_equiv #(
+    parameter int unsigned VLEN = 256,
     parameter bit REGISTERED = 1,
     // Pair the registers of both copies, for the induction tasks.
-    parameter bit INDUCTION  = 0
+    parameter bit INDUCTION = 0
 ) (
     input logic i_clk,
     i_rst,
@@ -38,7 +39,7 @@ module bf16_off_equiv #(
     b,
     c,
     input logic [2:0] i_frm,
-    input logic [3:0][255:0] i_rdata,
+    input logic [3:0][VLEN-1:0] i_rdata,
     input logic i_next_a,
     i_next_b,
     input logic [31:0] i_next_a_rw_mask,
@@ -196,9 +197,9 @@ module bf16_off_equiv #(
       assert (vector_fp_ok(i_insn) == baseline_rules::vector_fp_ok(i_insn));
       assert (geometry_bad == original_geometry_bad);
       assert (vector_arith_illegal(
-          vtype, i_insn, 256, i_vl, i_vstart
+          vtype, i_insn, VLEN, i_vl, i_vstart
       ) == baseline_rules::vector_arith_illegal(
-          vtype, i_insn, 256, i_vl, i_vstart
+          vtype, i_insn, VLEN, i_vl, i_vstart
       ));
       assert (vector_restart_ok(i_insn) == baseline_rules::vector_restart_ok(i_insn));
       assert (vector_exception_checks(
@@ -217,8 +218,8 @@ module bf16_off_equiv #(
     logic [3:0][4:0] raddr;
     logic we;
     logic [4:0] addr;
-    logic [255:0] data;
-    logic [31:0] be;
+    logic [VLEN-1:0] data;
+    logic [VLEN/8-1:0] be;
   } signals_t;
   signals_t left, right;
   // The frozen executor consumes the first lane pulse of each beat and still
@@ -229,6 +230,7 @@ module bf16_off_equiv #(
   wire scalar_insert = (i_insn[14:12] == 3'd5) && (i_insn[31:26] == 6'h10);
   wire i_valid = offer && left.ready && !iterative && !scalar_insert;
   baseline_vec_fp_exec #(
+      .VLEN(VLEN),
       .VRF_REG_DATA(REGISTERED),
       .REGISTERED_HAZARD(REGISTERED)
   ) gold (
@@ -247,6 +249,7 @@ module bf16_off_equiv #(
   );
   vec_fp_exec #(
       .LANES(2),
+      .VLEN(VLEN),
       .VRF_REG_DATA(REGISTERED),
       .REGISTERED_HAZARD(REGISTERED)
   ) dut (
@@ -315,7 +318,7 @@ module bf16_off_equiv #(
       if (left.pulse) assert (left.flags == right.flags);
       if (left.we) begin
         assert (left.addr == right.addr && left.be == right.be);
-        for (int i = 0; i < 32; i++)
+        for (int i = 0; i < VLEN / 8; i++)
         if (left.be[i]) assert (left.data[8*i+:8] == right.data[8*i+:8]);
       end
       assert (gold.state == dut.state && gold.stream_step == dut.stream_step);
@@ -357,6 +360,7 @@ endmodule
 // checks together in bf16_off_equiv. Bounded checks and induction use that
 // module directly with every primary input free.
 module bf16_off_cover #(
+    parameter int unsigned VLEN = 256,
     parameter bit REGISTERED = 1
 ) (
     input logic i_clk,
@@ -389,6 +393,7 @@ module bf16_off_cover #(
     endcase
   end
   bf16_off_equiv #(
+      .VLEN(VLEN),
       .REGISTERED(REGISTERED)
   ) comparison (
       .i_clk(i_clk),
@@ -410,7 +415,7 @@ module bf16_off_cover #(
       .b('0),
       .c('0),
       .i_frm('0),
-      .i_rdata({32{32'h7f800001}}),
+      .i_rdata({(VLEN / 8) {32'h7f800001}}),
       .i_next_a(choice == 0),
       .i_next_b(1'b0),
       .i_next_a_rw_mask(32'h30),

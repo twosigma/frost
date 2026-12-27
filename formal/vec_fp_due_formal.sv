@@ -21,7 +21,8 @@
 // the next state, group and pair, for every instruction, stall and reset. The
 // other checks relate the phase registers that due_d reads to the state.
 module vec_fp_due_formal #(
-    parameter int unsigned LANES = 4
+    parameter int unsigned LANES = 4,
+    parameter int unsigned RollBits = 3
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -48,8 +49,8 @@ module vec_fp_due_formal #(
     input logic sum_q,
     input logic [2:0] group_d,
     input logic [2:0] last_group_q,
-    input logic [2:0] pair_d,
-    input logic [2:0] last_pair_q,
+    input logic [RollBits-1:0] pair_d,
+    input logic [RollBits-1:0] last_pair_q,
     input logic stream_step,
     input logic roll_cross,
     input logic roll_miss,
@@ -59,7 +60,7 @@ module vec_fp_due_formal #(
     input logic capture,
     input logic tag_valid,
     input logic [2:0] group_q,
-    input logic [2:0] pair_q,
+    input logic [RollBits-1:0] pair_q,
     input logic due_d,
     input logic narrow,
     input logic roll_shape,
@@ -73,11 +74,13 @@ module vec_fp_due_formal #(
     input logic [4:0] src_row,
     input logic [4:0] dst_row
 );
+  // Two FP lanes at VLEN 512 need at least four beats even for FP64.
+  localparam bit LongRowsOnly = LANES == 2 && RollBits == 4;
   logic past = 1'b0;
   always_ff @(posedge i_clk) past <= 1'b1;
-  logic [2:0] due_pair;
+  logic [RollBits-1:0] due_pair;
   logic position_next;
-  assign due_pair = (last_pair_q == 3'd0) ? 3'd0 : (last_pair_q - 3'd1);
+  assign due_pair = (last_pair_q == '0) ? '0 : (last_pair_q - 1'b1);
   assign position_next = roll_d && stream_next && group_d < last_group_q && pair_d == due_pair;
   always_ff @(posedge i_clk) begin
     if (past) begin
@@ -111,12 +114,12 @@ module vec_fp_due_formal #(
       c_narrow : cover (past && !i_rst && narrow && roll_q && roll_cross && word_idx == 2);
     end
   end else begin : gen_two_lanes
-    // With two lanes at VLEN 256 even the widest group has two beats.
+    // With two lanes even the widest group has at least two beats.
     // General read-ahead never takes a narrowing conversion.
     always_comb begin
       if (past) begin
         // ADDRESS can restart the same group shape after a cancelled read.
-        p_two_lane_pairs : assert (!(roll_q || roll_retry_q) || last_pair_q != 3'd0);
+        p_two_lane_pairs : assert (!(roll_q || roll_retry_q) || last_pair_q != '0);
         p_no_narrow_roll : assert (!(narrow && (roll_q || roll_retry_q)));
       end
     end
@@ -134,24 +137,39 @@ module vec_fp_due_formal #(
       p_extract : assert (extract_q == extract);
       p_stream : assert (issue_q == stream);
       p_roll_not_sum : assert (!((roll_q || roll_retry_q) && sum_q));
+      // PRE seeds the first address. Each subsequent read must have
+      // another source group even if the last response was stalled.
+      if (roll_q && request_next) begin
+        p_read_bound : assert (word_idx < last_group_q);
+      end
       p_strides : assert (!roll_shape || strides_match);
       if (!i_rst) begin
         p_due : assert (due_d == position_next);
         c_accept_in_broadcast : cover (accept_instruction && broadcast);
-        c_enter : cover (due_d && !issue_q);
         c_step : cover (due_d && stream_step && !roll_cross);
         c_hold : cover (due_d && issue_q && !stream_step);
-        c_cross : cover (due_d && roll_cross);
         c_miss : cover (roll_miss);
-        c_cancel : cover (roll_cancel);
-        c_restart : cover (roll_q && capture && request_next && group_q != 0);
+        if (LongRowsOnly) begin
+          // The response can wait through a stall. No earlier request
+          // can overwrite it, so there is no short-row cancellation.
+          c_first_read : cover (snapshot && request_next);
+          c_long_cross : cover (roll_cross && !due_d);
+          c_advance : cover (issue_q && stream_step && request_next && group_q != 0);
+          c_final : cover (roll_cross && group_d == last_group_q);
+        end else begin
+          c_enter : cover (due_d && !issue_q);
+          c_cross : cover (due_d && roll_cross);
+          c_cancel : cover (roll_cancel);
+          c_restart : cover (roll_q && capture && request_next && group_q != 0);
+        end
       end
     end
   end
 endmodule
 
 bind vec_fp_exec vec_fp_due_formal #(
-    .LANES(LANES)
+    .LANES(LANES),
+    .RollBits(RollBits)
 ) due_position_check (
     .i_clk,
     .i_rst,

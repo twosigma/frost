@@ -855,8 +855,8 @@ if os.getenv("FROST_TEST_FP_LANES"):
             else:
                 raise AssertionError("BF16 instruction did not drain")
             assert launches == vl // width and written == (1 << vl) - 1
-            assert dedicated == (b.vlen == 256 and lanes == 2)
-            assert general == (b.vlen == 256 and lanes == 4)
+            assert dedicated == (b.vlen in (256, 512) and lanes == 2)
+            assert general == (b.vlen in (256, 512) and lanes == 4)
 
 
 if os.getenv("FROST_TEST_BF16"):
@@ -887,8 +887,9 @@ if os.getenv("FROST_TEST_BF16"):
             await bench.write_vreg_splat(reg, value, sew=32)
         for reg in range(8, 12):
             await bench.write_vreg_splat(reg, tail, sew=16)
-        load_data = bytes(range(1, 33))
-        load_line = int.from_bytes(load_data, "little")
+        # The aligned load has a distinct byte at every position. Returning
+        # the first line twice must fail the upper half of the readback.
+        load_data = bytes(range(1, bench.vlen // 8 + 1))
         bench.set_state(i_head_tag=0, i_rob_empty=0, i_vl=vl, i_vtype=vt)
         await bench.tick(
             i_alloc=1,
@@ -926,19 +927,19 @@ if os.getenv("FROST_TEST_BF16"):
             )
             bench.set_state(i_vtype=load_vt, i_vl=1)
         pairs = (vl + 1) // 2
-        launched = registered = 0
+        launched = registered = requested = written = 0
         target = 1 << 23
-        saw_desc = saw_conflict = requested = held_request = written = False
-        response: list[int] = []
+        # The memory path moves 256 bits, half of a 512-bit register.
+        beats = max(1, bench.vlen // 256) if whole else 1
+        saw_desc = saw_conflict = held_request = False
+        response: list[tuple[int, int]] = []
+        offsets: set[int] = set()
         commit_at = -1
         for cycle in range(200):
             pulses: dict[str, int] = {}
             if response:
-                pulses.update(
-                    i_lc_resp_valid=1,
-                    i_lc_resp_id=response.pop(0),
-                    i_lc_resp_data=load_line,
-                )
+                tag, line = response.pop(0)
+                pulses.update(i_lc_resp_valid=1, i_lc_resp_id=tag, i_lc_resp_data=line)
             if cycle == commit_at:
                 pulses.update(
                     i_commit_valid=1,
@@ -948,6 +949,7 @@ if os.getenv("FROST_TEST_BF16"):
                 )
             # tick samples the memory interface before the edge. The
             # descriptor and reservation pins below are post-edge.
+            offset = int(dut.o_lc_req_addr.value) & 63
             reserved = int(dut.arith_res_rd_q.value) & target
             hold = int(dut.vmu_wb_hold.value)
             if early and not whole and _held_by_fp_read(dut, early):
@@ -986,19 +988,22 @@ if os.getenv("FROST_TEST_BF16"):
                     assert early or not int(dut.vmu_accept.value)
             registered = rw
             if sample["o_lc_req_valid"]:
-                assert saw_desc and not requested
-                requested = True
-                response.append(sample["o_lc_req_id"])
+                assert saw_desc and requested < beats
+                assert offset in range(0, beats * 32, 32) and offset not in offsets
+                offsets.add(offset)
+                requested += 1
+                line = int.from_bytes(load_data[offset : offset + 32], "little")
+                response.append((sample["o_lc_req_id"], line))
             if requested and reserved:
                 # An early load can fetch the data, but its register
                 # write has to wait through the last reserved cycle.
                 assert early and hold
                 held_request = True
             if sample["vmu_xw_en"]:
-                assert requested and not written and not reserved
+                assert written < requested and not reserved
                 assert sources_free
                 assert sample["vmu_xw_addr"] == 23
-                written = True
+                written += 1
             if sample["comp"]["valid"]:
                 assert (
                     sample["comp"]["tag"] == load_tag
@@ -1009,7 +1014,7 @@ if os.getenv("FROST_TEST_BF16"):
                 break
         else:
             raise AssertionError("BF16 and younger load did not drain")
-        assert launched == pairs and requested and written
+        assert launched == pairs and requested == written == beats
         assert saw_conflict == (not whole and (full or not release))
         if full:
             assert held_request == early

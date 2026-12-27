@@ -177,11 +177,15 @@ class Case:
             ("pairing", f.has_pairing and h != 9, (0, 1)),
             ("probe", f.has_filter and h in (3, 4, 7, 9), (0, 1, 2)),
             ("overlap", f.has_overlap and h in (3, 4, 7, 9), (0,)),
-            # Only the 256-bit executor has the rolling and pairing logic.
-            ("rolling", f.has_rolling and h == 6 and self.width == 256, (0, 1)),
-            ("dot_pair", f.has_dot_pair and h == 6 and self.width == 256, (0, 1)),
+            # Read-ahead and sharing require a supported execution width.
+            ("rolling", f.has_rolling and h == 6 and self.width in (256, 512), (0, 1)),
+            (
+                "dot_pair",
+                f.has_dot_pair and h == 6 and self.width in (256, 512),
+                (0, 1),
+            ),
             ("bf16", f.has_bf16 and h == 6, (0, 1, 2)),
-            ("bf16_rolling", self.bf16 in (1, 2) and self.width == 256, (0, 1)),
+            ("bf16_rolling", self.bf16 in (1, 2) and self.width in (256, 512), (0, 1)),
             *(
                 (
                     name,

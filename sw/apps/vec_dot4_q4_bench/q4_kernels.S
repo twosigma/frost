@@ -12,13 +12,13 @@
 //    See the License for the specific language governing permissions and
 //    limitations under the License.
 
-// Two matrix-vector kernels for a packed 4-bit matrix at VLEN 256. The data
+// Two matrix-vector kernels for a packed 4-bit matrix at VLEN 256 or 512. The data
 // layout and the prototype are in q4_kernels.h. Both kernels return the same
 // FP32 words and raise the same FP flags. They order the work differently:
 //
-//   dot4_32     loads 256 bytes at a time (LMUL 8) and finishes the eight dots
+//   dot4_32     loads 256 bytes at a time and finishes the eight dots
 //               of a block before it converts and adds that block's sums.
-//   dot4_split  loads 128 bytes at a time (LMUL 4) and keeps the sums of two
+//   dot4_split  loads 128 bytes at a time and keeps the sums of two
 //               blocks, in v0 and v4. It converts and adds one block between
 //               the dots of the next one. The forms it uses are those that
 //               FROST_DOT_FP_PAIR=1 runs side by side.
@@ -26,6 +26,30 @@
 // Packed dots use Zvdot4a8i draft 0.7 (formerly `Zvqdotq`). The .insn form lets
 // an assembler that does not know the extension build them; xN names vector
 // register N.
+
+// vec_dot_macs builds one image for both widths. It calls these two
+// kernels only at VLEN 256 and selects separate routines at VLEN 512.
+#ifndef VEC_VLEN
+#define VEC_VLEN 256
+#endif
+
+// A panel holds 32 rows of four bytes. Its second copy starts two
+// registers later at VLEN 512 and four registers later at VLEN 256.
+#if VEC_VLEN == 512
+#define TWO_PANELS m4
+#define PANEL m2
+#define SCALES m1
+#define SECOND8 10
+#define SECOND16 18
+#define SECOND24 26
+#else
+#define TWO_PANELS m8
+#define PANEL m4
+#define SCALES m2
+#define SECOND8 12
+#define SECOND16 20
+#define SECOND24 28
+#endif
 
     .text
 
@@ -83,9 +107,9 @@
     li      s3, 0x0001000100010001
     .endm
 
-// Load the next 256 bytes of weights. Leaves e32, m8 configured.
+// Load the next 256 bytes of weights. Leaves two panels configured at e32.
     .macro fetch reg
-    vsetvli s0, zero, e32, m8, ta, ma
+    vsetvli s0, zero, e32, TWO_PANELS, ta, ma
     vle32.v \reg, (a3)
     addi    a3, a3, 256
     .endm
@@ -116,7 +140,7 @@ dot4_32:
     add     t6, a3, a2
     fetch   v8
     fetch   v16
-    vsetvli s0, zero, e32, m4, ta, ma
+    vsetvli s0, zero, e32, PANEL, ta, ma
     vmv.v.i v4, 0
 .Lblock:
     flh     fa0, 0(a5)
@@ -128,31 +152,31 @@ dot4_32:
     vmv.v.x v0, t4
     coef    t4, 4
     coef    t5, 5
-    vsetvli s0, zero, e8, m8, ta, ma
+    vsetvli s0, zero, e8, TWO_PANELS, ta, ma
     vand.vi v24, v8, 15
     vsra.vi v8, v8, 4
-    vsetvli s0, zero, e32, m4, ta, ma
+    vsetvli s0, zero, e32, PANEL, ta, ma
     dot     0, 8, t4
-    dot     0, 12, t5
+    dot     0, SECOND8, t5
     us      0, 24, t0
     addi    a7, a7, -1
     beqz    a7, 1f
     fetch   v8
-    vsetvli s0, zero, e32, m4, ta, ma
-1:  us      0, 28, t1
+    vsetvli s0, zero, e32, PANEL, ta, ma
+1:  us      0, SECOND24, t1
     coef    t4, 6
     coef    t5, 7
-    vsetvli s0, zero, e8, m8, ta, ma
+    vsetvli s0, zero, e8, TWO_PANELS, ta, ma
     vand.vi v24, v16, 15
     vsra.vi v16, v16, 4
-    vsetvli s0, zero, e32, m4, ta, ma
+    vsetvli s0, zero, e32, PANEL, ta, ma
     us      0, 24, t2
-    us      0, 28, t3
-    vsetvli zero, zero, e16, m2, ta, ma
+    us      0, SECOND24, t3
+    vsetvli zero, zero, e16, SCALES, ta, ma
     vle16.v v24, (t6)
-    vsetvli zero, zero, e32, m4, ta, ma
+    vsetvli zero, zero, e32, PANEL, ta, ma
     dot     0, 16, t4
-    dot     0, 20, t5
+    dot     0, SECOND16, t5
     addi    t6, t6, 64
     addi    a5, a5, 34
     // Each FP32 result adds its blocks in order. The FP instructions work on
@@ -161,17 +185,25 @@ dot4_32:
     vfwmul.vf v28, v24, fa0
     beqz    a7, 2f
     fetch   v16
+#if VEC_VLEN == 512
+2:  vsetvli s0, zero, e32, m1, ta, ma
+    vfcvt.f.x.v v0, v0
+    vfcvt.f.x.v v1, v1
+#else
     vsetvli s0, zero, e16, m1, ta, ma
 2:  vfwmul.vf v30, v25, fa0
     vsetvli zero, zero, e32, m2, ta, ma
     vfcvt.f.x.v v0, v0
     vfcvt.f.x.v v2, v2
     vsetvli s0, zero, e32, m1, ta, ma
+#endif
     vfmacc.vv v4, v0, v28
     vfmacc.vv v5, v1, v29
+#if VEC_VLEN == 256
     vfmacc.vv v6, v2, v30
     vfmacc.vv v7, v3, v31
-    vsetvli s0, zero, e32, m4, ta, ma
+#endif
+    vsetvli s0, zero, e32, PANEL, ta, ma
     bnez    a7, .Lblock
     vse32.v v4, (a1)
     mv      a3, t6
@@ -187,7 +219,7 @@ dot4_32:
     ret
     .size   dot4_32, . - dot4_32
 
-// Load the next 128-byte panel. Expects e32, m4.
+// Load the next 128-byte panel. Expects one e32 panel.
     .macro panel_load w
     vle32.v v\w, (a3)
     addi    a3, a3, 128
@@ -196,19 +228,19 @@ dot4_32:
 // Split the panel in \w: low nibbles to v16, signed high nibbles in place.
 // Add the high-nibble dot with \x to the sums in \cur.
     .macro high cur, w, x
-    vsetvli s0, zero, e8, m4, ta, ma
+    vsetvli s0, zero, e8, PANEL, ta, ma
     vand.vi v16, v\w, 15
     vsra.vi v\w, v\w, 4
-    vsetvli s0, zero, e32, m4, ta, ma
+    vsetvli s0, zero, e32, PANEL, ta, ma
     dot     \cur, \w, \x
     .endm
 
 // Panel 2 of a block, with the block's scale products in v12.
     .macro third cur, scale, x2
     high    \cur, 20, t4
-    vsetvli zero, zero, e16, m2, ta, ma
+    vsetvli zero, zero, e16, SCALES, ta, ma
     vfwmul.vf v12, v28, \scale
-    vsetvli zero, zero, e32, m4, ta, ma
+    vsetvli zero, zero, e32, PANEL, ta, ma
     us      \cur, 16, \x2
     .endm
 
@@ -224,9 +256,9 @@ dot4_32:
     .if !\first
     vfcvt.f.x.v v\prev, v\prev
     .endif
-    vsetvli zero, zero, e16, m2, ta, ma
+    vsetvli zero, zero, e16, SCALES, ta, ma
     vle16.v v28, (t6)
-    vsetvli zero, zero, e32, m4, ta, ma
+    vsetvli zero, zero, e32, PANEL, ta, ma
     us      \cur, 16, \x0
     panel_load 20
     coef    t4, 6
@@ -294,7 +326,7 @@ dot4_split:
     mv      a5, a4
     mv      a7, a0
     add     t6, a3, a2
-    vsetvli s0, zero, e32, m4, ta, ma
+    vsetvli s0, zero, e32, PANEL, ta, ma
     vmv.v.i v8, 0
     panel_load 20
     panel_load 24

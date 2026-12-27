@@ -17,17 +17,19 @@
 // Four destination registers of one FP instruction that shares write port 0
 // with a packed dot. Each 64-bit bank of a small LUT RAM stores one 64-bit
 // slice of each register. At LANES=2 (or 2-lane beats such as vfcvt.f.x.v when
-// i_beat_wide is low), beats enter one bank at a time and bank 3 completes a
-// register. At LANES=4 with i_beat_wide high, each 128-bit beat writes a pair
-// of adjacent banks (0+1 on bank 0, 2+3 on bank 2) and bank 2 completes a
-// register. Complete registers leave whole and in order, one on each granted
+// i_beat_wide is low), beats enter one bank at a time. At LANES=4 with
+// i_beat_wide high, each beat writes two adjacent banks. A write to the
+// final bank completes a register. Complete registers leave whole and in order, one on each granted
 // clock. One instruction writes at most four registers and the next cannot
 // start before they have left, so the queue cannot overflow and applies no
 // back-pressure. REG_OUT=1 registers the output data and adds one clock to
 // each register.
 module vec_fp_pair_queue #(
     parameter bit REG_OUT = 1'b0,
-    parameter int unsigned LANES = 2
+    parameter int unsigned LANES = 2,
+    parameter int unsigned VLEN = 256,
+    localparam int unsigned Banks = VLEN / 64,
+    localparam int unsigned BankBits = $clog2(Banks)
 ) (
     input  logic                i_clk,
     input  logic                i_rst,
@@ -35,12 +37,12 @@ module vec_fp_pair_queue #(
     input  logic                i_clear,
     input  logic                i_beat,
     input  logic [         1:0] i_beat_reg,
-    input  logic [         1:0] i_beat_bank,
+    input  logic [BankBits-1:0] i_beat_bank,
     input  logic [32*LANES-1:0] i_beat_data,
     // Port 0 is free. o_pop marks the clock that writes the register.
     input  logic                i_grant,
     output logic                o_valid,
-    output logic [       255:0] o_data,
+    output logic [    VLEN-1:0] o_data,
     output logic                o_pop,
     // High for 4-lane (128-bit) beats when LANES == 4; low for 2-lane (64-bit)
     // beats.
@@ -52,17 +54,17 @@ module vec_fp_pair_queue #(
 
   // Registers completed and registers released.
   logic [2:0] done_q, head_q;
-  logic [255:0] ram_data;
-  for (genvar b = 0; b < 4; b++) begin : g_bank
+  logic [VLEN-1:0] ram_data;
+  for (genvar b = 0; b < Banks; b++) begin : g_bank
     (* ram_style = "distributed" *) logic [63:0] mem[4];
     logic write_bank;
     logic [63:0] bank_data;
     if (FourLanes && (b % 2 == 1)) begin : g_odd_wide
       assign write_bank = i_beat &&
-          (wide_beat ? (i_beat_bank == 2'(b - 1)) : (i_beat_bank == 2'(b)));
+          (wide_beat ? (i_beat_bank == BankBits'(b - 1)) : (i_beat_bank == BankBits'(b)));
       assign bank_data = wide_beat ? i_beat_data[127:64] : i_beat_data[63:0];
     end else begin : g_plain
-      assign write_bank = i_beat && (i_beat_bank == 2'(b));
+      assign write_bank = i_beat && (i_beat_bank == BankBits'(b));
       assign bank_data  = i_beat_data[63:0];
     end
     always_ff @(posedge i_clk) begin
@@ -72,7 +74,7 @@ module vec_fp_pair_queue #(
   end
 
   logic beat_completes;
-  assign beat_completes = i_beat && (wide_beat ? (i_beat_bank == 2'd2) : (i_beat_bank == 2'd3));
+  assign beat_completes = i_beat && (&i_beat_bank[BankBits-1:1]) && (wide_beat != i_beat_bank[0]);
   logic [2:0] done_d;
   always_comb begin
     done_d = done_q;
@@ -86,7 +88,7 @@ module vec_fp_pair_queue #(
   assign o_pop = o_valid && i_grant;
   if (REG_OUT) begin : g_registered
     logic out_valid_q, load;
-    logic [255:0] out_q;
+    logic [VLEN-1:0] out_q;
     assign load = (head_q != done_q) && (!out_valid_q || o_pop);
     always_ff @(posedge i_clk) begin
       if (i_rst || i_clear) begin

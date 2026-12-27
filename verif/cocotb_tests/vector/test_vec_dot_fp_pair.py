@@ -32,7 +32,7 @@ import os
 import random
 import struct
 from collections import Counter, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
 
 import cocotb
@@ -74,12 +74,14 @@ BYTES = ("and", "sra")
 
 @dataclass(frozen=True)
 class PairOp(Op):
-    """One operation on groups of four registers, or two for an FP16 source.
+    """One full row group. A narrow FP source uses half as many registers.
 
     Among these forms only a packed dot may restart at a nonzero vstart.
     """
 
     start: int = 0
+    rows: int = 0  # Registers per wide operand. 0 uses the program's size.
+    length: int = 0  # Elements. 0 fills the registers.
 
     def insn(self) -> int:
         """Return the instruction word."""
@@ -99,15 +101,21 @@ class Issue(NamedTuple):
     cycle: int
 
 
-def overlap(a: Op, b: Op) -> bool:
+def rows_of(op: Op, lmul: int) -> int:
+    """Return the registers per wide operand of an operation."""
+    return getattr(op, "rows", 0) or lmul
+
+
+def overlap(a: Op, b: Op, lmul: int) -> bool:
     """Return whether two FP instructions share a register that either writes."""
     touched, written = [], []
     for op in (a, b):
-        length = 2 if op.kind in WIDENING else 4
+        rows = rows_of(op, lmul)
+        length = rows // 2 if op.kind in WIDENING else rows
         sources = {op.vs2 + i for i in range(length)}
         if op.kind in ("vfmacc", "bfmac"):
             sources |= {op.vs1 + i for i in range(length)}
-        written.append({op.vd + i for i in range(4)})
+        written.append({op.vd + i for i in range(rows)})
         touched.append(sources | written[-1])
     return bool(touched[0] & written[1] or written[0] & touched[1])
 
@@ -124,7 +132,14 @@ class PairReference(Reference):
         self.fp_flags: list[int] = []  # Include exact results for issue timing.
 
     def run(self, op: Op) -> None:
-        """Execute one instruction in program order."""
+        """Execute one instruction in program order, at its own size."""
+        size = self.lmul
+        self.lmul = rows_of(op, size)
+        self.execute(op)
+        self.lmul = size
+
+    def execute(self, op: Op) -> None:
+        """Execute one instruction with the current register count."""
         if op.kind in FP:
             name, sew = FP[op.kind]
             model = Model(self.vlen)
@@ -133,7 +148,7 @@ class PairReference(Reference):
                 model,
                 name,
                 sew,
-                self.vlen // 8,
+                getattr(op, "length", 0) or self.lmul * self.vlen // 32,
                 1,
                 op.vd,
                 op.vs2,
@@ -149,7 +164,7 @@ class PairReference(Reference):
             model = Model(self.vlen)
             model.regs = self.regs
             flags = 0
-            for i in range(self.vlen // 8):
+            for i in range(self.lmul * self.vlen // 32):
                 scalar = op.kind == "bfmacf"
                 value, raised = arithmetic(
                     BF16[op.kind],
@@ -167,9 +182,10 @@ class PairReference(Reference):
             values = self.elems(op.vd)
             layout = "<4b" if op.kind == "dot_ss" else "<4B"
             start = op.start if isinstance(op, PairOp) else 0
+            length = getattr(op, "length", 0) or len(values)
             for i, word in enumerate(self.elems(op.vs2)):
                 right = struct.unpack(layout, word.to_bytes(4, "little"))
-                if i >= start:
+                if start <= i < length:
                     values[i] += sum(x * y for x, y in zip(left, right))
             self.put(op.vd, values)
         elif op.kind in BYTES:
@@ -203,6 +219,8 @@ class PairHarness(Harness):
         # elements of the operations that have yet to be allocated.
         self.arithmetic: list[Op] = []
         self.starts: deque[int] = deque()
+        self.sizes: deque[int] = deque()
+        self.lengths: deque[int] = deque()
         self.sharing: Op | None = None
         self.starved = False
         self.fp_end = 0  # The last clock with a live FP instruction.
@@ -221,6 +239,8 @@ class PairHarness(Harness):
         self.starts = deque(
             op.start if isinstance(op, PairOp) else 0 for op in arithmetic
         )
+        self.sizes = deque(rows_of(op, lmul) for op in arithmetic)
+        self.lengths = deque(getattr(op, "length", 0) for op in arithmetic)
 
     async def step(self, pulses: dict[str, int]) -> dict[str, Any]:
         """Give each instruction its own vtype, vl and vstart."""
@@ -229,17 +249,21 @@ class PairHarness(Harness):
             if word == WORDS["scalar"]:
                 pulses["i_alloc_is_varith"] = 0
             code = word & ~(31 << 20 | 31 << 7)
-            vtype, vl = make_vtype(32, lmul_code=2), self.vlen // 8
-            narrow = (WORDS["scale"], WORDS["bfmac"], WORDS["bfmacf"])
-            if code in narrow or code & ~(31 << 15) == WORDS["bfmac"]:
-                vtype = make_vtype(16, lmul_code=1)
-            elif code in (WORDS["and"], WORDS["sra"]):
-                vtype, vl = make_vtype(8, lmul_code=2), self.vlen // 2
+            lmul = self.ref.lmul
             # Operations that a trap discards are not in the list of starts.
-            begin = 0
+            begin = length = 0
             if pulses["i_alloc_is_varith"] and self.starts:
                 begin = self.starts.popleft()
-            self.config[pulses["i_alloc_tag"]] = vtype, vl, begin
+                lmul = self.sizes.popleft()
+                length = self.lengths.popleft()
+            lm = lmul.bit_length() - 1
+            vtype, vl = make_vtype(32, lmul_code=lm), lmul * self.vlen // 32
+            narrow = (WORDS["scale"], WORDS["bfmac"], WORDS["bfmacf"])
+            if code in narrow or code & ~(31 << 15) == WORDS["bfmac"]:
+                vtype = make_vtype(16, lmul_code=lm - 1)
+            elif code in (WORDS["and"], WORDS["sra"]):
+                vtype, vl = make_vtype(8, lmul_code=lm), lmul * self.vlen // 8
+            self.config[pulses["i_alloc_tag"]] = vtype, length or vl, begin
             pulses["i_alloc_vtype"] = vtype
         if pulses.get("i_commit_valid"):
             vtype, vl, begin = self.config[pulses["i_commit_tag"]]
@@ -359,7 +383,7 @@ class PairHarness(Harness):
         waits = needs = False
         fp_head = head is not None and head.kind in (*FP, *BF16)
         if head is not None and fp_head and self.sharing is not None:
-            waits, needs = True, overlap(head, self.sharing)
+            waits, needs = True, overlap(head, self.sharing, self.ref.lmul)
         only_fp = (
             fp_live
             and int(d.pmu_busy.value) == FP_BUSY
@@ -424,6 +448,7 @@ async def execute(
     rng: random.Random,
     program: list[Op],
     *,
+    lmul: int = 4,
     flush: bool = False,
     delay: int | None = None,
     trap: tuple[int, int, int] | None = None,
@@ -441,16 +466,22 @@ async def execute(
     h.ref.rounding = rounding
     # One group of small integers and one of FP32 values near one keep
     # conversions and products away from NaN. The others hold random bits.
-    for i in range(32):
+    group_bytes = 4 * (h.vlen // 8)
+    for i in range(group_bytes // 4):
         for base, value in (
             (0, rng.randrange(-200000, 200000)),
-            (128, struct.unpack("<I", struct.pack("<f", rng.uniform(-4, 4)))[0]),
+            (
+                group_bytes,
+                struct.unpack("<I", struct.pack("<f", rng.uniform(-4, 4)))[0],
+            ),
         ):
             for b in range(4):
                 mem[BASE + base + 4 * i + b] = value >> (8 * b) & 255
     h.mem = dict(mem)
     h.ref.mem = dict(mem)
-    loads: list[Op] = [PairOp("vle", vd=4 * g, addr=BASE + 128 * g) for g in range(8)]
+    loads: list[Op] = [
+        PairOp("vle", vd=4 * g, addr=BASE + group_bytes * g) for g in range(8)
+    ]
     await h.run(loads, lmul=4)
     h.events.clear()
     h.issued.clear()
@@ -461,12 +492,12 @@ async def execute(
         retired, skip, gap = trap
         rest = program[retired:]
         await h.trap(program[:retired], rest, skip, gap)
-    await h.run(rest, lmul=4)
+    await h.run(rest, lmul=lmul)
     assert [issue.word for issue in h.issued] == [op.insn() for op in h.arithmetic]
     assert h.flags == h.ref.flags, (h.flags, h.ref.flags)
     issued = list(h.issued)
     saves: list[Op] = [
-        PairOp("vse", vd=4 * g, addr=BASE + 8192 + 128 * g) for g in range(8)
+        PairOp("vse", vd=4 * g, addr=BASE + 8192 + group_bytes * g) for g in range(8)
     ]
     await h.run(saves, lmul=4)
     h.issued = issued
@@ -494,6 +525,18 @@ async def directed_conflicts(dut: Any) -> None:
     group = PairOp("vmv", vd=24, scalar=0x12233445)
     low = PairOp("and", vd=16, vs2=20)
     high = PairOp("sra", vd=20, vs2=20)
+    if int(dut.VLEN.value) == 512:
+        # Q4 panels have 32 rows even when a full m4 would have 64.
+        # Load and dump the entire VRF around each shorter program.
+        for first in (mac, scale, cvt):
+            for peer in (last, group, low, high):
+                h = await execute(dut, rng, [dot, first, peer], lmul=2)
+                assert h.issued[1].joins == h.paired
+                assert h.issued[2].beside == h.paired
+            h = await execute(
+                dut, rng, [dot, first, PairOp("dot_us", vd=0, vs2=first.vd)], lmul=2
+            )
+            assert not h.issued[2].beside
     # Program, whether an FP instruction joins, whether its last operation
     # may issue while the FP instruction is live.
     programs: dict[str, tuple[list[Op], bool, bool]] = {
@@ -556,9 +599,9 @@ async def dependency_event(dut: Any) -> None:
             # The dot drains first. The follower then waits for the FP
             # instruction alone, whether or not it needs the result.
             assert waits, label
-            assert events == (waits if overlap(follower, cvt) else 0), label
+            assert events == (waits if overlap(follower, cvt, h.ref.lmul) else 0), label
         else:
-            assert bool(events) == overlap(follower, cvt), label
+            assert bool(events) == overlap(follower, cvt, h.ref.lmul), label
 
 
 @cocotb.test()
@@ -569,13 +612,15 @@ async def trap_behind_blocked_write(dut: Any) -> None:
     dot = PairOp("dot_ss", vd=0, vs2=20, scalar=0x80817F01)
     last = PairOp("dot_us", vd=0, vs2=16, scalar=0x7F800105)
     paired = bool(int(dut.DOT_FP_PAIR.value))
-    # With 4-beat dots, 14 trailing dots keep the write port busy for about 50
-    # clocks in paired mode. In exclusive mode use 4 trailing dots so older
-    # stays well within the 16-entry VIQ while the conversion is live.
+    # The trailing dots keep the port busy through the last trap while
+    # letting the restart reach the head before the first pair drains. A
+    # conversion takes twice as long at 512, where a dot reads four or
+    # eight beats. Four dots fit behind it in exclusive mode.
+    repeats = 7 if int(dut.VLEN.value) == 256 else 40 // dot_reads(dut)
     older: list[Op] = [
         dot,
         PairOp("cvt", vd=4, vs2=4),
-        *([last, dot] * (7 if paired else 2)),
+        *([last, dot] * (repeats if paired else 2)),
     ]
     traps = ((0, 0, 5), (10, 10, 31), (26, 3, 1), (28, 0, 8), (29, 0, 17))
     for wait, gap, begin in traps:
@@ -611,12 +656,15 @@ async def write_limit(dut: Any) -> None:
     mac = PairOp("vfmacc", vd=8, vs1=4, vs2=12)
     load = PairOp("vle", vd=24, addr=BASE + 256)
     total: Counter[str] = Counter()
-    # Dots issue 4 clocks apart. Sweep scalar spacing behind mac to land a dot
+    reads = dot_reads(dut)
+    # A full dot reads four or eight beats. Sweep scalar spacing to land a dot
     # pop on the exact 32-clock starvation edge (issue_at_limit), place load
     # across the dot-count boundary so load reaches the VIQ head while starved
     # (memory_at_limit), and run scale behind continuous dots to verify multi-
     # register queueing in vec_fp_pair_queue (queued_writes).
-    for scalars in range(3, 8):
+    # A scalar inserted while the first dot is still reading need not
+    # move the next dot. Include a full period after that first read.
+    for scalars in range(3, 4 + 2 * reads if reads == 8 else 8):
         program: list[Op] = [dot, mac, *[PairOp("scalar")] * scalars]
         h = await execute(dut, rng, [*program, *[dot] * 20, load], delay=0)
         dut._log.info(
@@ -626,7 +674,7 @@ async def write_limit(dut: Any) -> None:
         if h.paired:
             assert h.max_waiting <= 2, h.max_waiting
         total.update(h.events)
-    for ndots in (16, 17, 18):
+    for ndots in (16, 17, 18) if reads == 4 else range(6, 19):
         h = await execute(
             dut,
             rng,
@@ -662,20 +710,17 @@ async def write_limit(dut: Any) -> None:
         assert bool(total["memory_before_limit"]) == h.paired, total
 
 
-# Each LMUL=4 dot reads one VLEN register per clock. The last read
-# traverses gm_read_q, MulStages and we_q. Issue resumes after the write.
-DOT_READS = 4
-ALONE = DOT_READS + 2 + 7 + 1 + 1
-# allow_join_q needs a stable head after the pop. late_join blocks a
-# multiply with an FP follower starting one clock after the last read.
-FIRST_JOIN = 2
-JOINS = ALONE - FIRST_JOIN
-LATE = ALONE - (DOT_READS + 1)
+def dot_reads(dut: Any) -> int:
+    """Count the read beats of a dot with four registers per operand."""
+    # Each multiplier lane takes a 64-bit element of the register.
+    return int(dut.VLEN.value) // (16 * int(dut.u_engine.u_int_exec.MUL_LANES.value))
 
 
 def fp_spacing(
     kind: str,
     *,
+    vlen: int,
+    reads: int,
     rolling: bool,
     lanes: int,
     dependent: bool,
@@ -693,12 +738,12 @@ def fp_spacing(
     # READ2 and CAPTURE, plus ADDRESS when the operand widths differ.
     registers = 4
     width = 2 if kind == "cvt" else lanes
-    beats = registers * (256 // 32) // width
+    beats = registers * (vlen // 32) // width
     refill = (registers - 1) * (3 + int(wide))
     next_issue = 4 + beats
     if not rolling or join_at is not None:
         next_issue += refill
-    elif width == 4:
+    elif vlen // 32 == 2 * width:
         # With only two beats per output register the first read-ahead
         # request must start before beat zero can launch.
         next_issue += 1
@@ -708,7 +753,7 @@ def fp_spacing(
     # A joined PRE can lose its first grant to the remaining dot read.
     # The pair holds both readers and independent followers through the
     # last write, any flags pulse, fp_idle and release of pair_fp_q.
-    lost_grant = int(join_at < DOT_READS)
+    lost_grant = int(join_at < reads)
     return next_issue + lost_grant + lane + int(bool(flags)) + 2
 
 
@@ -717,6 +762,13 @@ async def join_times(dut: Any) -> None:
     """Join a dot in each possible clock and time the next FP instruction."""
     start(dut)
     rng = random.Random(0x701)
+    vlen = int(dut.VLEN.value)
+    # gm_read_q, MulStages and the registered write follow the final read.
+    reads = dot_reads(dut)
+    alone = reads + 2 + 7 + 1 + 1
+    first_join = 2  # allow_join_q needs a stable head after the pop.
+    joins_available = alone - first_join
+    late = alone - (reads + 1)
     dot = PairOp("dot_ss", vd=0, vs2=20, scalar=0x80817F01)
     # Make the widening product exact so it drains without a flags pulse.
     ones = PairOp("vmv", vd=28, scalar=0x3C003C00)
@@ -732,23 +784,30 @@ async def join_times(dut: Any) -> None:
         for relation, source in (("dependent", first.vd), ("independent", 24)):
             second = PairOp("cvt", vd=24, vs2=source)
             program: list[Op] = [ones, *drain]
-            for scalars in range(JOINS + 2):
+            for scalars in range(joins_available + 2):
                 # Each scalar instruction delays the first FP one by a clock.
                 program += [dot, *[PairOp("scalar")] * scalars, first, second, *drain]
             h = await execute(dut, rng, program, delay=0)
             dependent = source == first.vd
             solo = fp_spacing(
-                first.kind, rolling=read_ahead, lanes=lanes, dependent=dependent
+                first.kind,
+                vlen=vlen,
+                reads=reads,
+                rolling=read_ahead,
+                lanes=lanes,
+                dependent=dependent,
             )
             delays = []
-            for scalars in range(JOINS + 2):
+            for scalars in range(joins_available + 2):
                 a, b, c = h.issued[1 + 3 * scalars :][:3]
-                joins = h.paired and scalars < JOINS - LATE * guarded
+                joins = h.paired and scalars < joins_available - late * guarded
                 assert (a.joins, b.joins, c.joins) == (False, joins, False)
-                offset = scalars + FIRST_JOIN
-                assert b.cycle - a.cycle == (offset if joins else ALONE)
+                offset = scalars + first_join
+                assert b.cycle - a.cycle == (offset if joins else alone)
                 spacing = fp_spacing(
                     first.kind,
+                    vlen=vlen,
+                    reads=reads,
                     rolling=read_ahead,
                     lanes=lanes,
                     dependent=dependent,
@@ -762,21 +821,23 @@ async def join_times(dut: Any) -> None:
                     c.cycle - b.cycle,
                     spacing,
                 )
-                delays.append(c.cycle - a.cycle - ALONE - solo)
+                delays.append(c.cycle - a.cycle - alone - solo)
             dut._log.info("%s, %s: next delayed by %s", first.kind, relation, delays)
         # Any other next instruction leaves the last ten clocks as they are: a
         # second dot in the queue, or a load, which waits outside it.
         for other in (dot, PairOp("vle", vd=16, addr=BASE)):
             program = [ones, *drain]
-            for scalars in range(JOINS - LATE, JOINS):
+            for scalars in range(joins_available - late, joins_available):
                 program += [dot, *[PairOp("scalar")] * scalars, first, other, *drain]
             h = await execute(dut, rng, program, delay=0)
             length = 3 if other is dot else 2  # A load is not in h.issued.
-            for index, scalars in enumerate(range(JOINS - LATE, JOINS)):
+            for index, scalars in enumerate(
+                range(joins_available - late, joins_available)
+            ):
                 a, b = h.issued[1 + length * index :][:2]
                 assert (a.joins, b.joins) == (False, h.paired), (other.kind, scalars)
                 assert b.cycle - a.cycle == (
-                    scalars + FIRST_JOIN if h.paired else ALONE
+                    scalars + first_join if h.paired else alone
                 )
 
 
@@ -810,6 +871,7 @@ async def three_options(dut: Any) -> None:
                 assert h.flushed == (flush and shares), label
     assert bool(total["join"]) == bool(total["both_launch"]) == h.paired
     assert bool(total["read_ahead"]) == bool(int(dut.FP_ROLLING.value))
+    assert not total["bf16_read_ahead"]  # Four lanes use ordinary read-ahead.
 
 
 def random_program(rng: random.Random, length: int) -> list[Op]:
@@ -898,6 +960,95 @@ async def random_programs(dut: Any) -> None:
             assert total.get(event), event
     else:
         assert not any(total.get(event) for event in events)
+
+
+def resize(op: Op, rng: random.Random) -> Op:
+    """Give half of the sharing forms a 32-result panel on any even register."""
+    if op.kind not in (*DOTS, *BYTES, *FP, "vmv") or rng.random() < 0.5:
+        return op
+    vd, vs1, vs2 = ((r & ~3) + rng.choice((0, 2)) for r in (op.vd, op.vs1, op.vs2))
+    if op.kind == "vmv":
+        vs2 = 0
+    elif op.kind == "scale" and vs2 == vd:
+        vs2 += 1  # The narrow source may overlap only the upper half.
+    assert isinstance(op, PairOp)
+    return replace(op, vd=vd, vs1=vs1, vs2=vs2, rows=2)
+
+
+@cocotb.test()
+async def mixed_panels(dut: Any) -> None:
+    """Share the ports between a 64-result and a 32-result instruction."""
+    start(dut)
+    if int(dut.VLEN.value) != 512:
+        return
+    rng = random.Random(0x3264)
+    dot = PairOp("dot_ss", vd=0, vs2=20, scalar=0x80817F01)
+    last = PairOp("dot_us", vd=0, vs2=16, scalar=0x7F800105)
+    joined: Counter[tuple[int, int]] = Counter()
+    for first in (
+        PairOp("cvt", vd=4, vs2=4),
+        PairOp("vfmacc", vd=8, vs1=4, vs2=12),
+        PairOp("scale", vd=12, vs2=28, scalar=0xFFFFFFFFFFFF3555),
+    ):
+        # The peer that follows is disjoint, or reads registers 2 and 3 of the
+        # FP destination, which only the 64-result form writes.
+        upper = PairOp("dot_us", vd=0, vs2=first.vd + 2, scalar=3)
+        for sizes in itertools.product((2, 4), repeat=2):
+            for peer, clear in ((last, True), (upper, sizes[1] == 2)):
+                program: list[Op] = [
+                    replace(dot, rows=sizes[0]),
+                    replace(first, rows=sizes[1]),
+                    replace(peer, rows=2),
+                ]
+                h = await execute(dut, rng, program)
+                assert h.issued[1].joins == h.paired, (first.kind, sizes)
+                assert h.issued[2].beside == (h.paired and clear), (first.kind, sizes)
+    total: Counter[str] = Counter()
+    for seed in range(8):
+        rng = random.Random(0x6432 + seed)
+        flush = seed % 4 == 3
+        program = [resize(op, rng) for op in random_program(rng, 40)]
+        if flush:
+            program += [replace(dot, rows=2), PairOp("cvt", vd=4, vs2=4), last]
+        delay = rng.choice((None, None, 0, 9, 40))
+        h = await execute(dut, rng, program, flush=flush, delay=delay)
+        total.update(h.events)
+        total["flush"] += h.flushed
+        running = 0
+        for op, issue in zip(h.arithmetic, h.issued):
+            if op.kind in DOTS:
+                running = rows_of(op, 4)
+            elif issue.joins:
+                joined[running, rows_of(op, 4)] += 1
+    dut._log.info("Joined sizes (dot, FP): %s, %s", dict(joined), dict(total))
+    if h.paired:
+        assert all(joined[a, b] for a, b in itertools.product((2, 4), repeat=2))
+        assert total["flush"] and total["peer_group"] and total["deferred_write"]
+
+
+@cocotb.test()
+async def partial_panels(dut: Any) -> None:
+    """Join only instructions that fill their registers with 32 or 64 results."""
+    start(dut)
+    if int(dut.VLEN.value) != 512:
+        return
+    rng = random.Random(0x5170)
+    dot = PairOp("dot_ss", vd=0, vs2=20, scalar=0x80817F01)
+    last = PairOp("dot_us", vd=0, vs2=16, scalar=0x7F800105)
+    sizes = ((4, 32), (4, 48), (4, 63), (2, 16))
+    for first in (
+        PairOp("cvt", vd=4, vs2=4),
+        PairOp("vfmacc", vd=8, vs1=4, vs2=12),
+        PairOp("scale", vd=12, vs2=28, scalar=0xFFFFFFFFFFFF3555),
+    ):
+        for rows, length in sizes:
+            partial = replace(first, rows=rows, length=length)
+            h = await execute(dut, rng, [dot, partial, last])
+            assert not h.issued[1].joins, (first.kind, rows, length)
+        for rows, length in sizes:
+            partial = replace(dot, rows=rows, length=length)
+            h = await execute(dut, rng, [partial, first, last])
+            assert not h.issued[1].joins, ("dot", first.kind, rows, length)
 
 
 @cocotb.test()

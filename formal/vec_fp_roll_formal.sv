@@ -19,6 +19,7 @@
 // Distinct per-row values cross two actual read registers. A single
 // operation never rereads a written destination word.
 module vec_fp_roll_formal #(
+    parameter int unsigned VLEN = 256,
     parameter bit LOCAL_CHECK = 0,
     parameter int SHAPE = -1,
     parameter int unsigned LANES = 2
@@ -28,9 +29,13 @@ module vec_fp_roll_formal #(
     input logic [LANES-1:0] block,
     input logic [3:0] geometry,
     input logic [1:0] delay_choice,
-    input logic [7:0] length,
-    input logic [255:0] mask
+    input logic [$clog2(VLEN)-1:0] length,
+    input logic [VLEN-1:0] mask
 );
+  localparam int unsigned ByteBits = $clog2(VLEN / 8);
+  localparam int unsigned RollBits = $clog2(VLEN / 32);
+  localparam int unsigned ElemBits = $clog2(VLEN);
+  localparam int unsigned Drain = 140 + (VLEN - 256) / 4;
   logic [3:0] shape;
   logic [1:0] delay;
   logic [1:0] sew, aw_w, bw_w, dest;
@@ -113,23 +118,28 @@ module vec_fp_roll_formal #(
       end
     endcase
   end
-  wire [7:0] epw = 8'd32 >> dest;
-  wire [7:0] maximum = epw << 3;
-  wire [7:0] vl = LOCAL_CHECK ? (length <= maximum ? length : maximum) : maximum - 1;
-  wire [255:0] v0 = LOCAL_CHECK ? mask : {32{8'hf3}};
+  wire [ElemBits-1:0] epw = ElemBits'(VLEN / 8) >> dest;
+  wire [ElemBits-1:0] maximum = epw << 3;
+  wire [ElemBits-1:0] vl = LOCAL_CHECK ? (length <= maximum ? length : maximum) : maximum - 1;
+  wire [VLEN-1:0] v0 = LOCAL_CHECK ? mask : {VLEN / 8{8'hf3}};
   logic past = 0;
   wire rst = !past || (LOCAL_CHECK && reset);
   logic [7:0] t;
   wire valid = !rst && t == 0;
+  // The two-lane 512-bit crossings fall between the fixed stall
+  // patterns. Let the geometry cover also block individual beats of
+  // the first double-precision row. Keep all four fixed BMC schedules.
+  wire cross_stall = VLEN == 512 && LANES == 2 && SHAPE < 0 && vec_pkg::FpRolling &&
+      delay == 0 && t >= 5 && t <= 9 && block[0];
   wire [LANES-1:0] stalls = LOCAL_CHECK ? block :
-      ((delay == 1 && t >= 4 && t <= 5) || (delay == 2 && t == 5) ||
+      (cross_stall || (delay == 1 && t >= 4 && t <= 5) || (delay == 2 && t == 5) ||
        (delay == 3 && (t == 7 || (t >= 10 && t < 13)))) ? {LANES{1'b1}} : '0;
   logic [3:0][4:0] addr;
-  logic [3:0][255:0] rf, fabric;
+  logic [3:0][VLEN-1:0] rf, fabric;
   logic ready, we, idle;
   wire [31:0] insn = {f6_s, 1'b0, 5'd8, vs1_s, f3_s, 5'd16, 7'h57};
-  function automatic logic [255:0] row(input logic [4:0] r);
-    return {16{11'd0, r}};
+  function automatic logic [VLEN-1:0] row(input logic [4:0] r);
+    return {VLEN / 16{11'd0, r}};
   endfunction
   always_ff @(posedge clk) begin
     for (int n = 0; n < 3; n++) rf[n] <= row(addr[n]);
@@ -137,7 +147,7 @@ module vec_fp_roll_formal #(
     fabric <= rf;
   end
   vec_fp_exec #(
-      .VLEN(256),
+      .VLEN(VLEN),
       .LANES(LANES),
       .VRF_REG_DATA(1),
       .PREDECODED_OVERLAP(1),
@@ -174,10 +184,10 @@ module vec_fp_roll_formal #(
   );
 
   wire step = dut.issue_q && (dut.stream_active_q == 0 || dut.stream_launch);
-  wire [2:0] due_pair = (dut.last_pair_q == 3'd0) ? 3'd0 : (dut.last_pair_q - 3'd1);
+  wire [RollBits-1:0] due_pair = dut.last_pair_q == '0 ? '0 : (dut.last_pair_q - 1'b1);
   wire at_due = dut.roll_q && dut.issue_q && dut.group_q < dut.last_group_q &&
       dut.pair_q == due_pair;
-  wire cancel = at_due && (dut.last_pair_q <= 3'd1) && !step;
+  wire cancel = at_due && (dut.last_pair_q <= 1) && !step;
   always @(posedge clk) begin
     past <= 1;
     if (rst) begin
@@ -185,7 +195,7 @@ module vec_fp_roll_formal #(
       delay <= delay_choice;
     end
     if (rst) t <= 0;
-    else if (t < 200) t <= t + 1;
+    else if (t < (VLEN == 512 ? 216 : 200)) t <= t + 1;
     if (past) begin
       p_step : assert (dut.stream_step == step);
       p_issue : assert (dut.issue_q == (dut.state == 15));
@@ -193,9 +203,9 @@ module vec_fp_roll_formal #(
       // could disagree with the shared decision. Prove the relation on
       // every edge so that a missed take also holds every data slice.
       p_due :
-      assert (dut.due_q == {3{at_due}} && dut.slice_due_q == {24{at_due}} &&
-              (!dut.roll_q || dut.slice_word_q == {24{dut.expected_word_q}}) &&
-              dut.slice_load == {24{dut.capture || dut.roll_swap}});
+      assert (dut.due_q == {3{at_due}} && dut.slice_due_q == {3 * (VLEN / 32) {at_due}} &&
+              (!dut.roll_q || dut.slice_word_q == {3 * (VLEN / 32) {dut.expected_word_q}}) &&
+              dut.slice_load == {3 * (VLEN / 32) {dut.capture || dut.roll_swap}});
       p_cancel : assert (dut.roll_cancel == cancel);
       p_take : assert (dut.roll_swap == (at_due && step && dut.current_match));
       p_force : assert (!dut.force_addr_q || (!dut.step_registers && !dut.roll_q));
@@ -240,8 +250,11 @@ module vec_fp_roll_formal #(
         p_phase : assert (dut.pre_q == (dut.state == 1) && dut.snap_q == (dut.state == 3));
         p_size :
         assert (!(dut.roll_q || dut.roll_retry_q) ||
-            (LANES == 4 ? (dut.last_pair_q inside {0, 1, 3, 7}) :
-             (dut.last_pair_q inside {1, 3, 7})));
+            (VLEN == 512 ?
+             (LANES == 4 ? (dut.last_pair_q inside {1, 3, 7, 15}) :
+                           (dut.last_pair_q inside {3, 7, 15})) :
+             (LANES == 4 ? (dut.last_pair_q inside {0, 1, 3, 7}) :
+                           (dut.last_pair_q inside {1, 3, 7}))));
         // None of these shapes is BF16. In the two-lane model a stale
         // installed BF16 row could otherwise bypass the address rebuild
         // indefinitely in an arbitrary induction state.
@@ -253,26 +266,26 @@ module vec_fp_roll_formal #(
     end
   end
   if (!LOCAL_CHECK) begin : g_walk
-    logic [7:0] idx, launches;
+    logic [ElemBits-1:0] idx, launches;
     logic canceled;
     wire op_4 = (LANES == 4) && (shape != 4'd6);
-    wire [7:0] step_w = op_4 ? 8'd4 : 8'd2;
+    wire [ElemBits-1:0] step_w = op_4 ? 8'd4 : 8'd2;
     // Ordinary masked reads skip empty pairs. In the repeated f3 mask
     // each hole is exactly one pair, followed by two active elements.
     // Rolling reads visit every position even after a canceled request.
-    wire [7:0] next_idx = idx + step_w;
+    wire [ElemBits-1:0] next_idx = idx + step_w;
     wire skip_pair = !vec_pkg::FpRolling && !op_4 && next_idx < vl && !(|v0[next_idx+:2]);
     // The final partial pair keeps its low element, so every mask byte
     // contributes three launches in the ordinary two-lane walks.
     wire count_ok = vec_pkg::FpRolling || launches == (maximum >> 3) * 8'd3;
-    wire [7:0] word_index = idx >> (5 - dest);
-    wire [7:0] a_index = idx >> (5 - aw_w);
-    wire [7:0] b_index = idx >> (5 - bw_w);
-    wire [7:0] pair_index = (idx & (epw - 1)) >> (op_4 ? 2 : 1);
+    wire [ElemBits-1:0] word_index = idx >> (ByteBits - dest);
+    wire [ElemBits-1:0] a_index = idx >> (ByteBits - aw_w);
+    wire [ElemBits-1:0] b_index = idx >> (ByteBits - bw_w);
+    wire [ElemBits-1:0] pair_index = (idx & (epw - 1)) >> (op_4 ? 2 : 1);
     logic [LANES-1:0] live;
     always_comb begin
       for (int k = 0; k < int'(LANES); k++) begin
-        live[k] = (k < 2 || op_4) && (idx + 8'(k) < vl) && v0[idx+8'(k)];
+        live[k] = (k < 2 || op_4) && (idx + ElemBits'(k) < vl) && v0[idx+ElemBits'(k)];
       end
     end
     wire [63:0] a_mask = aw_w == 1 ? 64'hffff : aw_w == 2 ? 64'hffffffff : '1;
@@ -318,7 +331,7 @@ module vec_fp_roll_formal #(
           p_b : assert (!uses_b_s || addr[1] == 24 + (dut.addr_tag_q.word_idx >> (dest - bw_w)));
           p_d : assert (addr[2] == 16 + dut.addr_tag_q.word_idx);
         end
-        p_drain : assert (t < 140 || (idx == maximum && count_ok && idle && !we));
+        p_drain : assert (t < Drain || (idx == maximum && count_ok && idle && !we));
         c_q2 : cover (dest == 3 && dut.issue_q && word_index == 7);
         c_q4 : cover (dest == 2 && dut.issue_q && word_index == 7);
         c_q8 : cover (dest == 1 && dut.issue_q && word_index == 7);
@@ -331,26 +344,36 @@ module vec_fp_roll_formal #(
         cover (LANES == 4 ? (step && idx + step_w > vl && (|live)) :
                (step && live == 1 && idx + 1 == vl));
         if (vec_pkg::FpRolling) begin
-          c_cancel : cover (cancel);
+          // A two-lane 512-bit row always has at least four beats.
+          // Its due request survives a stall. Four lanes still test cancellation.
+          if (VLEN == 512 && LANES == 2) begin
+            c_hold_long : cover (at_due && !step && !cancel);
+            c_resume : cover ($past(at_due && !step) && dut.roll_swap);
+          end else begin
+            c_cancel : cover (cancel);
+            c_recovery : cover (canceled && dut.state == 7);
+          end
           c_cross_wait : cover (dut.roll_q && dut.swapped_q && !step);
-          c_recovery : cover (canceled && dut.state == 7);
           if (SHAPE < 0) begin
             c_double :
             cover (shape == 4 && dut.roll_q &&
-                   (LANES == 4 ? dut.roll_single : dut.roll_short) &&
+                   (VLEN == 512 ? (LANES == 4 ? dut.roll_short : !dut.roll_short) :
+                    (LANES == 4 ? dut.roll_single : dut.roll_short)) &&
                    dut.issue_q && word_index == 7);
             c_vfmadd :
             cover (shape == 5 && dut.roll_q &&
-                   (LANES == 4 ? dut.roll_short : 1'b1) &&
+                   (dut.roll_short == (VLEN == 256 && LANES == 4)) &&
                    dut.issue_q && word_index == 7);
             c_vfcvt : cover (shape == 6 && dut.roll_q && dut.issue_q && word_index == 7);
             c_vfwadd_wf :
             cover (shape == 7 && dut.roll_q &&
-                   (LANES == 4 ? dut.roll_single : dut.roll_short) &&
+                   (VLEN == 512 ? (LANES == 4 ? dut.roll_short : !dut.roll_short) :
+                    (LANES == 4 ? dut.roll_single : dut.roll_short)) &&
                    dut.issue_q && word_index == 7);
             c_vfwadd_wv :
             cover (shape == 8 && dut.roll_q &&
-                   (LANES == 4 ? dut.roll_single : dut.roll_short) &&
+                   (VLEN == 512 ? (LANES == 4 ? dut.roll_short : !dut.roll_short) :
+                    (LANES == 4 ? dut.roll_single : dut.roll_short)) &&
                    dut.issue_q && word_index == 7);
           end
         end
@@ -363,6 +386,7 @@ endmodule
 // samples it exactly once, so these four walks exhaust the same inputs.
 // Keep arbitrary backpressure in the local proof and free cover choices.
 module vec_fp_roll_walk_formal #(
+    parameter int unsigned VLEN = 256,
     parameter int SHAPE = 0,
     parameter int unsigned LANES = 2
 ) (
@@ -370,11 +394,12 @@ module vec_fp_roll_walk_formal #(
     reset,
     input logic [LANES-1:0] block,
     input logic [3:0] geometry,
-    input logic [7:0] length,
-    input logic [255:0] mask
+    input logic [$clog2(VLEN)-1:0] length,
+    input logic [VLEN-1:0] mask
 );
   for (genvar k = 0; k < 4; k++) begin : g_delay
     vec_fp_roll_formal #(
+        .VLEN (VLEN),
         .SHAPE(SHAPE),
         .LANES(LANES)
     ) walk (

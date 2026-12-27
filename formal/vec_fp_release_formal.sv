@@ -139,7 +139,7 @@ module vec_fp_release_formal #(
     parameter int unsigned LANES = (VLEN >= 256) ? 4 : 2,
     parameter bit VRF_REG_DATA = 1'b1,
     // The two options that change when the executor reads registers. Each
-    // needs VLEN 256.
+    // needs a supported row width.
     parameter bit ROLLING = 1'b0,
     parameter bit PAIR = 1'b0
 ) (

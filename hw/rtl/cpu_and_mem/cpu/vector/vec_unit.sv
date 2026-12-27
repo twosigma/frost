@@ -38,26 +38,26 @@
       words eight bytes apart inside one page is a span too.
 */
 module vec_unit #(
-    parameter  int unsigned VLEN            = 256,
-    parameter  bit          CACHED_TIER_EN  = 1'b1,
+    parameter int unsigned VLEN = 256,
+    parameter bit CACHED_TIER_EN = 1'b1,
     // 0 keeps one command in vec_vmu at a time (comparison configuration)
-    parameter  bit          VMU_CONCURRENT  = 1'b1,
-    parameter  bit          FP_ROLLING      = vec_pkg::FpRolling,
+    parameter bit VMU_CONCURRENT = 1'b1,
+    parameter bit FP_ROLLING = vec_pkg::FpRolling,
     // Issue an eligible FP instruction beside a live packed dot
-    parameter  bit          DOT_FP_PAIR     = vec_pkg::DotFpPair,
-    localparam bit          Pair            = DOT_FP_PAIR && VLEN == 256 && riscv_pkg::VectorDot4,
+    parameter bit DOT_FP_PAIR = vec_pkg::DotFpPair,
+    localparam bit Pair = DOT_FP_PAIR && (VLEN == 256 || VLEN == 512) && riscv_pkg::VectorDot4,
     // 1 lets a retired load read memory beside older vector arithmetic
-    parameter  bit          EARLY_LOAD      = vec_pkg::EarlyLoad,
+    parameter bit EARLY_LOAD = vec_pkg::EarlyLoad,
     // 1 runs a stride-8 word load inside one page as a span
-    parameter  bit          STRIDE_SPAN     = vec_pkg::StrideSpan,
+    parameter bit STRIDE_SPAN = vec_pkg::StrideSpan,
     // Reuse a memory context, and free a load's registers, one cycle earlier
-    parameter  bit          FAST_TURN       = vec_pkg::FastTurn,
-    parameter  int unsigned VECTOR_FP_LANES = (VLEN >= 256) ? 4 : 2,
-    localparam int unsigned XLEN            = riscv_pkg::XLEN,
-    localparam int unsigned TagW            = riscv_pkg::ReorderBufferTagWidth,
-    localparam int unsigned VmtIdxW         = $clog2(riscv_pkg::VmtDepth),
-    localparam int unsigned SegW            = 1 + riscv_pkg::VmtPpnBits + 14,
-    localparam int unsigned PhysAddrBits    = riscv_pkg::PhysAddrBits
+    parameter bit FAST_TURN = vec_pkg::FastTurn,
+    parameter int unsigned VECTOR_FP_LANES = (VLEN >= 256) ? 4 : 2,
+    localparam int unsigned XLEN = riscv_pkg::XLEN,
+    localparam int unsigned TagW = riscv_pkg::ReorderBufferTagWidth,
+    localparam int unsigned VmtIdxW = $clog2(riscv_pkg::VmtDepth),
+    localparam int unsigned SegW = 1 + riscv_pkg::VmtPpnBits + 14,
+    localparam int unsigned PhysAddrBits = riscv_pkg::PhysAddrBits
 ) (
     input  logic                                                 i_clk,
     input  logic                                                 i_rst,
@@ -906,7 +906,7 @@ module vec_unit #(
     logic [ 4:0] unused_rounding;
     logic [ 5:0] f6;
     logic [ 2:0] f3;
-    logic mul, red, eligible, full32;
+    logic mul, red, eligible, full32, full16, full8;
     logic [15:0] beats_m1;
     {insn, unused_scalar, vl, vtype, start, unused_rounding} = cpush_entry_q;
     f6 = insn[31:26];
@@ -926,21 +926,25 @@ module vec_unit #(
     push_stream.wide = f6[5:3] == 3'b111;
     push_stream.vd = insn[11:7];
     push_stream.single = beats_m1 == 0;
-    // Every sharing form is unmasked and starts at zero. All but the byte
-    // AND, the byte shift and the FP16 product run at e32, m4, vl 32.
+    // A full m4 panel uses four destination rows. A 32-result panel
+    // also fits two whole rows at VLEN 512. No partial row may join.
     eligible = Pair && insn[6:0] == riscv_pkg::OPC_OP_V && insn[25] && !vtype[8] && start == 0 &&
         !riscv_pkg::vector_bf16(insn);
-    full32 = vtype[5:0] == 6'b010_010 && vl == 32;
+    full32 = (vtype[5:0] == 6'b010_010 && vl == 16'(VLEN / 8)) ||
+        (VLEN == 512 && vtype[5:0] == 6'b010_001 && vl == 32);
+    full16 = (vtype[5:0] == 6'b001_001 && vl == 16'(VLEN / 8)) ||
+        (VLEN == 512 && vtype[5:0] == 6'b001_000 && vl == 32);
+    full8 = (vtype[5:0] == 6'b000_010 && vl == 16'(VLEN / 2)) ||
+        (VLEN == 512 && vtype[5:0] == 6'b000_001 && vl == 128);
     push_pair.dot = eligible && push_class == ClassW'(3'b001) && full32 && f3 == 6 &&
         (f6 == 6'h2c || f6 == 6'h2e) && push_stream.valid && push_stream.mul &&
         push_stream.late_z_mac && !push_stream.wide;
     push_pair.cvt = eligible && push_class == ClassW'(3'b010) && full32 && f3 == 1 && f6 == 6'h12 &&
         insn[19:15] == 5'd3;
     push_pair.fma = eligible && push_class == ClassW'(3'b010) && full32 && f3 == 1 && f6 == 6'h2c;
-    push_pair.scale = eligible && push_class == ClassW'(3'b010) && vtype[5:0] == 6'b001_001 &&
-        vl == 32 && f3 == 5 && f6 == 6'h38;
+    push_pair.scale = eligible && push_class == ClassW'(3'b010) && full16 && f3 == 5 && f6 == 6'h38;
     push_pair.grp = eligible && push_class == ClassW'(3'b000) &&
-        ((vtype[5:0] == 6'b000_010 && vl == 128 && f3 == 3 && (f6 == 6'h09 || f6 == 6'h29)) ||
+        ((full8 && f3 == 3 && (f6 == 6'h09 || f6 == 6'h29)) ||
          (full32 && f3 == 4 && f6 == 6'h17 && insn[24:20] == 0));
   end
 
@@ -1382,7 +1386,7 @@ module vec_unit #(
   logic pmu_head_active, pmu_head_wait, pmu_head_run, pmu_vmu_wait;
 
   vec_engine #(
-      .FP_ROLLING           (FP_ROLLING && VLEN == 256),
+      .FP_ROLLING           (FP_ROLLING && (VLEN == 256 || VLEN == 512)),
       .DOT_FP_PAIR          (Pair),
       .VLEN                 (VLEN),
       .VECTOR_FP_LANES      (VECTOR_FP_LANES),
@@ -2108,7 +2112,7 @@ module vec_unit #(
   // replacement uses the arriving masks only on the advanced path.
   function automatic logic next_overlap(input logic stay, input logic advance,
                                         input logic incoming);
-    if (FP_ROLLING && VLEN == 256) begin
+    if (FP_ROLLING && (VLEN == 256 || VLEN == 512)) begin
       next_overlap = pop ? ((push && count_q == 1) ? incoming : advance) :
                            ((push && count_q == 0) ? incoming : stay);
     end else begin

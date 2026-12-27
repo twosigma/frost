@@ -171,10 +171,10 @@ def test_options_belong_to_h6(h, option):
         ({"dot_pair": 1}, "has_dot_pair"),
         ({"bf16": 1}, "has_bf16"),
         ({"bf16": 1, "bf16_rolling": 1}, "has_bf16"),
-        # The logic exists only at 256 bits.
+        # Unsupported execution widths.
         ({"rolling": 1, "width": 128}, None),
-        ({"rolling": 0, "width": 512}, None),
-        ({"dot_pair": 1, "width": 512}, None),
+        ({"rolling": 0, "width": 128}, None),
+        ({"dot_pair": 1, "width": 128}, None),
         ({"bf16": 1, "bf16_rolling": 1, "width": 128}, None),
         # BF16 rolling needs the conversions.
         ({"bf16_rolling": 0}, None),

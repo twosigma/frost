@@ -2,8 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_due_bf16_cover]": {
     "seconds": 92.628,
     "source": "local-vec-fp-refill",
-    "memory_peak_bytes": 686571520,
-    "memory_source": "local-vec-fp-refill",
+    "memory_peak_bytes": 857835111,
+    "memory_source": "local-vector-fp-512-combined",
     "observations": [
       {
         "seconds": 64,
@@ -15,6 +15,18 @@
         "source": "local-vec-bf16-narrow",
         "memory_peak_bytes": 557588480,
         "memory_source": "local-vec-bf16-narrow"
+      },
+      {
+        "seconds": 92.628,
+        "source": "local-vec-fp-refill",
+        "memory_peak_bytes": 686571520,
+        "memory_source": "local-vec-fp-refill"
+      },
+      {
+        "seconds": 83.279,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 857835111,
+        "memory_source": "local-vector-fp-512-combined"
       }
     ]
   }

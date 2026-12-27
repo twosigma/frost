@@ -1,0 +1,28 @@
+{
+  "tests/test_run_formal.py::test_vec_fp_512[vec_fp_release-pair_cover]": {
+    "seconds": 79.682,
+    "source": "local-vector-fp-512-combined",
+    "memory_peak_bytes": 869985485,
+    "memory_source": "local-vector-fp-512-combined",
+    "observations": [
+      {
+        "seconds": 74.1,
+        "source": "local-vec-fp-512",
+        "memory_peak_bytes": 720097280,
+        "memory_source": "local-vec-fp-512"
+      },
+      {
+        "seconds": 79.682,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 869985485,
+        "memory_source": "local-vector-fp-512-combined"
+      },
+      {
+        "seconds": 76.423,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 850683495,
+        "memory_source": "local-vector-fp-512-combined"
+      }
+    ]
+  }
+}

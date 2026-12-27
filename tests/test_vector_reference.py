@@ -457,6 +457,7 @@ def test_fp_transcript(vlen: int, tmp_path: Path) -> None:
     assert [int(row[1]) for row in rows] == list(range(5))
     assert [int(row[2], 16) for row in rows] == [16, 0, 0, 24, 24]
     elements = 32 if vlen == 512 else 16
+    middle = elements // 2
     for ordinal, row in enumerate(rows):
         assert len(row) == 4 + elements // 2 and int(row[3], 16) == 0
         group = [
@@ -464,10 +465,11 @@ def test_fp_transcript(vlen: int, tmp_path: Path) -> None:
             for word in row[4:]
             for shift in (0, 32)
         ]
-        assert [group[i] for i in (1, 3, 4, 6, *range(9, elements))] == [
-            0xA5000000 | i for i in (1, 3, 4, 6, *range(9, elements))
-        ]
-        active = [group[i] for i in (0, 2, 5, 7, 8)]
+        enabled = (0, 2, 5, 7, middle)
+        for i, value in enumerate(group):
+            if i not in enabled:
+                assert value == 0xA5000000 | i
+        active = [group[i] for i in enabled]
         if ordinal in (1, 4):
             assert active == [0x40800000] * 5
         else:
@@ -476,6 +478,12 @@ def test_fp_transcript(vlen: int, tmp_path: Path) -> None:
             ]
     assert rows[2][4:] == rows[3][4:]
     assert rows[1][4:] == rows[4][4:]
+    trains = [line.split() for line in output.splitlines() if line.startswith("RAND ")]
+    assert [int(row[1]) for row in trains] == list(range(10))
+    for trial, row in enumerate(trains):
+        assert middle < int(row[2]) <= elements
+        assert int(row[3], 16) >> 5 == trial % 5 and int(row[4], 16) == 0
+        assert len(row) == 5 + elements
 
 
 def test_fp_program_negative_control(tmp_path: Path) -> None:

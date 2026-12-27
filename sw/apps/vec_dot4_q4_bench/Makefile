@@ -12,8 +12,8 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Packed 4-bit matrix-vector benchmark with two kernels at VLEN 256 and one
-# at VLEN 512. The benchmark checks scalar results and times two matrices in DDR.
+# Packed 4-bit matrix-vector kernels, checked against a scalar reference
+# and timed on two matrices in cached DDR. Build for VLEN 256 or 512.
 SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c
 EXTRA_ASM_SRC := q4_kernels.S ../vec_dot_macs/panels.S
 INCLUDE_DIR := ../vec_common
@@ -21,8 +21,25 @@ FROST_MARCH_EXTENSIONS := imafdcv_zicsr_zicntr_zifencei_zfhmin_zvfh_zvl256b
 # The reference stays scalar.
 APP_TUNE_FLAGS := -fno-tree-vectorize
 
-# Kernel to time. auto times both at startup and uses the faster one. both
-# reports the two side by side.
+# The loader supplies VEC_VLEN in EXTRA_CFLAGS.
+ifneq ($(filter -DVEC_VLEN=%,$(EXTRA_CFLAGS)),)
+LOADER_VLEN := $(patsubst -DVEC_VLEN=%,%,$(filter -DVEC_VLEN=%,$(EXTRA_CFLAGS)))
+VLEN ?= $(LOADER_VLEN)
+ifneq ($(VLEN),$(LOADER_VLEN))
+$(error VLEN and VEC_VLEN disagree)
+endif
+else
+VLEN ?= 256
+override EXTRA_CFLAGS += -DVEC_VLEN=$(VLEN)
+endif
+ifneq ($(VLEN),256)
+ifneq ($(VLEN),512)
+$(error VLEN must be 256 or 512)
+endif
+endif
+
+# Kernel to time. auto times each at startup and uses the fastest.
+# both reports all kernels for this width.
 FROST_Q4_KERNEL ?= auto
 # Compare the whole value: make's word functions would ignore blanks around a
 # name, which main.c would then not recognize.
