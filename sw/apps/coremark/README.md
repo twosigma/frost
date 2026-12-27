@@ -135,6 +135,9 @@ iterations, time and CRCs. The four reference
 CRCs cover the seed, list, matrix and state in that order. The final CRC
 also depends on the iteration count. The [runner options](../../../fpga/README.md#coremark-results)
 cover comparisons and partial records.
+The publisher checks the effective optimization level, the profile setting and
+the build defines before updating the record and guides. Include paths and
+linker scripts can contain text that resembles a compiler option.
 
 The full X3 command writes `sw/apps/coremark/coremark-results-x3.json` on
 success. The single-pair command writes

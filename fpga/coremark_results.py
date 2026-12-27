@@ -93,16 +93,21 @@ def _vector_extension(ext: str) -> bool:
     return ext.startswith("zv") or (not ext.startswith(("z", "s", "x")) and "v" in ext)
 
 
-def _check_flags(variant: str, flags: str, extra: list[str]) -> None:
+def _check_flags(variant: str, args: list[str], extra: list[str]) -> None:
     """Reject compiler overrides that would mislabel a comparison."""
     mode = variant.split("-", 1)[1]
     plain = mode in ("o3", "o3-rvc")
     arch = "-march=rv64imafdc_" if mode == "o3-rvc" else "-march=rv64imafd_"
-    args = shlex.split(flags)
     combined = args + extra
     targets = [arg for arg in args if arg.startswith("-march=")]
-    # The reporting line lists the extra options last. GCC uses the last -O.
+    # Extra options follow the common flags. GCC uses the final -O setting
+    # and the final explicit branch-probability setting.
     optimizations = [arg for arg in combined if arg.startswith("-O")]
+    branch_options = [
+        arg
+        for arg in combined
+        if arg in ("-fbranch-probabilities", "-fno-branch-probabilities")
+    ]
     if (
         "-O3" not in args
         or optimizations[-1] != "-O3"
@@ -113,15 +118,23 @@ def _check_flags(variant: str, flags: str, extra: list[str]) -> None:
         or any(arg.startswith("-march=") for arg in extra)
         or (variant.startswith("linux-") and "-static" not in args)
         or ("-fbranch-probabilities" in args) != (mode == "pgo")
-        or (mode != "pgo" and "-fbranch-probabilities" in extra)
+        or (mode == "pgo" and branch_options[-1] != "-fbranch-probabilities")
+        or (
+            mode != "pgo"
+            and any(
+                arg == "-fbranch-probabilities"
+                or arg.startswith(("-fprofile-", "-fauto-profile"))
+                for arg in combined
+            )
+        )
         or any(arg == "-flto" or arg.startswith("-flto=") for arg in combined)
         or ("-mtune=generic-ooo" in args) != (not plain)
         or ("-funroll-loops" in args) != (not plain)
     ):
         raise ValueError(f"compiler flags disagree with {variant}")
     if plain and any(
-        arg in ("-funroll-loops", "-fbranch-probabilities")
-        or arg.startswith(("-mtune", "--param", "-fira-", "-fselective-", "-fprofile-"))
+        arg == "-funroll-loops"
+        or arg.startswith(("-mtune", "--param", "-fira-", "-fselective-"))
         for arg in combined
     ):
         raise ValueError("unexpected tuning in plain -O3")
@@ -140,8 +153,8 @@ def _compiler_options(flags: str) -> list[str]:
         if arg in ("-I", "-T"):
             if not next(args, None):
                 raise ValueError(f"missing path after {arg}")
-        elif arg == "-D":
-            define = next(args, None)
+        elif arg.startswith("-D"):
+            define = (arg[2:] if len(arg) > 2 else next(args, "")).lstrip()
             if not define:
                 raise ValueError("missing define after -D")
             options.append(f"-D{define}")
@@ -178,7 +191,9 @@ def _check_defines(
         if name == "-DMULTITHREAD" and value != "1":
             raise ValueError(f"compiler thread count disagrees with {variant}")
     if place != "linux" and seed_selectors and seed_selectors.get(run_selector) != "1":
-        raise ValueError(f"missing active compiler run selector for {dataset}")
+        raise ValueError(
+            f"missing active compiler run selector for {variant} {dataset}"
+        )
 
 
 def _image_names(variant: str) -> tuple[str, ...]:
@@ -271,12 +286,13 @@ class Measurement:
         ):
             raise ValueError("missing CoreMark build identity")
         extra = self.extra_options()
-        _check_flags(self.variant, self.flags, extra)
+        args = _compiler_options(self.flags)
+        _check_flags(self.variant, args, extra)
         _check_defines(
             self.variant,
             self.dataset,
             self.iterations,
-            _compiler_options(self.flags) + extra,
+            args + extra,
         )
         if (
             self.crc_valid is not True

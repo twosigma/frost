@@ -1051,10 +1051,49 @@ def test_publish_rejects_bad_record(
 
 
 @pytest.mark.parametrize(
+    ("variant", "field", "options"),
+    [
+        ("bram-pgo", "extra_flags", "-fno-branch-probabilities"),
+        ("bram-tuned", "flags", "-fprofile-use"),
+        ("ddr-tuned", "extra_flags", "-fprofile-use=profile"),
+        ("linux-tuned", "extra_flags", "-fauto-profile=profile.afdo"),
+        ("linux-o3", "flags", "-O0 -I -O3"),
+        ("linux-o3-rvc", "flags", "-O0 -T -O3"),
+        ("linux-o3", "flags", "'-D MULTITHREAD=2'"),
+        ("linux-o3", "extra_flags", "'-D MULTITHREAD=2'"),
+        ("bram-pgo", "extra_flags", "'-D PERFORMANCE_RUN=0'"),
+    ],
+)
+def test_publish_rejects_effective_compiler_overrides(
+    tmp_path: Path, variant: str, field: str, options: str
+) -> None:
+    """Evidence for both data sets can agree and still describe the wrong build."""
+    paths = _copy_guides(tmp_path)
+    source = _reference().write(tmp_path / "bad.json", success=True)
+    data = json.loads(source.read_text())
+    variants = {variant}
+    if field == "flags" and variant.endswith("-tuned"):
+        # Keep the profiled and tuned rows comparable apart from the profile.
+        variants.add(variant.removesuffix("-tuned") + "-pgo")
+    for row in data["measurements"]:
+        if row["variant"] in variants:
+            row[field] += f" {options}"
+    source.write_text(json.dumps(data))
+
+    with pytest.raises(ValueError, match=variant):
+        coremark_docs.publish(source, tmp_path)
+
+    assert not (tmp_path / cm.BASELINE).exists()
+    for path in paths:
+        assert (tmp_path / path).read_bytes() == (REPO_ROOT / path).read_bytes()
+
+
+@pytest.mark.parametrize(
     ("variant", "dataset", "extra", "accepted"),
     [
         ("bram-o3", "performance", "-DMEM_METHOD=MEM_STACK -DITERATIONS=0", True),
         ("linux-o3", "performance", "-DMEM_METHOD=MEM_STACK -DITERATIONS=0", False),
+        ("linux-o3", "performance", "-DMEM_METHOD=MEM_STACK '-D MULTITHREAD=1'", True),
         ("bram-o3", "performance", "-DMEM_METHOD=MEM_STACK -DITERATIONS=1", False),
         (
             "bram-o3",
