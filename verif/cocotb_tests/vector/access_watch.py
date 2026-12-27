@@ -48,7 +48,7 @@ TIMINGS = (
 
 
 def pattern_walks(vlen: int) -> list[Access]:
-    """Two translations fit per instruction. A three-page rotation misses throughout."""
+    """Four translations fit. Each individual pattern toggles MPRV."""
     n = vlen // 32
     expected: list[Access] = []
 
@@ -63,10 +63,10 @@ def pattern_walks(vlen: int) -> list[Access]:
         pair(3, width, ONE)
         if width:
             pair(3, width, TWO)
-            pair(3, width, tuple(BASE + i % 3 for i in range(n)))
+            pair(3, width, (BASE, BASE + 1, BASE + 2))
     # The split at 0xffe retains the old second-page translation for that
     # element. Its first-page fill evicts VPN 0x401 before the last index.
-    pair(3, 6, (BASE + 1, BASE + 2, BASE, BASE + 1))
+    pair(3, 6, (BASE + 1, BASE + 2, BASE + 3, BASE + 4, BASE, BASE + 1))
     pair(17, 6, (BASE + 1, BASE + 2))
     pair(5, 6, tuple(range(0x800, 0x804)))
     expected.extend(
@@ -106,8 +106,11 @@ class PageWatch:
         mode, row = divmod(self.windows, 1 + len(TIMINGS))
         assert mode < 2 and elapsed >= 5, (self.windows, elapsed)
         name, form, op, pages = TIMINGS[max(row - 1, 0)]
-        expected: Access = (form, 6, op, pages if mode else ())
-        assert self.ops == [expected] * 5, (self.windows, expected, self.ops)
+        # TIME5 enables translation once around all five instructions.
+        # The first brings in every page and the other four reuse them.
+        expected: list[Access] = [(form, 6, op, pages if mode else ())]
+        expected.extend((form, 6, op, ()) for _ in range(4))
+        assert self.ops == expected, (self.windows, expected, self.ops)
         self.ops.clear()
         self.windows += 1
         if row:

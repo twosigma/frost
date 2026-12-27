@@ -20,6 +20,11 @@
       {
         "seconds": 106.94,
         "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 62.3,
+        "source": "local-vector-translation-retention",
+        "memory_peak_bytes": 673202176
       }
     ]
   }

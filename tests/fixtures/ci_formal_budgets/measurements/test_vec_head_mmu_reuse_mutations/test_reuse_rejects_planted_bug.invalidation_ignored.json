@@ -1,7 +1,7 @@
 {
   "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[invalidation_ignored]": {
-    "seconds": 10.38,
-    "source": "local-vector-sectors",
+    "seconds": 10.68,
+    "source": "local-vector-translation-retention",
     "memory_peak_bytes": 2661912986,
     "memory_source": "ci-51040281951",
     "previous_measurements": [
@@ -24,6 +24,11 @@
       {
         "seconds": 10.38,
         "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 10.68,
+        "source": "local-vector-translation-retention",
+        "memory_peak_bytes": 673202176
       }
     ]
   }

@@ -2077,23 +2077,57 @@ element order. For unordered and strided stores, this last-active-writer
 behavior is a FROST policy. Indexed-ordered stores require it architecturally.
 For stride zero, FROST emits one access per active element even with `rs2 = x0`.
 The ISA requires that count for a nonzero register containing zero.
-Within a translated run, `vec_page_reuse` holds up to two successful cached
-translations for the current attempt as 4 KiB frames
-(each 4 KiB page of a superpage or NAPOT leaf has its own frame), keyed by the
-pointer-masked page number and the attempt epoch. An element whose first page
-is in the table takes that frame at its page check, after the canonicality
-check and the older-store drain, instead of walking. A split element looks up
-its second page again in the cycle that resolves the first. It can use the
-saved frame even if the first page's fill evicts that entry on the same edge.
-Using the saved frame leaves the replacement in the table, so a later element
-can walk the evicted page again. Only a matching cached walk response fills
-the table; faults, invalid PTEs, NC, IO and device leaves and
-their PMA evaluation never do. The start and end of the instruction, flush, a
-change of translation context and translation invalidation empty the table,
-and an invalidation after an element's first-page check and before the element
-arms sends it back to that check, so both of its pages are checked again while
-the elements already performed stay done. Bare runs and span forms do not use
-the table. A strided form's legality is that of the unit-stride form. An
+
+#### Translation reuse across vector instructions
+
+The vector head keeps four successful Sv39 translations in
+`vec_page_reuse`. Both spans and element runs consult it. Repeated strips
+of a loop can use the same source and destination pages even when the
+vector length changes. The table relies on the same translation discard
+signal as the shared walker. It has no local ASID or page-table root.
+
+The following invariants apply to every lookup.
+
+- **Identity.** A resident entry names one pointer-masked 4 KiB VPN.
+  Each slice of a 2 MiB, 1 GiB or NAPOT leaf has its own normalized frame.
+  Both page addresses must pass the usual canonicality checks.
+- **Admission.** Only a live walk owner can fill a slot. The response must
+  match the requested VPN and preparation epoch in the corresponding
+  page wait state. A cancelled, reissued, faulting, disallowed or out-of-range
+  reply cannot fill it. Only normal PMA cached DDR qualifies. Bare addresses,
+  uncached BRAM, devices and Svpbmt NC or IO pages take their usual paths.
+- **Rights.** The walker has checked the accessed bit. The head derives
+  load and store permissions separately from the returned PTE and sampled
+  context. Loads need R or MXR with X. Stores need W and D. A U page needs
+  U mode or SUM. Supervisor pages are inaccessible to U mode. Missing a
+  right requires a new walk and can result in a precise fault.
+- **Lifetime.** Reset, translation invalidation, full flush, fatal stop,
+  disabled translation or a change of effective privilege, SUM, MXR or
+  pointer masking clears all four slots and both registered results.
+  This includes the registered flush and fatal cleanup cycles. A write to
+  `satp`, SFENCE.VMA or SINVAL.VMA discards the whole table even for
+  selective invalidation.
+  Trap and debug entry use the full squash path. A published exception, a
+  fault-only-first trim, or entry into tile element-run startup (for a
+  non-linear tile or a linear tile span restart) also clears the table.
+  A clear wins over a simultaneous lookup and fill.
+  Partial recovery cancels unpublished preparation. Ordinary retirement,
+  `vsetvli` and data fences alone do not change the translation context.
+- **Replacement.** Fills advance the victim in round-robin order and
+  remove any other entry with the same VPN. Each lookup copies the full
+  payload before replacement. Page 1 can use this copy even when page 0
+  replaces its slot on the same edge.
+- **Ordering and faults.** A hit avoids the shared walk. A miss still
+  waits for the registered drain of older scalar and vector stores.
+  Launch ordering and the interrupt shield are unchanged. Invalidation
+  between a run element's first check and its arm restarts both checks
+  without repeating completed elements. Fault-only-first loads still
+  trap on element zero and trim at a later failing element. Software must
+  [order page-table changes](#ordering-page-table-stores).
+
+#### Element register groups
+
+A strided form's legality is that of the unit-stride form. An
 indexed form's data has EEW SEW and EMUL LMUL and its index group the width
 field's EEW and the matching EMUL, which must lie in `[1/8, 8]`; both groups
 must be aligned, and a load's destination may overlap the index group only with

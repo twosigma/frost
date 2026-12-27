@@ -1698,8 +1698,9 @@ async def test_queued_store_holds_translated_walk(dut: Any) -> None:
     # Every access is translated with an identity mapping. Tag 1 loads v4 and
     # its response is held. Tag 2 also loads v4, so it waits at the head of
     # the retired descriptor queue. Tag 3 stores v8 into the second entry.
-    # Tag 4's walk must wait until tag 3's write is acknowledged.
-    base = {1: 0x80000100, 2: 0x80000200, 3: 0x80000300, 4: 0x80000400}
+    # Put tag 4 on a fresh page so translation reuse cannot skip its walk.
+    # The walk must wait until tag 3's write is acknowledged.
+    base = {1: 0x80000100, 2: 0x80000200, 3: 0x80000300, 4: 0x80001400}
     program = (
         (1, 0, enc_vle32(4)),
         (2, 1, enc_vle32(4)),

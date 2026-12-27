@@ -48,8 +48,8 @@ BUGS = {
     ),
     "invalidation_ignored": (
         "reuse_rules_prove",
-        "  assign kill = i_clear || i_invalidate;",
-        "  assign kill = i_clear;",
+        "(reuse_clear),",
+        "(reuse_clear && !i_tlb_invalidate),",
         # The same rules from arbitrary state, as a bounded search for a trace.
         {
             "reuse_rules_prove: mode prove": "reuse_rules_prove: mode bmc",
@@ -59,16 +59,25 @@ BUGS = {
     ),
     "page1_slot_reference": (
         "reuse_evict_bmc",
-        "  assign o_ppn1   = res_ppn_q[1];",
-        "  assign o_ppn1   = ent_ppn_q[res_slot_q[1]];",
-        {},
+        "= res_data_q[1][DataBits-1:2];",
+        # Page 1 of the third element held a copy from slot zero.
+        # Read the slot again after page 0 of that element replaces it.
+        "= ent_data_q[0][DataBits-1:2];",
+        # c_reuse_evicted_copy first reaches the third launch at step 51.
+        # Keep the reset and the full command history, but ask the solver
+        # for the bad frame starting there. The unmodified proof checks
+        # every step.
+        {
+            "reuse_evict_bmc: depth 58": "reuse_evict_bmc: depth 58\n"
+            "reuse_evict_bmc: skip 51",
+        },
         "p_reuse_frames",
     ),
     "noncanonical_page1_hit": (
         "reuse_rules_prove",
         "              end else if (!va_canonical[1]) begin\n"
         "                fault_cause_q <= page_fault_cause;",
-        "              end else if (!va_canonical[1] && !(walk_safe_q && reuse_take1)) begin\n"
+        "              end else if (!va_canonical[1] && !reuse_take1) begin\n"
         "                fault_cause_q <= page_fault_cause;",
         {
             "reuse_rules_prove: mode prove": "reuse_rules_prove: mode bmc",

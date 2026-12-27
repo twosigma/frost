@@ -2636,7 +2636,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Translated strided, indexed and segment runs reusing page translations at "
                 f"VLEN {vlen}: page patterns, a 2 MiB leaf, an invalid-to-valid PTE retry, a "
-                "lost write permission, NC fallback, the canonical boundary, per-page walk counts and 16 timing rows"
+                "lost write permission, NC fallback, the canonical boundary, per-page walk counts across five instructions and 16 timing rows"
                 + (" and Sv39 S-mode address edges" if vlen == 256 else "; CLI-only")
             ),
             verilator_extra_args=(
@@ -6329,7 +6329,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "mid-run interrupts, segment device prechecks and replay, uncached runs (all forms, "
             "mask and whole-register restarts, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
-            "(walks against a table model, superpage frames, canonicality, invalidation races), "
+            "across instructions (permissions, clears, superpage frames, canonicality and invalidation), "
             "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
             "and interrupt resumes) at VLEN 128"
         ),
@@ -6344,7 +6344,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "mid-run interrupts, segment device prechecks and replay, uncached runs (all forms, "
             "mask and whole-register restarts, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
-            "(walks against a table model, superpage frames, canonicality, invalidation races), "
+            "across instructions (permissions, clears, superpage frames, canonicality and invalidation), "
             "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
             "and interrupt resumes) at VLEN 256"
         ),
@@ -6359,7 +6359,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "mid-run interrupts, segment device prechecks and replay, uncached runs (all forms, "
             "mask and whole-register restarts, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
-            "(walks against a table model, superpage frames, canonicality, invalidation races), "
+            "across instructions (permissions, clears, superpage frames, canonicality and invalidation), "
             "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
             "and interrupt resumes) at VLEN 512"
         ),
@@ -6404,8 +6404,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_page_reuse",
         hdl_toplevel_module="vec_page_reuse",
         description=(
-            "Head translation reuse: two entries, registered per-page lookups, held copies, "
-            "victim selection by slot and clearing ahead of fills, against a model"
+            "Head translation reuse: four entries, separate rights, registered held copies, "
+            "round-robin fills, duplicate removal and clear priority against a model"
         ),
         verilator_extra_args=("--assert",),
     ),

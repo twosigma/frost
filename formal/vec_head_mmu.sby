@@ -101,7 +101,7 @@ uncached_seg_irq_bmc: timeout 1020
 uncached_cover: timeout 1560
 run_hold_prove: timeout 60
 run_hold_cover: timeout 2460
-span_lemma_prove: timeout 60
+span_lemma_prove: timeout 120
 stride_lemma_prove: timeout 180
 index_lemma_prove: timeout 120
 page_reuse_prove: mode prove
@@ -111,14 +111,14 @@ page_reuse_cover: mode cover
 page_reuse_cover: depth 10
 page_reuse_cover: timeout 60
 reuse_evict_bmc: mode bmc
-reuse_evict_bmc: depth 56
-reuse_evict_bmc: timeout 960
+reuse_evict_bmc: depth 58
+reuse_evict_bmc: timeout 2340
 reuse_evict_cover: mode cover
-reuse_evict_cover: depth 60
+reuse_evict_cover: depth 68
 reuse_evict_cover: timeout 600
 reuse_inval_bmc: mode bmc
 reuse_inval_bmc: depth 40
-reuse_inval_bmc: timeout 900
+reuse_inval_bmc: timeout 1500
 reuse_inval_cover: mode cover
 reuse_inval_cover: depth 50
 reuse_inval_cover: timeout 900
@@ -244,17 +244,17 @@ stride_lemma_prove: select -assert-count 75 t:$check r:FLAVOR=assert %i
 stride_lemma_prove: select -assert-count 3 t:$check r:FLAVOR=cover %i
 index_lemma_prove: select -assert-count 75 t:$check r:FLAVOR=assert %i
 index_lemma_prove: select -assert-count 6 t:$check r:FLAVOR=cover %i
-table: select -assert-count 13 t:$check r:FLAVOR=assert %i
+table: select -assert-count 14 t:$check r:FLAVOR=assert %i
 table: select -assert-count 4 t:$check r:FLAVOR=cover %i
-reuse_evict_bmc: select -assert-count 7 t:$check r:FLAVOR=assert %i
-reuse_evict_cover: select -assert-count 7 t:$check r:FLAVOR=assert %i
+reuse_evict_bmc: select -assert-count 9 t:$check r:FLAVOR=assert %i
+reuse_evict_cover: select -assert-count 9 t:$check r:FLAVOR=assert %i
 reuse_evict_bmc: select -assert-count 4 t:$check r:FLAVOR=cover %i
 reuse_evict_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
-reuse_inval_bmc: select -assert-count 7 t:$check r:FLAVOR=assert %i
-reuse_inval_cover: select -assert-count 7 t:$check r:FLAVOR=assert %i
+reuse_inval_bmc: select -assert-count 9 t:$check r:FLAVOR=assert %i
+reuse_inval_cover: select -assert-count 9 t:$check r:FLAVOR=assert %i
 reuse_inval_bmc: select -assert-count 6 t:$check r:FLAVOR=cover %i
 reuse_inval_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
-reuse_rules_prove: select -assert-count 8 t:$check r:FLAVOR=assert %i
+reuse_rules_prove: select -assert-count 12 t:$check r:FLAVOR=assert %i
 reuse_rules_prove: select -assert-count 0 t:$check r:FLAVOR=cover %i
 
 [files]

@@ -177,7 +177,13 @@ always_ff @(posedge i_clk) begin
            (reuse_vpn[0] == 27'h401 && reuse_frame[0] == riscv_pkg::VmtPpnBits'(20'h83100))) &&
           (!reuse_valid[1] ||
            (reuse_vpn[1] == 27'h400 && reuse_frame[1] == riscv_pkg::VmtPpnBits'(20'h83000)) ||
-           (reuse_vpn[1] == 27'h401 && reuse_frame[1] == riscv_pkg::VmtPpnBits'(20'h83100))));
+           (reuse_vpn[1] == 27'h401 && reuse_frame[1] == riscv_pkg::VmtPpnBits'(20'h83100))) &&
+          (!reuse_valid[2] ||
+           (reuse_vpn[2] == 27'h400 && reuse_frame[2] == riscv_pkg::VmtPpnBits'(20'h83000)) ||
+           (reuse_vpn[2] == 27'h401 && reuse_frame[2] == riscv_pkg::VmtPpnBits'(20'h83100))) &&
+          (!reuse_valid[3] ||
+           (reuse_vpn[3] == 27'h400 && reuse_frame[3] == riscv_pkg::VmtPpnBits'(20'h83000)) ||
+           (reuse_vpn[3] == 27'h401 && reuse_frame[3] == riscv_pkg::VmtPpnBits'(20'h83100))));
     p_control_reuse_reply :
     assert (!reuse_hit[0] ||
           reuse_ppn0 == (control_reuse_vpn == 27'h400 ?

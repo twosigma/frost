@@ -4382,18 +4382,16 @@ sweep runs 18 samples plus assertion controls for each of the three models.
 
 <!-- /vector-string-ci-table -->
 
-The `vec_page_reuse` bench drives the head's translation reuse helper with
-directed sequences and random traffic against a cycle model of its two
-entries, registered per-page lookups and victim slot. A held copy outlives
-its evicted entry, invalidation wins over a same-cycle fill, and an epoch
-change matches nothing. The head bench checks that successful cached walks
-fill normalized 4 KiB frames of a 2 MiB leaf, that an Svpbmt NC leaf
-evaluated in `HM_WALK_EVAL_P0` never fills, and that the entries drop when
-the instruction ends. Every translated strided, indexed and
-segment case of the head bench compares its walks, one by one, with a model
-that looks up page 1 as page 0 resolves and tracks the victim slot. Cases
-cover one, two and three pages, every index width, and a third element whose
-first-page fill evicts the entry that supplied its second page's saved frame.
+The `vec_page_reuse` bench compares all four entries and both page results
+with a cycle model. It checks simultaneous replacement and lookup, held
+copies, same-page refills, separate load and store rights, and clear
+priority over fills. The head bench sends successive translated loads
+and stores without reset. It checks that a hit can skip the older-store
+walk guard while a miss waits, a change of context cannot recover an old
+frame, and faults and first-fault trims clear the table. Only positive
+cached translations enter. The tests distinguish 4 KiB, 2 MiB and 1 GiB
+leaves, uncached BRAM and Svpbmt NC and IO. Each index width is covered.
+A split element's fifth fill evicts its second page on the lookup edge.
 Each launch must use pages answered since the last invalidation, with their
 own frames. Further cases give each 4 KiB page of a 2 MiB leaf its own
 frame, fault on a noncanonical first or second page whose 27-bit page number
@@ -4520,6 +4518,9 @@ alternating with an Svpbmt NC page in low BRAM, and an element straddling
 into the noncanonical `0x40_0000_0000` after one at `0xffff_ffc0_0000_0010`
 with the same 27-bit page number. They then print the cycles of five
 back-to-back warm same-page instructions of each form, translated and bare.
+The observer checks each walk. In a translated group, the first instruction
+walks once per page and the next four reuse those frames. The bare group
+must issue no walk.
 At VLEN 256, the program also runs S-mode fault-only-first, strided, indexed,
 whole-register and mask loads at the low Sv39 canonical boundary. The checks
 cover `vl` trimming, data loaded before a fault, and `mepc`, `mcause`, `mtval`
@@ -8682,7 +8683,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests A | 4 | 77 | 2,426 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
 | Unit Tests C | 4 | 16 | 2,483 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
-| Unit Tests D | 4 | 68 | 2,367 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
+| Unit Tests D | 4 | 68 | 2,373 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
 | Unit Tests E | 4 | 45 | 3,369 | Includes `dmmu_pa56`, tile and matrix tests |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,410 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
