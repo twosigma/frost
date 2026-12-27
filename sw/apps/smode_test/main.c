@@ -843,19 +843,23 @@ int main(void)
     all_ok &= report("E s-spp", g_s_spp, 1u);
     csr_write(medeleg, 0);
 
-    /* F: TSR traps SRET in S (illegal, mcause 2 at M). */
+    /* F: TSR traps SRET in S. In M the same SRET returns to U. */
     csr_set(mstatus, 1ul << 22); /* TSR */
     reset_s_record();
     csr_clear(sstatus, 1u << 8);
     csr_write(sepc, (unsigned long) &b_ecall);
     cause = run_at_priv(&b_sret, PRIV_S);
     all_ok &= report("F tsr-traps-sret", cause, 2u);
+    cause = run_at_priv(&b_sret, PRIV_M);
+    all_ok &= report("F tsr-allows-sret-in-M", cause, 8u);
     csr_clear(mstatus, 1ul << 22);
 
     /* G: TVM traps satp reads in S; without TVM the read succeeds. */
     csr_set(mstatus, 1ul << 20); /* TVM */
     cause = run_at_priv(&b_read_satp, PRIV_S);
     all_ok &= report("G tvm-traps-satp", cause, 2u);
+    cause = run_at_priv(&b_read_satp, PRIV_M);
+    all_ok &= report("G tvm-allows-satp-in-M", cause, 11u);
     csr_clear(mstatus, 1ul << 20);
     cause = run_at_priv(&b_read_satp, PRIV_S);
     all_ok &= report("G satp-readable-in-S", cause, 9u);
@@ -864,6 +868,8 @@ int main(void)
     csr_set(mstatus, 1ul << 20);
     cause = run_at_priv(&b_sfence_vma, PRIV_S);
     all_ok &= report("H tvm-traps-sfence", cause, 2u);
+    cause = run_at_priv(&b_sfence_vma, PRIV_M);
+    all_ok &= report("H tvm-allows-sfence-in-M", cause, 11u);
     csr_clear(mstatus, 1ul << 20);
     cause = run_at_priv(&b_sfence_vma, PRIV_S);
     all_ok &= report("H sfence-completes-in-S", cause, 9u);
@@ -884,11 +890,21 @@ int main(void)
     cause = run_at_priv(&b_wfi, PRIV_U);
     all_ok &= report("J wfi-illegal-in-U", cause, 2u);
 
-    /* K: TW traps WFI in S; with TW=0 and a pending (disabled) software
-     * interrupt, WFI in S completes and the ecall ends the case. */
+    /* K: FROST always traps WFI with TW in S, even with a pending SSIP.
+     * In M the delegated source wakes WFI without taking an interrupt. */
     csr_set(mstatus, 1ul << 21); /* TW */
     cause = run_at_priv(&b_wfi, PRIV_S);
     all_ok &= report("K tw-traps-wfi-in-S", cause, 2u);
+    csr_set(mip, 1u << 1);
+    cause = run_at_priv(&b_wfi, PRIV_S);
+    all_ok &= report("K tw-traps-with-ssip-in-S", cause, 2u);
+    csr_set(mideleg, 1u << 1);
+    csr_set(mie, 1u << 1);
+    csr_set(mip, 1u << 1); /* The M trap handler clears SSIP on each exit. */
+    cause = run_at_priv(&b_wfi, PRIV_M);
+    all_ok &= report("K tw-allows-delegated-wake-in-M", cause, 11u);
+    csr_clear(mie, 1u << 1);
+    csr_clear(mideleg, 1u << 1);
     csr_clear(mstatus, 1ul << 21);
     csr_set(mip, 1u << 1); /* SSIP pending (disabled: mie.SSIE=0) wakes WFI */
     cause = run_at_priv(&b_wfi, PRIV_S);

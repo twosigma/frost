@@ -3973,7 +3973,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="smode_test",
         nic_mac_clocks=False,
         description=(
-            "Supervisor-mode traps, returns, delegation, CSR permissions, "
+            "Supervisor traps, returns, delegation, TSR/TVM/TW in M and S, "
+            "CSR permissions, "
             "absent trigger CSRs in M, S and U, and fence.i in S and U"
         ),
     ),
