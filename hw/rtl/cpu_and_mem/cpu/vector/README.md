@@ -932,15 +932,345 @@ remain independently selectable.
 
 ### Simulated matrix throughput
 
-[vec_matrix_bench](../../../../../sw/apps/vec_matrix_bench) compares an
-8 × 128 × 8 product at VLEN 256 with packed byte dots and widening BF16
-multiply-adds. Each timed call loads the panels and stores 64 results.
-Packing and scalar validation are outside the timer. The dot kernels
-use sign-extended bytes for int4, which doubles input storage. The
-benchmark measures prepacked panels and excludes block scales.
+[vec_matrix_bench](../../../../../sw/apps/vec_matrix_bench) multiplies M
+× K by K × 8. Entries give **useful multiply-adds per simulated cycle**
+with total cycles in parentheses. Each call clears accumulators, reads
+both panels, computes and stores M × 8 words, and drains the stores.
+Packing, warming and checks are outside the timer. Every output is
+compared with a scalar sum computed before packing. Small integer BF16
+inputs make both accumulation orders exact. Count M × K × 8 products
+even when a loop reloads operands.
 
-Reproduce the simulation with
-`FROST_COCOTB_MEM_CONFIG=ddr FROST_DDR_MODEL_SEED=20261226 FROST_RANDOM_START_SEED=20261226 ./scripts/frost.py cocotb vec_matrix_bench_v256`.
+The choice of kernel depends on where the inputs and output are cached.
+With VLEN 256, L1D-warmed inputs, vector-written output and 4 KiB
+padding, the 32 × 128 int8 tile takes 1,600 cycles against 1,623 for
+packed dots. Setting the output with scalar stores changes those counts
+to 1,731 and 1,653. With vector-written output and K = 512 the counts
+are 5,632 and 5,423.
+
+With equal input storage the tile led at all four spacings in every
+reported int4 and BF16 row. Compare int4 tiles with unpack + dot.
+Widened int4 uses twice as many bytes. The BF16 `.vf` loop also matches
+the tile's input size. For eight rows the additional `.vv` loop
+replicates the inputs. The ordinary integer vector comparison below uses
+compact inputs.
+
+Each input pair has 4, 8, 12 or 20 KiB of padding before page alignment.
+Compare unrounded counts at matching placements. A difference below 2%
+of the slower time is a tie there. The result column names a winner only
+when its lead reaches 2% at all four placements. For short int8 streams
+(K = 128), small changes in execution order and placement can change the
+result. We report **no stable winner** for these streams even when one
+side leads in this sample.
+
+For DDR, and warm rows where any schedule has more than 1% spread
+relative to its minimum, brackets show the observed range and
+parentheses the median of the four counts. The rate uses that median.
+Other spacings can fall outside these ranges. In those rows, **Varies**
+includes close results that fail the four-placement win rule. Other warm
+rows give the 4 KiB count. All warm rows use the 80-cycle model. Unless
+marked otherwise, vector stores prepared the output.
+
+With vector-written output the 32 × 512 int8 stream has gaps below 2% at
+DDR80. Packed dots lead at all four DDR160 placements. These comparisons
+cover only the sampled addresses and initialization.
+
+**Int8**
+
+| VLEN | M × K | Inputs | Tile | Packed dot | Result |
+| ---: | ---: | --- | ---: | ---: | --- |
+| 256 | 32 × 128 | L1D | 20.48 (1,600) | 20.19 (1,623) | Tie |
+| 256 | 32 × 128 | L1D, output from scalar stores | 18.93 (1,731) | 19.82 (1,653) | Dots |
+| 256 | 32 × 128 | L2 | 20.49 (1,599) | 19.17 (1,709) | Tiles |
+| 256 | 32 × 128 | DDR80 | 15.63 (2,096) [2,093–2,096] | 14.53 (2,255) [2,184–2,326] | No stable winner |
+| 256 | 32 × 128 | DDR160 | 10.32 (3,176) [3,173–3,176] | 10.86 (3,018) [3,008–3,130] | No stable winner |
+| 256 | 32 × 512 | L1D | 23.27 (5,632) | 24.17 (5,423) | Dots |
+| 256 | 32 × 512 | L2 | 23.28 (5,631) | 23.01 (5,697) | Tie |
+| 256 | 32 × 512 | DDR80 | 18.85 (6,953) [6,953–6,953] | 18.89 (6,940) [6,915–6,940] | Varies |
+| 256 | 32 × 512 | DDR160 | 12.00 (10,921) [10,921–10,921] | 12.63 (10,376) [10,358–10,507] | Dots |
+| 256 | 8 × 128 | L1D | 16.00 (512) | 11.38 (720) | Tiles |
+| 256 | 8 × 128 | L2 | 15.97 (513) | 9.98 (821) | Tiles |
+| 256 | 8 × 128 | DDR80 | 8.73 (938) [938–938] | 7.98 (1,027) [1,019–1,027] | No stable winner |
+| 256 | 8 × 128 | DDR160 | 5.29 (1,549) [1,549–1,549] | 5.93 (1,382) [1,382–1,382] | No stable winner |
+| 128 | 32 × 128 | L1D | 9.17 (3,575) | 11.70 (2,800) | Dots |
+
+**Int4**
+
+| VLEN | M × K | Inputs | Tile | Unpack + dot | Widened dot |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 256 | 32 × 128 | L1D | 23.76 (1,379) | 16.92 (1,937) | 20.24 (1,619) |
+| 256 | 32 × 128 | L2 | 23.54 (1,392) | 16.21 (2,022) | 18.68 (1,754) |
+| 256 | 32 × 128 | DDR80 | 20.39 (1,607) [1,607–1,607] | 14.76 (2,220) [2,220–2,220] | 15.41 (2,126) [2,126–2,129] |
+| 256 | 32 × 128 | DDR160 | 16.94 (1,934) [1,934–1,934] | 13.20 (2,483) [2,483–2,483] | 10.90 (3,005.5) [3,004–3,050] |
+| 256 | 32 × 512 | L1D | 26.53 (4,941) | 18.80 (6,972) | 24.29 (5,397) |
+| 256 | 32 × 512 | L2 | 26.51 (4,944) [4,944–4,944] | 18.67 (7,019) [7,019–7,019] | 22.75 (5,761.5) [5,709–5,794] |
+| 256 | 32 × 512 | DDR80 | 25.37 (5,166) [5,165–5,216] | 18.19 (7,205) [7,192–7,205] | 18.76 (6,986) [6,980–6,986] |
+| 256 | 32 × 512 | DDR160 | 20.71 (6,328) [6,220–6,328] | 16.49 (7,947) [7,947–7,947] | 12.74 (10,288) [10,265–10,514] |
+| 256 | 8 × 128 | L1D | 17.50 (468) | 8.62 (950) | 11.22 (730) |
+| 256 | 8 × 128 | L2 | 17.25 (475) | 8.16 (1,004) | 9.89 (828) |
+| 256 | 8 × 128 | DDR80 | 11.24 (729) [729–729] | 6.88 (1,190) [1,189–1,190] | 7.96 (1,029) [1,029–1,029] |
+| 256 | 8 × 128 | DDR160 | 8.41 (974) [974–974] | 6.02 (1,361) [1,361–1,361] | 5.70 (1,438) [1,438–1,438] |
+| 128 | 32 × 128 | L1D | 11.25 (2,913) | 9.04 (3,624) | 11.64 (2,814) |
+
+**BF16**
+
+| VLEN | M × K | Inputs | Tile | Widening `.vf` | Widening `.vv` |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 256 | 32 × 128 | L1D | 6.15 (5,327) | 2.40 (13,662) | — |
+| 256 | 32 × 128 | L2 | 6.16 (5,322) | 2.40 (13,672) | — |
+| 256 | 32 × 128 | DDR80 | 5.92 (5,535) [5,530–5,535] | 2.37 (13,842) [13,842–13,842] | — |
+| 256 | 32 × 128 | DDR160 | 5.09 (6,432) [6,301–6,432] | 2.30 (14,248) [14,248–14,248] | — |
+| 256 | 32 × 512 | L1D | 6.34 (20,687) | 2.44 (53,641) | — |
+| 256 | 32 × 512 | L2 | 6.34 (20,682) | 2.44 (53,655) | — |
+| 256 | 32 × 512 | DDR80 | 6.25 (20,968) [20,968–20,968] | 2.43 (53,843) [53,842–53,846] | — |
+| 256 | 32 × 512 | DDR160 | 5.65 (23,193) [23,067–23,319] | 2.41 (54,410.5) [54,318–54,566] | — |
+| 256 | 8 × 128 | L1D | 5.63 (1,455) | 1.04 (7,873) | 1.59 (5,158) |
+| 256 | 8 × 128 | L2 | 5.64 (1,453) | 1.04 (7,885) | 1.63 (5,031) |
+| 256 | 8 × 128 | DDR80 | 4.67 (1,756) [1,756–1,771] | 1.02 (8,036) [8,004–8,036] | 0.83 (9,924.5) [9,866–9,973] |
+| 256 | 8 × 128 | DDR160 | 3.25 (2,517) [2,517–2,517] | 1.00 (8,164) [8,164–8,164] | 0.51 (16,042.5) [15,922–16,163] |
+| 128 | 32 × 128 | L1D | 2.85 (11,509) | 0.66 (49,444) | — |
+
+#### Input and output storage
+
+Both compact int4 factors hold signed nibbles. The dot kernel moves each
+nibble to the upper half of a signed byte and shifts the accumulated sum
+right by eight before storing. Widened dots start with sign-extended
+bytes in memory. Compact layouts take (M + 8) × K × bits / 8 bytes.
+Output C takes 32M bytes. The following sizes exclude padding.
+
+| M × K | Int4 | Int8 or widened int4 | BF16 | Output |
+| --- | ---: | ---: | ---: | ---: |
+| 32 × 128 | 2,560 | 5,120 | 10,240 | 1,024 |
+| 32 × 512 | 10,240 | 20,480 | 40,960 | 1,024 |
+| 8 × 128 | 1,024 | 2,048 | 4,096 | 256 |
+
+The small BF16 `.vv` case uses 32,768 bytes, eight copies of each
+factor. The BF16 pair datapath is internal to Zvvm. There is no separate
+pair instruction to time. These products exclude block scales,
+conversion and inference. Q4_0 weights with Q8_0 activations would
+require splitting each activation for the four-bit matrix instruction.
+
+#### Ordinary vector arithmetic
+
+Each row compares the fastest ordinary vector schedule measured for that
+shape and preparation with tiles and compact packed dots. All three use
+identical logical matrices, the same hardware, 4 KiB padding and the
+80-cycle model. The ordinary vector program has its own binary and data
+layout, so these are individual measurements. Packing matches the
+instructions. Each schedule stores 32-bit results and passes the same
+scalar check.
+
+The number in each schedule name gives the output group size per column.
+`word` extends signed bytes to 32 bits and uses `vmacc.vx`. `widen`
+extends to 16 bits and uses `vwmacc.vx`. The byte loops and the `nib`
+loops try m1, m2, m4 and m8 wherever the height permits. The m4 and m8
+byte loops split the columns into groups of four and two respectively
+and load the corresponding A rows again for each group. The m8 `nib`
+loop handles four columns per group. The `nib` loops unpack signed
+nibbles in the timed region and accumulate into signed 16-bit lanes.
+With K ≤ 512, a single product is between −56 and 64. Starting at −1
+keeps every partial sum in range, including a row of 512 products of 64.
+Sign extension and a final addition restore the exact sum.
+
+| VLEN | M × K | Format | Inputs | Best RVV | Tile | Packed dot |
+| ---: | ---: | --- | --- | ---: | ---: | ---: |
+| 256 | 8 × 128 | Int4 | DDR80 | `nib1` 1.68 (4,879) | 11.24 (729) | 6.88 (1,190) |
+| 256 | 8 × 128 | Int4 | L1D | `nib1` 1.79 (4,574) | 17.50 (468) | 8.62 (950) |
+| 256 | 8 × 128 | Int4 | L2 | `nib1` 1.78 (4,600) | 17.25 (475) | 8.16 (1,004) |
+| 256 | 8 × 128 | Int8 | DDR80 | `word1` 1.44 (5,690) | 8.73 (938) | 7.98 (1,027) |
+| 256 | 8 × 128 | Int8 | L1D | `widen1` 1.56 (5,252) | 16.00 (512) | 11.38 (720) |
+| 256 | 8 × 128 | Int8 | L2 | `word1` 1.53 (5,364) | 15.97 (513) | 9.98 (821) |
+| 256 | 32 × 128 | Int4 | DDR80 | `nib4` 6.60 (4,967) | 20.39 (1,607) | 14.76 (2,220) |
+| 256 | 32 × 128 | Int4 | L1D | `nib4` 7.01 (4,674) | 23.76 (1,379) | 16.92 (1,937) |
+| 256 | 32 × 128 | Int4 | L2 | `nib4` 6.97 (4,699) | 23.54 (1,392) | 16.21 (2,022) |
+| 256 | 32 × 128 | Int8 | DDR80 | `widen4` 3.32 (9,873) | 15.63 (2,096) | 15.00 (2,184) |
+| 256 | 32 × 128 | Int8 | L1D | `widen4` 3.41 (9,601) | 20.48 (1,600) | 20.19 (1,623) |
+| 256 | 32 × 128 | Int8 | L1D, output from scalar stores | `widen4` 3.39 (9,665) | 18.93 (1,731) | 19.82 (1,653) |
+| 256 | 32 × 128 | Int8 | L2 | `widen4` 3.41 (9,610) | 20.49 (1,599) | 19.17 (1,709) |
+| 256 | 32 × 512 | Int4 | DDR80 | `nib4` 7.50 (17,467) | 25.13 (5,216) | 18.19 (7,205) |
+| 256 | 32 × 512 | Int4 | L1D | `nib4` 7.46 (17,577) | 26.53 (4,941) | 18.80 (6,972) |
+| 256 | 32 × 512 | Int4 | L2 | `nib4` 7.67 (17,087) | 26.51 (4,944) | 18.67 (7,019) |
+| 256 | 32 × 512 | Int8 | DDR80 | `widen4` 3.45 (37,938) | 18.85 (6,953) | 18.89 (6,940) |
+| 256 | 32 × 512 | Int8 | L1D | `widen4` 3.51 (37,307) | 23.27 (5,632) | 24.17 (5,423) |
+| 256 | 32 × 512 | Int8 | L2 | `widen4` 3.51 (37,316) | 23.28 (5,631) | 23.01 (5,697) |
+| 128 | 32 × 128 | Int4 | L1D | `nib8` 4.19 (7,815) | 11.25 (2,913) | 9.04 (3,624) |
+| 128 | 32 × 128 | Int8 | L1D | `widen4` 1.74 (18,877) | 9.17 (3,575) | 11.70 (2,800) |
+
+#### Input placement and output preparation
+
+A dry run on zero data exercises all kernel paths with the cycle event
+disabled. For L2 a vector sweep warms the panels and the next 1,024
+bytes for speculative reads. L1D adds two scalar sweeps over the inputs,
+up to cache capacity. Only scalar loads can hit L1D directly. The vector
+memory unit (VMU) uses the coherent line client. DDR80 and DDR160 start
+with untouched copies at fixed model latencies of 80 and 160 cycles.
+Later accesses in the same call can hit cache.
+
+The main sweep initializes C before each call. Vector stores write the
+complement of the reference and vector loads check it. A separate
+control repeats the warm 32 × 128 int8 calls after the sweep, using
+scalar stores to initialize C to the same words. If scalar code has
+cached C, the VMU must reclaim the lines. Scalar reads alone can affect
+the comparison. With VLEN 256, L1D-warmed 32 × 128 int8 inputs and 4 KiB
+padding, reading each sector of the vector-written output with scalar
+code just before timing gave 1,731 cycles for tiles and 1,677 for dots.
+This control changes the code leading into the timed call as well as
+cache state.
+
+Order also matters. In a separate VLEN 256 check at 4 KiB padding the
+eight-row int8 tile, widened int4 dots and int8 dots ran first in that
+order and then in reverse in another run. The two int8 calls at DDR160
+took 1,419 and 1,382 cycles in the first run and 1,426 and 1,428 in the
+second, listing tiles first each time.
+
+In the sixteen standard runs no timed call fetched code from DDR. No
+warm call issued or received a DDR read of an operand line. The table
+counts DDR read requests and returns during the warm calls, summed
+across the four placements. Some earlier requests returned inside a
+timed call. Padding belongs to a panel allocation. Gaps follow the
+reference answers before page alignment. L1D misses are event counts and
+can occur even after warming.
+
+| VLEN / latency | Warm calls | Padding reads | Padding returns | Gap reads | Gap returns | L1D misses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 / 80 | 184 | 0 | 0 | 0 | 1 | 2818 |
+| 256 / 160 | 184 | 8 | 8 | 0 | 4 | 2840 |
+| 128 / 80 | 28 | 0 | 0 | 0 | 0 | 4 |
+| 128 / 160 | 28 | 0 | 0 | 0 | 0 | 4 |
+
+For example, at 4 KiB padding the eight-row BF16 `.vv` loop took 5,158
+cycles after scalar warming and 5,031 after vector warming. The filter
+forced 1,024 probes in the first case and skipped 1,023 in the second.
+
+#### What limits each loop
+
+The int4, int8 and BF16 tile loops use `v8wmmacc.vv`, `vqmmacc.vv` and
+`vfwmmacc.vv`. With VLEN 256 and 32 rows two eight-row tiles share each
+m4 group of B. Each tile holds results in eight registers. At a row
+change the loop starts the next input loads, stores the first result and
+starts a new tile with the second result still live. The small
+single-tile case spends a larger fraction of time starting loads and
+draining stores.
+
+The byte dots use `vdot4a.vx` at m2 for 16 rows (eight at VLEN 128),
+leaving two m8 banks for A. The eight-row case at VLEN 256 uses m1. Both
+interleave scalar loads of column pairs with dots. The m2 loop starts
+refilling the other bank after four dots. At a row change it starts
+storing columns 0–3 before finishing 4–7. Dense int4 also needs scalar
+and vector instructions to unpack nibbles in two m4 banks.
+
+Compact BF16 uses `vfwmaccbf16.vf` at m2 to update four columns at a
+time. The loop loads the next A group during the current updates. The
+small `.vf` case uses mf2. Replicating inputs for `vfwmaccbf16.vv` at m4
+raises VMU and DDR traffic.
+
+At VLEN 256 a dot beat updates eight words with four byte products each.
+Single-beat m1 dots start at least two cycles apart, limiting them to 16
+products per cycle. An m2 dot can use both cycles. Each integer matrix
+beat updates one column, with 32 products per active cycle. Int4 makes
+two passes over the nibbles in each register. BF16 updates half a column
+for eight products per beat. Active-cycle peaks halve at VLEN 128.
+
+`vec_matrix_exec` reads B and A through two registered stages on ports 0
+and 1. Port 2 reads the accumulator and write port 0 updates it. Integer
+read, write and earliest reread are at t4, t7 and t8. The BF16
+equivalents are t6, t12 and t13. For N columns, consecutive passes
+require max(N, 4) integer or max(2N, 7) BF16 slots. The last pass needs
+no padding.
+
+In `vec_unit`, `pop_mx_exec` requires an idle arithmetic engine and no
+conflicting load. The `non_grp_rw_mask_q` and `non_grp_wr_mask_q` masks
+reserve sources and destination until the engine is idle. Loads into
+other registers can overlap. At VLEN 256, the shortest interval between
+full m4 tiles includes one acceptance cycle, two preparation cycles, 32
+or 64 active beats and a drain of seven integer or thirteen BF16 cycles.
+
+#### Measured issue costs
+
+The following counts are for 32 × 128 inputs at VLEN 256, warmed in L1D,
+with vector-written output and 4 KiB padding. The load column counts
+register writes from the VMU while the matrix unit was busy, followed by
+all register writes from the VMU. The interval is the shortest measured
+gap between issues.
+
+| Format | Cycles | Issues | Interval | Active cycles | Overlapping / total loads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Int4 | 1,379 | 16 | 74 | 1,024 | 88 / 96 |
+| Int8 | 1,600 | 32 | 42 | 1,024 | 180 / 192 |
+| BF16 | 5,327 | 64 | 80 | 4,096 | 376 / 384 |
+
+The int8 tile spends 88 cycles before the first issue, 1,024 cycles on
+useful products, 320 on acceptance, preparation and drain, and 89 after
+the last nominal interval. Of 31 issue gaps, 28 are at the 42-cycle
+minimum. The rest cost 79 extra cycles. Packed dots have 1,024 useful
+beats, with 467 of 511 gaps at the two-cycle minimum.
+
+At VLEN 128 four 4 × 4 integer tiles share operands. On the warm 32 ×
+128 product with 4 KiB padding, 117 of 127 int8 gaps are at the 26-cycle
+minimum. The BF16 loop reuses each m8 group of A across two sets of four
+columns. It reaches its 80-cycle minimum in 64 of 127 gaps.
+
+#### Estimates with the same memory path
+
+Each column changes one thing for the VLEN 256, L1D-warmed 32 × 128 case
+above. Entries are estimated cycles saved. The last column also gives
+estimated useful products per cycle in parentheses. The savings cannot
+be added together.
+
+| Format | Earlier loads (within blocks + around stores) | Shorter pass | Less setup | Overlap drains | 2× arithmetic |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Int4 | 0 + 0 | 0 | 26 | 91 | 416 (34.03) |
+| Int8 | 0 + 42 | 0 | 56 | 192 | 368 (26.60) |
+| BF16 | 0 + 0 | 0 | 122 | 793 | 1,952 (9.71) |
+
+For each issue gap, let R be the cycles from issue until the last
+required input register of the next instruction is ready. Let I be the
+minimum issue interval. Earlier loads could save max(0, R − I) per gap,
+assuming earlier delivery is possible and all other delays stay fixed.
+With DDR80 and the same padding, this gives 289 cycles within blocks and
+53 around stores for int8. Store order can change these gaps.
+
+Shorter accumulator spacing alone saves zero. Full passes already
+satisfy both spacing rules. The other columns remove two preparation
+cycles, start independent work during the previous drain, or halve the
+number of active beats. For an interval reduction d, replay each gap
+with R fixed relative to issue. The saving is max(I, R) − max(I − d, R).
+Keep startup, the last drain and gaps crossing stores or a row change
+fixed. Closer requests can increase contention, so these estimates are
+optimistic.
+
+Doubling multipliers alone leaves the schedule unchanged. The last
+column assumes that reductions keep up. Int4 can use both halves of the
+same A and B registers. Int8 needs the next operand pair buffered. BF16
+would need a full column of ordered additions each cycle.
+
+#### Reproduction
+
+CI skips these two benchmarks. Run them manually. Use fixed DDR latency,
+zero jitter, no reordering and no randomized DDR profile. This runs all
+sixteen placement cases and the ordinary vector comparison at both
+widths. The default padding is 4 KiB.
+
+```sh
+export FROST_COCOTB_MEM_CONFIG=ddr
+unset FROST_MATRIX_COMPARE
+for v in 256 128; do
+    for p in 4 8 12 20; do
+        for l in 80 160; do
+            FROST_MATRIX_PAD_KIB=$p DDR_MODEL_LATENCY=$l \
+                ./scripts/frost.py cocotb vec_matrix_bench_v$v || exit 1
+        done
+    done
+    FROST_MATRIX_COMPARE=rvv FROST_MATRIX_PAD_KIB=4 DDR_MODEL_LATENCY=80 \
+        ./scripts/frost.py cocotb vec_matrix_bench_v$v || exit 1
+done
+```
+
+Read cycles from the program output. The issue and traffic counts use
+additional simulation observations of arithmetic grants, memory
+responses and register writes between the event-9 counter boundaries.
+The separate output-read and order checks require edits to the
+preparation sequence.
 
 ## Packed byte dot products
 

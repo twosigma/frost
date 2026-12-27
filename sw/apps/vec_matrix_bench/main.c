@@ -14,152 +14,162 @@
  *    limitations under the License.
  */
 
-/* 8x128 times 128x8, prepacked for each kernel. Timed calls include all
- * loads, a zero accumulator and the final 8x8 store. Small integral BF16
- * inputs keep both accumulation orders exact. */
+#include "panels.h"
 #include "vec_test.h"
 
-enum { N = 8, K = 128 };
-typedef void kernel(const void *, const void *, uint32_t *);
-extern kernel mm4, mm8, mmbf, dot_vx, dot_vv, bf_vf, bf_vv;
+enum { GUARD = 16, MAX_WORDS = 32 * 8 };
+static _Alignas(64) uint32_t output[MAX_WORDS + 2 * GUARD];
 
-#define DDR __attribute__((section(".ddr_bss"), aligned(64)))
-/* The largest images are the replicated BF16 vector-vector operands. */
-static DDR uint32_t left[N * N * K / 2], right[N * N * K / 2], product[N * N];
-static int8_t rows[N][K], cols[N][K];
-static uint32_t expected[N * N];
-
-static uint32_t fp32(int value)
+static void warm_l2(const uint8_t *p, size_t n)
 {
-    union {
-        float f;
-        uint32_t u;
-    } bits = {.f = (float) value};
-    return bits.u;
-}
-
-static void reference(int bits)
-{
-    uint64_t seed = 0x8b3a9fe2f8c42271ULL;
-    unsigned range = bits == 8 ? 256 : 16;
-    for (int i = 0; i < N; i++) {
-        for (int k = 0; k < K; k++) {
-            rows[i][k] = (int) (vt_rand(&seed) % range) - (int) range / 2;
-            cols[i][k] = (int) (vt_rand(&seed) % range) - (int) range / 2;
-        }
-    }
-    for (int j = 0; j < N; j++) {
-        for (int i = 0; i < N; i++) {
-            int acc = 0;
-            for (int k = 0; k < K; k++)
-                acc += rows[i][k] * cols[j][k];
-            expected[j * N + i] = bits == 16 ? fp32(acc) : (uint32_t) acc;
-        }
+    /* The vector line client fills L2 without installing scalar L1D lines. */
+    while (n) {
+        size_t vl;
+        __asm__ volatile("vsetvli %0,%1,e8,m8,ta,ma\nvle8.v v0,(%2)"
+                         : "=&r"(vl)
+                         : "r"(n), "r"(p)
+                         : "memory");
+        p += vl;
+        n -= vl;
     }
 }
 
-/* One 32-bit word per row of A and per column of B at each K step.
- * Give the packed dots sign-extended bytes even for the int4 input. */
-static uint32_t pack(const int8_t *x, int bits)
+static void warm_l1(const uint8_t *p, size_t n)
 {
-    uint32_t word = 0;
-    for (int i = 0; i < 32 / bits; i++) {
-        uint32_t field = bits == 16 ? fp32(x[i]) >> 16 : x[i] & ((1u << bits) - 1);
-        word |= field << (i * bits);
-    }
-    return word;
-}
-
-static void flush(const uint32_t *data, int words)
-{
-    for (int i = 0; i < words; i += 16)
-        __asm__ volatile(".insn i 0x0f, 2, x0, %0, 2" : : "r"(data + i) : "memory");
-}
-
-static uint64_t cycles(void)
-{
-    uint64_t now;
-    __asm__ volatile("fence rw,rw\nrdcycle %0\nfence rw,rw" : "=r"(now) : : "memory");
-    return now;
-}
-
-static void measure(const char *name, kernel *fn, int words)
-{
-    fn(left, right, product);
-    for (int stream = 0; stream < 2; stream++) {
-        /* Poison every result to detect a partial store. Keep output hot. */
-        for (int i = 0; i < N * N; i++)
-            product[i] = ~expected[i];
-        if (stream) {
-            __asm__ volatile("fence rw,rw" ::: "memory");
-            flush(left, words);
-            flush(right, words);
-        }
-        VT_CSR_WRITE(fflags, 0);
-        uint64_t start = cycles();
-        fn(left, right, product);
-        uint64_t elapsed = cycles() - start;
-        VT_EQ(vt_trap_count, 0, "unexpected trap");
-        VT_EQ(VT_CSR_READ(fflags), 0, "exact arithmetic");
-        VT_EQ(VT_CSR_READ(vstart), 0, "restart");
-        for (int i = 0; i < N * N; i++)
-            VT_EQ(product[i], expected[i], "matrix product");
-        vt_puts(name);
-        vt_puts(stream ? " DDR " : " warm ");
-        vt_dec(elapsed);
-        vt_puts(" cycles\r\n");
+    /* Touch one byte per scalar sector after the first pass has filled it. */
+    for (int pass = 0; pass < 2; ++pass) {
+        for (size_t i = 0; i < n; i += 32)
+            (void) *(const volatile uint8_t *) (p + i);
     }
 }
 
-static void run(int bits)
+/* The vector line client leaves C out of the scalar cache. Check the
+ * poison through that same client before the kernel can overwrite it. */
+static void poison_vector(uint32_t *c, const uint32_t *expected, size_t words)
 {
-    reference(bits);
-    int n = 0;
-    for (int k = 0; k < K; k += 32 / bits) {
-        for (int i = 0; i < N; i++) {
-            left[n] = pack(&rows[i][k], bits);
-            right[n++] = pack(&cols[i][k], bits);
-        }
+    for (size_t i = 0; i < words;) {
+        size_t vl;
+        __asm__ volatile("vsetvli %0,%1,e32,m8,ta,ma\n"
+                         "vle32.v v8,(%2)\nvnot.v v8,v8\nvse32.v v8,(%3)"
+                         : "=&r"(vl)
+                         : "r"(words - i), "r"(expected + i), "r"(c + i)
+                         : "memory");
+        i += vl;
     }
-    vt_puts(bits == 4 ? "int4\r\n" : bits == 8 ? "int8\r\n" : "bf16\r\n");
-    measure("Zvvm", bits == 4 ? mm4 : bits == 8 ? mm8 : mmbf, n);
 
-    int step = bits == 16 ? 1 : 4;
-    for (int repeat = 1; repeat <= N; repeat *= N) {
-        /* Broadcast one scalar per column or replicate both input vectors
-         * in advance to cover every output lane with a single .vv. */
-        n = 0;
-        for (int k = 0; k < K; k += step) {
-            for (int j = 0; j < repeat; j++) {
-                for (int i = 0; i < N; i++) {
-                    int col = repeat == 1 ? i : j;
-                    if (step == 1) {
-                        int shift = 16 * (n & 1);
-                        left[n / 2] = (shift ? left[n / 2] : 0) | (fp32(rows[i][k]) >> 16) << shift;
-                        right[n / 2] = (shift ? right[n / 2] : 0) | (fp32(cols[col][k]) >> 16)
-                                                                        << shift;
-                    } else {
-                        left[n] = pack(&rows[i][k], 8);
-                        right[n] = pack(&cols[col][k], 8);
-                    }
-                    n++;
-                }
-            }
-        }
-        if (step == 1)
-            measure(repeat == 1 ? "bf.vf" : "bf.vv", repeat == 1 ? bf_vf : bf_vv, n / 2);
-        else
-            measure(repeat == 1 ? "dot.vx" : "dot.vv", repeat == 1 ? dot_vx : dot_vv, n);
+    size_t errors = 0;
+    for (size_t i = 0; i < words;) {
+        size_t vl, wrong;
+        __asm__ volatile("vsetvli %0,%2,e32,m8,ta,ma\n"
+                         "vle32.v v8,(%3)\nvle32.v v16,(%4)\n"
+                         "vxor.vv v8,v8,v16\nvmsne.vi v0,v8,-1\nvcpop.m %1,v0"
+                         : "=&r"(vl), "=r"(wrong)
+                         : "r"(words - i), "r"(expected + i), "r"(c + i)
+                         : "memory");
+        errors += wrong;
+        i += vl;
     }
+    VT_EQ(errors, 0, "vector poison");
+}
+
+static __attribute__((noinline)) uint64_t measure(const struct panel *job,
+                                                  const uint8_t *a,
+                                                  bool scalar)
+{
+    const unsigned words = job->rows * 8;
+    const uint8_t *b = a + job->left;
+    const uint8_t *end = b + job->right;
+    uint32_t *c = output + GUARD;
+    for (unsigned i = 0; i < GUARD; ++i)
+        output[i] = c[words + i] = 0x5a35caff;
+    if (scalar) {
+        for (unsigned i = 0; i < words; ++i)
+            c[i] = ~job->expected[i];
+    } else {
+        poison_vector(c, job->expected, words);
+    }
+
+    VT_CSR_WRITE(fflags, 0);
+    VT_CSR_WRITE(mhpmcounter9, 0);
+    __asm__ volatile("fence rw,rw\ncsrc mcountinhibit,%0" : : "r"(1UL << 9) : "memory");
+    job->run(a, b, c, job->stride, b, end);
+    /* Drain the vector stores before stopping the elapsed cycle counter. */
+    __asm__ volatile("vsetivli zero,0,e8,m1,ta,ma\nvle8.v v0,(%0)\nfence rw,rw\n"
+                     "csrs mcountinhibit,%1\nnop"
+                     :
+                     : "r"(c), "r"(1UL << 9)
+                     : "memory");
+    uint64_t elapsed = VT_CSR_READ(mhpmcounter9);
+    VT_EQ(vt_trap_count, 0, "unexpected trap");
+    VT_EQ(VT_CSR_READ(fflags), 0, "exact arithmetic");
+    VT_EQ(VT_CSR_READ(vstart), 0, "restart");
+    for (unsigned i = 0; i < words; ++i)
+        VT_EQ(c[i], job->expected[i], "matrix product");
+    for (unsigned i = 0; i < GUARD; ++i) {
+        VT_EQ(output[i], 0x5a35caff, "before product");
+        VT_EQ(c[words + i], 0x5a35caff, "after product");
+    }
+    return elapsed;
+}
+
+/* Use the same call, drain and checks with event 9 disabled. The 8-row
+ * byte loop needs four 256-byte banks to take its full back edge.
+ * Replicated BF16 needs eight copies of each row and column. */
+static void prime(const struct panel *job)
+{
+    static const _Alignas(4096) uint8_t zero[4096];
+    static const uint32_t expected[MAX_WORDS];
+    struct panel sample = *job;
+    sample.stride = job->right != 8 * job->stride ? 16 : (job->rows == 8 ? 128 : 64);
+    sample.left = job->left / job->stride * sample.stride;
+    sample.right = job->right / job->stride * sample.stride;
+    sample.expected = expected;
+    VT_EQ(measure(&sample, zero, false), 0, "disabled timer");
+    if (job->scalar_control)
+        VT_EQ(measure(&sample, zero, true), 0, "disabled timer");
+}
+
+static void report(const struct panel *job, const char *tier, const uint8_t *a, bool scalar)
+{
+    uint64_t elapsed = measure(job, a, scalar);
+    vt_puts(job->name);
+    vt_puts(tier);
+    vt_dec(elapsed);
+    vt_puts(" cycles\r\n");
 }
 
 int main(void)
 {
     vt_enable_vector();
     vt_trap_install();
-    VT_EQ(vt_vlenb(), 32, "VLEN");
-    run(4);
-    run(8);
-    run(16);
+    VT_EQ(vt_vlenb(), VEC_VLEN / 8, "VLEN");
+    __asm__ volatile("csrs mcountinhibit,%0" : : "r"(1UL << 9) : "memory");
+    VT_CSR_WRITE(mhpmevent9, 0);
+    for (const struct panel *p = panels; p->run; ++p)
+        prime(p);
+
+    VT_CSR_WRITE(mhpmevent9, 9);
+    for (const struct panel *p = panels; p->run; ++p) {
+        size_t n = p->left + p->right;
+        /* Cover speculative line reads beyond the last scalar load.
+         * Each panel pair has at least 4 KiB of private padding. */
+        warm_l2(p->warm, n + 1024);
+        if (p->cold) {
+            report(p, " L2 ", p->warm, false);
+        }
+        warm_l1(p->warm, n);
+        report(p, " L1 ", p->warm, false);
+        if (p->cold)
+            report(p, " DDR ", p->cold, false);
+    }
+    /* Keep the scalar-output control out of the streaming sequence. */
+    for (const struct panel *p = panels; p->run; ++p) {
+        if (p->scalar_control) {
+            size_t n = p->left + p->right;
+            warm_l2(p->warm, n + 1024);
+            warm_l1(p->warm, n);
+            report(p, " L1-scalar ", p->warm, true);
+        }
+    }
     return vt_finish("vec_matrix_bench");
 }

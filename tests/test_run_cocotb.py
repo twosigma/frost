@@ -2331,23 +2331,32 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("COCOTB_MAX_CYCLES", "5000000"),
         ),
     ),
-    "vec_matrix_bench_v256": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="vec_matrix_bench",
-        nic_mac_clocks=False,
-        description=(
-            "Check 8x128 by 128x8 int4, int8 and BF16 products and measure Zvvm, "
-            "packed dots and widening BF16 with warm and streaming operands"
-        ),
-        include_in_pytest=False,
-        rerun_after_reset=False,
-        verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
-        extra_env=(
-            ("FROST_COCOTB_MEM_CONFIG", "ddr"),
-            ("COCOTB_MAX_CYCLES", "5000000"),
-        ),
-    ),
+    # Use a fixed DDR profile for matching placements. FROST_MATRIX_COMPARE=rvv
+    # builds ordinary vector schedules using the same scalar product reference.
+    **{
+        f"vec_matrix_bench_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_matrix_bench",
+            nic_mac_clocks=False,
+            description=(
+                "Check packed int4, expanded int4, int8 and BF16 products with Zvvm, "
+                "byte dots and BF16 widening at VLEN 256 for warm L1D, L2 and DDR, "
+                "with a scalar-written int8 output control or a plain RVV comparison"
+                if vlen == 256
+                else "Check warm 32x128 by 128x8 matrix and vector products at VLEN 128, including a plain RVV option"
+            ),
+            include_in_pytest=False,
+            rerun_after_reset=False,
+            verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
+            extra_env=(
+                ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+                ("VEC_VLEN", str(vlen)),
+                ("COCOTB_MAX_CYCLES", str(limit)),
+            ),
+        )
+        for vlen, limit in ((128, 1_000_000), (256, 5_000_000))
+    },
     **{
         f"vec_dot_macs_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",
