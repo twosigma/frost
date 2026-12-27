@@ -2948,7 +2948,7 @@ reset the CPU themselves for each case.
 | --- | --- |
 | `ddr_walk` | The zero sweep must precede all DDR writes. CPU reset retains the patterns from the first boot. |
 | `hart_mixed_page_word1`, `presenter_mixed_page_word1` | One boot of the fixed DDR image exercises both crossing directions and four same-page loops. The bench checks each retirement sequence through the final trap. |
-| `split_fetch_stall_test` | One boot of the fixed DDR image sweeps the full-queue stop across the page end in both directions |
+| `split_fetch_stall_test` | One boot of the fixed DDR image sweeps the full-queue stop across both page ends, checks the F1 owner and refetch PC, and requires a single-owner F1 bypass. |
 | `vec_arch_test_v256`, `vec_arch_test_v128` | One BRAM signature and timer sweep at each width. |
 | `vec_util_matrix` | Checks vector HPM pulses and useful work at VLEN 256 with fixed cached DDR. Runs once on the BRAM axis. |
 | `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512`, `vec_perf_bench_shapes_v128`, `vec_perf_bench_shapes_v256`, `vec_perf_bench_shapes_v512` | One application boot with warmed scalar and vector measurements. Each width forces cached DDR and skips the duplicate tier. |
@@ -5906,11 +5906,12 @@ count eight iterations of each same-page loop at a mixed boundary. Each
 configuration runs once on the BRAM axis of CI with a fixed DDR driver.
 `split_fetch_stall_test` crosses the same kind of boundary with a full fetch
 queue, which makes F0 launch the page's last window after both of its replies
-have arrived. The bench requires a reply for every such window in each
-direction and at least one F1 window that retires on its registered owner after
-the live translation has selected another; simulation assertions in
-`frost_hart.sv` check the six core-level assumptions of `fetch_owner_lead`
-outside reset in every simulation of the full hart that runs with assertions.
+have arrived. Unless redirected, each split launch must be accepted by its
+registered F1 owner or refetched at the same PC. The bench exercises both
+directions and counts single-owner F1 bypasses after live F0 valid drops.
+Simulation assertions in `frost_hart.sv` check the six core-level assumptions
+of `fetch_owner_lead` outside reset in every simulation of the full hart that
+runs with assertions.
 
 ```bash
 ./scripts/frost.py run make -C tests clean
