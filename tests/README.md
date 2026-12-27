@@ -2555,6 +2555,8 @@ and `coherence_home_array` benches
 compare each stage against a Python queue through an isolated pulse, a gap,
 three consecutive inputs and a full drain. The FP bench checks each ROB tag
 from issue through forward wake, the result cycle and FIFO completion.
+Its partial-flush case overlaps queued fast results and in-flight fast
+operations, then checks each surviving tag, word and set of flags.
 The multiplier check uses
 `MULHU` to exercise all four tiles and each reduction level even when short
 word operations are enabled. To repeat these checks with selective VPI and
