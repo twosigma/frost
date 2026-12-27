@@ -4999,6 +4999,10 @@ on the write edge and the next edge while all other bytes remain unwritten.
 
 The `vec_engine_split_v*` tests overlap the next instruction's setup with
 compare writeback and check both old-destination and mask dependencies.
+`reduction_handoffs` issues a reduction on the last read of an older
+reduction for all 16 pairs of element widths, or of a multiply for
+each new width. It checks the exact write cycles, enabled bytes and
+values with partial and empty masks.
 Before the bench fills the register file, `first_equal_reads` checks
 `vxor`, `vsub` and `vssub` of a register with itself, including the
 saturation output. It checks that `vfsgnjx` clears every sign, `vmflt`
