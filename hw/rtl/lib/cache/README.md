@@ -491,8 +491,9 @@ grant is eligible or no read candidate waits; store lookups, look-ahead lookups
 and store grant pops set the turn, while an unattached speculative grant leaves
 it intact. When a waiting store grant competes with an eligible demand load
 grant (including a speculative endpoint that already has an attached demand
-load), the registered `demand_load_grant_hold_q` flag includes grants
-accepted into endpoints on the preceding edge, even on a probe reply.
+load), `store_grant_open` registers the combined read and demand grant
+decision. It includes grants accepted into endpoints on the preceding
+edge, even on a probe reply.
 The same decision sees a demand attaching to a prefetch and credit returned
 by a successful PutM acknowledgement or the end of a reservation on that
 edge. After one demand turn, `grant_store_turn_q` gives the head the next

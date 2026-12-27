@@ -382,7 +382,7 @@ module coherence_l1d #(
   logic [ADDR_WIDTH-1:0] tail_addr;
   logic tail_wb_blocked, tail_wb_blocked_q, tail_checked_q;
   logic store_continue, atomic_done_q, read_masked_q, read_masked_defer_q;
-  logic store_read_turn_q, read_waiting_q, grant_store_turn_q, demand_load_grant_hold_q;
+  logic store_read_turn_q, store_read_turn_next, read_waiting_q, grant_store_turn_q;
   logic read_service_waiting, load_grant_eligible, demand_load_grant_eligible,
       store_grant_head_waiting, grant_store_turn_next;
   logic [31:0] update_mask_q;
@@ -2108,8 +2108,7 @@ module coherence_l1d #(
   end
   // Once the head is eligible, neither a lower speculative endpoint nor a
   // second demand can pass it. Only registered flags feed each local offer.
-  (* keep = "true" *) wire store_grant_open;
-  assign store_grant_open = !(store_read_turn_q && read_waiting_q) && !demand_load_grant_hold_q;
+  (* keep = "true" *) logic store_grant_open;
   // Retry and store continuation only need to know whether a grant can
   // install. Prepare both outcomes of the store turn before the shared
   // packet selection. When stores are closed only load grants qualify.
@@ -3482,33 +3481,53 @@ module coherence_l1d #(
     end else if (read_failure)
       grant_store_turn_next = 1'b1;
   end
+  // A served read clears its turn even if a store also completed.
+  // Resolve the next turn once, then register permission alongside it
+  // so that every endpoint sees the same decision at the same edge.
+  always_comb begin
+    store_read_turn_next = store_read_turn_q;
+    if (active && phase_q == LookupWait && array_valid &&
+        (operation_q == StoreOp || operation_q == LookaheadOp))
+      store_read_turn_next = 1'b1;
+    if (store_pop && retiring.op == GrantOp) store_read_turn_next = 1'b1;
+    if (active && (read_lookup ||
+        ((phase_q == Lookup || phase_q == LookupWait) && operation_q == GrantOp &&
+         !selected_grant_store && !grant_prefetch_q) ||
+        (grant_attached_service && store_grant_head_waiting &&
+         (load_grant_eligible || !rd_candidate))))
+      store_read_turn_next = 1'b0;
+  end
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       tail_wb_blocked_q <= 1'b0;
       store_read_turn_q <= 1'b0;
       grant_store_turn_q <= 1'b0;
-      demand_load_grant_hold_q <= 1'b0;
+      store_grant_open <= 1'b1;
       read_waiting_q <= 1'b0;
       tail_checked_q <= 1'b0;
     end else begin
       tail_wb_blocked_q <= tail_wb_blocked;
       read_waiting_q <= read_service_waiting;
-      if (active && phase_q == LookupWait && array_valid && operation_q == StoreOp)
-        store_read_turn_q <= 1'b1;
-      if (active && phase_q == LookupWait && array_valid && operation_q == LookaheadOp)
-        store_read_turn_q <= 1'b1;
-      if (store_pop && retiring.op == GrantOp) store_read_turn_q <= 1'b1;
-      if (active && (read_lookup ||
-          ((phase_q == Lookup || phase_q == LookupWait) && operation_q == GrantOp &&
-           !selected_grant_store && !grant_prefetch_q) ||
-          (grant_attached_service && store_grant_head_waiting &&
-           (load_grant_eligible || !rd_candidate))))
-        store_read_turn_q <= 1'b0;
+      store_read_turn_q <= store_read_turn_next;
       grant_store_turn_q <= grant_store_turn_next;
-      demand_load_grant_hold_q <= demand_load_grant_eligible && !grant_store_turn_next;
+      store_grant_open <= !(store_read_turn_next && read_service_waiting) &&
+          !(demand_load_grant_eligible && !grant_store_turn_next);
       tail_checked_q <= tail_q && !store_pop;
     end
   end
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  // Keep the demand-only flag visible to the independent grant monitor.
+  logic demand_load_grant_hold_q;
+  always_ff @(posedge i_clk) begin
+    demand_load_grant_hold_q <= !i_rst && demand_load_grant_eligible && !grant_store_turn_next;
+    if (sim_reset_seen_q && !i_rst)
+      p_store_grant_permission :
+      assert (store_grant_open ==
+              (!(store_read_turn_q && read_waiting_q) && !demand_load_grant_hold_q));
+  end
+`endif
+`endif
   assign store_continue = !next_lookup && tail_q && tail_checked_q && !tail_wb_blocked_q &&
       !(store_read_turn_q && read_waiting_q) &&
       !(store_twin_pending && store_count == StoreCountBits'(2)) &&
