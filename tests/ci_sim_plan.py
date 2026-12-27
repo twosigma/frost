@@ -95,9 +95,6 @@ class Case:
 
 
 _EXPR_TOKEN_RE = re.compile(r"(?:(\()|(\))|((?:\w|:|\+|-|\.|\[|\]|\\|/)+))")
-_ORIG_REAL_PROGRAM_TEST_PARAMS = tuple(REAL_PROGRAM_TEST_PARAMS)
-_ORIG_UNIT_TEST_PARAMS = tuple(UNIT_TEST_PARAMS)
-_ORIG_DDR_TIER_EXCLUDE = frozenset(DDR_TIER_EXCLUDE)
 
 _CompiledCaseEntry = tuple[
     str,
@@ -108,6 +105,16 @@ _CompiledCaseEntry = tuple[
     tuple[Any, ...],
     bool,
 ]
+
+
+@functools.lru_cache(maxsize=1)
+def _first_params() -> tuple[tuple[Any, ...], tuple[Any, ...], frozenset[str]]:
+    """Keep the registry as the first selection reads it, to detect later edits."""
+    return (
+        tuple(REAL_PROGRAM_TEST_PARAMS),
+        tuple(UNIT_TEST_PARAMS),
+        frozenset(DDR_TIER_EXCLUDE),
+    )
 
 
 @functools.lru_cache(maxsize=512)
@@ -276,9 +283,10 @@ def compile_keyword_matcher(expr: str) -> Callable[[str], bool]:
 def _default_param_entries() -> tuple[_CompiledCaseEntry, ...]:
     """Precompute immutable collection metadata for the default registry params."""
     entries: list[_CompiledCaseEntry] = []
+    real_programs, unit_tests, ddr_exclude = _first_params()
     for params, node in (
-        (_ORIG_REAL_PROGRAM_TEST_PARAMS, "TestRealPrograms::test_real_program"),
-        (_ORIG_UNIT_TEST_PARAMS, "TestUnitTests::test_unit"),
+        (real_programs, "TestRealPrograms::test_real_program"),
+        (unit_tests, "TestUnitTests::test_unit"),
     ):
         for param in params:
             name = str(param.values[0])
@@ -292,7 +300,7 @@ def _default_param_entries() -> tuple[_CompiledCaseEntry, ...]:
                     nodeid.casefold(),
                     tuple(param.values),
                     tuple((m.name, m.args, deepcopy(m.kwargs)) for m in param.marks),
-                    name in _ORIG_DDR_TIER_EXCLUDE,
+                    name in ddr_exclude,
                 )
             )
     return tuple(entries)
@@ -348,10 +356,10 @@ def collected_cases(row: dict) -> list[Case]:
     mark_expr = shard["pytest_mark"]
     filter_expr = shard_filter(shard, tier)
     if (
-        tuple(REAL_PROGRAM_TEST_PARAMS) == _ORIG_REAL_PROGRAM_TEST_PARAMS
-        and tuple(UNIT_TEST_PARAMS) == _ORIG_UNIT_TEST_PARAMS
-        and DDR_TIER_EXCLUDE == _ORIG_DDR_TIER_EXCLUDE
-    ):
+        tuple(REAL_PROGRAM_TEST_PARAMS),
+        tuple(UNIT_TEST_PARAMS),
+        DDR_TIER_EXCLUDE,
+    ) == _first_params():
         # The cached entries own their mark arguments. Consumers can edit the
         # metadata from one selection without changing a later selection.
         return [

@@ -45,7 +45,10 @@ def test_collection_cache_detects_in_place_parameter_changes(
         "shard": {"pytest_mark": "cocotb", "pytest_filter": name},
     }
     assert ci_sim_plan.registry_tests(row) == []
-    params = getattr(ci_sim_plan, parameter_name)
+    params = {
+        "REAL_PROGRAM_TEST_PARAMS": ci_sim_plan.REAL_PROGRAM_TEST_PARAMS,
+        "UNIT_TEST_PARAMS": ci_sim_plan.UNIT_TEST_PARAMS,
+    }[parameter_name]
     params.append(pytest.param(name, id=name))
     try:
         assert ci_sim_plan.registry_tests(row) == [name]
