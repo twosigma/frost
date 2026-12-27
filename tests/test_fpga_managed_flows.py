@@ -1587,6 +1587,66 @@ def test_tcl_ddr_burst_limits(tmp_path: Path, limit: int, count: int) -> None:
     assert writes[-1] == ("bram", COMMAND_WORD, [RELEASE_KEY])
 
 
+@pytest.mark.parametrize(
+    ("board", "part"), [("x3", "xcu26_ux35"), ("vcu118", "xcvu9p-flga2104-2L-e")]
+)
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize("extra", [0, 1])
+def test_tcl_ddr_window(
+    tmp_path: Path, board: str, part: str, explicit: bool, extra: int
+) -> None:
+    """Probe both sides of each JTAG memory limit without a multi-GiB file."""
+    design = ecc.ECC_WINDOW_DESIGNS[board]
+    ranges = ecc.JTAG_ASSIGNMENT.findall(design.read_text().replace("\\\n", " "))
+    [(base, size)] = [
+        (int(addr, 16), int(span, 16))
+        for addr, span, name in ranges
+        if name == ecc.DATA_SEGMENT
+    ]
+    assert base == 0 and size == ecc.ecc_window_base(board)
+    count = size // 4 + extra
+    hook = tmp_path / "count.tcl"
+    hook.write_text(f"proc count_ddr_words {{filename}} {{return {count}}}\n")
+    result = _run_tcl_loader(
+        tmp_path,
+        board=board if explicit else None,
+        part=part,
+        hooks={"FROST_ILA_ARM_HOOK": str(hook)},
+    )
+    assert result.returncode == 1
+    writes = _completed_writes(result.stdout)
+    assert writes[:2] == [
+        ("bram", COMMAND_WORD, [HOLD_COMMAND]),
+        ("bram", 0, [PARKED_WORD]),
+    ]
+    if extra:
+        assert "DDR image exceeds" in result.stderr
+        assert len(writes) == 2
+    else:
+        # The preflight accepts an exact fit. Only one word is actually
+        # present, so the loader's independent second count prevents release.
+        assert "DDR image word count mismatch" in result.stderr
+        assert writes[2:] == [("ddr", 0, [0x13])]
+    assert "FROST_LOAD_COMPLETE" not in result.stdout
+
+
+def test_tcl_rejects_growth_before_writing_extra_words(tmp_path: Path) -> None:
+    """The second pass cannot write past the checked length."""
+    hook = tmp_path / "count.tcl"
+    hook.write_text("proc count_ddr_words {filename} {return 256}\n")
+    result = _run_tcl_loader(
+        tmp_path,
+        ddr_image="00000013\n" * 257,
+        hooks={"FROST_ILA_ARM_HOOK": str(hook)},
+    )
+    assert result.returncode == 1
+    assert "DDR image word count mismatch" in result.stderr
+    assert "FROST_LOAD_COMPLETE" not in result.stdout
+    for axi, addr, words in _completed_writes(result.stdout):
+        if axi == "ddr":
+            assert addr + len(words) <= 256
+
+
 def test_tcl_loader_handles_trailing_whitespace_and_checks_ddr_count(
     tmp_path: Path,
 ) -> None:
