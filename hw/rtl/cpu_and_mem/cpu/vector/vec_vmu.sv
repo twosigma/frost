@@ -315,8 +315,8 @@ module vec_vmu #(
   logic [SlotBits-1:0] alloc_ptr_q, alloc_ptr_next_q;
 
   // Issue pipeline stages:
-  //   A (cur_sec_q, a_valid_q): base coordinates and PA
-  //   M (m_*_q): byte mask and forwarding cover/window precomputation
+  //   A (cur_sec_q, a_valid_q): coordinates, PA and adjacent mask blocks
+  //   M (m_*_q): byte alignment, bounds and forwarding windows
   //   L (l_*_q): empty skip, load allocation, or store hand-off to G
   //   G (g_*_q, st_*_q): streaming store gather (up to 1 VRF read/cycle)
   logic a_valid_q, m_valid_q, l_valid_q, g_valid_q;
@@ -324,6 +324,7 @@ module vec_vmu #(
 
   // Stage M registers (A -> M)
   logic signed [14:0] m_vrf_base_q;
+  logic [2*SectorBytes-1:0] m_mask_pair_q;
   (* dont_touch = "true" *) logic [3:0][14:0] m_vrf_base_rep_q;
   logic signed [15:0] m_abs_base_q;
   logic [2:0] m_reg_lo_q, m_reg_hi_q;
@@ -531,17 +532,46 @@ module vec_vmu #(
   assign prep_reg_hi_d = prep_vrf_hi_d[Log2VlenBytes+:3];
   assign prep_pa_d = {(cur_sec_q[7] ? ppn1_q : ppn0_q), cur_sec_q[6:0], 5'b00000};
 
+  // Each sector starts in one aligned block of 32 register bytes and
+  // can extend into the next. Select both in A with the same block
+  // decode. The byte address wraps at ten bits before division by EEW,
+  // then the element index wraps at VLEN. Both limits are powers of two.
+  logic [3:0][2*SectorBytes-1:0] prep_masks;
+  for (genvar lg = 0; lg < 4; lg++) begin : gen_mask_size
+    localparam int unsigned Elements = SectorBytes >> lg;
+    localparam int unsigned Blocks = VLEN / Elements < 32 ? VLEN / Elements : 32;
+    localparam int unsigned IndexBits = $clog2(Blocks);
+    logic [2*Elements-1:0] pair;
+    always_comb begin
+      pair = '0;
+      for (int h = 0; h < int'(Blocks); h++) begin
+        logic select_block;
+        select_block = (eew_log2_q == 2'(lg)) && (prep_vrf_base_d[5+:IndexBits] == IndexBits'(h));
+        pair |= {2*Elements{select_block}} & {
+          active_mask_q[((h+1)%int'(Blocks))*Elements+:Elements],
+          active_mask_q[h*Elements+:Elements]
+        };
+      end
+    end
+    for (genvar b = 0; b < 2 * SectorBytes; b++) begin : gen_expand
+      assign prep_masks[lg][b] = pair[b>>lg];
+    end
+  end
+  logic [2*SectorBytes-1:0] prep_mask_pair_d;
+  assign prep_mask_pair_d = prep_masks[0] | prep_masks[1] | prep_masks[2] | prep_masks[3];
+
+  // M aligns the selected bytes before applying the span bounds.
+  logic [SectorBytes-1:0] mask_bytes;
+  assign mask_bytes = m_mask_pair_q[{1'b0, m_vrf_base_q[4:0]}+:SectorBytes];
+
   always_comb begin
     for (int j = 0; j < SectorBytes; j++) begin
       logic signed [14:0] b_vrf;
       logic in_bounds;
-      logic [9:0] elem_idx;
       b_vrf = $signed(m_vrf_base_rep_q[j/8]) + $signed({10'd0, 5'(j)});
       in_bounds = (b_vrf >= $signed({2'b00, first_vrf_byte_q})) &&
           (b_vrf <= $signed({2'b00, last_vrf_byte_q}));
-      elem_idx = b_vrf[9:0] >> eew_log2_q;
-      prep_byte_mask_d[j] = in_bounds && (!stride2_q || (j < 16)) &&
-          active_mask_q[elem_idx[$clog2(VLEN)-1:0]];
+      prep_byte_mask_d[j] = in_bounds && (!stride2_q || (j < 16)) && mask_bytes[j];
     end
   end
 
@@ -588,21 +618,35 @@ module vec_vmu #(
     end
   end
 
-  logic [VLEN-1:0] wb_beat_data;
-  logic [VlenBytes-1:0] wb_beat_be;
+  // Rotate the returned sector once into register order. At VLEN 128
+  // the register can start halfway through a sector. Wider registers
+  // repeat the same rotation for each 32-byte block.
+  localparam int unsigned WbCopies = 1 + (VlenBytes + SectorBytes - 1) / SectorBytes;
+  logic [VLEN-1:0] wb_beat_data, wb_aligned_data;
+  logic [VlenBytes-1:0] wb_beat_be, wb_aligned_be;
+  logic [14:0] wb_reg_base;
+  logic [ 4:0] wb_shift;
+  assign wb_reg_base = 15'(wb_reg_cur_q) << Log2VlenBytes;
+  assign wb_shift = wb_reg_base[4:0] - wb_vrf_base_q[4:0];
+  assign wb_aligned_data = VLEN'({WbCopies{wb_data_q}} >> {wb_shift, 3'b000});
+  assign wb_aligned_be = VlenBytes'({WbCopies{wb_mask_q}} >> wb_shift);
+
   always_comb begin
     for (int m = 0; m < VlenBytes; m++) begin
-      logic [9:0] g_byte;
-      logic signed [14:0] s_off;
-      g_byte = ({7'd0, wb_reg_cur_q} << Log2VlenBytes) | 10'(m);
-      s_off  = $signed({5'd0, g_byte}) - wb_vrf_base_q;
-      if ((s_off >= 15'sd0) && (s_off < 15'sd32)) begin
-        wb_beat_be[m]        = wb_mask_q[s_off[4:0]];
-        wb_beat_data[8*m+:8] = wb_data_q[8*s_off[4:0]+:8];
-      end else begin
-        wb_beat_be[m]        = 1'b0;
-        wb_beat_data[8*m+:8] = 8'h00;
-      end
+      logic [14:0] pos;
+      logic hit;
+      pos = wb_reg_base | 15'(m);
+      // Bytes below the starting offset belong to the next block.
+      // For one block share the increment on the incoming base. For
+      // wider registers decode each block's predecessor in parallel.
+      // The ten-bit comparison treats block -1 as the predecessor of zero.
+      hit = (pos[4:0] < wb_vrf_base_q[4:0]) ?
+          (VlenBytes > SectorBytes ?
+              (pos[14:5] - 10'd1 == wb_vrf_base_q[14:5]) :
+              (pos[14:5] == wb_vrf_base_q[14:5] + 10'd1)) :
+          (pos[14:5] == wb_vrf_base_q[14:5]);
+      wb_beat_be[m] = hit && wb_aligned_be[m];
+      wb_beat_data[8*m+:8] = hit ? wb_aligned_data[8*m+:8] : 8'd0;
     end
   end
 
@@ -1295,10 +1339,11 @@ module vec_vmu #(
 
           // Stage A -> Stage M
           if (a_adv) begin
-            m_valid_q    <= 1'b1;
-            m_last_q     <= (cur_sec_q == end_sec_q);
-            m_vrf_base_q <= prep_vrf_base_d;
-            m_abs_base_q <= prep_abs_base_d;
+            m_valid_q     <= 1'b1;
+            m_last_q      <= (cur_sec_q == end_sec_q);
+            m_vrf_base_q  <= prep_vrf_base_d;
+            m_mask_pair_q <= prep_mask_pair_d;
+            m_abs_base_q  <= prep_abs_base_d;
             for (int r = 0; r < 4; r++) begin
               m_vrf_base_rep_q[r] <= prep_vrf_base_d;
             end
@@ -1533,6 +1578,33 @@ module vec_vmu #(
       assert (g_valid_q == (g_rd_valid_q || g_cap_valid_q));
       assert (!(g_last_cap && g_rd_valid_q));
       assert (g_last_cap_q == (g_valid_q && g_cap_valid_q && (g_cap_reg_q == g_reg_hi_q)));
+      // Check each live mask against the element address, including
+      // sectors held in M and those that start below register byte zero.
+      if (m_valid_q) begin
+        for (int b = 0; b < SectorBytes; b++) begin
+          logic signed [14:0] pos;
+          logic [9:0] elem;
+          logic keep;
+          pos = m_vrf_base_q + 15'(b);
+          elem = pos[9:0] >> eew_log2_q;
+          keep = pos >= $signed({2'b00, first_vrf_byte_q}) &&
+              pos <= $signed({2'b00, last_vrf_byte_q}) && (!stride2_q || b < 16);
+          assert (prep_byte_mask_d[b] === (keep && active_mask_q[elem[$clog2(VLEN)-1:0]]));
+        end
+      end
+      // Compare the rotation with independent offsets into the sector.
+      if (wb_state_q == WB_BEAT) begin
+        for (int b = 0; b < VlenBytes; b++) begin
+          logic signed [14:0] offset;
+          offset = (15'(wb_reg_cur_q) << Log2VlenBytes) + 15'(b) - wb_vrf_base_q;
+          if (offset >= 15'sd0 && offset < 15'sd32) begin
+            assert (wb_beat_be[b] === wb_mask_q[offset[4:0]]);
+            assert (wb_beat_data[8*b+:8] === wb_data_q[8*offset[4:0]+:8]);
+          end else begin
+            assert (!wb_beat_be[b] && wb_beat_data[8*b+:8] == 0);
+          end
+        end
+      end
       assert (!l_valid_q || (l_empty_q == (l_byte_mask_q == '0)));
       assert (!(l_load_alloc || g_last_cap) || !buf_valid_any[alloc_ptr_q]);
       assert (!next_available || (alloc_pick != alloc_ptr_q && !buf_valid_any[alloc_pick]));
@@ -1671,7 +1743,15 @@ module vec_vmu #(
         if ($past(f_m_stall)) begin
           p_m_stable :
           assert ($stable(
-              {m_last_q, m_vrf_base_q, m_vrf_base_rep_q, m_reg_lo_q, m_reg_hi_q, m_pa_q}
+              {
+                m_last_q,
+                m_vrf_base_q,
+                m_vrf_base_rep_q,
+                m_mask_pair_q,
+                m_reg_lo_q,
+                m_reg_hi_q,
+                m_pa_q
+              }
           ));
         end
         if ($past(f_a_stall)) begin
