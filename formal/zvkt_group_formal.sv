@@ -265,6 +265,79 @@ module zvkt_group_formal #(
         assert (gen_copy[0].dut.mwr_vd_q == gen_copy[1].dut.mwr_vd_q);
     end
   end
+  // A compare still owns its accumulator through the last W. A new
+  // compare may seed it at MWR, which reads the old value on that edge.
+  wire seq_cmp = gen_copy[0].dut.seq_valid_q && gen_copy[0].dut.seq_mask_dest_q;
+  wire r1_cmp = gen_copy[0].dut.r1_valid_q && gen_copy[0].dut.r1_mask_dest_q;
+  wire e0_cmp = gen_copy[0].dut.e0_valid_q && gen_copy[0].dut.e0_mask_dest_q;
+  wire e1_cmp = gen_copy[0].dut.e1_valid_q && gen_copy[0].dut.e1_mask_dest_q;
+  wire e2_cmp = gen_copy[0].dut.e2_valid_q && gen_copy[0].dut.e2_mask_dest_q;
+  wire w_cmp = gen_copy[0].dut.w_valid_q && gen_copy[0].dut.w_mask_dest_q;
+  wire mwr = gen_copy[0].dut.mwr_pending_q;
+  wire seed = e0_cmp && gen_copy[0].dut.e0_first_q;
+  wire final_e2 = e2_cmp && gen_copy[0].dut.e2_last_q;
+  wire final_w = w_cmp && gen_copy[0].dut.w_last_q;
+  wire [31:0] owner = (final_e2 ? 32'd1 << gen_copy[0].dut.e2_vd_reg_q : 32'd0) |
+      (final_w ? 32'd1 << gen_copy[0].dut.w_vd_reg_q : 32'd0) |
+      (mwr ? 32'd1 << gen_copy[0].dut.mwr_vd_q : 32'd0);
+  wire [31:0] reads =
+      (gen_copy[0].dut.seq_need_vs1_q ? 32'd1 << gen_copy[0].dut.r_vs1_addr_q : 32'd0) |
+      (gen_copy[0].dut.seq_need_vs2_q ? 32'd1 << gen_copy[0].dut.r_vs2_addr_q : 32'd0) |
+      (gen_copy[0].dut.seq_need_v0_q ? 32'd1 : 32'd0) |
+      (seq_cmp ? 32'd1 << gen_copy[0].dut.seq_vd_q : 32'd0);
+
+  // Track one arbitrary mask bit. The VRF read value and the lane's
+  // comparison are arbitrary. Select a lane bit by subtracting its base.
+  // Capture the index at reset so the shadow follows the same bit.
+  (* anyseq *) logic [$clog2(VLEN)-1:0] watch_bit;
+  logic [$clog2(VLEN)-1:0] pos;
+  always_ff @(posedge i_clk) if (rst) pos <= watch_bit;
+  logic check_result, bit_value;
+  always_ff @(posedge i_clk) begin
+    if (rst) check_result <= 1'b0;
+    else if (seed) begin
+      check_result <= 1'b1;
+      bit_value <= gen_copy[0].dut.rf_rdata_q[2][pos];
+    end else if (w_cmp && gen_copy[0].dut.w_act_sh_q[pos]) begin
+      bit_value <= gen_copy[0].dut.gcmp[pos-gen_copy[0].dut.w_gbase_q];
+    end
+    if (started && !rst) begin
+      if (seq_cmp && gen_copy[0].dut.seq_started_q)
+        assert (check_result || (r1_cmp && gen_copy[0].dut.r1_first_q) || seed);
+      if (r1_cmp && !gen_copy[0].dut.r1_first_q) assert (check_result || seed);
+      if ((e0_cmp && !seed) || e1_cmp || e2_cmp || w_cmp || mwr) p_tracked : assert (check_result);
+      if (check_result) p_acc : assert (gen_copy[0].dut.mres_q[pos] == bit_value);
+      if (seq_cmp && !gen_copy[0].dut.seq_started_q) assert (!r1_cmp && !e0_cmp);
+      if (r1_cmp && gen_copy[0].dut.r1_first_q) assert (!e0_cmp && !e1_cmp && !e2_cmp);
+      if (seed) p_seed : assert (!e1_cmp && !e2_cmp && !w_cmp);
+      if (r1_cmp && gen_copy[0].dut.r1_last_q) assert (!gen_copy[0].dut.seq_valid_q);
+      if (e0_cmp && gen_copy[0].dut.e0_last_q)
+        assert (!gen_copy[0].dut.seq_valid_q && !gen_copy[0].dut.r1_valid_q);
+      if (e1_cmp && gen_copy[0].dut.e1_last_q)
+        assert (!gen_copy[0].dut.seq_valid_q && !gen_copy[0].dut.r1_valid_q &&
+                !gen_copy[0].dut.e0_valid_q);
+      if (final_e2)
+        assert (!gen_copy[0].dut.r1_valid_q && !gen_copy[0].dut.e0_valid_q &&
+                !gen_copy[0].dut.e1_valid_q);
+      if (final_w)
+        assert (!gen_copy[0].dut.e0_valid_q && !gen_copy[0].dut.e1_valid_q &&
+                !gen_copy[0].dut.e2_valid_q);
+      p_local : assert ((owner & ~gen_copy[0].dut.pipe_tail_wr_mask_q) == 0);
+      p_visible : assert ((owner & ~wr_mask[0]) == 0);
+      p_reads : assert (!gen_copy[0].dut.seq_issue_fire || !(|(owner & reads)));
+      if (seq_cmp || r1_cmp || e0_cmp || e1_cmp || e2_cmp || w_cmp || mwr)
+        p_peer : assert (!gen_copy[0].dut.o_no_compare);
+      if (mwr) begin
+        p_quiet : assert (!gen_copy[0].dut.w_valid_q);
+        p_port :
+        assert (gen_copy[0].dut.rf_we[0] &&
+                         gen_copy[0].dut.rf_waddr[0] == gen_copy[0].dut.mwr_vd_q &&
+                         (&gen_copy[0].dut.rf_wbe[0]));
+        p_bit : assert (gen_copy[0].dut.rf_wdata[0][pos] == bit_value);
+      end
+    end
+  end
+
   always_ff @(posedge i_clk) begin
     started <= 1'b1;
     if (rst) begin
@@ -320,6 +393,9 @@ module zvkt_group_formal #(
         cover (active_accept && e0_different);
         cover (gen_copy[0].dut.seq_valid_q && gen_copy[0].dut.seq_ok_q &&
             !gen_copy[0].dut.seq_no_body_q && gen_copy[0].dut.raw_hazard && !ready[0]);
+        cover (gen_copy[0].dut.seq_issue_fire && final_e2);
+        cover (gen_copy[0].dut.seq_has_body && final_e2 && (|(owner & reads)));
+        cover (mwr && seed && check_result && bit_value != gen_copy[0].dut.rf_rdata_q[2][pos]);
         cover (raw_write);
         for (int k = 0; k < 4; k++)
         cover (active_write && gen_copy[0].dut.w_last_q && family_pipe[4][k]);

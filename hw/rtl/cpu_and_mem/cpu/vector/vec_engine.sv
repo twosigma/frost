@@ -683,14 +683,16 @@ module vec_engine #(
   // Registered write mask of pipeline tail stages (E0, E1, E2, W and compare
   // MWR), updated each cycle from the previous stages' flops so RAW hazard
   // checks only combine this registered mask with stage R1. Because vec_vrf
-  // reads return pre-edge data, a register stays hazardous through stage W.
+  // reads return pre-edge data, a register stays hazardous through W.
+  // The final compare tag also covers E2 and W before MWR. Earlier
+  // pieces do not block reads by later groups of the same comparison.
   logic [31:0] pipe_tail_wr_mask_d, pipe_tail_wr_mask_q, pipe_wr_mask;
   always_comb begin
     pipe_tail_wr_mask_d = 32'd0;
     if (r1_valid_q && !r1_mask_dest_q) pipe_tail_wr_mask_d[r1_vd_reg_q] = 1'b1;
     if (e0_valid_q && !e0_mask_dest_q) pipe_tail_wr_mask_d[e0_vd_reg_q] = 1'b1;
-    if (e1_valid_q && !e1_mask_dest_q) pipe_tail_wr_mask_d[e1_vd_reg_q] = 1'b1;
-    if (e2_valid_q && !e2_mask_dest_q) pipe_tail_wr_mask_d[e2_vd_reg_q] = 1'b1;
+    if (e1_valid_q && (!e1_mask_dest_q || e1_last_q)) pipe_tail_wr_mask_d[e1_vd_reg_q] = 1'b1;
+    if (e2_valid_q && (!e2_mask_dest_q || e2_last_q)) pipe_tail_wr_mask_d[e2_vd_reg_q] = 1'b1;
     if (w_valid_q && w_mask_dest_q && w_last_q) pipe_tail_wr_mask_d[w_vd_reg_q] = 1'b1;
   end
   always_comb begin
@@ -698,8 +700,8 @@ module vec_engine #(
     if (r1_valid_q && !r1_mask_dest_q) pipe_wr_mask[r1_vd_reg_q] = 1'b1;
   end
 
-  // Exported write mask includes in-flight compares (whose stages are excluded
-  // from internal pipe_wr_mask) and the sequencer's destination range.
+  // Reserve each compare destination from the first issue, even before
+  // the last group reaches the local hazard mask.
   logic [31:0] cmp_wr_mask, seq_wr_mask;
   logic [7:0] d_wr_mask;
   always_comb begin
@@ -772,13 +774,12 @@ module vec_engine #(
   logic grp_pipe_busy, cmp_in_flight, seq_has_body, seq_issue_fire, seq_accept;
   assign grp_pipe_busy = r1_valid_q || e0_valid_q || e1_valid_q || e2_valid_q ||
       w_valid_q || mwr_pending_q;
-  // Allow the next setup during the final mask accumulation and MWR.
-  // On the next R edge the registered tail mask includes the MWR tag,
-  // so a reader of v0 or old vd waits for the pre-edge VRF data to clear.
-  // No new result can reach W before the accumulator has been written.
+  // Once the last compare group reaches E1, accept the next setup.
+  // Its first R can meet E2, when the final tag is already in the RAW
+  // mask. Its E0 can seed mres_q at MWR, which reads the older value.
+  // A peer sharing the engine still waits for every compare stage.
   assign cmp_in_flight = (seq_valid_q && seq_mask_dest_q) || (r1_valid_q && r1_mask_dest_q) ||
-      (e0_valid_q && e0_mask_dest_q) || (e1_valid_q && e1_mask_dest_q) ||
-      (e2_valid_q && e2_mask_dest_q) || (w_valid_q && w_mask_dest_q && !w_last_q);
+      (e0_valid_q && e0_mask_dest_q);
   assign seq_has_body = seq_valid_q && seq_ok_q && !seq_no_body_q;
   assign seq_issue_fire = seq_has_body && !raw_hazard;
 
@@ -798,13 +799,14 @@ module vec_engine #(
   assign o_crypto_idle = crypto_idle;
   assign o_seq_empty = !seq_valid_q;
   assign o_group_empty = !seq_valid_q && !grp_pipe_busy;
-  assign o_no_compare = !cmp_in_flight && !(w_valid_q && w_mask_dest_q) && !mwr_pending_q;
+  assign o_no_compare = !cmp_in_flight && !(e1_valid_q && e1_mask_dest_q) &&
+      !(e2_valid_q && e2_mask_dest_q) && !(w_valid_q && w_mask_dest_q) && !mwr_pending_q;
   // An idle FP executor with registered hazards accepts any instruction.
   assign o_pair_fp_ready = Pair && fp_idle && crypto_idle && o_group_empty;
 
   assign o_fp_ready = !seq_valid_q && !grp_pipe_busy && aux_idle && crypto_idle && fp_ready;
   assign o_idle = !seq_valid_q && !grp_pipe_busy && aux_idle && fp_idle && crypto_idle;
-  // A valid compare already blocks replacement via cmp_in_flight. Check
+  // A compare in the sequencer blocks replacement via cmp_in_flight. Check
   // just the last group's sources here, independently of the R1 data enable.
   assign o_grp_ready = aux_idle && fp_idle && crypto_idle && !cmp_in_flight &&
       (!seq_has_body || (seq_on_last_q && !source_raw_hazard));
@@ -1110,8 +1112,8 @@ module vec_engine #(
     exp_tail_wr_mask = 32'd0;
     if (e0_valid_q && !e0_mask_dest_q) exp_tail_wr_mask[e0_vd_reg_q] = 1'b1;
     if (e1_valid_q && !e1_mask_dest_q) exp_tail_wr_mask[e1_vd_reg_q] = 1'b1;
-    if (e2_valid_q && !e2_mask_dest_q) exp_tail_wr_mask[e2_vd_reg_q] = 1'b1;
-    if (w_valid_q && !w_mask_dest_q) exp_tail_wr_mask[w_vd_reg_q] = 1'b1;
+    if (e2_valid_q && (!e2_mask_dest_q || e2_last_q)) exp_tail_wr_mask[e2_vd_reg_q] = 1'b1;
+    if (w_valid_q && (!w_mask_dest_q || w_last_q)) exp_tail_wr_mask[w_vd_reg_q] = 1'b1;
     if (mwr_pending_q) exp_tail_wr_mask[mwr_vd_q] = 1'b1;
   end
   logic eng_reset_seen_q = 1'b0;

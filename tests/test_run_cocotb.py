@@ -6558,7 +6558,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_engine",
             description=(
                 "First-use equal operands across all four executors, split-issue hazards, "
-                f"compare writeback overlap, crypto port handoff and o_grp_ready at VLEN {vlen}"
+                f"four-cycle compare spacing, dependent reads, crypto port handoff and o_grp_ready at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GSPLIT_ISSUE=1"),
         )

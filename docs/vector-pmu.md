@@ -29,6 +29,11 @@ uses the same numbers.
 | 02e | VEC_VRF_W0_W1_CONCURRENT | Both VRF write strobes on the same edge |
 | 02f | VEC_VS_CFG_OR_TRAP_EVENT | Configuration commit, explicit vstart write, VS Off to Initial or transition into Dirty, or M/S illegal instruction trap with OP-V, OP-VE or vector memory encoding in tval |
 
+For 02a a compare blocks group setup through E0 of its final group.
+A new group can enter in E1. If it needs the old result, the blocked
+read can contribute to 029 through the mask write, subject to queue
+occupancy and the priorities below.
+
 For 02c an unblocked load reply that can start writeback on arrival
 counts as a candidate on that edge. If an older reader or writer holds
 that load, a reply alone does not end the wait. Store acknowledgements
