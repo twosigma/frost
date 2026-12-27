@@ -8036,7 +8036,8 @@ upload.
 Real Programs jobs on tiers 0, 1 and 3 look up at most the first five sorted
 local `frost` keys after the job's pass decision. The descriptor includes
 effective simulation threads. In the run's image, the runner checks the key,
-target platform, files and expanded make command before giving a cached model
+target platform, files, expanded Make command and effective assertion mode
+before giving a cached model
 the current scope and marking it ready. The recorded build directory must be
 `/workspace/tests/sim_build` or the `sim_build` directory in a numbered
 `/workspace/.ci-cocotb-w<worker>-<pid>_<timestamp>` worktree. One worker or
