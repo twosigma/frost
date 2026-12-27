@@ -9203,7 +9203,19 @@ The integer comparator also checks `vl=0` directly against the register
 rules for `vrgatherei16.vv`, `vwaddu.vv`, `vwmaccu.vv`, `vnsrl.wv` and
 `vmseq.vv`. Each `EMPTY` line counts all register triples and both mask
 settings across the 22 legal SEW/LMUL pairs with undisturbed policies.
-These checks are separate from the Spike totals. Use
+
+The crypto comparator checks every OP-V bits 31:12 pattern against the
+three reference form lists plus configuration, BF16 and packed dots. It
+also checks 32,768 vector load/store control combinations (including mew
+and all four addressing modes) for rejection or routing as a load or store.
+This is decode only, before register geometry and memory permissions.
+
+The same run checks all 32,768 combinations of OP-VE funct6,
+vm, funct3 and vs1 against the supported reference match masks at e32,m1.
+Each of the 202 recognized combinations also exercises lengths zero through
+four and start indices zero through three. This checks both decode and the
+final legality decision, including rejection of unsupported SM instructions.
+These checks are separate from the Spike execution totals. Use
 `--negative-control` to check that a flipped outcome fails the comparison.
 
 `python3 tests/test_vector_integer_corners.py --vlen 256 --rtl` adds fixed-point
