@@ -548,3 +548,148 @@ async def test_stage_admission_empty_refill_and_branch_hint(dut: Any) -> None:
     assert int(dut.o_issue_staged.value) == 0
     assert int(dut.o_issue_2_staged.value) == 0
     assert iface.empty
+
+
+@cocotb.test()
+@cocotb.parametrize(recovery=["cut", "reset", "drain"])
+async def test_full_window_forward_then_recover(dut: Any, recovery: str) -> None:
+    """Wake a branch and shift in the last two rows, then hold the shift."""
+    port = await setup_rs(dut)
+    dut.i_rob_head_tag.value = 16
+    words = {16: 0x8000_0000_0000_1111, 17: 0xFFFF_0000_0000_2222}
+    # Keep twelve older dependent adds asleep while both independent
+    # producers and their two consumers enter rows 12 through 15.
+    for tag in range(18, 30, 2):
+        port.drive_dispatch(rob_tag=tag, op=OPS["ADD"], src1_tag=16, src2_tag=17)
+        port.drive_dispatch_2(
+            intent_1=True, rob_tag=tag + 1, op=OPS["ADD"], src1_tag=17, src2_tag=16
+        )
+        await port.step()
+        port.clear_dispatch()
+        port.clear_dispatch_2()
+    a, b = 0xFFFF_0000_0000_0027, 0x8000_0000_0000_000D
+    port.drive_dispatch(
+        rob_tag=30,
+        op=OPS["ADD"],
+        src1_ready=True,
+        src1_value=a,
+        src2_ready=True,
+        src2_value=4,
+    )
+    port.drive_dispatch_2(
+        intent_1=True,
+        rob_tag=31,
+        op=OPS["XOR"],
+        src1_ready=True,
+        src1_value=b,
+        src2_ready=True,
+        src2_value=6,
+    )
+    await port.step()
+    port.clear_dispatch()
+    port.clear_dispatch_2()
+    port.drive_dispatch(
+        rob_tag=0,
+        op=OPS["BEQ" if recovery == "drain" else "BNE"],
+        src1_tag=30,
+        src2_tag=31,
+        pc=0x1000,
+        imm=0x2000,
+        has_checkpoint=True,
+        checkpoint_id=2,
+    )
+    port.drive_dispatch_2(
+        intent_1=True, rob_tag=1, op=OPS["SRA"], src1_tag=31, src2_tag=30
+    )
+    await port.step()
+    port.clear_dispatch()
+    port.clear_dispatch_2()
+    assert port.count == 16 and port.full and port.full_for_2
+    dut.i_fu_ready.value = 1
+    dut.i_fu_ready_2.value = 1
+    await port.step()
+    producers = (port.read_issue(), read_issue2(dut))
+    assert [p["rob_tag"] for p in producers if p["valid"]] == [30, 31]
+    assert (port.count, port.full_for_2) == (14, False)
+    first, second = a + 4, b ^ 6
+    dut.i_b2b_value.value = first
+    dut.i_b2b_value_2.value = second
+    await port.step()
+    assert port.count == 12
+    dut.i_b2b_value.value = 0
+    dut.i_b2b_value_2.value = 0
+    dut.i_fu_ready_2.value = 0
+    port.drive_cdb(30, first)
+    port.drive_cdb_2(31, second)
+    await Timer(1, unit="ns")
+    branch = port.read_issue()
+    assert branch["valid"] and branch["rob_tag"] == 0 and branch["is_branch_class"]
+    assert (branch["src1_value"], branch["src2_value"]) == (first, second)
+    assert not read_issue2(dut)["valid"] and dut.o_issue_2_staged.value
+    await port.step()
+    port.clear_cdb()
+    port.clear_cdb_2()
+    dut.i_fu_ready.value = 0
+    await port.step()
+    assert dut.o_issue_2_staged.value
+
+    # The older producers broadcast in reverse order on the recovery edge.
+    # A held wrong-path packet must not consume a tag after the cut.
+    port.drive_cdb(17, words[17])
+    port.drive_cdb_2(16, words[16])
+    if recovery == "cut":
+        port.drive_partial_flush(flush_tag=0, head_tag=16)
+    elif recovery == "reset":
+        dut.i_rst_n.value = 0
+    await port.step()
+    port.clear_cdb()
+    port.clear_cdb_2()
+    port.clear_partial_flush()
+    dut.i_rst_n.value = 1
+    assert bool(dut.o_issue_2_staged.value) == (recovery == "drain")
+    assert port.count == (0 if recovery == "reset" else 12)
+    dut.i_fu_ready.value = 1
+    dut.i_fu_ready_2.value = 1
+    await Timer(1, unit="ns")
+    shift = read_issue2(dut)
+    assert shift["valid"] == (recovery == "drain")
+    if shift["valid"]:
+        assert (shift["rob_tag"], shift["op"]) == (1, OPS["SRA"])
+        assert (shift["src1_value"], shift["src2_value"]) == (second, first)
+        assert int(dut.o_issue_shift_amount_2.value) == first % 64
+
+    # Refill during the first selection after recovery. The replacement
+    # has the discarded tag and different operands and operation.
+    fresh = {"cut": 1, "reset": 0, "drain": 2}[recovery]
+    port.drive_dispatch(
+        rob_tag=fresh,
+        op=OPS["SUB"],
+        src1_ready=True,
+        src1_value=9,
+        src2_ready=True,
+        src2_value=4,
+    )
+    expected = (
+        []
+        if recovery == "reset"
+        else [
+            (tag, OPS["ADD"], words[16 + tag % 2], words[17 - tag % 2])
+            for tag in range(18, 30)
+        ]
+    )
+    expected.append((fresh, OPS["SUB"], 9, 4))
+    observed = []
+    for _ in range(9):
+        await port.step()
+        port.clear_dispatch()
+        for packet in (port.read_issue(), read_issue2(dut)):
+            if packet["valid"]:
+                observed.append(
+                    tuple(
+                        packet[k] for k in ("rob_tag", "op", "src1_value", "src2_value")
+                    )
+                )
+    assert observed == expected
+    assert (
+        port.empty and not dut.o_issue_staged.value and not dut.o_issue_2_staged.value
+    )
