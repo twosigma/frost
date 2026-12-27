@@ -410,8 +410,8 @@ int main(void)
      * wait for that register. Here they name s3 (x19). An older divide keeps
      * the s3 write in the ROB while nine compressed nops give it time to
      * broadcast its result before the configuration instruction dispatches.
-     * Drain earlier operations first so an older producer cannot delay
-     * the broadcast into the dispatch cycle in either vtype mode.
+     * Drain earlier operations first so that no older producer can delay
+     * this broadcast into or past the dispatch cycle.
      * Align each divide to a 32-byte I-cache line so a refill cannot split
      * the sequence. The consumer starts at byte 24, leaving room for a full
      * eight-byte fetch in the same line. */

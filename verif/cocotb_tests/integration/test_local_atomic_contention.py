@@ -923,18 +923,19 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                 nonlocal probe_captured_cycle, reply_cycle, reply_opcode
                 nonlocal dma_response_cycle
 
-                # Return the held read as the L1D starts the SC lookup. The
-                # dependent accesses then reach MEM alongside the SC result.
                 if (
                     sc_request_cycle is None
                     and int(l1d.i_sc_valid.value)
                     and int(l1d.o_sc_ready.value)
                 ):
                     sc_request_cycle = s.cycle
-                    gate_held_at_release = gate_read is not None
 
+                # Return the held read when the SC arms, before the L1D
+                # accepts it. The dependent accesses then compete for MEM
+                # before the SC result arrives and until it is taken.
                 if arm_cycle is None and int(cpu.coherent_arm_valid.value):
                     arm_cycle = s.cycle
+                    gate_held_at_release = gate_read is not None
 
                 local = bool(int(l1d.atomic_local_q.value))
                 local_seen |= local
@@ -1051,12 +1052,8 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
             s.before_edge = observe
             gate_read = await _stage_sc(s, address, gate_addr, contenders_queued)
             while s.cycle < _SC_TIMEOUT:
-                # Give this read the first free R beat after SC acceptance.
-                if (
-                    sc_request_cycle is not None
-                    and gate_read is not None
-                    and s.r is None
-                ):
+                # Give this read the first free R beat after the SC arms.
+                if arm_cycle is not None and gate_read is not None and s.r is None:
                     s.r = (s.cycle + 1, *gate_read)
                     gate_read = None
 
