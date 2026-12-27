@@ -1532,6 +1532,9 @@ home miss slots. They sweep eight refill phases with 128 more scalar loads,
 check service during contention, then check drain and readback. Each includes
 an all-ready control. The suffix selects one memory link stage instead of zero.
 
+The Cocotb runner accepts `L1D_STORE_RECORDS` overrides of 2, 4 or 8 for the
+cluster fixture. The store ring wraps at the width of its binary index.
+
 `coherence_home_completions`, `coherence_home`, `coherence_home_rowread`, `coherence_home_equal`,
 `coherence_cluster` and `coherent_cut` check the one-hart S/M controller, inclusion, pending writes, atomic bridges
 and CPU observation cuts; `coherence_home_rowread` runs the UltraRAM home with `PARALLEL_READ=0` so row reads after the decision and probe replies ahead of row data are exercised, and `coherence_cluster_misses` runs the cluster cases with three L1D request endpoints. `coherence_cluster_misses_link1` and `coherence_store_pressure_link1` repeat their cases with one register stage between the L1D and the home (the harness's `LINK_STAGES`). Home cases hold every memory fill while resident

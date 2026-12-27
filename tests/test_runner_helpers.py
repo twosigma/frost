@@ -1253,6 +1253,40 @@ def test_irq_latency_rejects_unknown_or_overflowing_parameters(
         runner.restore_environment()
 
 
+@pytest.mark.parametrize(
+    "override, expected",
+    [
+        ("2", 2),
+        ("32'd4", 4),
+        ("8", 8),
+        ("3 -GL1D_STORE_RECORDS=4", 4),
+        ("1", None),
+        ("3", None),
+        ("9", None),
+    ],
+)
+def test_cluster_fixture_store_record_count(
+    monkeypatch: pytest.MonkeyPatch, override: str, expected: int | None
+) -> None:
+    """Require a supported binary store-ring depth at the runner boundary."""
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", f"-GL1D_STORE_RECORDS={override}")
+    runner = test_run_cocotb.CocotbRunner.for_test("coherence_cluster_misses")
+    try:
+        if expected is None:
+            with pytest.raises(ValueError, match="L1D_STORE_RECORDS must be 2, 4 or 8"):
+                runner.setup_environment()
+        else:
+            arguments = runner.setup_environment()["FROST_VERILATOR_EXTRA_ARGS"]
+            records = [
+                arg
+                for arg in arguments.split()
+                if arg.startswith("-GL1D_STORE_RECORDS=")
+            ]
+            assert records[-1] == f"-GL1D_STORE_RECORDS={expected}"
+    finally:
+        runner.restore_environment()
+
+
 def test_irq_latency_replaces_owned_macros_without_losing_quoted_flags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

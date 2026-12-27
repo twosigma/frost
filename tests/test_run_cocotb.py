@@ -12970,6 +12970,8 @@ class CocotbRunner:
         numeric = {"VECTOR", "VLEN", "VECTOR_ADVERTISE", "PERF_COUNTERS"}
         if self.app_name == "uart_echo":
             numeric.update(("CLK_FREQ_HZ", "SIM_TIMER_SPEEDUP"))
+        if self.hdl_toplevel_module == "coherence_cluster_test_harness":
+            numeric.add("L1D_STORE_RECORDS")
         timing = (
             self._ddr_profile.timing
             if self.hdl_toplevel_module in ddr_timing.TOPS
@@ -12977,15 +12979,23 @@ class CocotbRunner:
         )
         keep = []
         timing_pins = set()
+        store_records = None
         for argument, start, end in verilator_argument_spans(arguments):
             name, value = verilator_parameter(argument)
             if name in numeric:
-                keep.append(f"-G{name}={self._uint32_parameter(value)}")
+                number = self._uint32_parameter(value)
+                keep.append(f"-G{name}={number}")
+                if name == "L1D_STORE_RECORDS":
+                    store_records = number
             elif name in timing and argument.startswith("-G"):
                 if "=" in argument:
                     timing_pins.add(name)
             else:
                 keep.append(arguments[start:end])
+        if store_records not in (None, 2, 4, 8):
+            raise ValueError(
+                f"L1D_STORE_RECORDS must be 2, 4 or 8, got {store_records}"
+            )
         keep.extend(
             f"-G{name}={value}" for name, value in timing.items() if name in timing_pins
         )
