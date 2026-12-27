@@ -245,7 +245,7 @@
     "decoded_bundle_queue_split_stall": 22,
     "decoded_bundle_queue_split_stall_depth2": 31,
     "directed_traps": 509,
-    "dispatch": 30,
+    "dispatch": 89,
     "dispatch_rs_router": 26,
     "dispatch_rs_router_split": 25,
     "divider": 25,
@@ -669,7 +669,8 @@
     "vec_unit_memorder_zvvm_tile_v128": 138,
     "vec_unit_memorder_zvvm_tile_v256": 171,
     "id_stage_vector": 56,
-    "sync_dist_ram_fifo": 72
+    "sync_dist_ram_fifo": 72,
+    "dispatch_raw_int_rf": 86
   },
   "hosted_parallel_measurements": {
     "run": 51719284497,
@@ -3442,6 +3443,21 @@
       "container_memory_peak_bytes": {
         "sync_dist_ram_fifo": 390586368
       }
+    },
+    {
+      "base_commit": "767a48ea4ede8c43497c03f89854951bdc48b1cf",
+      "description": "Clean BRAM dispatch builds with Clang, full coverage and random startup. Both use the dispatch toplevel memory reservation and at least 2.2 times the clean-run time.",
+      "measured_seconds": {
+        "dispatch": 40.13,
+        "dispatch_raw_int_rf": 38.88
+      },
+      "coverage_peak_rss_bytes": {
+        "dispatch": 171610112,
+        "dispatch_raw_int_rf": 171773952
+      },
+      "coverage_container_peak_bytes": 196943872,
+      "random_start_seed": "dispatch-20261227",
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [

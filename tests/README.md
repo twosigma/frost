@@ -1068,6 +1068,22 @@ execution; it does not use standalone `slang --lint-only`.
 
 ### `test_run_cocotb.py`
 
+Both dispatch targets run in Unit Tests F.
+`./scripts/frost.py cocotb dispatch` takes INT operand values from the RAT
+lookup. `./scripts/frost.py cocotb dispatch_raw_int_rf` sets
+`RAW_INT_RF_VALUES=1`, as the processor does, and takes them from the bypassed
+integer register file.
+
+The bench drives distinct values on the lookup and register file inputs to
+check the four INT read ports, x0 masking and slot-2 read-after-write
+dependencies. Both slots check the FP station's integer source with `fmv.d.x`.
+Slot 2 checks the operand multiplexer while FP compute issue is held for slot 1.
+The bench checks both forms of a move paired with a load, including
+an older renamed source and a move onto itself. A seeded run varies register
+addresses, producers and station routing across 128 bundles per mode. The
+log counts the directed and random port checks, including split packet
+readiness and registered repair requests.
+
 Run the scalar floating-point checks with `./scripts/frost.py cocotb <target>`.
 
 | Target | Checks |
@@ -8308,8 +8324,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 620 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 45 in E,
-120 in F, 93 in G, 128 in H, 48 in I and two in J. Hosted Clang CI run
+The ten jobs run 621 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 45 in E,
+121 in F, 93 in G, 128 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
 random start) measured all 591 benches in Unit Tests A through I (589 passing;
@@ -8337,7 +8353,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests C | 4 | 16 | 2,408 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 68 | 2,366 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
 | Unit Tests E | 4 | 45 | 3,211 | Includes `dmmu_pa56`, tile and matrix tests |
-| Unit Tests F | 4 | 120 | 6,660 | Retains conservative prior budgets for failed `coherent_zero_c0*` |
+| Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,379 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
 | Unit Tests H | 4 | 128 | 2,467 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
 | Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
@@ -9523,7 +9539,7 @@ coverage across every architecture:
   scalar BRAM + DDR programs plus all non-empty BRAM unit shards (`81` Verilator
   rows when `supports_vector=False`, omitting all-vector unit shards such as
   `Unit Tests J` and rewriting mixed-shard `pytest_filter` expressions to
-  preserve all `482` scalar unit tests across the remaining `9` unit shards;
+  preserve all `483` scalar unit tests across the remaining `9` unit shards;
   `84` rows including all `10` unit shards when `supports_vector=True`), PA
   boundary checks, scalar architecture compliance
   (`10` rows when `supports_vector=False`, `11` with `Zfa_H` when

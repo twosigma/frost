@@ -14,11 +14,15 @@
 
 """Dispatch unit tests."""
 
+import os
+from dataclasses import dataclass
 from itertools import product
+from random import Random
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.triggers import Timer
 
 from .dispatch_interface import (
     DispatchInterface,
@@ -61,6 +65,7 @@ from .dispatch_interface import (
     SC,
     AMOADD,
     FCVT_S_W,
+    FMV_D_X,
     ANDI,
     CSR_REG,
     CSR_IMM,
@@ -97,6 +102,8 @@ async def _setup(dut: Any) -> DispatchInterface:
     """Create clock, instantiate interface, and reset."""
     Clock(dut.i_clk, 10, unit="ns").start()
     dut_if = DispatchInterface(dut)
+    expected_mode = int(os.environ.get("FROST_DISPATCH_RAW_INT_RF_VALUES", "0"))
+    assert dut_if.raw_int_rf_values == expected_mode, "Wrong RAW_INT_RF_VALUES mode"
     await dut_if.reset_dut(cycles=5)
     # Default to accepting both slots with tags 0 and 1 and a checkpoint.
     dut_if.drive_rob_alloc_resp(alloc_ready=1, alloc_tag=0, full=0)
@@ -247,7 +254,7 @@ async def id_fault_priority(dut: Any) -> None:
     dut_if.drive_int_src1(renamed=1, tag=6)
     dut_if.drive_int_src2(renamed=1, tag=7)
     dut_if.drive_int_src1_2(renamed=1, tag=6)
-    dut.i_int_src2_2.value = pack_rat_lookup(renamed=1, tag=7)
+    dut_if.drive_int_source(2, 2, renamed=1, tag=7)
 
     pc = 0x1FFE
     # Without a fetch fault, FS Off makes FLW an illegal instruction.
@@ -623,8 +630,8 @@ async def test_sfence_vma_carries_operands_and_register_flags(dut: Any) -> None:
     dut_if = await _setup(dut)
     page, asid = 0x0000_0040_0000_3000, 0x2A5
     for rs1, rs2 in ((0, 0), (5, 0), (0, 6), (5, 6)):
-        dut_if.drive_int_src1(renamed=0, tag=0, value=page)
-        dut_if.drive_int_src2(renamed=0, tag=0, value=asid)
+        dut_if.drive_int_src1(value=page if rs1 else 0)
+        dut_if.drive_int_src2(value=asid if rs2 else 0)
         dut_if.drive_instruction(
             valid=True,
             rs1_addr=rs1,
@@ -639,15 +646,283 @@ async def test_sfence_vma_carries_operands_and_register_flags(dut: Any) -> None:
         assert rs["valid"] == 1 and rs["rs_type"] == RS_MEM
         assert rs["imm"] == (int(rs2 != 0) << 1) | int(rs1 != 0), (rs1, rs2)
         assert rs["src1_ready"] == 1 and rs["src2_ready"] == 1
-        if rs1:
-            assert rs["src1_value"] == page
-        if rs2:
-            assert rs["src2_value"] == asid
+        assert rs["src1_value"] == (page if rs1 else 0)
+        assert rs["src2_value"] == (asid if rs2 else 0)
 
 
 # =============================================================================
 # Source Operand Resolution Tests
 # =============================================================================
+
+
+@dataclass(frozen=True)
+class _IntRead:
+    reg: int
+    rat_value: int
+    rf_value: int
+    older_tag: int | None
+
+    def value(self, raw: bool) -> int:
+        """Return the port value selected by the configuration."""
+        return self.rf_value if raw else self.rat_value
+
+
+_INT_PORTS = ((1, 1), (1, 2), (2, 1), (2, 2))
+_INT_REPAIR_CHANNELS = (1, 2, 4, 5)
+_INT_SOURCE_OPS = {
+    ADD: ("int", OPC_OP, 0, 0),
+    MUL: ("mul", OPC_OP, 0, 1),
+    STORE: ("mem", OPC_STORE, 0b011, 0),
+    FMV_D_X: ("fp", OPC_OP_FP, 0, 0b1111001),
+}
+
+
+def _int_reads(
+    addresses: tuple[int, ...], producers: dict[int, int], rng: Random | None = None
+) -> tuple[_IntRead, ...]:
+    reads = []
+    for port, address in enumerate(addresses, 1):
+        rat_bits = rng.getrandbits(56) if rng else 0x51
+        rf_bits = rng.getrandbits(56) if rng else 0xA2
+        port_bits = port << 56
+        reads.append(
+            _IntRead(
+                address,
+                (0x5000_0000_0000_0000 | port_bits | rat_bits) if address else 0,
+                0xA000_0000_0000_0000 | port_bits | rf_bits,
+                producers.get(address),
+            )
+        )
+    return tuple(reads)
+
+
+async def _check_int_reads(
+    dut_if: DispatchInterface,
+    label: str,
+    reads: tuple[_IntRead, ...],
+    stations: tuple[str, str],
+    first_write: tuple[int, int],
+    *,
+    copy_base: bool = False,
+    slot2_issues: bool = True,
+    unused_ports: tuple[tuple[int, int], ...] = (),
+) -> int:
+    """Check the read muxes, split packets and registered repair requests."""
+    dut = dut_if.dut
+    raw = dut_if.raw_int_rf_values
+    for (slot, operand), read in zip(_INT_PORTS, reads, strict=True):
+        dut_if.drive_int_source(
+            slot,
+            operand,
+            read.older_tag is not None,
+            read.older_tag or 0,
+            read.rat_value,
+            rf_value=read.rf_value,
+        )
+    # Probe the combinational paths with distinct data. At an active clock
+    # edge the split packets' assertions require the core's shared RF data.
+    await Timer(1, unit="ns")
+
+    first_rd, first_tag = first_write
+    # A normal read in slot 2 sees slot 1's rename. The paired load reads the
+    # old mapping of the copy's source, at the same point as slot 1.
+    writes_before_slot: tuple[dict[int, int], dict[int, int]] = (
+        {},
+        {first_rd: first_tag} if first_rd else {},
+    )
+    origins = (0, 1, 0, 3) if copy_base else (0, 1, 2, 3)
+
+    split_packets = tuple(
+        unpack_rs_dispatch(int(getattr(dut, f"o_{station}_rs_dispatch{suffix}").value))
+        for station, suffix in zip(stations, ("", "_2"), strict=True)
+    )
+    combined = dut_if.read_rs_dispatch()
+    repairs = []
+    for (slot, operand), origin in zip(_INT_PORTS, origins, strict=True):
+        source = reads[origin]
+        read_slot, _ = _INT_PORTS[origin]
+        recent_tag = writes_before_slot[read_slot - 1].get(source.reg)
+        producer = source.older_tag if recent_tag is None else recent_tag
+        read_value = source.value(raw)
+        read_ok = recent_tag is None and (not raw or source.reg != 0)
+        context = f"{label}: RAW_INT_RF_VALUES={int(raw)}, slot {slot} rs{operand}"
+        suffix = "" if slot == 1 else "_2"
+        read_name = f"int_src{operand}{suffix}_read"
+        actual = int(getattr(dut, read_name).value)
+        assert actual == read_value, (
+            f"{context} {read_name}: got {actual:#018x}, expected {read_value:#018x}"
+        )
+        actual_ok = int(getattr(dut, f"{read_name}_ok").value)
+        assert actual_ok == read_ok, (
+            f"{context} {read_name}_ok: got {actual_ok}, expected {int(read_ok)}"
+        )
+
+        used = (slot, operand) not in unused_ports
+        issues = slot == 1 or slot2_issues
+        packet = split_packets[slot - 1]
+        assert packet["valid"] == issues, context
+        ready = not used or producer is None
+        assert packet[f"src{operand}_ready"] == ready, context
+        if used and producer is not None:
+            assert packet[f"src{operand}_tag"] == producer, context
+        if (used and (ready or recent_tag is not None)) or (
+            not used and stations[slot - 1] != "mul"
+        ):
+            expected = read_value if used and read_ok else 0
+            actual = packet[f"src{operand}_value"]
+            assert actual == expected, (
+                f"{context} packet value: got {actual:#018x}, expected {expected:#018x}"
+            )
+        if slot == 1:
+            assert combined["valid"], context
+            assert combined[f"src{operand}_value"] == (
+                source.rat_value if used else 0
+            ), context
+        repairs.append(producer if used and issues else None)
+
+    # Model the single register file seen by both dispatch and the RAT for
+    # the clocked repair checks, including different ports reading one register.
+    register_values: dict[int, int] = {}
+    for (slot, operand), read in zip(_INT_PORTS, reads, strict=True):
+        value = register_values.setdefault(read.reg, read.value(raw)) if read.reg else 0
+        dut_if.drive_int_source(
+            slot, operand, read.older_tag is not None, read.older_tag or 0, value
+        )
+    await dut_if.step()
+    checked = 0
+    for channel, tag in zip(_INT_REPAIR_CHANNELS, repairs, strict=True):
+        assert int(getattr(dut, f"o_bypass_valid_{channel}").value) == (
+            tag is not None
+        ), (
+            label,
+            channel,
+        )
+        if tag is not None:
+            assert int(getattr(dut, f"o_bypass_tag_{channel}").value) == tag, (
+                label,
+                channel,
+                tag,
+            )
+        checked += 1
+    return checked
+
+
+async def _check_int_source_pair(
+    dut_if: DispatchInterface,
+    label: str,
+    ops: tuple[int, int],
+    reads: tuple[_IntRead, ...],
+    first_rd: int = 9,
+) -> int:
+    first_tag = 24
+    dut_if.drive_rob_alloc_resp(alloc_tag=first_tag)
+    dut_if.drive_rob_alloc_resp_2(alloc_tag=25)
+    stations = []
+    for index, (drive, rd, op) in enumerate(
+        zip(
+            (dut_if.drive_instruction, dut_if.drive_instruction_2),
+            (first_rd, 10),
+            ops,
+            strict=True,
+        )
+    ):
+        station, opcode, funct3, funct7 = _INT_SOURCE_OPS[op]
+        stations.append(station)
+        rs1, rs2 = (read.reg for read in reads[2 * index : 2 * index + 2])
+        drive(
+            rs1_addr=rs1,
+            rs2_addr=rs2,
+            instruction_operation=op,
+            instruction=_make_instr(
+                dest_reg=0 if op == STORE else rd,
+                opcode=opcode,
+                funct3=funct3,
+                funct7=funct7,
+                source_reg_1=rs1,
+                source_reg_2=rs2,
+            ),
+        )
+    return await _check_int_reads(
+        dut_if,
+        label,
+        reads,
+        (stations[0], stations[1]),
+        (0 if ops[0] in (STORE, FMV_D_X) else first_rd, first_tag),
+        # FP compute in slot 2 is serialized, but its operand mux still settles.
+        slot2_issues=ops[1] != FMV_D_X,
+        unused_ports=tuple(
+            (slot, 2) for slot, op in enumerate(ops, 1) if op == FMV_D_X
+        ),
+    )
+
+
+@cocotb.test()
+async def test_directed_int_reads(dut: Any) -> None:
+    """Exercise each value port, its x0 mask and its producer priority."""
+    dut_if = await _setup(dut)
+    checked = {}
+    cases: tuple[tuple[str, int, tuple[int, ...], dict[int, int]], ...] = (
+        ("independent", ADD, (1, 2, 3, 4), {}),
+        ("same-bundle over ready", ADD, (1, 2, 3, 9), {}),
+        ("same-bundle over renamed", ADD, (9, 2, 9, 4), {9: 7}),
+        ("x0 in slot 1 rs1", ADD, (0, 2, 3, 4), {}),
+        ("x0 in slot 1 rs2", ADD, (1, 0, 3, 4), {}),
+        ("x0 in slot 2 rs1", ADD, (1, 2, 0, 4), {}),
+        ("x0 in slot 2 rs2", ADD, (1, 2, 3, 0), {}),
+        ("older producer", ADD, (1, 2, 3, 4), {1: 7, 2: 8, 3: 9, 4: 10}),
+        ("multiply", MUL, (1, 2, 3, 4), {}),
+        ("store", STORE, (1, 2, 3, 4), {}),
+    )
+    for label, op, addresses, producers in cases:
+        checked[label] = await _check_int_source_pair(
+            dut_if, label, (op, op), _int_reads(addresses, producers)
+        )
+    checked["integer to FP in slot 1"] = await _check_int_source_pair(
+        dut_if, "integer to FP in slot 1", (FMV_D_X, ADD), _int_reads((1, 0, 3, 4), {})
+    )
+    checked["integer to FP in slot 2"] = await _check_int_source_pair(
+        dut_if, "integer to FP in slot 2", (ADD, FMV_D_X), _int_reads((1, 2, 3, 0), {})
+    )
+    assert len(checked) == 12 and set(checked.values()) == {4}, checked
+    dut._log.info(
+        "RAW_INT_RF_VALUES=%d directed INT port checks: %s",
+        dut_if.raw_int_rf_values,
+        checked,
+    )
+
+
+@cocotb.test()
+async def test_random_int_reads(dut: Any) -> None:
+    """Check two-slot reads across repeatable mixes of registers and producers."""
+    dut_if = await _setup(dut)
+    seed = 0xD15A
+    rng = Random(seed)
+    ops = (ADD, MUL, STORE)
+    checked = 0
+    for cycle in range(128):
+        first_rd = rng.randrange(32)
+        addresses = tuple(
+            rng.choice((0, first_rd, rng.randrange(1, 32))) for _ in _INT_PORTS
+        )
+        producers = {
+            reg: rng.randrange(1, 24)
+            for reg in dict.fromkeys(addresses)
+            if reg and rng.getrandbits(1)
+        }
+        checked += await _check_int_source_pair(
+            dut_if,
+            f"seed {seed:#x}, bundle {cycle}",
+            (rng.choice(ops), rng.choice(ops)),
+            _int_reads(addresses, producers, rng),
+            first_rd=first_rd,
+        )
+    assert checked == 512
+    dut._log.info(
+        "RAW_INT_RF_VALUES=%d seed %#x random INT port checks: %d",
+        dut_if.raw_int_rf_values,
+        seed,
+        checked,
+    )
 
 
 @cocotb.test()
@@ -674,6 +949,30 @@ async def test_source_ready_from_regfile(dut: Any) -> None:
     assert rs["src1_value"] == 0xDEADBEEF, f"src1_value mismatch: {rs['src1_value']:#x}"
     assert rs["src2_ready"] == 1, "src2 should be ready (not renamed)"
     assert rs["src2_value"] == 0xCAFEBABE, f"src2_value mismatch: {rs['src2_value']:#x}"
+
+    reads = _int_reads((1, 2), {})
+    for operand, read in enumerate(reads, 1):
+        dut_if.drive_int_source(
+            1, operand, value=read.rat_value, rf_value=read.rf_value
+        )
+    await Timer(1, unit="ns")
+    split = dut_if.read_int_rs_dispatch()
+    assert split["valid"] and not dut_if.read_int_rs_dispatch_2()["valid"]
+    checked = 0
+    for operand, read in enumerate(reads, 1):
+        assert split[f"src{operand}_ready"] == 1, operand
+        expected = read.value(dut_if.raw_int_rf_values)
+        actual = split[f"src{operand}_value"]
+        assert actual == expected, f"slot 1 rs{operand}: {actual:#x} != {expected:#x}"
+        dut_if.drive_int_source(1, operand, value=read.rat_value)
+        checked += 1
+    await dut_if.step()
+    assert checked == 2
+    dut._log.info(
+        "RAW_INT_RF_VALUES=%d single-slot INT port checks: %d",
+        dut_if.raw_int_rf_values,
+        checked,
+    )
 
 
 @cocotb.test()
@@ -825,8 +1124,8 @@ async def test_pair_reads_before_writes_and_retries(dut: Any) -> None:
     )
     for op, left, right in product((ADD, MUL), (9, 6, 7), (9, 6, 7)):
         port.drive_int_src1_2(int(left in older), older.get(left, 31), values[left])
-        dut.i_int_src2_2.value = pack_rat_lookup(
-            int(right in older), older.get(right, 31), values[right]
+        port.drive_int_source(
+            2, 2, int(right in older), older.get(right, 31), values[right]
         )
         port.drive_instruction_2(
             rs1_addr=left,
@@ -893,7 +1192,7 @@ async def test_pair_forwards_only_within_register_file(dut: Any) -> None:
     port.drive_rob_alloc_resp(alloc_tag=31)
     port.drive_rob_alloc_resp_2(alloc_tag=0)
     port.drive_int_src1_2(1, old_x9, 0)
-    dut.i_int_src2_2.value = pack_rat_lookup(1, old_x9, 0)
+    port.drive_int_source(2, 2, 1, old_x9)
     dut.i_fp_src2_2.value = pack_rat_lookup(1, old_f9, 0)
     for slot1_fp in (True, False):
         if slot1_fp:
@@ -951,7 +1250,6 @@ async def test_pair_forwards_only_within_register_file(dut: Any) -> None:
 async def test_copy_ld_pre_rename_base(dut: Any) -> None:
     """The LD overwrites the copy source. Both slots read its old mapping."""
     dut_if = await _setup(dut)
-    dut_if.drive_int_src1_2(renamed=1, tag=6, value=0xBAD)
     dut_if.drive_instruction(
         valid=True,
         rs1_addr=9,
@@ -966,28 +1264,29 @@ async def test_copy_ld_pre_rename_base(dut: Any) -> None:
             dest_reg=9, opcode=OPC_LOAD, funct3=0b011, source_reg_1=21
         ),
     )
-    dut.i_copy_ld.value = 1
-    for renamed in (0, 1):
-        dut_if.drive_int_src1(renamed=renamed, tag=31, value=0x100004000)
-        await dut_if.step()
-        copy = dut_if.read_int_rs_dispatch()
-        load = dut_if.read_mem_rs_dispatch_2()
-        assert copy["valid"] and load["valid"]
+    checked = {}
+    for label, copy_base, producers in (
+        ("copy ready", True, {21: 6}),
+        ("copy renamed", True, {9: 31, 21: 6}),
+        ("copy disabled", False, {9: 31, 21: 6}),
+    ):
+        dut.i_copy_ld.value = int(copy_base)
+        checked[label] = await _check_int_reads(
+            dut_if,
+            label,
+            _int_reads((9, 0, 21, 0), producers),
+            ("int", "mem"),
+            (21, 0),
+            copy_base=copy_base,
+            unused_ports=((1, 2), (2, 2)),
+        )
         assert dut_if.rat_alloc_dest_reg == 21 and dut_if.rat_alloc_dest_reg_2 == 9
-        assert copy["src1_ready"] == load["src1_ready"] == 1 - renamed
-        assert int(dut.o_bypass_valid_4.value) == renamed
-        if renamed:
-            assert copy["src1_tag"] == load["src1_tag"] == 31
-            assert int(dut.o_bypass_tag_4.value) == 31
-        else:
-            assert load["src1_value"] == 0x100004000
-
-    # Without the registered match the ordinary dependency still wins.
-    dut.i_copy_ld.value = 0
-    await dut_if.step()
-    load = dut_if.read_mem_rs_dispatch_2()
-    assert not load["src1_ready"] and load["src1_tag"] == 0
-    assert int(dut.o_bypass_tag_4.value) == 0
+    assert len(checked) == 3 and set(checked.values()) == {4}, checked
+    dut._log.info(
+        "RAW_INT_RF_VALUES=%d copy/load INT port checks: %s",
+        dut_if.raw_int_rf_values,
+        checked,
+    )
 
 
 @cocotb.test()
@@ -1003,7 +1302,8 @@ async def test_steered_ld_reads_move_source(dut: Any) -> None:
     dut_if.drive_rob_alloc_resp(alloc_ready=1, alloc_tag=12, full=0)
     dut_if.drive_rob_alloc_resp_2(alloc_ready=1, alloc_tag=13, full=0)
     dut.i_copy_ld.value = 0
-    for source, index in ((9, 9), (21, 21)):
+    checked = {}
+    for source in (9, 21):
         dut_if.drive_instruction(
             valid=True,
             rs2_addr=source,
@@ -1012,34 +1312,29 @@ async def test_steered_ld_reads_move_source(dut: Any) -> None:
         )
         dut_if.drive_instruction_2(
             valid=True,
-            rs1_addr=index,
+            rs1_addr=source,
             instruction_operation=LOAD,
             instruction=_make_instr(
                 dest_reg=9, opcode=OPC_LOAD, funct3=0b011, source_reg_1=21
             ),
         )
         for renamed in (0, 1):
-            for drive in (dut_if.drive_int_src2, dut_if.drive_int_src1_2):
-                drive(renamed=renamed, tag=31, value=0x100004000)
-            await dut_if.step()
-            copy = dut_if.read_int_rs_dispatch()
-            load = dut_if.read_mem_rs_dispatch_2()
-            assert copy["valid"] and load["valid"]
+            label = f"move x{source} to x21, renamed={renamed}"
+            checked[label] = await _check_int_reads(
+                dut_if,
+                label,
+                _int_reads((0, source, source, 0), {source: 31} if renamed else {}),
+                ("int", "mem"),
+                (21, 12),
+                unused_ports=((2, 2),),
+            )
             assert dut_if.rat_alloc_dest_reg == 21 and dut_if.rat_alloc_dest_reg_2 == 9
-            assert copy["src2_ready"] == 1 - renamed
-            if source == 21:
-                assert not load["src1_ready"] and load["src1_tag"] == 12
-                assert int(dut.o_bypass_valid_4.value) == 1
-                assert int(dut.o_bypass_tag_4.value) == 12
-                continue
-            assert load["src1_ready"] == 1 - renamed
-            assert int(dut.o_bypass_valid_4.value) == renamed
-            if renamed:
-                assert load["src1_tag"] == copy["src2_tag"] == 31
-                assert int(dut.o_bypass_tag_4.value) == int(dut.o_bypass_tag_2.value)
-                assert int(dut.o_bypass_tag_4.value) == 31
-            else:
-                assert load["src1_value"] == copy["src2_value"] == 0x100004000
+    assert len(checked) == 4 and set(checked.values()) == {4}, checked
+    dut._log.info(
+        "RAW_INT_RF_VALUES=%d move/load INT port checks: %s",
+        dut_if.raw_int_rf_values,
+        checked,
+    )
 
 
 @cocotb.test()
@@ -2544,7 +2839,11 @@ async def test_extension_unused_sources_are_ready(dut: Any) -> None:
     ]
     for slot2 in (False, True):
         suffix = "_2" if slot2 else ""
-        for src in ("int_src1", "int_src2", "fp_src1", "fp_src2", "fp_src3"):
+        slot, other = (2, 1) if slot2 else (1, 2)
+        for operand in (1, 2):
+            dut_if.drive_int_source(slot, operand, renamed=1, tag=17, value=0xDEAD)
+            dut_if.drive_int_source(other, operand)
+        for src in ("fp_src1", "fp_src2", "fp_src3"):
             signal = getattr(dut, "i_" + src + suffix, None)
             if signal is not None:
                 signal.value = pack_rat_lookup(1, 17, 0xDEAD)
