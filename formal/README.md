@@ -6211,8 +6211,9 @@ At age two (`SNAP`) the integer checker captures `vs2`, `v0` and old
 pipeline and its carry state for `vmsbf`, `vmsof`, `vmsif`, `viota.m`
 and `vid.v`. The per-element RVV 1.0 reference predicts both missing
 and spurious `o_we`, registered `o_waddr`, shifted `o_wbe`, enabled
-`o_wdata`, beat completion at `o_idle` and strictly earlier completion
-than the frozen executor. CPU dispatch traps `vid.v` with nonzero
+`o_wdata` and strictly earlier completion than the frozen executor.
+It checks `o_idle` every cycle against completion of all beats and the
+absence of a pending write. CPU dispatch traps `vid.v` with nonzero
 `vstart`. On that direct input the production executor reports index
 `i` and the frozen executor reports `i - vstart`.
 Stage-by-stage checks for `vslide*`, `vrgather*` and `vcompress.vm`

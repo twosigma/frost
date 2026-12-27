@@ -5876,7 +5876,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_mask_bit_equiv.sby",
-        "One-bit scans, iota and ID versus the general SEW64 mask unit, including reseed and full length.",
+        "Scalar mask operations versus SEW64 and packed mask operations at all four SEWs, including reseed and full length.",
         tasks=(
             "v128_prove",
             "v128_cover",
