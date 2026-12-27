@@ -307,7 +307,7 @@ async def _strided_case(
     holds indices at EEW 2**ieew_log2 bytes; eew_log2 is then the data SEW.
     With nf > 1 it is a segment form (unit selects unit-stride addressing):
     each segment of nf fields is one element, and each field gets its own
-    descriptor, for register group v8 + field * EMUL.
+    descriptor. Each field occupies at least one register from v8 onward.
 
     For a FOF trim interrupt, delay arming until the faulting walk has
     responded, so the interrupt is taken in HM_RUN_TRIM.
@@ -358,6 +358,9 @@ async def _strided_case(
         for k in range(8):
             chunk = image[k * vlen // 8 : (k + 1) * vlen // 8]
             vregs[16 + k] = int.from_bytes(chunk.ljust(vlen // 8, b"\0"), "little")
+    # Data EEW is SEW here. A fractional group still advances a whole
+    # register between fields, including when injecting a late error.
+    field_regs = 1 if vlmul & 4 else 1 << vlmul
     # The expected run: active elements in order until the first one whose
     # pages include a faulting one.
     expected = []
@@ -390,7 +393,7 @@ async def _strided_case(
             fpages = [fva >> 12]
             if ((fva + eew - 1) >> 12) != (fva >> 12):
                 fpages.append((fva + eew - 1) >> 12)
-            expected.append((i, fva, fpages, 8 + f * (1 << vlmul)))
+            expected.append((i, fva, fpages, 8 + f * field_regs))
             if i == bus_error_elem and f == bus_error_field:
                 if bus_error_upper:
                     assert fva % 32 + eew > 32
@@ -627,7 +630,7 @@ async def _strided_case(
             assert not int(dut.o_desc_free_vmt_on_done.value)
             launches.append(last)
             pending_error = elem == bus_error_elem and vd == 8 + (
-                bus_error_field << vlmul
+                bus_error_field * field_regs
             )
             done_at = cycle + 6
         pkt = unpack_struct(FU_COMPLETE_FIELDS, int(dut.o_vhead_complete.value))
@@ -929,6 +932,43 @@ async def test_fault_only_first_runs(dut: Any) -> None:
     # Segment form: two-field segments; segment 3 is the first on the page.
     await _strided_case(
         dut, store=0, eew_log2=1, base=0x401FF4, vl=5, nf=2, fault_vpn=0x402, ff=True
+    )
+
+    # e16,mf4 has 2/4/8 elements at VLEN 128/256/512. Eight fields
+    # occupy v8..v15. Place the last field of the first active segment
+    # on the next page. Only absolute index zero takes a trap, even
+    # when every previous segment is prestart or masked off.
+    vl = len(dut.i_vrf_read_data) // 64
+    last = vl - 1
+    for first, start in ((0, 0), (last, 0), (last, 1)):
+        for late in (False, True):
+            await _strided_case(
+                dut,
+                store=0,
+                eew_log2=1,
+                vlmul=6,
+                nf=8,
+                base=0x402000 - 2 * (8 * first + 7),
+                vl=vl,
+                mask=(1 << first) | start,
+                vstart=start,
+                ff=True,
+                fault_vpn=None if late else 0x402,
+                bus_error_elem=first if late else None,
+                bus_error_field=7,
+            )
+    # With no enabled segment, the bad page is never walked and vl stays put.
+    await _strided_case(
+        dut,
+        store=0,
+        eew_log2=1,
+        vlmul=6,
+        nf=8,
+        base=0x402000,
+        vl=vl,
+        mask=0,
+        fault_vpn=0x402,
+        ff=True,
     )
 
 

@@ -3885,6 +3885,11 @@ fault-only-first load, the masked and translated uncached beat addresses with
 their mid-run faults, and a mid-run interrupt that resumes from the same tagged
 base and `vstart`.
 
+`test_fault_only_first_runs` checks eight-field e16,mf4 segments with a
+page fault or a cached read error on field seven. The first active segment
+traps at index zero and trims `vl` at a later index even if all earlier
+segments were masked off or before `vstart`. An empty mask skips the walk.
+
 `test_line_stride_read_routing` checks a load from four consecutive 64-byte
 lines. Only cached DDR produces VMU descriptors that can train the L2.
 BRAM, device and Svpbmt NC/IO reads issue exact-width uncached beats.
