@@ -1,9 +1,9 @@
 # FPGA Build and Deployment
 
-These tools run natively on the Linux host, not in Docker. They need Vivado
-(validated with 2025.2), Python 3.12+, a JTAG cable, and the
-[RISC-V toolchain](../docs/tooling.md#shared-risc-v-toolchain) on PATH or in
-`linux/build-mmu/host/bin`. The FPGA tools support X3 and VCU118.
+Run these tools on the Linux host. Builds use Vivado 2025.2, Python 3.12+
+and the [RISC-V toolchain](../docs/tooling.md#shared-risc-v-toolchain).
+Programming and software loading use a JTAG cable. The tools support X3
+and VCU118.
 
 The [coupled out-of-context fixtures](ooc/README.md) have a separate source
 manifest, frontend sweep, and native checkpoint workflow. Their templates
@@ -17,9 +17,9 @@ and generated files stay outside the board build.
 ./fpga/load_software/load_software.py x3 coremark   # build and load an application
 ```
 
-The FPGA image boots Hello World. By default, the loader rebuilds the
-application, writes its DDR image on a DDR-equipped board, then writes low
-BRAM. It writes only the image ranges. The loader skips an empty DDR image
+The X3 image starts Hello World. The VCU118 image starts the flash boot ROM.
+By default the loader rebuilds the application and writes its DDR payload
+before loading low BRAM. It writes only the image ranges. The loader skips an empty DDR image
 and transfers even a single word when present. The UART console runs at
 **115200 baud, 8N1**.
 
@@ -92,12 +92,10 @@ VCU118 iteration budgets are estimates derived from the X3 settings. The
 single performance sweep warns if a sample lasts less than ten seconds.
 See [Collecting CoreMark-PRO results](#collecting-coremark-pro-results)
 for the full submission procedure.
-The loader first puts the CPU in reset, then writes DDR and low BRAM, and its
-last write releases the CPU. However long a load takes, the CPU cannot run a
-partial image. A load that fails or is interrupted between those two writes
-leaves the CPU and its debug module in reset until another load completes or the
-FPGA is reprogrammed. An older FPGA image releases the CPU on a timer instead
-(see the [board guide](../boards/README.md#jtag-based-software-loading)).
+The loader holds the CPU in reset while writing DDR and low BRAM. It sends
+the release command after both images are written. The
+[loading protocol](../boards/README.md#jtag-based-software-loading) explains
+when the CPU leaves reset and what happens if a load is interrupted.
 The loader tells the two JTAG-AXI masters apart by cell name or protocol,
 without writing, and stops if they do not settle which is which.
 The Tcl loader skips blank lines. Any other line that is not exactly eight hex
@@ -244,10 +242,8 @@ does not refresh the utilization table in the top-level README. The loader and
 vector configuration, including the device tree they build for Linux, so use
 the default image for vector applications and Linux.
 
-The [build options](build/README.md) include `--vector-fp-lanes 2` and
-`--vector-fp-lanes 4` for vector builds at VLEN 256 and 512. X3 defaults to
-four lanes at VLEN 256. VCU118 defaults to two at every width and requires
-two at VLEN 128. Changing the lane count leaves the ISA and VLEN unchanged.
+The [lane build guide](build/README.md) gives the `--vector-fp-lanes` choices
+and defaults for each target.
 
 VCU118 leaves the vector unit off by default; `./fpga/build/build.py vcu118 --vector`
 enables it (`VLEN=256`, `VECTOR=1`, `VECTOR_ADVERTISE=1`), places
@@ -299,13 +295,13 @@ Setting `FROST_VECTOR_BF16_ROLLING=0` disables dedicated read-ahead with
 two lanes and has no effect with four lanes.
 Use the same switches for the build and packaging.
 
-The three matrix datapaths make independent requests for the upper
-`vtype` fields. Set all four `FROST_VECTOR_ZVVM_*` switches to `0` for the
-base vector configuration. An explicit `1` requires a vector unit and VLEN
-128 or 256. The default vector builds at those widths publish all six
-matrix extensions, including `Zvvbf16fp32mm` independently of BF16 rolling.
-See [Linux discovery](../linux/README.md#integrated-matrix-extension) for
-the packaging override and ISA probe.
+Vector builds at VLEN 128 and 256 enable all three matrix datapaths and
+the upper `vtype` fields by default. Each enabled datapath requests those
+fields. Set `FROST_VECTOR_ZVVM_STATE=1` to request the fields with the three
+datapaths off. Set all four `FROST_VECTOR_ZVVM_*` switches to `0` for the
+base vector configuration. An explicit `1` requires vectors at VLEN 128
+or 256. See [Linux discovery](../linux/README.md#integrated-matrix-extension)
+for the device tree names, packaging override and ISA probe.
 
 The `vec_bf16_test` program loads on X3 only: it needs `VLEN=256`, which a
 VCU118 vector build need not select. It expects each BF16 instruction to run or
@@ -517,6 +513,8 @@ running hart, reads `dpc`, resumes it, and reads `dtmcs` (without clearing
 sticky status) and `hartinfo` again. OpenOCD's background polling is switched
 off for the whole script (a poll between a raw scan's instruction and data
 steps would read another register) and switched on again on every path.
+The [RTL debug guide](../hw/rtl/README.md#debug) describes DMI capture,
+abstract commands and resume acknowledgements.
 
 The script prints one fixed sequence of `FROST_DEBUG key=value` lines on
 stdout and then `FROST_DEBUG_DONE`; OpenOCD's own log is on stderr. The check
@@ -638,7 +636,7 @@ To place the program in cached DDR as well, select the stage with
 stages, except `vec_bf16_test`, which only X3 takes, and uses the vector
 build's CPU clock. The default list includes `vec_dot4_q4_bench`, which runs
 at VLEN 256 and 512. On a 128-bit build, name the stages to run, for example
-`./fpga/hw_regression.py --board vcu118 --vector hello_world vec_state_test`.
+`./fpga/hw_regression.py --board vcu118 --vector --vlen 128 hello_world vec_state_test`.
 Run the CoreMark-PRO sweep directly with
 `./fpga/sweep_coremark_pro.py --board vcu118 -v0 --loader-extra=--vector`.
 When the runner starts the sweep on VCU118, it forwards an explicit
@@ -854,8 +852,7 @@ datapath has no false-path or multicycle exceptions.
 The VCU118 constraints do not yet define the JTAG debug clock or constrain
 every endpoint. On VCU118, failures of the clock, internal coverage and
 skew coverage checks produce warnings. The internal coverage warning lists
-missing results and every check with a nonzero count. These checks will become
-mandatory when the VCU118 constraints define that clock and cover all endpoints.
+missing results and every check with a nonzero count.
 
 A resume checks the required input checkpoint and its ancestry before moving
 the current image. On X3 it checks the clock, DDR map, fetch capacity, vector
