@@ -22,6 +22,7 @@ one write of exactly the bytes touched by the mask.
 
 import random
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -906,3 +907,176 @@ async def interrupt(dut: Any, op: IntegerOp) -> None:
         await resume.transfer(True)
         await resume.program([replace(op, vl=3)])
         await resume.transfer(False)
+
+
+def restarts(vlen: int) -> Iterator[list[IntegerOp]]:
+    """Visit every possible in-body restart index for each supported capacity."""
+    for sew in (8, 16, 32, 64):
+        for count in (1, 2, 4, 8):
+            # At vl=0 a whole move must still use the entire register group.
+            # Alternate distinct inputs so ignoring a restart changes data.
+            size = count * (vlen // sew)
+            # Pick the smallest legal LMUL with vstart below VLMAX.
+            # The minimum VLMAX is VLEN/64, then doubles with each
+            # increase in LMUL. Only the register count determines how
+            # far the move continues, even past that VLMAX.
+            min_lm = sew.bit_length() - 7
+            ops = [
+                IntegerOp(
+                    f"mv{count}r",
+                    16,
+                    vs2=8 if i & 1 else 24,
+                    sew=sew,
+                    log_lm=min_lm + (i // (vlen // 64)).bit_length(),
+                    vl=0,
+                    start=i,
+                    policy=(i + count.bit_length() - 1) % 4,
+                )
+                for i in range(size)
+            ]
+            # A longer architectural vl must not extend the move past
+            # its effective length, even on a later register boundary.
+            full = 8 * vlen // sew
+            if count < 8:
+                for start in (size, full - 1):
+                    ops.append(
+                        IntegerOp(
+                            f"mv{count}r",
+                            16,
+                            vs2=8,
+                            sew=sew,
+                            log_lm=3,
+                            vl=full,
+                            start=start,
+                        )
+                    )
+            yield ops
+    forms = [(name, vx) for name, vx in FORMS if name.startswith("dot")]
+    assert len(forms) == 7
+    for lm in range(-1, 4):
+        n = int(vlen // 32 * 2**lm)
+        # Restart on every e32 lane. Reuse the accumulator as a vector
+        # input and alternate all four packed signedness combinations.
+        ops = []
+        for i in range(n):
+            name, vx = forms[i % len(forms)]
+            ops.append(
+                IntegerOp(
+                    name,
+                    8,
+                    16,
+                    8,
+                    log_lm=lm,
+                    vl=n,
+                    start=i,
+                    scalar=0x807F_01FF,
+                    vx=vx,
+                    policy=i % 4,
+                )
+            )
+        # A tail-only start at the highest in-range index, both at
+        # and strictly above vl, must leave the accumulator alone.
+        for vl in (n - 1, 0):
+            ops.append(
+                IntegerOp(
+                    forms[0][0], 8, 16, 8, log_lm=lm, vl=vl, start=n - 1, vx=forms[0][1]
+                )
+            )
+        yield ops
+        for sew in (32, 64):
+            if sew == 64 and lm == -1:
+                continue
+            length = int(vlen // sew * 2**lm)
+            if sew == 64:
+                yield [
+                    IntegerOp(
+                        "clmulh" if i & 1 else "clmul",
+                        8,
+                        16,
+                        24,
+                        sew=64,
+                        log_lm=lm,
+                        vl=length,
+                        start=i,
+                        vx=bool(i & 2),
+                        scalar=0xA55A_81FF_82D1_B069,
+                    )
+                    for i in range(length)
+                ] + [
+                    IntegerOp(
+                        "clmul", 8, 16, 24, sew=64, log_lm=lm, vl=vl, start=length - 1
+                    )
+                    for vl in (length - 1, 0)
+                ]
+            if length < 4:
+                continue
+            # Group starts advance by four elements, including the split
+            # SHA-512 path at VLEN=128. End with a legal empty issue.
+            names = ["vsha2cl", "vsha2ch", "vsha2ms"]
+            if sew == 32:
+                names += [name for name in CRYPTO if name not in names]
+            # For the empty issue, keep vstart below VLMAX by shortening vl.
+            yield [
+                IntegerOp(
+                    names[(i // 4) % len(names)],
+                    8,
+                    16,
+                    24,
+                    sew=sew,
+                    log_lm=lm,
+                    vl=length,
+                    start=i,
+                )
+                for i in range(0, length, 4)
+            ] + [
+                IntegerOp(
+                    names[0], 8, 16, 24, sew=sew, log_lm=lm, vl=vl, start=length - 4
+                )
+                for vl in sorted({length - 4, 0})
+            ]
+
+
+async def scalar_edges(h: Stream) -> int:
+    """Check full-width mask counts and scalar results with no active elements."""
+    from itertools import product
+
+    from .test_vec_unit_offhead import enc_vcpop_m, enc_vfirst_m
+
+    b = h.bench
+    n = h.vlen
+    checked = 0
+    # v0 doubles as the predicate and one of the data sources. v2 has
+    # all bits set, while v3 and v4 are disjoint from v0. The latter
+    # distinguish a first hit at 63 from a hit in the next block.
+    for vl, source, vm in product((0, 1, 63, 64, 65, n - 1, n), (0, 2, 3, 4), (0, 1)):
+        bits = h.ref.regs[source] & ((1 << vl) - 1)
+        if not vm:
+            bits &= h.ref.regs[0]
+        first = (bits & -bits).bit_length() - 1
+        for enc, want in ((enc_vcpop_m, bits.bit_count()), (enc_vfirst_m, first)):
+            got = await b.run_vtox_expect(enc(source, vm=vm), sew=8, vl=vl, lmul_code=3)
+            assert got == want & ((1 << 64) - 1), (
+                enc.__name__,
+                vl,
+                source,
+                vm,
+                got,
+                want,
+            )
+            checked += 1
+    # m8 spans all representable in-body indices for each SEW. vmv.x.s
+    # still sign-extends element zero at vl=0. Alternate positive and
+    # negative inputs so repeating a preceding result also fails.
+    for sew in (8, 16, 32, 64):
+        for start in range(8 * n // sew):
+            source = 1 if start & 1 else 5
+            value = (h.ref.regs[source] & ((1 << sew) - 1)).to_bytes(sew // 8, "little")
+            want = int.from_bytes(value, "little", signed=True) & ((1 << 64) - 1)
+            b.set_state(i_vstart=start)
+            got = await b.run_vtox_expect(
+                enc_vmv_xs(source), sew=sew, vl=0, lmul_code=3
+            )
+            assert got == want, (sew, start, hex(got), hex(want))
+            checked += 1
+    b.set_state(i_vstart=0)
+    return checked

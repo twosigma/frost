@@ -446,10 +446,20 @@ class VecUnitBench:
         await self.wait_idle()
 
     async def run_vtox_expect(
-        self, insn: int, *, sew: int, vl: int, tag: int = 0, limit: int = 80
+        self,
+        insn: int,
+        *,
+        sew: int,
+        vl: int,
+        tag: int = 0,
+        limit: int = 80,
+        lmul_code: int = 0,
     ) -> int:
-        """Allocate and execute one off-head VTOX/VTOF op and return its CDB value."""
-        vtype = make_vtype(sew)
+        """Return the CDB value of one off-head VTOX/VTOF operation.
+
+        Use the encoded vlmul field for the requested group, defaulting to m1.
+        """
+        vtype = make_vtype(sew, lmul_code)
         self.set_state(i_head_tag=tag, i_rob_empty=0, i_vl=vl, i_vtype=vtype, i_grant=1)
         await self.tick(
             i_alloc=1,

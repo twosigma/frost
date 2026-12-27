@@ -5131,6 +5131,24 @@ checks for stray writes, completions and CSR
 effects after reset, then reuses a tag and destination. The register
 file itself has no reset.
 
+`test_integer_restarts` sweeps active start indices at each supported
+capacity for whole moves, packed dots, carry-less products and OP-VE.
+The OP-VE positions are multiples of four elements. The sweep varies
+the operation at each position. For each active whole-move start it
+uses the smallest legal LMUL with VLMAX above that index. The move
+must still reach the end of its register group. The whole moves cover
+all four policies for every legal SEW and LMUL pair. The test also
+checks empty bodies, including whole moves with `vl` greater than
+the transfer length. Across VLEN 128, 256 and 512 there are 3,954
+active starts and 172 empty cases.
+
+The same test checks `vcpop.m` and `vfirst.m` through the maximum length
+at e8,m8. The mask can select bit 63, bit 64 or the very last bit of
+a register. For `vmv.x.s` the low element still determines the signed
+result when `vl` is zero. The test alternates the sign as it walks
+every m8 start at each element width. The three widths check a total
+of 2,016 scalar results.
+
 For all 46 multiply, MAC, packed dot and reduction forms, the unit benches
 check consecutive lane launches, tagged write addresses and byte
 enables, including fractional groups, restart boundaries and legal overlap.
@@ -8435,9 +8453,9 @@ shard checks require each unit bench to appear once.
 | --- | ---: | ---: | ---: | --- |
 | Unit Tests A | 4 | 76 | 2,340 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
-| Unit Tests C | 4 | 16 | 2,414 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
+| Unit Tests C | 4 | 16 | 2,464 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 68 | 2,366 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
-| Unit Tests E | 4 | 45 | 3,272 | Includes `dmmu_pa56`, tile and matrix tests |
+| Unit Tests E | 4 | 45 | 3,340 | Includes `dmmu_pa56`, tile and matrix tests |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,379 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
 | Unit Tests H | 4 | 128 | 2,467 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
