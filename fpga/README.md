@@ -287,6 +287,9 @@ must be `0` or `1`, and an unset variable has its default:
 | `FROST_VECTOR_ZVVM_INT` | `1` with vectors at VLEN 128 or 256, otherwise `0` |
 | `FROST_VECTOR_ZVVM_BF16` | `1` with vectors at VLEN 128 or 256, otherwise `0` |
 
+An override needs a matching directive in the checked-out CPU or vector
+package. Examples inside comments or strings do not make a switch available.
+
 ```bash
 FROST_VEC_FP_ROLLING=0 ./fpga/build/build.py x3 --stop-after synth
 FROST_VEC_FP_ROLLING=0 ./fpga/build/build.py x3 --start-at opt
