@@ -5341,7 +5341,7 @@ of flag isolation. Each case checks the blocked launch, consecutive lane
 results, enabled write bytes and the clock of the single invalid pulse.
 The benches also check masked and widened register groups, mixed return
 latencies, competing broadcast and arithmetic writes, precise flags and
-reset. Both the default two-lane
+reset. Both the default
 benches and the explicit `vec_fp_overlap_sum_v*` variants use the dedicated
 sum unit. With `FROST_VEC_SUM_UNIT=0`, FP32 and FP64 sums, including widening
 forms, wait for older FP work and hold younger instructions until the sum
@@ -5351,6 +5351,10 @@ the sum unit also check that sums release their sources and mask once the
 elements are read. They forward elements and seeds from a producer in flight, move a
 sum's result across lane returns and broadcast writes, run random conflicting
 mixes, and reset at each clock of a multiply, its sum and a younger addition.
+At LMUL 8 the FP16 checks interrupt ordered sums while the 32-beat input
+queue blocks the source, or on the last beat when the group cannot fill it.
+An immediate masked unordered sum reuses the registers, changes result width
+and rounds a tie. Only the canceled operation sees active signaling NaNs.
 `vec_fp_vmu_sum_v*` repeat the memory hazards below with that unit, where an FP
 instruction holds a load only until it has read its sources. Rounded dependent chains
 sweep FP32/64 arithmetic, vector and scalar forms, all rounding modes,
