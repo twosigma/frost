@@ -744,11 +744,14 @@ async def test_write_without_strobes_cancels_release(
         await load.advance(gap)
         await load.offer("AD", address, data, strobes=0)
         released = False
+        authorized = False
         for _ in range(3 * DRAIN):
             load.assert_held()
             released |= bool(load.p.release_q.value)
+            authorized |= bool(load.p.release_auth_q.value)
             await load.advance(1)
-        assert released, "the release command had not completed"
+        assert released == (early and gap == 1)
+        assert not authorized, "release authorization rose despite cancelling write"
         assert not load.p.release_q.value
         assert int(load.bridge.responses.value) == responses + 2
     await load.finish()
@@ -843,3 +846,130 @@ async def test_loader_clock_stop(dut: Any, stage: str, phase: int) -> None:
     await load.offer("AD", 0xC0, 3)
     await load.advance(3 * DRAIN)
     assert load.writes == [(0x40, 1), (0xC0, 3)]
+
+
+def _clear_reset_subset(load: _Loader, early_cleared: frozenset[str]) -> None:
+    """Model skewed async reset arrival by clearing only the early-arriving subset."""
+    p, bridge = load.p, load.bridge
+    if "active" in early_cleared:
+        p.aw_taken_q.value = 0
+        p.w_taken_q.value = 0
+        bridge.awvalid.value = 0
+        bridge.wvalid.value = 0
+    if "gate" in early_cleared:
+        p.gate_open.value = 0
+    if "release" in early_cleared:
+        p.release_q.value = 0
+    if "auth" in early_cleared:
+        p.release_auth_q.value = 0
+
+
+@cocotb.test(timeout_time=500, timeout_unit="us")
+async def test_reset_during_write_after_key_keeps_hold(dut: Any) -> None:
+    """A skewed reset during a write right after a key must keep the hold in every order.
+
+    At E the release key's B completes and a full image write to 0x40 is offered
+    for E+1. At E+1 the early controller strobes memory and at E+2 it accepts
+    AW/W. Before E+3 an asynchronous reset arrives at the hold flop's inputs in
+    every subset/order. The CPU must stay in reset through startup until a fresh
+    release key is sent.
+    """
+    sources = ("active", "gate", "release", "auth")
+    load = _Loader(dut)
+    b, p = load.b, load.p
+    await load.boot(early=True)
+
+    # Sweep all 16 early-arrival subsets of (active, gate, release, auth) before
+    # edge E+3. On the repaired RTL release_q and release_auth_q are already 0
+    # by E+3, so 4 distinct active/gate combinations are exercised here (and on
+    # unfixed RTL the active+gate-early subsets lose the hold); the formal proof
+    # in tests/test_image_load_hold.py covers skewed reset arrival at E+1 and E+2.
+    for mask in range(1 << len(sources)):
+        early_cleared = frozenset(
+            name for bit, name in enumerate(sources) if mask & (1 << bit)
+        )
+        load.writes.clear()
+        await load.offer("AD", COMMAND, 0x484F4C44)
+        await load.advance(2 * DRAIN)
+        load.assert_held()
+        responses = int(load.bridge.responses.value)
+
+        # Send the release key and wait until its AW/W are accepted (one clock
+        # before its B handshake at edge E).
+        await load.offer("AD", COMMAND, RELEASE)
+        await load.accepted()
+        await load.advance(1)
+        assert load.bridge.m_axi_bvalid.value and load.bridge.m_axi_bready.value
+
+        # Edge E: accept key B and offer the next full image write for E+1.
+        await load.offer("AD", 0x40, 0x11223344)
+        # Edge E+1: early controller strobes memory; Edge E+2: accepts AW/W.
+        await load.advance(2)
+        assert load.writes == [(0x40, 0x11223344)]
+        assert int(load.bridge.responses.value) == responses + 1
+        assert p.gate_open.value and p.aw_taken_q.value and p.w_taken_q.value
+        assert not p.o_image_load_rst_n.value
+
+        # Skewed reset arrives before E+3: clear only the early-arriving inputs,
+        # sample edge E+3, then apply full board reset and restart.
+        _clear_reset_subset(load, early_cleared)
+        await Timer(1, unit="ps")
+        await load.advance(1)
+        await b.supervisor(False)
+        await Timer(4 * PERIOD_PS, unit="ps")
+        await b.supervisor(True)
+        await load.release()
+        await load.advance(4 * DRAIN)
+        assert not p.o_image_load_rst_n.value, (
+            f"hold lost with early reset arrivals {sorted(early_cleared)}"
+        )
+        assert p.i_core_rst.value
+        assert load.writes == [(0x40, 0x11223344)]
+        await load.finish()
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(channels=("A", "D"), beside_b=(True, False))
+async def test_reset_during_half_write_after_key_keeps_hold(
+    dut: Any, channels: str, beside_b: bool
+) -> None:
+    """A single write half offered beside or right after key B cancels release across reset."""
+    load = _Loader(dut)
+    b, p = load.b, load.p
+    await load.boot(early=False)
+    await load.offer("AD", COMMAND, 0x484F4C44)
+    await load.advance(2 * DRAIN)
+    load.assert_held()
+
+    await load.offer("AD", COMMAND, RELEASE)
+    await load.accepted()
+    if beside_b:
+        # Offer on the accept clock so VALID stays high through the key's B edge.
+        await load.offer(channels, 0x40, 0x11223344)
+        await load.advance(1)
+        assert load.bridge.m_axi_bvalid.value and load.bridge.m_axi_bready.value
+        assert bool(load.bridge.m_axi_awvalid.value) == ("A" in channels)
+        assert bool(load.bridge.m_axi_wvalid.value) == ("D" in channels)
+        await load.advance(2)
+    else:
+        # Advance to the key's B edge and offer on that edge so VALID arrives at B+1.
+        await load.advance(2)
+        assert load.bridge.m_axi_bvalid.value and load.bridge.m_axi_bready.value
+        await load.offer(channels, 0x40, 0x11223344)
+        await load.advance(1)
+    assert bool(p.aw_taken_q.value) == ("A" in channels)
+    assert bool(p.w_taken_q.value) == ("D" in channels)
+    assert not p.o_image_load_rst_n.value
+
+    # Clear active and gate early while leaving release and auth late.
+    _clear_reset_subset(load, frozenset(("active", "gate")))
+    await Timer(1, unit="ps")
+    await load.advance(1)
+    await b.supervisor(False)
+    await Timer(4 * PERIOD_PS, unit="ps")
+    await b.supervisor(True)
+    await load.release()
+    await load.advance(4 * DRAIN)
+    assert not p.o_image_load_rst_n.value
+    assert p.i_core_rst.value
+    await load.finish()

@@ -185,15 +185,22 @@ The BRAM window is 512 KiB, and the low BRAM is its lower half. A write to the
 upper half, or to any higher address that the 32-bit BRAM master can send, never
 reaches memory. Any write puts the CPU in reset, whatever its address and byte
 enables. Only the release key, written to `0x7FFFC` with all four byte enables,
-ends that reset, once its response has been accepted. Any later write keeps the
-CPU in reset or puts it back there, until the key is written again. The reset
-has no timeout, and a board reset does not end it. So a load that stalls, fails
-or is interrupted after the first command and before the release key leaves the
-CPU and its debug module in reset until this or a later load sends the release
-key, or the FPGA is configured again. A load that fails before the first write
-leaves the running program alone, and an error after the key, while the session
-closes, does not put the CPU back in reset. Configuration starts without this
-reset, so the image built into the FPGA runs without a loader.
+ends that reset, once its response has been accepted and two following CPU/4
+edges complete with no new write offered. Any later write keeps the CPU in
+reset or puts it back there, until the key is written again. The reset has no
+timeout, and a board reset does not end it. A board reset that reaches the
+release logic before the second following CPU/4 edge also clears the pending
+release, so the CPU remains in reset until a fresh release key is sent. If the
+reset arrives together with that edge, the release can still complete, and the
+loaded image starts after the board reset.
+
+A load that stalls, fails or is interrupted after the first command but before
+the release key is written leaves the CPU and its debug module in reset until
+this or a later load sends the release key, or the FPGA is configured again. A
+load that fails before the first write leaves the running program alone, and
+an error after the release completes, while the session closes, does not put
+the CPU back in reset. Configuration starts without this reset, so the image
+built into the FPGA runs without a loader.
 
 The loader and the FPGA image must agree on this protocol. An FPGA image without
 the command word releases the CPU 2^27 CPU/4 cycles after the last BRAM write,

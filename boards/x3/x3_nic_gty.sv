@@ -379,9 +379,10 @@ module x3_nic_gty_supervisor #(
   // The helper can drop RX reset done for less than one free-running clock,
   // with the receive clock stopped. The receive pipeline then resumes with
   // words from before the loss. Capture every loss and drop RX clock-OK
-  // without a clock edge. The NIC empties its receive FIFO before a word
-  // written after the loss can leave it, and accepts receive data again only
-  // after a new reset handshake.
+  // without a clock edge, holding it low for the stretched interval. With a
+  // running core clock during that low (or a subsystem reset on clock return),
+  // the NIC empties its receive FIFO before a word written after the loss can
+  // leave it, and accepts receive data again only after a new reset handshake.
   /* verilator lint_off SYNCASYNCNET */
   logic rx_lost;
   /* verilator lint_on SYNCASYNCNET */
