@@ -533,7 +533,9 @@ async def test_direct_reset_and_divide_replay(dut: Any) -> None:
     iface = await setup(dut)
     iface.drive_mul_accepted()
     full = ("MULH", "MULHU", "MULHSU") * 2
-    mixed = ("CLMULR", "CLMULH", "CLMUL", "MUL", "MULW", "MULHSU")
+    # A three-cycle MULW can collide with MUL. The final CLMULR also
+    # competes with a longer product in the default configuration.
+    mixed = ("MULHSU", "CLMULH", "CLMUL", "MUL", "MULW", "CLMULR")
 
     async def run(word: bool, cancel: bool) -> None:
         # REMUW ignores the nonzero high word of the divisor. DIVU runs
@@ -553,20 +555,27 @@ async def test_direct_reset_and_divide_replay(dut: Any) -> None:
 
         products = full if cancel else mixed
         due: dict[int, tuple[int, int, bool]] = {}
+        issued = 0
         for cycle in range(1, 7 if cancel else 23):
             iface.clear_issue()
-            if cycle <= len(products):
-                name = products[cycle - 1]
-                tag = (28 + cycle) % 32
-                a = 0x8000_0001_8000_0000 | cycle
-                b = MASK64 - 2 * cycle
-                iface.drive_issue(True, tag, _op(name), a, b)
+            if issued < len(products):
+                name = products[issued]
+                tag = (29 + issued) % 32
+                a = 0x8000_0001_8000_0000 | (issued + 1)
+                b = MASK64 - 2 * (issued + 1)
                 slot = cycle + MUL_LATENCIES[name] - 1
-                assert slot not in due
-                value = getattr(alu_model, name.lower())(a, b)
-                due[slot] = (tag, value, name.startswith("CL"))
-            await Timer(1, unit="ns")
-            assert not iface.read_busy(), (cycle, name)
+                # Hold the candidate and its tag through each collision.
+                iface.drive_issue(False, tag, _op(name), a, b)
+                await Timer(1, unit="ns")
+                assert iface.read_busy() == (slot in due), (cycle, name, slot, due)
+                if slot not in due:
+                    iface.drive_issue(True, tag, _op(name), a, b)
+                    value = getattr(alu_model, name.lower())(a, b)
+                    due[slot] = (tag, value, name.startswith("CL"))
+                    issued += 1
+            else:
+                await Timer(1, unit="ns")
+                assert not iface.read_busy()
             if cycle in due:
                 assert int(dut.o_mul_next_tag.value) == due[cycle][0]
             await iface.step()
@@ -584,6 +593,7 @@ async def test_direct_reset_and_divide_replay(dut: Any) -> None:
                 assert not div["exception"] and not div["fp_flags"]
 
         iface.clear_issue()
+        assert issued == len(products)
         if cancel:
             assert len(due) == 5
             dut.i_rst_n.value = 0

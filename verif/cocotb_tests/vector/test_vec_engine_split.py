@@ -1583,6 +1583,7 @@ async def reduction_handoffs(dut: Any) -> None:
     width = min(256, vlen)
     lanes = width // 64
     beats = 2 * vlen // width
+    mul_stages = len(dut.u_int_exec.gm_valid_q)
     model = await reset_and_load(dut, vlen, random.Random(0xCE11 + vlen))
     # Both operands of a product span two registers. A reduction takes
     # only the low element of the first register as its seed.
@@ -1634,7 +1635,7 @@ async def reduction_handoffs(dut: Any) -> None:
                 if mul:
                     for i in range(beats):
                         be = ((1 << (width // 8)) - 1) << (i * width % vlen // 8)
-                        writes[10 + i] = (16 + i * width // vlen, be)
+                        writes[3 + mul_stages + i] = (16 + i * width // vlen, be)
                 else:
                     writes[beats + 3 + step_latency(lanes, p)] = (
                         16,
