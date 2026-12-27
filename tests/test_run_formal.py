@@ -3781,7 +3781,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_sum.sby",
-        "Every FP sum addition gets the next active element and the result before it",
+        "Ordered FP sums follow active elements and unordered sums pair fixed positions",
         tasks=(
             "cover",
             "prove",

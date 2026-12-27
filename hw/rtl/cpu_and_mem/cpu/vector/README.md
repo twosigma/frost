@@ -37,7 +37,7 @@ exact conversion passes through two register stages (`u_widen` plus
 `converted_q`/`signaling_q`), the add starts two cycles after
 the request, and the conversion's NV flag follows the result. This gives
 six or seven clocks through the widening unit before executor state
-overhead. Same-width operations bypass conversion. Other reductions use
+overhead. Same-width operations bypass conversion. Min/max reductions use
 `vec_fp_lane`.
 
 With one lane or `FROST_VEC_SUM_UNIT=0`, `vec_fp_exec` evaluates both sum
@@ -85,26 +85,33 @@ same-width FP32 or FP64 sum of one register can take its elements and seed
 from the rounded beats of a prepared producer under the lane forwarding rules.
 Its own result is not forwarded.
 
-For `vfredosum` and `vfwredosum`, the unit adds each active element to the
-running sum in index order. The rounded same-width result feeds the next
-addition three, four or five clocks later, according to its width. An ordered
-widening step holds its operands through the return and starts the next step
-after taking the result. With active elements queued, these widening
-steps can launch every seven or eight clocks.
+For `vfredosum` and `vfwredosum`, the unit skips inactive elements.
+A beat that finds the queue empty goes straight to the operand register.
+With active elements waiting, same-width
+additions start three, four or five clocks apart, including across register
+boundaries. An inactive pair takes one clock. A widening addition holds its
+element, running sum and rounding mode until its result returns. The next
+addition starts one clock later, giving seven clocks between FP16 to FP32
+launches and eight between FP32 to FP64 launches.
 
-For `vfredusum` and `vfwredusum`, the seed enters a two-entry pool of partial
-sums. The unit pairs active elements and available partials, queues returning
-results in the pool, and combines the remaining partials when the stream
-drains. The adder can take an independent pair each clock. A widening
-unordered sum widens each element before pairing it at the accumulator
-width. Inactive elements contribute no operations or flags. For example,
-with FP16 RNE, a seed of +0 and active elements -2048, 2048 and 1, an
-ordered sum produces 1 exactly. An unordered grouping can round 2048 + 1
-to 2048 before cancellation, yielding +0 with NX.
+For `vfredusum` and `vfwredusum`, the seed starts a FIFO of partial sums.
+The unit takes source positions 0 through `vl - 1` in order, one per clock
+when available. The opening cycle supplies the parity of `vl` separately
+from the beat masks, so the high lane beyond an odd length has no position.
+Widening adds two clocks before a source enters the tree. Each clock the
+arriving position pairs with the oldest waiting partial, or waits if the
+FIFO is empty. Without an arrival, two waiting partials pair. A result
+returning on that clock joins the FIFO after the choice.
 
-The result uses the serial write registers and flag port in a cycle free
-of lane returns and broadcasts. The write follows on the next edge and
-releases the sum's context.
+An inactive position occupies its usual place. A node adds two live inputs,
+copies a lone input bit for bit, or carries an empty slot. All three take
+the destination adder's three, four or five clocks. Only active conversions
+and actual additions supply flags. Thus masks, values and rounding modes
+cannot change the tree or its completion schedule. With `vl > 0` an empty
+mask copies even a signaling NaN seed unchanged with no flags. With `vl = 0`
+there is no write. A completed sum takes the serial write registers and
+flag port when no lane beat returns and no broadcast is in progress. Its
+write follows on the next edge and releases the sum's context.
 
 Once the sum has sent its last operand beat, its context holds only the
 destination registers. An eligible younger vector load can write a source-only
@@ -184,19 +191,23 @@ compare every other registered verdict with the decision it replaces.
 
 The cocotb `vec_ordered_add32/64` benches compare the dedicated adder and the
 reference `vec_fma` add operation with SoftFloat, including odd-LSB halfway ties, both alignment operand orders and
-both cancellation sign orders. The FP executor and overlap benches check reduction results and admission
-with the effective sum-unit setting. The default two-lane runs use the sum
-unit. The `vec_fp_*_sum_v*` variants select it explicitly.
-`formal/vec_ordered_add.sby` compares the arithmetic and valid schedule with
-the reference `vec_fma` add operation over all operand encodings and legal
-rounding modes within its stated bound. With the separate unit disabled,
-`formal/vec_fp_stream.sby` checks the exclusive accumulator's return order and
-feedback.
-`formal/vec_ordered_sum_equiv.sby` compares the shared conversion and its request
-timing with one nine-register `vec_f2f` per format.
-`formal/vec_fp_sum.sby` proves which elements and results every addition of the
-sum unit gets, for any mask, timing, rounding mode and operand value, and that
-a widening addition's operands and controls hold until its result returns.
+both cancellation sign orders. `vec_fp_exec_v*` and `vec_fp_exec_reg_v*` check
+instruction semantics, masked and unmasked dependent launch intervals, and
+reset during ordered and unordered accumulation. The tests build the
+unordered tree from position, length, widths and register read schedule
+before evaluating it with SoftFloat. They check the operands, write cycle,
+result and flags. `vec_fp_exec_sum_v*` and `vec_fp_overlap_sum_v*` explicitly
+select the default sum unit. The overlap
+benches then also check hazards, operand forwarding, waits for the shared
+ports and reset beside a sum in progress. `formal/vec_ordered_add.sby`
+compares the arithmetic and valid schedule with the reference `vec_fma` add
+operation over all operand encodings and legal rounding modes within its stated
+bound. `formal/vec_fp_stream.sby` checks serial feedback with the separate unit disabled.
+`formal/vec_ordered_sum_equiv.sby` checks the shared conversion and its request
+timing against one nine-register `vec_f2f` per format.
+`formal/vec_fp_sum.sby` checks ordered operand order and holds, and compares
+two unordered units with independent masks. It follows source positions
+and partials to each node, including copies, and checks completion and flags.
 `formal/vec_fp_release.sby` proves that the executor reads no register for an
 instruction that has released its sources, also with read-ahead or shared
 ports, and checks within its bound that `vec_unit` lets no load write a

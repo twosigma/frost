@@ -2331,8 +2331,11 @@ with one lane or `FROST_VEC_SUM_UNIT=0`. With two lanes, the default
 forms, to the dedicated unit. After the operand reads, sums with FP32 or
 FP64 results can accumulate beside younger FP instructions. Same-width FP16
 sums keep exclusive FP context ownership. Ordered sums follow element order.
-Unordered sums pair elements and partial accumulators. See
-[ordered accumulation](vector/README.md) for routing and source ownership.
+Unordered sums use a fixed tree for each vector type and length. Masked
+positions leave holes in that tree. A node with one input copies it
+unchanged. Widening sums accumulate at twice SEW. See
+[floating-point accumulation](vector/README.md) for routing and source
+ownership.
 
 Each `vec_fp_lane` shares one seven-stage `fp_fma_pipe` across FP16, FP32
 and FP64 through `vec_fd_fma`, which boxes raw FP32 inputs and strips
@@ -2362,8 +2365,7 @@ rejects nonzero `vstart` for `vfmv.v.f`. Thus the standalone overflow values
 `0x8000`, `0x4000` and `0x2000` for FP16, FP32 and FP64 cannot reach it through
 the CPU. `vec_fp_test` checks CSR truncation and broadcast restart traps at all
 three VLENs, including preserved destinations and flags.
-Both sum reductions use the ordered evaluation, which the unordered form
-permits; the widening reductions accumulate at twice SEW. Compares merge their
+Widening sum reductions accumulate at twice SEW. Compares merge their
 result bit into the destination mask. `vec_fp_estimate_multi` computes `vfrec7` and
 `vfrsqrt7` from the specification's 128-entry tables in a four-stage pipeline
 that normalizes subnormal inputs via leading-zero count without a multiplier. Inactive elements raise no

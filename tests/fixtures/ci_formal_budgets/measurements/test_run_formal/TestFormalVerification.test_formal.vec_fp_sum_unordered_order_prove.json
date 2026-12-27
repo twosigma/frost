@@ -1,7 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_sum_unordered_order_prove]": {
-    "seconds": 26.98,
-    "source": "local-vec-fp-sum-unordered",
-    "memory_peak_bytes": 90206208
+    "seconds": 54.578,
+    "source": "local-vec-fp-sum-positions",
+    "memory_peak_bytes": 289222656,
+    "observations": [
+      {
+        "seconds": 26.98,
+        "source": "local-vec-fp-sum-unordered",
+        "memory_peak_bytes": 90206208
+      }
+    ]
   }
 }

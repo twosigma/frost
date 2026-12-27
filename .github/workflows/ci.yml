@@ -2215,7 +2215,6 @@ jobs:
               or test_formal[vec_fp_misc_
               or test_formal[vec_fp_release_
               or test_formal[vec_fp_stream_
-              or test_formal[vec_fp_sum_
               or test_formal[vec_ghash_
               or test_formal[vec_head_admission_
               or test_formal[vec_head_mmu_bmc]
@@ -3156,10 +3155,11 @@ jobs:
             timeout_minutes: 360
             pytest_filter: >-
               test_formal[bf16_walk_v256_
+              or test_formal[vec_fp_sum_
               or test_formal[bf16_owners_v256_
               or test_formal[vec_pair_bf16_
-              or test_formal[vec_crypto_bypass_v256_cover]
               or test_formal[vec_fixed_mul_div_equiv_
+              or test_formal[vec_crypto_bypass_v256_cover]
           - shard: Coherence L1D serial 14
             memory_index: 47
             workers: 2
@@ -3450,11 +3450,11 @@ jobs:
             timeout_minutes: 360
             pytest_filter: >-
               test_formal[rs_payload_twin_bmc_operands]
-              or test_formal[vec_mixed_mac_
               or test_formal[vec_unit_prepare_write_port_bmc]
               or test_formal[wfi_commit_guard_armed_cover]
               or test_formal[wfi_commit_guard_cover]
               or test_formal[vec_unit_prepare_store_walk_serial_bmc]
+              or test_formal[vec_mixed_mac_
           - shard: Payload twin and retire
             memory_index: 75
             workers: 2

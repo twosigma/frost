@@ -5154,30 +5154,31 @@ and none for one that raises none. They also check simultaneous two-lane
 launches, consecutive beats, one packed write per active beat for element-wise
 streams (and one final write when nonempty for streamed compares and min/max
 reductions), register-wide broadcasts without lane transactions, legal widening
-and narrowing aliases, sequential sum reductions, and reset with live elements
-followed by a new instruction, with both VRF read configurations. FP32/FP64
-ordered and unordered sums additionally check four/five clocks between dependent
-launches within each captured register group, including masked reductions.
-A register crossing adds six clocks for address generation, reading and
-operand preparation, plus one clock with `VRF_REG_DATA=1`.
-Directed sum cases cover all rounding modes, signed special values, cancellation,
-alignment, ties, subnormals, overflow, and all-inactive signaling-NaN seeds.
-Reset during each ordered and unordered sum form cancels a pending third addition
-after earlier results have accumulated flags; a fresh reduction checks that no
-partial result or flag survives. Widening sums retain exact
-conversion and sequential rounding; inactive elements preserve the accumulator
-and raise no flags.
-`vec_fp_exec_sum_v*` build the executor with `SUM_UNIT=1` and are run by name. A
-sum then launches only its active elements. Same-width additions start four/five
-clocks apart across register boundaries, and only a long run of inactive elements
-may add to that, one clock for each pair and the read time of a new register.
-Two-element widening sums check that their additions start fourteen/fifteen
-clocks apart.
+and narrowing aliases, sum reductions, and reset with live elements followed
+by a new instruction, with both VRF read configurations. Directed sums cover
+all rounding modes, signed special values, cancellation, alignment, ties,
+subnormals, overflow, and all-inactive signaling-NaN seeds. Reset during each
+ordered and unordered form checks that no partial result or flag survives.
+
+With the default sum unit, dependent same-width ordered additions start
+three, four or five clocks apart at FP16, FP32 or FP64 when operands are
+ready. Two-element ordered widening sums check seven and eight clocks
+between launches, including two for conversion and one for relaunch.
+For unordered sums the reference constructs the tree before examining
+any operand or mask. It derives arrivals from the register read schedule,
+source and destination widths and `vl`, starting with the seed. It evaluates
+each node with SoftFloat or copies its only live input. The bench compares
+the operand sequence, write cycle, destination and flags, including pairs
+that differ only in the mask of an exact zero. With `FROST_VEC_SUM_UNIT=0`
+both forms follow the serial reference. `vec_fp_exec_sum_v*` explicitly set
+`SUM_UNIT=1` and can be run by name.
+
 Each configuration runs 13,300 reference cases, 900 directed sum cases,
 two LMUL=8 widening sums with the only signaling NaN in the last lane of
 v15, and 180 directed widening cases with either `vs1` or `vs2` occupying the
 highest registers of the destination group. This gives 86,292 cases across
-six configurations. Each complete active group in the multiply and
+six configurations, plus 574 sum corner cases per configuration. Each
+complete active group in the multiply and
 accumulate throughput checks must launch consecutive beats.
 All six executor configurations enable RTL assertions and run the full
 generated set in CI. They sweep legal instruction forms, widths, LMULs and

@@ -445,26 +445,35 @@ designs can be hit has been established here.
 
 ### FP sums in their own unit
 
-CI runs eight ordered and eight unordered tasks of `vec_fp_sum` and the
-eight executor tasks of
-`vec_fp_release` in `Vector and floating-point 3`. The two bounded memory tasks
-of `vec_fp_release` (`memory_bmc`, `memory_cover`) remain local targets and pin
+Vector and floating-point 5 runs eight ordered and eight unordered tasks
+of `vec_fp_sum`. Vector and floating-point 3 runs eight executor tasks
+of `vec_fp_release`. The two bounded memory tasks of `vec_fp_release`
+(`memory_bmc` and `memory_cover`) remain local targets and pin
 `-DFROST_VEC_EARLY_LOAD=0`. `./scripts/frost.py formal --target vec_fp_sum`
 runs every task of the first, and `--target vec_fp_release` those of the second.
 
 | Target | Tasks and depths | Scope |
 | --- | --- | --- |
-| `vec_fp_sum` | Ordered `prove` 3 and `cover` 24 with a queue of four beats; `counts_prove`, `slots_prove`, `bounds_prove`, `order_prove`, `data_prove` and `ports_prove` 3 with the full queue of 32 | Beats arrive with any mask, any gaps, any rounding mode and any operands, and reset can come at any time. The adder is open: it returns arbitrary values and flags 4 to 15 clocks after each launch, a time that is fixed during one sum. Addition n gets the n-th active element and the result of addition n-1, or the seed. A widening addition keeps its operands, widths and rounding mode, and nothing else launches, until the clock that returns its result has passed, as `vec_ordered_sum` requires. A waiting element launches once nothing is in flight, or in the clock that returns a same-width addition. The number of additions, the final value, the flags and the target register are checked at completion. A sum never stops while it has a beat or an addition to finish. |
-| `vec_fp_sum` (`unordered_*`) | Seven proofs at depth 2 and cover at depth 24 | The unordered variants check interleaved partial sums, operand use, flags, port ownership and completion with the same queue sizes. |
+| `vec_fp_sum` | Ordered `prove` 3 and `cover` 24 with a queue of four beats; `counts_prove`, `slots_prove`, `bounds_prove`, `order_prove`, `data_prove` and `ports_prove` 3 with the full queue of 32 | Beats arrive with any mask, any gaps, any rounding mode and any operands, and reset can come at any time. The adder is open: it returns arbitrary values and flags 3 to 15 clocks after each launch, a time that is fixed during one sum. Addition n gets the n-th active element and the result of addition n-1, or the seed. A widening addition keeps its operands, widths and rounding mode, and nothing else launches, until the clock that returns its result has passed, as `vec_ordered_sum` requires. A waiting element launches once nothing is in flight, or in the clock that returns a same-width addition. The number of additions, the final value, the flags and the target register are checked at completion. A sum never stops while it has a beat or an addition to finish. |
+| `vec_fp_sum` (`unordered_*`) | Seven proofs at depth 2 and cover at depth 24 | Two copies share the widths, length, register data and beat schedule, with independent masks. The proofs check identical position pairs at every node, including when a node copies its only live input or stays empty. They also check operand use, flags, ownership and completion at both queue sizes. |
 | `vec_fp_release` | `prove`, `wire_prove`, `rolling_prove` and `pair_prove` 3; `bmc` 16; `cover` 24; `rolling_cover` and `pair_cover` 40; `memory_bmc` 20; `memory_cover` 28 | With the unit, a finished instruction reserves only its destination. The first eight tasks check `vec_fp_exec` with free instructions, register masks, read routing, port grants, data and lane timing. While an instruction still has registers to read, it is the one unfinished owner and all of its registers stay reserved. After that its destination stays reserved until it leaves. No register is captured for a finished instruction. A request is accepted only when every earlier instruction has finished or finishes on that edge. `wire_prove` takes register data without the extra output register, `rolling_prove` reads register groups ahead and `pair_prove` waits for port grants, the last two at VLEN 256. `bmc` repeats the checks from reset, so that a fault in them gives a trace. The two memory tasks run `vec_fp_mem_overlap`'s queue configuration with contexts that release their sources: no vector load writes a register that an unfinished FP instruction reads or writes or that a finished one has yet to write, and no vector store reads a register with an FP write pending. |
 
 The `vec_fp_sum` checks hold by induction for sums of up to four times the queue
 depth in beats, which is the longest register group. With the full queue, the
 checks are split into six groups. Each group assumes only groups before it, so
-the six tasks prove the unit only together. The target says nothing about the
-arithmetic, which `vec_ordered_add` compares with `vec_fma`, or about the
-executor around the unit, which `vec_fp_exec_sum_v*` and `vec_fp_overlap_sum_v*`
-check in simulation.
+the six tasks prove the unit only together.
+
+For unordered sums, position zero labels the seed. The other leaves are
+numbered by beat and lane, and a separate sequence labels internal nodes.
+The proof tracks both copies' labels through widening, the partial FIFO and
+returns. It checks each pair and the physical register transfers, with
+independent arithmetic results and flags. A second check conserves an
+arbitrary bit using XOR in place of addition. Copies and empty nodes use
+the same return delay as addition, three, four or five clocks according to
+destination width. The widening reference derives values and invalid from
+raw fields and checks that only active conversions contribute flags.
+The sum proof leaves addition arithmetic to `vec_ordered_add`. The executor
+benches check the beat schedule and compare results and flags with SoftFloat.
 
 The executor tasks of `vec_fp_release` hold without a time bound. They assume
 only that a request is valid while the executor is ready. The memory tasks are

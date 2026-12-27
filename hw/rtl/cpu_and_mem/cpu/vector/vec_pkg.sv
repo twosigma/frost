@@ -33,7 +33,8 @@ package vec_pkg;
   localparam bit FpRollingExplicit = 1'b0;
 `endif
 
-  // FP32 and FP64 sums run in their own unit beside other FP instructions.
+  // The sum unit handles FP16, FP32 and FP64. Same-width FP16 sums
+  // require exclusive issue even when the separate unit is enabled.
 `ifdef FROST_VEC_SUM_UNIT
   localparam bit SumUnitValue0Bit = 1'b0;
   localparam bit SumUnitValue1Bit = 1'b1;
