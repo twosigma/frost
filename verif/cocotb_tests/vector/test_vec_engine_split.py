@@ -39,6 +39,7 @@ from cocotb_tests.vector.test_vec_engine import (
     Model,
     check_group,
     check_reads,
+    memory_writer_rows,
     start_clock_in_reset,
 )
 from cocotb_tests.vector.test_vec_crypto_exec import SPECS, execute as execute_crypto
@@ -307,7 +308,7 @@ def read_mask(op: EngineOp) -> int:
 
 
 async def reset_engine(dut: Any) -> None:
-    """Reset the engine without initializing the vector register file."""
+    """Reset the engine with the memory-side write port idle."""
     for sig in (
         "i_valid",
         "i_int_valid",
@@ -324,13 +325,12 @@ async def reset_engine(dut: Any) -> None:
         "i_rs1",
         "i_rd_mask",
         "i_xr_addr",
-        "i_xw_en",
         "i_xw_addr",
         "i_xw_data",
         "i_xw_be",
     ):
         getattr(dut, sig).value = 0
-    start_clock_in_reset(dut, 2)
+    start_clock_in_reset(dut, 2, i_rst=1, i_xw_en=0)
     for _ in range(3):
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
@@ -504,9 +504,11 @@ def rand_grp_op(rng: random.Random, vlen: int, narrow_pool: bool) -> EngineOp:
 
 @cocotb.test(stage=-1)
 async def first_equal_reads(dut: Any) -> None:
-    """Check identities on fresh registers before any memory-side writes."""
+    """Check equal-source identities before the bench loads register values."""
     vlen = len(dut.o_xr_data)
+    power_up_rows = memory_writer_rows(dut)
     await reset_engine(dut)
+    assert memory_writer_rows(dut) == power_up_rows, "memory-side write during startup"
     full = (1 << vlen) - 1
     signs = sum(1 << bit for bit in range(31, vlen, 32))
     # For each operation the selected bits must be zero for every input.

@@ -5307,6 +5307,8 @@ Before the bench fills the register file, `first_equal_reads` checks
 `vxor`, `vsub` and `vssub` of a register with itself, including the
 saturation output. It checks that `vfsgnjx` clears every sign, `vmflt`
 clears every active mask bit and `vclmul` leaves every odd bit clear.
+It holds the memory-side write port idle and checks a copy of that
+writer's storage across startup.
 Two more cases make the old destination equal to `vs2` for `vnmsac.vx`
 with a multiplier of one and to `vs1` for `vghsh.vv`. Both must yield zero.
 Run `FROST_RANDOM_START_SEED=12345 ./scripts/frost.py cocotb vec_engine_split_v256 --testcase first_equal_reads`
@@ -5322,9 +5324,10 @@ body beats plus a fixed overhead. Bits before `vstart` and tail bits are
 retained. Keeping tail bits is permitted under the mask destination's
 always-tail-agnostic policy, regardless of `vta`.
 
-`first_mask_logic` runs before any register initialization. It checks
-the active byte of `vmset.m v0` and full-length equal-source operations
-on separate unwritten registers. Each must finish in four cycles plus one
+`first_mask_logic` checks that the memory-side writer's storage survives
+startup. Before the bench loads any register values, it checks the active
+byte of `vmset.m v0` and full-length equal-source operations on separate
+sources. Each operation takes four cycles plus one
 cycle per 64-bit beat. To replay with a fixed power-up state,
 run `FROST_RANDOM_START_SEED=12345 ./scripts/frost.py cocotb vec_integer_exec_v256 --testcase first_mask_logic`.
 
