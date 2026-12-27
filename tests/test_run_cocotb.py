@@ -10048,14 +10048,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert",),
         description=(
             "CPU client arbitration, queued payload ownership under AXI backpressure, "
-            "response routing, reset cancellation, and fills during alias drain"
+            "response routing, response cancellation during reset, and fills during alias drain"
         ),
     ),
     "cpu_memory_fabric_line": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cpu_memory_fabric",
         hdl_toplevel_module="cpu_memory_fabric",
         verilator_extra_args=("--assert", "-GFETCH_BYTES=32"),
-        description="CPU fabric response ownership and word-lane selection for full fetch lines",
+        description=(
+            "CPU fabric response ownership, reset cancellation and word-lane selection "
+            "for full fetch lines"
+        ),
     ),
     "coherence_home_progress_cpu": CocotbRunConfig(
         unit_shard="g",
