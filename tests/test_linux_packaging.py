@@ -5067,6 +5067,23 @@ def test_debian_kernel_rejects_missing_builtin_irqchips_and_platform_options(
     assert len(fetched) == len(helper.PACKAGES)
 
 
+@pytest.mark.parametrize(
+    "option",
+    ["CONFIG_SERIAL_8250", "CONFIG_SERIAL_8250_CONSOLE", "CONFIG_SERIAL_OF_PLATFORM"],
+)
+def test_debian_kernel_requires_ttys0_console(tmp_path: Path, option: str) -> None:
+    """The driver, kernel console and device-tree probe must all work at boot."""
+    helper = _load_module(DEBIAN_KERNEL)
+    config = helper.required_files(tmp_path)["config"]
+    config.parent.mkdir(parents=True)
+    settings = _synthetic_kernel_config(helper)
+    config.write_text(settings.replace(f"{option}=y", f"# {option} is not set"))
+    with pytest.raises(
+        RuntimeError, match=f"missing required built-in kernel options: {option}$"
+    ):
+        helper.check_interrupt_config(tmp_path)
+
+
 def test_debian_kernel_reports_all_missing_options(tmp_path: Path) -> None:
     """Report absent, modular and disabled options together by name."""
     helper = _load_module(DEBIAN_KERNEL)
@@ -5146,6 +5163,98 @@ def test_rj45_dhcp_uses_device_identity(
     calls = commands.read_text() if commands.exists() else ""
     assert ("udhcpc -i renamed" in calls) == (present and not configured)
     assert "eth0" not in calls
+
+
+@pytest.mark.parametrize("empty", ["firmware", "payload", "initrd"])
+def test_sbi_packer_rejects_empty_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, empty: str
+) -> None:
+    """A declared memory footprint cannot stand in for file data."""
+    packer = _load_module(SBI_PACKER)
+    args = ["--out", str(tmp_path), "--payload-footprint", "1"]
+    for name in ("firmware", "payload", "initrd"):
+        path = tmp_path / name
+        path.write_bytes(b"" if name == empty else b"X")
+        args.extend([f"--{name}", str(path)])
+    # Reject before replacing a staged DTB or invoking a cross compiler.
+    monkeypatch.setattr(packer, "compile_dtb", lambda *_: pytest.fail("compiled DTB"))
+    with pytest.raises(ValueError, match=rf"{empty}.*nonempty"):
+        packer.main(args)
+
+
+@pytest.mark.parametrize("missing", ["firmware", "payload"])
+def test_prebuilt_entry_words(tmp_path: Path, missing: str) -> None:
+    """The sparse loader must find both entry words before the handoff DTB."""
+    packer = _load_module(SBI_PACKER)
+    layout = packer.plan_layout(4)
+    shim = packer.build_shim(tmp_path, layout, "riscv64-linux-", "rv64i_zicsr", "lp64")
+    (tmp_path / "sw.mem").write_text("@0\n" + "\n".join(packer.to_words(shim)) + "\n")
+    path = tmp_path / "sw_ddr.mem"
+    limit = 64 << 20
+    dtb = packer.compile_dtb(
+        packer.gen_dts(
+            clk_hz=packer.X3_CLK_HZ,
+            initrd_range=None,
+            bootargs="",
+            model="FROST",
+            mem_size=limit,
+        ),
+        tmp_path,
+        "dtc",
+    )
+    # An entry word may be in the middle of a line. A later word in the
+    # same region cannot replace the one the processor jumps to.
+    tree = f"@{layout.dtb_offset // 4:x}\n" + "\n".join(packer.to_words(dtb)) + "\n"
+    firmware = "@0\n00000013 00000013\n"
+    payload = "@7ffff\n00000000 00000013 00000013\n"
+    path.write_text(firmware + payload + tree)
+    assert packer.read_prebuilt_dtb(path, limit) == dtb
+    if missing == "firmware":
+        firmware = "@1\n00000013\n"
+    else:
+        payload = "@7ffff\n00000000\n@80001\n00000013\n"
+    path.write_text(firmware + payload + tree)
+    with pytest.raises(ValueError, match=f"missing {missing} entry word"):
+        packer.read_prebuilt_dtb(path, limit)
+
+
+@pytest.mark.parametrize("damage", ["first", "middle", "early", "late"])
+def test_prebuilt_initrd_coverage(tmp_path: Path, damage: str) -> None:
+    """A matching last word alone cannot establish a valid initramfs range."""
+    packer = _load_module(SBI_PACKER)
+    layout = packer.plan_layout(4)
+    shim = packer.build_shim(tmp_path, layout, "riscv64-linux-", "rv64i_zicsr", "lp64")
+    (tmp_path / "sw.mem").write_text("@0\n" + "\n".join(packer.to_words(shim)) + "\n")
+    path = tmp_path / "sw_ddr.mem"
+    base = packer.DDR_BASE + layout.initrd_offset
+    limit = 64 << 20
+
+    def stage(shift: int, missing: int | None) -> bytes:
+        dts = packer.gen_dts(
+            clk_hz=packer.X3_CLK_HZ,
+            initrd_range=(base + shift, base + 9),
+            bootargs="",
+            model="FROST",
+            mem_size=limit,
+        )
+        dtb = packer.compile_dtb(dts, tmp_path, "dtc")
+        # Nine bytes occupy three words. Adjacent address records are legal.
+        records = ["@0", "00000013", "@80000", "00000013"]
+        records.append(f"@{layout.dtb_offset // 4:x}")
+        records.extend(packer.to_words(dtb))
+        for i, word in enumerate(packer.to_words(b"123456789")):
+            if i != missing:
+                records.extend([f"@{layout.initrd_offset // 4 + i:x}", word])
+        path.write_text("\n".join(records) + "\n")
+        return dtb
+
+    expected = stage(0, None)
+    assert packer.read_prebuilt_dtb(path, limit) == expected
+    stage(
+        {"early": -4, "late": 4}.get(damage, 0), {"first": 0, "middle": 1}.get(damage)
+    )
+    with pytest.raises(ValueError, match="initrd"):
+        packer.read_prebuilt_dtb(path, limit)
 
 
 def test_sbi_packer_accepts_supplied_dtb_and_checks_initrd_range(

@@ -105,7 +105,12 @@ digits stops it with the file name and line number. It checks the whole BRAM
 file before opening the target, and also rejects one that has no data words or
 more than the low BRAM's 65,536. It checks the whole DDR file after putting the
 CPU in reset and before the first DDR write, so a bad DDR file leaves the CPU
-in reset like any other failed load.
+in reset like any other failed load. The JTAG memory window holds 1 GiB on
+X3 and 2 GiB on VCU118. Images larger than 1 GiB require a verified VCU118
+device, even for a direct Tcl call without a board name. The loader rejects
+images beyond the window and stops if the word count changes during the
+transfer. The DDR helper limits each burst to
+256 words or the smaller requested limit and splits it at 4 KiB boundaries.
 
 | Option | Behavior |
 |--------|----------|
