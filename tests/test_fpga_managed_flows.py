@@ -1560,6 +1560,33 @@ def test_tcl_loader_writes_all_ddr_words_around_blank_lines(
     ]
 
 
+@pytest.mark.parametrize(("limit", "count"), [(3, 1025), (255, 2051), (257, 257)])
+def test_tcl_ddr_burst_limits(tmp_path: Path, limit: int, count: int) -> None:
+    """Exercise the file2ddr length argument through the loader's AXI recorder."""
+    hook = tmp_path / "burst.tcl"
+    hook.write_text(
+        "rename file2ddr load_ddr\n"
+        f"proc file2ddr {{file axi}} {{load_ddr $file $axi {limit}}}\n"
+    )
+    image = [0x8000_0000 + index for index in range(count)]
+    result = _run_tcl_loader(
+        tmp_path,
+        ddr_image="".join(f"{word:08X}\n" for word in image),
+        hooks={"FROST_ILA_ARM_HOOK": str(hook)},
+    )
+    assert result.returncode == 0, result.stderr
+    writes = _completed_writes(result.stdout)
+    received: list[int] = []
+    for axi, address, words in writes:
+        if axi == "ddr":
+            assert address == len(received)
+            assert 1 <= len(words) <= min(limit, 256)
+            assert address // 1024 == (address + len(words) - 1) // 1024
+            received.extend(words)
+    assert received == image
+    assert writes[-1] == ("bram", COMMAND_WORD, [RELEASE_KEY])
+
+
 def test_tcl_loader_handles_trailing_whitespace_and_checks_ddr_count(
     tmp_path: Path,
 ) -> None:
