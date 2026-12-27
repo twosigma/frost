@@ -191,7 +191,8 @@ separate training data. The overview compares on-chip execution with two
 user-mode environments. The [full guide](sw/apps/coremark/README.md#benchmark-results)
 adds the three bare-metal DDR builds with translation off and gives validation
 throughput for all {len(ranked)} configurations. The [record](sw/apps/coremark/scores.json)
-includes flags, image hashes and timings.
+identifies the measured FROST revision (`{record.commit[:12]}`) and gives its
+flags, image hashes and timings.
 
 With plain `-O3` on Debian, CoreMark scored {compressed:.2f} with the C extension enabled
 for its sources and {plain:.2f} with it disabled. All other rows use the latter
@@ -229,8 +230,9 @@ These results cannot predict your program's throughput.
         "## Benchmark results\n\n",
         "\n\nHow it is compiled",
         f"""The [CoreMark® 1.0 record](scores.json) covers one complete run of the
-CoreMark group on the X3 (Alveo X3522PV). All {len(ranked)} builds use the same hardware
-without the optional profiling counters, one benchmark thread and GCC {gcc}.
+CoreMark group at FROST revision `{record.commit[:12]}` on the X3 (Alveo X3522PV).
+All {len(ranked)} builds use the same hardware without the optional profiling
+counters, one benchmark thread and GCC {gcc}.
 The table sorts the scores by throughput on the performance data, divided by
 the CPU clock in MHz. The last column gives the validation throughput on the
 same scale. Each run lasts at least ten seconds and passes validation.

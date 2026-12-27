@@ -15,7 +15,8 @@
 """Test hang_triage (hw/rtl/cpu_and_mem/hang_triage.sv) with short timeout windows.
 
 Takeover must not share an edge with a CPU console byte, or cpu_and_mem's
-output mux would drop that byte.
+output mux would drop that byte. Two full reports check every diagnostic
+field and live histogram bucket through UART stalls and the repeat gap.
 """
 
 import random
@@ -138,3 +139,105 @@ async def test_reset_edge_launches_no_byte(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
             assert not int(dut.o_wr_en.value) and not int(dut.o_active.value), delay
             dut.i_rst.value = level
+
+
+async def _edge(dut: Any) -> tuple[bool, bool, int]:
+    """Sample the registered UART launch, then return in the drive phase."""
+    await RisingEdge(dut.i_clk)
+    await ReadOnly()
+    result = (
+        bool(dut.o_active.value),
+        bool(dut.o_wr_en.value),
+        int(dut.o_wr_data.value),
+    )
+    await FallingEdge(dut.i_clk)
+    return result
+
+
+@cocotb.test()
+async def test_full_reports_with_uart_stalls(dut: Any) -> None:
+    """Check frozen fields, live histogram and a second print after the gap."""
+    await _start(dut)
+    # A console write clears the PC window and histogram, but event counts
+    # continue. Give each counter a different total and the two slots
+    # different last retirement PCs.
+    pcs = [0x80000000 + ((i * 7) % 64) * 65536 + i * 4 for i in range(QUIET_CYCLES)]
+    for i, pc in enumerate([0x80FE0000, pcs[0], *pcs], start=-2):
+        dut.i_uart_busy.value = int(i == -1)
+        dut.i_pc.value = pc
+        dut.i_commit.value = 1
+        dut.i_commit0_valid.value = 1
+        dut.i_commit0_pc.value = pc
+        dut.i_commit1_valid.value = int(i in (0, 17))
+        dut.i_commit1_pc.value = pc + 4
+        dut.i_timer_event.value = int(i == 3)
+        dut.i_cread_req.value = int(i in (1, 6, 11, 16, 21))
+        dut.i_cread_resp.value = int(i in (4, 9, 14, 19))
+        dut.i_cwrite_req.value = int(i in (5, 12, 24))
+        dut.i_cwrite_done.value = int(i in (8, 15))
+        active, write, _ = await _edge(dut)
+        assert not active and not write, i
+
+    dut.i_commit.value = 0
+    dut.i_commit0_valid.value = 0
+    dut.i_mtime_lo.value = 0xFEDCBA98
+    dut.i_mtime_hi.value = 0x12345678
+    dut.i_mtimecmp_lo.value = 0x0ABCDEF0
+    dut.i_mtimecmp_hi.value = 0x789ABCDE
+    dut.i_mtimecmp_delta_lo.value = (0x0ABCDEF0 - 0xFEDCBA98) & 0xFFFFFFFF
+    dut.i_irq_status.value = 0xDC
+    dut.i_uart_ready.value = 0
+    active, write, _ = await _edge(dut)
+    assert active and not write
+
+    # The takeover edge still samples the last PC. Visit the last bucket
+    # during emission, then move below bit 31 before any histogram digits.
+    hot = 0x803F02B4
+    low = 0x1000
+    buckets = [0] * 64
+    for pc in [*pcs, pcs[-1], *([hot] * 12)]:
+        buckets[(pc // 65536) % 64] += 1
+    histogram = "\nH " + " ".join(f"{count:08X}" for count in buckets) + "\n"
+    for repeat in (False, True):
+        commits = len(pcs) + 2 + 2 * int(repeat)
+        first, last = (low, hot) if repeat else (min(pcs), max(pcs))
+        retired = low if repeat else pcs[-1]
+        now = 0xFEDCBA98 + int(repeat)
+        delta = (0x0ABCDEF0 - now) & 0xFFFFFFFF
+        status = 0xC0 if repeat else 0xDC
+        fields = (
+            f"\n!!HANG c={commits:08X} t=00000001 q=00000005 v=00000004 w=00030002 "
+            f"l={first:08X} h={last:08X} r={retired:08X} s={pcs[17] + 4:08X} "
+            f"m={now:08X} n=12345678 x=0ABCDEF0 y=789ABCDE d={delta:08X} p={status:08X} "
+        )
+        expected = (fields + histogram).encode("ascii")
+        dut.i_mtime_lo.value = 0xFEDCBA99
+        dut.i_mtimecmp_delta_lo.value = (0x0ABCDEF0 - 0xFEDCBA99) & 0xFFFFFFFF
+        dut.i_irq_status.value = 0xC0
+        previous = False
+        sent = 0
+        for cycle in range(4 * len(expected)):
+            pc = hot if not repeat and cycle < 12 else low
+            dut.i_pc.value = pc
+            dut.i_commit0_pc.value = pc
+            dut.i_commit.value = int(not repeat and cycle in (0, 12))
+            dut.i_commit0_valid.value = int(not repeat and cycle in (0, 12))
+            ready = previous or cycle % 7 not in (0, 1)
+            dut.i_uart_ready.value = int(ready)
+            active, write, data = await _edge(dut)
+            assert active, (repeat, sent)
+            assert write == (ready and not previous), (cycle, sent)
+            previous = write
+            if write:
+                assert data == expected[sent], (repeat, sent, data, expected[sent])
+                sent += 1
+                if sent == len(expected):
+                    break
+        assert sent == len(expected), (repeat, sent)
+        # The registry sets REEMIT_CYCLES to 100.
+        for _ in range(100):
+            active, write, _ = await _edge(dut)
+            assert not active and not write
+        if not repeat:
+            active, write, _ = await _edge(dut)
+            assert active and not write
