@@ -25,7 +25,8 @@
  *      fits a 32 KiB cache but overflows a 16 KiB cache. At 64 KiB use 48 KiB
  *      to exercise all 512 sets and distinguish it from a 32 KiB cache.
  *      Then call a fourth region twice and check its values. At 32 and 64 KiB
- *      that fills the fourth way.
+ *      this exercises the fourth way. In the DDR build, the program's own
+ *      instructions also use some of the tested sets.
  *   W  Five lines in one upper set. At 64 KiB they are 16 KiB apart in
  *      set 389 (PA[13:12] = 3). At 32 KiB they are 8 KiB apart in set 133.
  *   V  Execute across two Sv39 pages, then prime a line at virtual set 42.
@@ -456,8 +457,8 @@ int main(void)
         }
         check_residence(round, target_bytes);
 
-        /* A fourth region, read twice. At 32 and 64 KiB it fills the fourth
-         * way. */
+        /* A fourth region, read twice, to exercise the fourth way at 32 and
+         * 64 KiB. DDR program text can already occupy some of these sets. */
         unsigned long bad_fourth = 0;
         for (int k = 0; k < 2; k++)
             for (unsigned long i = 0; i < LINES; i++)
