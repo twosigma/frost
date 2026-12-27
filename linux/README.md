@@ -639,7 +639,9 @@ boot without one. The loader uses the DTB address passed by the staged BRAM
 shim to validate prebuilt images. Regenerate prebuilt images after changing the
 board, memory size or payload. The packer rejects OpenSBI heap-size overrides.
 
-For custom raw inputs to `frost_boot_image.py`, supply
+Each binary supplied to `frost_boot_image.py` must be nonempty, even when
+a footprint is specified. Omit `--initrd` and leave `FROST_INITRD` unset for
+a boot without an initramfs. For custom raw inputs, supply
 `--payload-footprint` and `--firmware-footprint` in bytes if the live spans
 exceed their binary files. Include BSS, stacks, scratch space and heap.
 Linux Image headers provide the kernel span. A raw binary carries no such
