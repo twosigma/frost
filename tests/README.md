@@ -5369,6 +5369,8 @@ by a new instruction, with both VRF read configurations. Directed sums cover
 all rounding modes, signed special values, cancellation, alignment, ties,
 subnormals, overflow, and all-inactive signaling-NaN seeds. Reset during each
 ordered and unordered form checks that no partial result or flag survives.
+For randomized comparison and min/max tests, the length respects the chosen
+SEW and LMUL. The executor bench also drives nonzero compare starts directly.
 
 Divide and square root checks count launches and completed beats independently.
 With operands ready, full iterations must start 14, 21 or 35 clocks apart
