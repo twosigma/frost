@@ -1,0 +1,5 @@
+{
+  "local-vec-fp-lane-choice": {
+    "description": "User plus system CPU seconds for a complete successful test_run_formal.py invocation in the project image. Each task ran alone with YOSYS_MAX_THREADS=1 and a fresh cgroup. Memory is the cgroup v2 memory.peak in bytes."
+  }
+}

@@ -5540,20 +5540,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for vlen in (128, 256, 512)
     },
-    **{
-        f"vec_fp_vmu_sum_v{vlen}": CocotbRunConfig(
-            python_test_module="cocotb_tests.vector.test_vec_fp_vmu",
-            hdl_toplevel_module="vec_unit",
-            description=f"FP/VMU hazards and ordered FP flags with a sum unit at VLEN {vlen}",
-            verilator_extra_args=(
-                "--assert",
-                f"-GVLEN={vlen}",
-                "-DFROST_VEC_SUM_UNIT=1",
-            ),
-            include_in_pytest=False,
-        )
-        for vlen in (128, 256, 512)
-    },
     "vec_dot_fp_pair_sum": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_dot_fp_pair",
         hdl_toplevel_module="vec_unit",
@@ -5562,16 +5548,34 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         include_in_pytest=False,
     ),
     **{
-        f"vec_fp_vmu_v{vlen}": CocotbRunConfig(
+        f"vec_fp_vmu{suffix}_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_fp_vmu",
             hdl_toplevel_module="vec_unit",
             description=(
-                f"FP/VMU hazards, pending scalar reads and ordered FP flags with "
-                f"CSR-pending overlap at VLEN {vlen}"
+                f"FP/VMU hazards, pending scalar reads, ordered flags and BF16 "
+                f"conversion and MAC with {lanes} FP lanes at VLEN {vlen}"
+                + (" with the sum unit enabled" if suffix == "_sum" else "")
             ),
-            verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}", *override),
+            extra_env=(("FROST_TEST_FP_LANES", str(lanes)),),
+            required_cases=(
+                "memory_hazards",
+                "pending_fp_scalar_read",
+                "overlapping_fp_csr_pending",
+                "overlapping_fp_load_war",
+                "overlapping_fp_load_war_data_hazard",
+                "bf16_lane_width",
+            ),
+            unit_shard="e" if suffix == "_two" else None,
+            include_in_pytest=suffix != "_sum",
         )
         for vlen in (128, 256, 512)
+        for suffix, lanes, override in (
+            ("", 2 if vlen == 128 else 4, ()),
+            ("_two", 2, ("-GVECTOR_FP_LANES=2",)),
+            ("_sum", 2 if vlen == 128 else 4, ("-DFROST_VEC_SUM_UNIT=1",)),
+        )
+        if suffix != "_two" or vlen != 128
     },
     "vec_operand_widths": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_operand_widths",

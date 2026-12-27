@@ -106,6 +106,7 @@ module cpu_ooo #(
     // rs2 through its own register-file port, so on a target whose register
     // RAMs start with unequal contents software must write rs2 first.
     parameter bit MOV_LOAD_STEER = 1'(`FROST_MOV_LOAD_STEER),
+    parameter int unsigned VECTOR_FP_LANES = (VLEN >= 256) ? 4 : 2,
     // The walker's line port carries the L1s' 32-byte lines.
     localparam int unsigned WalkLineBytes = 32
 ) (
@@ -7516,6 +7517,7 @@ module cpu_ooo #(
         .FP_ROLLING    (VECTOR && VLEN == 256 && VEC_FP_ROLLING),
         .DOT_FP_PAIR   (VECTOR && VLEN == 256 && riscv_pkg::VectorDot4 && VEC_DOT_FP_PAIR),
         .VLEN          (VLEN),
+        .VECTOR_FP_LANES(VECTOR_FP_LANES),
         .CACHED_TIER_EN(CACHED_TIER_EN)
     ) u_vec_unit (
         .i_clk(i_clk),

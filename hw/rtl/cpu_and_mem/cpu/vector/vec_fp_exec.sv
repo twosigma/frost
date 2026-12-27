@@ -2587,8 +2587,16 @@ module vec_fp_exec #(
     end
   end
 
+  if (!((VLEN == 128 && LANES == 2) ||
+        ((VLEN == 256 || VLEN == 512) && (LANES == 2 || LANES == 4)))) begin : gen_bad_fp_lanes
+    $fatal(1, "vec_fp_exec requires 2 FP lanes at VLEN 128 or 2 or 4 at VLEN 256 or 512");
 `ifndef SYNTHESIS
-  initial assert ((LANES == 1 || LANES == 2 || LANES == 4) && LANES * 64 <= VLEN);
+    // Some simulators allow elaboration diagnostics to be demoted to warnings.
+    initial $fatal(1, "vec_fp_exec requires 2 FP lanes at VLEN 128 or 2 or 4 at VLEN 256 or 512");
+`endif
+  end
+
+`ifndef SYNTHESIS
   // Checks start at the first reset: registers are arbitrary before it in
   // random-start simulation.
   logic sim_reset_seen_q = 1'b0;

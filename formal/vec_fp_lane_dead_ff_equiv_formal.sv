@@ -763,6 +763,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           .i_wr_mask(wr),
           .i_rdata(caller_dut_rdata)
       );
+      initial assert (gold.LANES == 2 && dut.LANES == 2);
       logic [1:0][65:0] due;
       logic [1:0][ 6:0] remaining;
       logic [1:0] exclusive, iter_out, iter_ret;
@@ -914,9 +915,8 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     end else if (KIND == 4) begin : g_engine
       // Initialize every architectural byte through the external write port.
       // The memories, their selectors and the unowned pipeline data start free.
-      // The registered caller checks two lanes. Engine induction shares
-      // FP outputs at VLEN 256 and 512, where the current executor has
-      // four lanes and the frozen one has two. Only VLEN 128 matches.
+      // Both engines use the two lanes checked by the registered caller.
+      // Four-lane execution has a different completion schedule.
       logic [5:0] init;
       wire loading = init < 32;
       logic [VLEN-1:0] observed, observed_dut;
@@ -957,6 +957,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       );
       vec_engine #(
           .VLEN(VLEN),
+          .VECTOR_FP_LANES(2),
           .FP_PREDECODED_OVERLAP(1'b1),
           .FP_REGISTERED_HAZARD(1'b1)
       ) dut (
@@ -978,6 +979,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           .i_xw_be('1),
           .i_xw_data(data[0])
       );
+      initial assert (gold.u_fp_exec.LANES == 2 && dut.u_fp_exec.LANES == 2);
       if (!ENGINE_LOCKSTEP) begin : g_shadow
         logic [31:0][VLEN-1:0] shadow, dut_shadow;
         // Update just the selected register once. Avoid a full packed VRF

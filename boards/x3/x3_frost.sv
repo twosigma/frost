@@ -34,7 +34,8 @@ module x3_frost #(
     parameter bit VECTOR = 1'b1,
     // Vector register length in bits with VECTOR.
     parameter int unsigned VLEN = 256,
-    parameter bit VECTOR_ADVERTISE = VECTOR
+    parameter bit VECTOR_ADVERTISE = VECTOR,
+    parameter int unsigned VECTOR_FP_LANES = (VLEN >= 256) ? 4 : 2
 ) (
     input logic i_sysclk_n,  // Differential system clock negative
     input logic i_sysclk_p,  // Differential system clock positive (300 MHz)
@@ -527,6 +528,7 @@ module x3_frost #(
       // The vector unit, its vector length in bits and its misa.V bit.
       .VECTOR(VECTOR),
       .VLEN(VLEN),
+      .VECTOR_FP_LANES(VECTOR_FP_LANES),
       .VECTOR_ADVERTISE(VECTOR_ADVERTISE),
       // The transceiver's TX and RX clocks are independent, so the NIC has no
       // raw loopback; its self-test loopback is the transceiver's PMA

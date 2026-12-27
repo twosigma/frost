@@ -23,7 +23,7 @@ import re
 from typing import Any, TypedDict
 
 X3_NETLIST_CONFIG_NAME = "netlist_config.json"
-X3_NETLIST_SCHEMA = "x3_netlist_config_v7"
+X3_NETLIST_SCHEMA = "x3_netlist_config_v8"
 X3_BASE_CLOCK = 322265625
 GTY_RX_EQ_ENV = "FROST_GTY_RX_EQ"
 GTY_RX_EQ_DEFAULT = "LPM"
@@ -305,6 +305,9 @@ def read_x3_netlist_config(main_work: Path) -> dict[str, Any]:
         raise ValueError("X3 debug_ila must be a boolean")
     if not isinstance(config["vector"], bool):
         raise ValueError("X3 vector must be a boolean")
+    lanes = config.get("vector_fp_lanes")
+    if type(lanes) is not int or lanes not in ((2, 4) if config["vector"] else (0,)):
+        raise ValueError("X3 vector_fp_lanes must be 2 or 4 with vectors and 0 without")
     gty_rx_eq = config.get("gty_rx_eq")
     if gty_rx_eq is None:
         raise ValueError("the checkpoint does not record its GTY RX equalization mode")
@@ -334,6 +337,7 @@ def is_reference_x3_netlist(main_work: Path) -> bool:
         and config["normal_fetch_lines"] == 256
         and config["perf_counters"] == 0
         and config["vector"]
+        and config["vector_fp_lanes"] == 4
         and not config["debug_ila"]
     )
 

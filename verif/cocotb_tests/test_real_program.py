@@ -7093,6 +7093,7 @@ async def test_real_program(dut: Any) -> None:
                 uart_monitor.get_output(),
                 os.environ.get("FROST_VEC_UTIL_PAGE", ""),
                 vlen=int(os.environ["VLEN"]),
+                fp_lanes=int(os.environ.get("FROST_VECTOR_FP_LANES", "4")),
             )
             cocotb.log.info("Checked %d vector utilization rows", rows_checked)
         elif app_name == "vec_perf_bench":

@@ -63,7 +63,7 @@ def default_fp_switches(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def restore_board_environment() -> Iterator[None]:
     """Keep build.py's board selection from leaking into later application tests."""
-    names = ("FROST_DDR_CAPACITY_LOG2_BYTES", "FROST_VECTOR")
+    names = ("FROST_DDR_CAPACITY_LOG2_BYTES", "FROST_VECTOR", "FROST_VECTOR_FP_LANES")
     originals = {name: os.environ.get(name) for name in names}
     yield
     for name, original in originals.items():
@@ -208,6 +208,7 @@ def _record_stage(work: Path, stage: str) -> None:
         json.dumps(
             {
                 "schema": fpga_build.X3_NETLIST_SCHEMA,
+                "vector_fp_lanes": 4,
                 "cpu_base_clock_hz": 322265625,
                 "cpu_clock_div": 1,
                 "ddr_capacity_log2_bytes": 30,
@@ -2892,6 +2893,7 @@ def test_vcu118_vector_wiring() -> None:
     assert re.search(r"\.CLK_FREQ_HZ\s*\(\s*CPU_CLK_HZ\s*\)", subsystem[1])
     assert re.search(r"\.VECTOR\s*\(\s*VECTOR\s*\)", subsystem[1])
     assert re.search(r"\.VLEN\s*\(\s*VLEN\s*\)", subsystem[1])
+    assert re.search(r"\.VECTOR_FP_LANES\s*\(VECTOR_FP_LANES\)", subsystem[1])
     assert re.search(r"\bparameter\s+int\s+unsigned\s+VLEN\s*=\s*256\b", top)
     assert re.search(r"\.VECTOR_ADVERTISE\s*\(\s*VECTOR_ADVERTISE\s*\)", subsystem[1])
 
@@ -2944,6 +2946,8 @@ def test_vcu118_vector_wiring() -> None:
         (["--vector"], "256"),
         (["--vector", "--vlen", "128"], "128"),
         (["--vector", "--vlen=512"], "512"),
+        (["--vector", "--vector-fp-lanes", "4"], "256"),
+        (["--vector", "--vlen=512", "--vector-fp-lanes", "4"], "512"),
     ],
 )
 def test_vcu118_vector_length_selection(
@@ -2974,6 +2978,7 @@ def test_vcu118_vector_length_selection(
         sys.modules, "extract_timing_and_util_summary", timing_util_summary
     )
 
+    lanes = 4 if "--vector-fp-lanes" in options else 2
     expected_synth_vlen = [expected_vlen]
 
     def check_synthesis(command: list[str], work: Path) -> int:
@@ -2990,6 +2995,7 @@ def test_vcu118_vector_length_selection(
     netlist_cfg = json.loads((tmp_path / "work/vcu118_netlist_config.json").read_text())
     assert netlist_cfg["vector"] is True
     assert netlist_cfg["vlen"] == int(expected_vlen)
+    assert netlist_cfg["vector_fp_lanes"] == lanes
     assert netlist_cfg["perf_counters"] == 1
     assert netlist_cfg["ddr_capacity_log2_bytes"] == 31
     monkeypatch.setenv("FROST_PERF_COUNTERS", "0")
@@ -2998,6 +3004,7 @@ def test_vcu118_vector_length_selection(
         assert os.environ["FROST_PERF_COUNTERS"] == "1"
         assert os.environ["FROST_VECTOR"] == "1"
         assert os.environ["FROST_VLEN"] == expected_vlen
+        assert os.environ["FROST_VECTOR_FP_LANES"] == str(lanes)
         assert os.environ["FROST_JOBS"] == "1"
         prefix = fpga_build.STEP_REPORT_PREFIX["opt"]
         (work / f"{prefix}.dcp").write_text("optimized")
@@ -3053,6 +3060,15 @@ def test_vcu118_vector_length_selection(
     bit_meta = json.loads((tmp_path / "work/vcu118_frost.bit.json").read_text())
     assert bit_meta["vector"] is True
     assert bit_meta["vlen"] == int(expected_vlen)
+    assert bit_meta["vector_fp_lanes"] == lanes
+    completion = json.loads((tmp_path / "work/vcu118_frost.complete.json").read_text())
+    assert completion["vector_fp_lanes"] == lanes
+    with monkeypatch.context() as cli:
+        cli.setattr(sys, "argv", [*resume_args, "--vector-fp-lanes", str(6 - lanes)])
+        with pytest.raises(SystemExit) as stopped:
+            fpga_build.main()
+        assert stopped.value.code == 2
+        assert "--vector-fp-lanes conflicts" in capsys.readouterr().err
 
     metadata = tmp_path / "work" / fpga_build.VCU118_NETLIST_CONFIG_NAME
     original = metadata.read_bytes()
@@ -3128,6 +3144,24 @@ def test_vcu118_vector_length_selection(
 @pytest.mark.parametrize(
     "argv,message",
     [
+        (["build.py", "vcu118", "--vector-fp-lanes", "2"], "requires the vector unit"),
+        (
+            ["build.py", "x3", "--no-vector", "--vector-fp-lanes", "4"],
+            "requires the vector unit",
+        ),
+        (
+            [
+                "build.py",
+                "vcu118",
+                "--vector",
+                "--vlen",
+                "128",
+                "--vector-fp-lanes",
+                "4",
+            ],
+            "VLEN 128 requires",
+        ),
+        (["build.py", "x3", "--vector-fp-lanes", "3"], "invalid choice"),
         (["build.py", "vcu118", "--vlen", "128"], "--vlen needs --vector"),
         (
             ["build.py", "x3", "--vlen", "128"],
@@ -3141,7 +3175,7 @@ def test_vector_length_option_rejections(
     argv: list[str],
     message: str,
 ) -> None:
-    """--vlen belongs to the VCU118 opt-in vector build."""
+    """Reject unsupported vector lengths and lane counts before synthesis."""
     monkeypatch.setattr(sys, "argv", argv)
     with pytest.raises(SystemExit) as stopped:
         fpga_build.main()
@@ -3309,6 +3343,7 @@ def test_vcu118_vector_selection(
 @pytest.mark.parametrize(
     "changes, options, reason",
     [
+        ({"vector_fp_lanes": 2}, [], "vector_fp_lanes"),
         ({"perf_counters": 0}, ["--perf-counters"], "setting conflicts"),
         ({"perf_counters": 1}, ["--no-perf-counters"], "setting conflicts"),
         ({"perf_counters": True}, [], "perf_counters must be 0 or 1"),
@@ -3713,6 +3748,21 @@ puts "ARGS=$synth_args"
         text=True,
         timeout=10,
     )
+
+
+@pytest.mark.parametrize("board", ("x3", "vcu118"))
+@pytest.mark.parametrize("lanes", (2, 4))
+def test_fp_lane_generics(tmp_path: Path, board: str, lanes: int) -> None:
+    """Pass the selected width to the board top and reject unusable overrides."""
+    options = {"FROST_VECTOR_FP_LANES": str(lanes), "FROST_VECTOR": "1"}
+    result = _run_synthesis_arguments(tmp_path, board, options)
+    assert result.returncode == 0, result.stderr
+    assert f"-generic VECTOR_FP_LANES={lanes}" in result.stdout
+    scalar = _run_synthesis_arguments(tmp_path, board, options | {"FROST_VECTOR": "0"})
+    assert scalar.returncode and "requires the vector unit" in scalar.stderr
+    if board == "vcu118" and lanes == 4:
+        bad = _run_synthesis_arguments(tmp_path, board, options | {"FROST_VLEN": "128"})
+        assert bad.returncode and "VLEN 128" in bad.stderr
 
 
 @pytest.mark.parametrize(
@@ -4644,7 +4694,12 @@ def test_vcu118_button_exception_selects_the_cleared_registers() -> None:
 
 @pytest.mark.parametrize(
     "options, expected",
-    [([], "1"), (["--vector"], "1"), (["--no-vector"], "0")],
+    [
+        ([], "1"),
+        (["--vector"], "1"),
+        (["--vector-fp-lanes", "2"], "1"),
+        (["--no-vector"], "0"),
+    ],
 )
 def test_x3_vector_selection(
     tmp_path: Path,
@@ -4683,6 +4738,10 @@ def test_x3_vector_selection(
     monkeypatch.setattr(fpga_build, "run_step", check_synthesis)
     fpga_build.main()
     assert seen == [expected]
+    expected_lanes = "2" if "--vector-fp-lanes" in options else "4"
+    assert os.environ.get("FROST_VECTOR_FP_LANES") == (
+        expected_lanes if expected == "1" else None
+    )
     banner = "Vector unit omitted (--no-vector)" in capsys.readouterr().out
     assert banner is (expected == "0")
 
@@ -4694,6 +4753,7 @@ def test_x3_vector_selection(
         (False, [], "the checkpoint omits the vector unit; pass --no-vector"),
         (False, ["--vector"], "the checkpoint omits the vector unit"),
         (True, ["--no-vector"], "the checkpoint includes the vector unit"),
+        (True, ["--vector-fp-lanes", "2"], "--vector-fp-lanes conflicts"),
     ],
 )
 def test_x3_resume_rejects_a_different_vector_setting(
@@ -4711,6 +4771,7 @@ def test_x3_resume_rejects_a_different_vector_setting(
     stamp = work / fpga_build.X3_NETLIST_CONFIG_NAME
     record = json.loads(stamp.read_text())
     record["vector"] = recorded
+    record["vector_fp_lanes"] = 4 if recorded else 0
     stamp.write_text(json.dumps(record))
     # The stage records match this checkpoint, so only the setting rejects it.
     _qualify_chain(work, "x3", "place")
@@ -4725,7 +4786,12 @@ def test_x3_resume_rejects_a_different_vector_setting(
 
 @pytest.mark.parametrize(
     "recorded, options",
-    [(True, []), (True, ["--vector"]), (False, ["--no-vector"])],
+    [
+        (True, []),
+        (True, ["--vector"]),
+        (True, ["--vector-fp-lanes", "2"]),
+        (False, ["--no-vector"]),
+    ],
 )
 def test_x3_resume_continues_with_the_recorded_vector_setting(
     x3_final_resume: Path,
@@ -4738,6 +4804,8 @@ def test_x3_resume_continues_with_the_recorded_vector_setting(
     stamp = work / fpga_build.X3_NETLIST_CONFIG_NAME
     record = json.loads(stamp.read_text())
     record["vector"] = recorded
+    lanes = 2 if "--vector-fp-lanes" in options else (4 if recorded else 0)
+    record["vector_fp_lanes"] = lanes
     record["fp_switches"] = fpga_build.selected_fp_switches(
         {}, vector=recorded, vlen=256
     )
@@ -4757,6 +4825,8 @@ def test_x3_resume_continues_with_the_recorded_vector_setting(
     monkeypatch.setattr(sys, "argv", [*sys.argv, *options])
     fpga_build.main()
     assert len(calls) == 1
+    completion = json.loads((work / "x3_frost.complete.json").read_text())
+    assert completion["vector_fp_lanes"] == lanes
     assert json.loads(stamp.read_text()) == record
 
 
@@ -5844,6 +5914,7 @@ def _sweep_input(script_dir: Path, step: str) -> Path:
         json.dumps(
             {
                 "schema": fpga_build.X3_NETLIST_SCHEMA,
+                "vector_fp_lanes": 4,
                 "cpu_base_clock_hz": 322265625,
                 "cpu_clock_div": 1,
                 "ddr_capacity_log2_bytes": 30,
@@ -6950,6 +7021,7 @@ def test_new_placement_gate_cannot_requalify_the_previous_physopt(
         json.dumps(
             {
                 "schema": fpga_build.X3_NETLIST_SCHEMA,
+                "vector_fp_lanes": 4,
                 "cpu_base_clock_hz": 322265625,
                 "cpu_clock_div": 1,
                 "ddr_capacity_log2_bytes": 30,
@@ -8046,6 +8118,7 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     stamp = dest / fpga_build.X3_NETLIST_CONFIG_NAME
     assert json.loads(stamp.read_text()) == {
         "schema": fpga_build.X3_NETLIST_SCHEMA,
+        "vector_fp_lanes": 4,
         "perf_counters": int(perf_counters),
         "vector": True,
         "fp_switches": fpga_build.FP_SWITCHES,
@@ -8098,6 +8171,7 @@ def test_x3_netlist_records_the_vector_setting(
     stamp = dest / fpga_build.X3_NETLIST_CONFIG_NAME
     record = json.loads(stamp.read_text())
     assert record["vector"] is (vector == "1")
+    assert record["vector_fp_lanes"] == (4 if vector == "1" else 0)
     matching = vector == "1"
     assert record["fp_switches"] == fpga_build.selected_fp_switches(
         {}, vector=matching, vlen=256
@@ -8111,6 +8185,7 @@ def test_x3_netlist_records_the_vector_setting(
     # A record without the key is from a build that included the unit.
     legacy = {**record, "fp_switches": fpga_build.FP_SWITCHES}
     del legacy["vector"]
+    legacy["vector_fp_lanes"] = 4
     stamp.write_text(json.dumps(legacy))
     assert fpga_build.require_x3_netlist_configuration(dest, 1, 30)
     assert fpga_build.is_reference_x3_netlist(dest)
@@ -8655,6 +8730,7 @@ def test_single_core_performance_flag_is_not_an_option(
     "overrides, publish",
     [
         ({}, True),
+        ({"schema": "x3_netlist_config_v7"}, False),
         ({"schema": "x3_netlist_config_v6"}, False),
         ({"schema": "x3_netlist_config_v5"}, False),
         ({"schema": "x3_netlist_config_v4"}, False),
@@ -8666,6 +8742,9 @@ def test_single_core_performance_flag_is_not_an_option(
         ({"debug_ila": True}, False),
         ({"perf_counters": 1}, False),
         ({"vector": False}, False),
+        ({"vector_fp_lanes": 2}, False),
+        ({"vector_fp_lanes": "4"}, False),
+        ({"vector_fp_lanes": None}, False),
         ({"fp_switches": {**fpga_build.FP_SWITCHES, "FROST_ZFBFMIN": 0}}, False),
         ({"fp_switches": None}, False),
         ({"gty_rx_eq": "DFE"}, False),
@@ -8689,6 +8768,7 @@ def test_resumed_build_uses_recorded_configuration_for_readme(
     if overrides is not None:
         config = {
             "schema": fpga_build.X3_NETLIST_SCHEMA,
+            "vector_fp_lanes": 4,
             "cpu_base_clock_hz": 322265625,
             "cpu_clock_div": 1,
             "ddr_capacity_log2_bytes": 30,
@@ -8737,6 +8817,7 @@ def test_resumed_build_uses_recorded_configuration_for_readme(
             "cpu_clock_div",
             "ddr_capacity_log2_bytes",
             "vector",
+            "vector_fp_lanes",
             "fp_switches",
             "gty_rx_eq",
         )

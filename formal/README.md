@@ -446,7 +446,7 @@ designs can be hit has been established here.
 ### FP sums in their own unit
 
 Vector and floating-point 5 runs eight ordered and eight unordered tasks
-of `vec_fp_sum`. Vector and floating-point 3 runs eight executor tasks
+of `vec_fp_sum`. Vector and floating-point 3 runs twelve executor tasks
 of `vec_fp_release`. The two bounded memory tasks of `vec_fp_release`
 (`memory_bmc` and `memory_cover`) remain local targets and pin
 `-DFROST_VEC_EARLY_LOAD=0`. `./scripts/frost.py formal --target vec_fp_sum`
@@ -456,7 +456,7 @@ runs the registered tasks of the first, and `--target vec_fp_release` those of t
 | --- | --- | --- |
 | `vec_fp_sum` | Ordered `prove` 3 and `cover` 24 with a queue of four beats; `counts_prove`, `slots_prove`, `bounds_prove`, `order_prove`, `data_prove` and `ports_prove` 3 with the full queue of 32 | Beats arrive with any mask, any gaps, any rounding mode and any operands, and reset can come at any time. The adder is open: it returns arbitrary values and flags 3 to 15 clocks after each launch, a time that is fixed during one sum. Addition n gets the n-th active element and the result of addition n-1, or the seed. A widening addition keeps its operands, widths and rounding mode, and nothing else launches, until the clock that returns its result has passed, as `vec_ordered_sum` requires. A waiting element launches once nothing is in flight, or in the clock that returns a same-width addition. The number of additions, the final value, the flags and the target register are checked at completion. A sum never stops while it has a beat or an addition to finish. |
 | `vec_fp_sum` (`unordered_*`) | Seven proofs at depth 2 and cover at depth 24 | Two copies share the widths, length, register data and beat schedule, with independent masks. The proofs check identical position pairs at every node, including when a node copies its only live input or stays empty. They also check operand use, flags, ownership and completion at both queue sizes. |
-| `vec_fp_release` | `prove`, `wire_prove`, `rolling_prove` and `pair_prove` 3; `bmc` 16; `cover` 24; `rolling_cover` and `pair_cover` 40; `memory_bmc` 20; `memory_cover` 28 | With the unit, a finished instruction reserves only its destination. The first eight tasks check `vec_fp_exec` with free instructions, register masks, read routing, port grants, data and lane timing. While an instruction still has registers to read, it is the one unfinished owner and all of its registers stay reserved. After that its destination stays reserved until it leaves. No register is captured for a finished instruction. A request is accepted only when every earlier instruction has finished or finishes on that edge. `wire_prove` takes register data without the extra output register, `rolling_prove` reads register groups ahead and `pair_prove` waits for port grants, the last two at VLEN 256. `bmc` repeats the checks from reset, so that a fault in them gives a trace. The two memory tasks run `vec_fp_mem_overlap`'s queue configuration with contexts that release their sources: no vector load writes a register that an unfinished FP instruction reads or writes or that a finished one has yet to write, and no vector store reads a register with an FP write pending. |
+| `vec_fp_release` | `prove`, `wire_prove`, `rolling_prove`, `pair_prove`, `two256_prove` and `two512_prove` 3; `bmc` 16; `cover` and `two512_cover` 24; `rolling_cover`, `pair_cover` and `two256_cover` 40; `memory_bmc` 20; `memory_cover` 28 | With the unit, a finished instruction reserves only its destination. The first twelve tasks check `vec_fp_exec` with free instructions, register masks, read routing, port grants, data and lane timing. While an instruction still has registers to read, it is the one unfinished owner and all of its registers stay reserved. After that its destination stays reserved until it leaves. No register is captured for a finished instruction. A request is accepted only when every earlier instruction has finished or finishes on that edge. `wire_prove` takes register data without the extra output register, `rolling_prove` reads register groups ahead and `pair_prove` waits for port grants, the last two at VLEN 256. `bmc` repeats the checks from reset, so that a fault in them gives a trace. The two memory tasks run `vec_fp_mem_overlap`'s queue configuration with contexts that release their sources: no vector load writes a register that an unfinished FP instruction reads or writes or that a finished one has yet to write, and no vector store reads a register with an FP write pending. |
 
 The `vec_fp_sum` checks hold by induction for sums of up to four times the queue
 depth in beats. The four local `lanes4_*` tasks repeat both proofs and both
@@ -497,6 +497,13 @@ The four sum tasks above use a short queue. The others are listed here.
   FP32, widening FP32 and single-beat FP64 streams in three bounded tasks
   and includes a cover task.
 - `vec_fp_modes` keeps `lanes2_prove` and `lanes2_cover` for two lanes.
+
+CI runs `vec_fp_release` induction and cover with two lanes at each vector
+length. The default uses 128 bits. The `two256_*` tasks enable read-ahead
+and shared ports together. The `two512_*` tasks have neither option.
+The separate rolling and pair checks use four lanes at 256 bits. A check
+on the executor parameter catches a missing connection in both proof
+and cover mode.
 
 The executor tasks of `vec_fp_release` hold without a time bound. They assume
 only that a request is valid while the executor is ready. The memory tasks are
@@ -5609,9 +5616,8 @@ also excludes the shortened FP schedules, compares and min/max
 reductions. Only the concrete engine covers can select the mask
 transaction exception.
 
-The engine reference has two FP lanes. The current executor defaults
-to four lanes at VLEN 256 and 512. At these widths, `engine256_prove`
-and `engine512_prove` assume
+The engine and caller harnesses select two FP lanes at every VLEN and
+check the lane count at both executors. The engine inductions assume
 the same FP completion times, readiness, register masks, busy read
 addresses, valid flags and enabled writes on both sides.
 `caller256_r1_prove` and `caller512_r1_prove` check two lanes with
@@ -5688,7 +5694,9 @@ completion schedule symbolic on a shared done strobe, it verifies
 `vec_engine`'s VRF routing, mutual exclusion, and writeback forwarding for any
 common symbolic completion latency. Unreachable compare-mask accumulator `mres_q` takes
 independent unconstrained inputs on gold and DUT. Production instantiates
-`vec_engine` with `SPLIT_ISSUE=1`. The `vec_crypto_bypass` proof
+`vec_engine` with `SPLIT_ISSUE=1`. The `caller*_r1_prove` tasks cover the
+two-lane option at all three widths. Four-lane execution has separate
+[FP checks](#local-fp-lane-checks). The `vec_crypto_bypass` proof
 covers streamed crypto pairs through the production queue, and
 `vec_int_exec`'s `STREAM_ISSUE=1` streaming mode is outside this formal
 equivalence scope.

@@ -38,7 +38,7 @@ VCU118_NETLIST_CONFIG_NAME = "vcu118_netlist_config.json"
 VCU118_PROGRAMMED_METADATA_NAME = "programmed_bitstream.json"
 VCU118_BITSTREAM_SCHEMA = "vcu118_bitstream_v1"
 VCU118_BITSTREAM_UNKNOWN_SCHEMA = "vcu118_bitstream_unknown_v1"
-VCU118_NETLIST_SCHEMA = "vcu118_netlist_config_v2"
+VCU118_NETLIST_SCHEMA = "vcu118_netlist_config_v3"
 VCU118_GTY_RX_EQ_MODES = ("LPM", "DFE")
 
 _ZVL_EXT_RE = re.compile(r"^zvl(\d+)b$")
@@ -115,6 +115,13 @@ def validate_vcu118_metadata(
             )
     elif vlen != 0:
         raise ValueError(f"VCU118 scalar metadata must have vlen=0, got {vlen}")
+    if schema == VCU118_NETLIST_SCHEMA or "vector_fp_lanes" in data:
+        lanes = data.get("vector_fp_lanes")
+        allowed = {0: (0,), 128: (2,), 256: (2, 4), 512: (2, 4)}[vlen]
+        if type(lanes) is not int or lanes not in allowed:
+            raise ValueError(
+                f"VCU118 vector_fp_lanes must be in {allowed} for VLEN {vlen}"
+            )
     clock = data.get("cpu_clock_hz")
     expected_clock = VCU118_VECTOR_CLOCK_FREQ if vector else VCU118_SCALAR_CLOCK_FREQ
     if type(clock) is not int or clock != expected_clock:
@@ -180,6 +187,7 @@ def write_vcu118_netlist_config(
     vector: bool,
     vlen: int,
     cpu_clock_hz: int,
+    vector_fp_lanes: int = 2,
     misaligned_hw: bool,
     perf_counters: int = 0,
     ddr_capacity_log2_bytes: int | None = None,
@@ -195,6 +203,7 @@ def write_vcu118_netlist_config(
         "board": "vcu118",
         "vector": vector,
         "vlen": vlen if vector else 0,
+        "vector_fp_lanes": vector_fp_lanes if vector else 0,
         "cpu_clock_hz": cpu_clock_hz,
         "misaligned_hw": misaligned_hw,
         "perf_counters": perf_counters,
@@ -222,6 +231,7 @@ def write_vcu118_bitstream_metadata(
     vector: bool,
     vlen: int,
     cpu_clock_hz: int,
+    vector_fp_lanes: int = 2,
     gty_rx_eq: str | None = None,
 ) -> Path:
     """Write ``<bitstream>.json`` beside a generated VCU118 bitstream."""
@@ -234,6 +244,7 @@ def write_vcu118_bitstream_metadata(
             "bitstream_sha256": digest,
             "vector": vector,
             "vlen": vlen if vector else 0,
+            "vector_fp_lanes": vector_fp_lanes if vector else 0,
             "cpu_clock_hz": cpu_clock_hz,
             **({"gty_rx_eq": gty_rx_eq} if gty_rx_eq is not None else {}),
         },
@@ -358,6 +369,11 @@ def _record_board_bitstream_state(state_path: Path, bitstream: Path) -> Path:
                 "bitstream_sha256": actual_sha,
                 "vector": metadata["vector"],
                 "vlen": metadata["vlen"],
+                **(
+                    {"vector_fp_lanes": metadata["vector_fp_lanes"]}
+                    if "vector_fp_lanes" in metadata
+                    else {}
+                ),
                 "cpu_clock_hz": metadata.get("cpu_clock_hz"),
             },
             expected_schemas=(VCU118_BITSTREAM_SCHEMA,),

@@ -790,6 +790,71 @@ async def overlapping_fp_load_war_data_hazard(dut: Any) -> None:
     )
 
 
+if os.getenv("FROST_TEST_FP_LANES"):
+
+    @cocotb.test()
+    async def bf16_lane_width(dut: Any) -> None:
+        """Widen v8..9 into v16..19, then accumulate v8..9 times v4..5."""
+        start_clock_in_reset(dut, 10)
+        b = VecUnitBench(dut)
+        await b.reset()
+        fp = dut.u_engine.u_fp_exec
+        lanes = int(os.environ["FROST_TEST_FP_LANES"])
+        assert int(fp.LANES.value) == lanes, (
+            f"expected {lanes} FP lanes at the executor"
+        )
+        for reg, value in ((4, 0x4000), (5, 0x4040), (8, 0x3F80), (9, 0x4000)):
+            await b.write_vreg_splat(reg, value, sew=16)
+        vt = make_vtype(16, lmul_code=1)
+        vl = 2 * b.vlen // 16
+        for word, width, values in (
+            (0x4A869857, 2, (0x3F800000, 0x40000000)),  # widen 1 and 2
+            (0xEE821857, lanes, (0x40400000, 0x41000000)),  # 1+1*2 and 2+2*3
+        ):
+            b.set_state(i_head_tag=0, i_rob_empty=0, i_vl=vl, i_vtype=vt)
+            await b.tick(
+                i_alloc=1,
+                i_alloc_tag=0,
+                i_alloc_is_varith=1,
+                i_alloc_vtype=vt,
+                i_alloc_insn=word,
+            )
+            await b.tick()
+            await b.tick(i_commit_valid=1, i_commit_tag=0, i_head_tag=1, i_rob_empty=1)
+            launches = written = 0
+            dedicated = general = False
+            for _ in range(200):
+                sample = await b.tick()
+                dedicated |= bool(int(fp.bf_roll_take.value))
+                general |= bool(int(fp.roll_swap.value))
+                assert not int(fp.o_flags_valid.value)
+                if int(fp.lane_launch.value):
+                    assert int(fp.lane_launch.value) == (1 << width) - 1
+                    launches += 1
+                if int(fp.o_we.value):
+                    base = int(fp.o_waddr.value) - 16
+                    assert 0 <= base < 4
+                    byte_en = int(fp.o_wbe.value)
+                    assert byte_en.bit_count() == 4 * width
+                    for index in range(b.vlen // 32):
+                        enable = byte_en >> (4 * index) & 15
+                        if enable:
+                            pos = base * (b.vlen // 32) + index
+                            assert enable == 15 and not (written >> pos & 1)
+                            assert (
+                                int(fp.o_wdata.value) >> (32 * index) & 0xFFFFFFFF
+                                == values[base // 2]
+                            )
+                            written |= 1 << pos
+                if sample["o_idle"] and written:
+                    break
+            else:
+                raise AssertionError("BF16 instruction did not drain")
+            assert launches == vl // width and written == (1 << vl) - 1
+            assert dedicated == (b.vlen == 256 and lanes == 2)
+            assert general == (b.vlen == 256 and lanes == 4)
+
+
 if os.getenv("FROST_TEST_BF16"):
 
     @cocotb.test()

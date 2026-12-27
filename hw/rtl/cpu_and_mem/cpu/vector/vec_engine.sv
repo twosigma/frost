@@ -78,6 +78,7 @@ module vec_engine #(
     parameter  bit          FP_ROLLING            = vec_pkg::FpRolling,
     // Share the arithmetic ports between one FP instruction and packed dots.
     parameter  bit          DOT_FP_PAIR           = vec_pkg::DotFpPair,
+    parameter  int unsigned VECTOR_FP_LANES       = (VLEN >= 256) ? 4 : 2,
     localparam int unsigned Lanes                 = VLEN / 64,
     localparam int unsigned Bytes                 = VLEN / 8,
     localparam int unsigned ByteBits              = $clog2(Bytes)
@@ -249,6 +250,7 @@ module vec_engine #(
       .DOT_PAIR(Pair),
       .EXTERNAL_READ_MUX(1'b1),
       .VLEN(VLEN),
+      .LANES(VECTOR_FP_LANES),
       .VRF_REG_DATA(1'b1),
       .PREDECODED_OVERLAP(FP_PREDECODED_OVERLAP),
       .REGISTERED_HAZARD(FP_REGISTERED_HAZARD)

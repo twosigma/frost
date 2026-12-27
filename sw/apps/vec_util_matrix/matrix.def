@@ -80,25 +80,32 @@ CASE(gather_e32,      C, GRP, 32,4,1,32,64,1,1, I, SPLAT(32,1), vrgather.vv v24,
 CASE(slide_e32,       C, GRP, 32,4,1, 4,4,1,1, I, SPLAT(32,1), vslide1down.vx v24,v8,t3)
 CASE(compress_e32,    C, GRP, 32,4,1,32,64,1,1, I, SPLAT(32,1), vcompress.vm v24,v8,v0)
 
-// FP arithmetic uses four lanes.
-// Conversion, division, square root and estimates use two lanes.
-CASE(fp16_fma_m8,     A2, FP,16,8,4,32,64,1,1, F, SPLAT(16,fp(16,n)), vfmacc.vv v24,v8,v16)
-CASE(fp32_fma_m8,     A2, FP,32,8,4,16,32,1,1, F, SPLAT(32,fp(32,n)), vfmacc.vv v24,v8,v16)
-CASE(fp64_fma_m8,     C,  FP,64,8,4,8,16,1,1, F, SPLAT(64,fp(64,n)), vfmacc.vv v24,v8,v16)
-CASE(fp16_add,        C,  FP,16,8,4,32,64,1,1, F, SPLAT(16,fp(16,2)), vfadd.vv v24,v8,v16)
-CASE(fp32_add,        C,  FP,32,8,4,16,32,1,1, F, SPLAT(32,fp(32,2)), vfadd.vv v24,v8,v16)
-CASE(fp64_add,        C,  FP,64,8,4,8,16,1,1, F, SPLAT(64,fp(64,2)), vfadd.vv v24,v8,v16)
-CASE(fp16_mul,        C,  FP,16,8,4,32,64,1,1, F, SPLAT(16,fp(16,1)), vfmul.vv v24,v8,v16)
-CASE(fp32_mul,        C,  FP,32,8,4,16,32,1,1, F, SPLAT(32,fp(32,1)), vfmul.vv v24,v8,v16)
-CASE(fp64_mul,        C,  FP,64,8,4,8,16,1,1, F, SPLAT(64,fp(64,1)), vfmul.vv v24,v8,v16)
-CASE(fp16w32_fma_m4,  A2, FP,16,4,4,16,32,1,1, F, WIDE(32,fp(32,n)), vfwmacc.vv v24,v8,v16)
-CASE(fp32w64_fma_m4,  C,  FP,32,4,4,8,16,1,1, F, WIDE(64,fp(64,n)), vfwmacc.vv v24,v8,v16)
+// Only operations that can use the whole bank scale with its lane count.
+// Conversions, division, square root and estimates use the two full lanes.
+#ifndef VEC_FP_LANES
+#define VEC_FP_LANES 4
+#endif
+#if VEC_FP_LANES != 2 && VEC_FP_LANES != 4
+#error VEC_FP_LANES must be 2 or 4
+#endif
+#define FP_BEATS(elements) ((elements) / VEC_FP_LANES)
+CASE(fp16_fma_m8,     A2, FP,16,8,4,FP_BEATS(128),FP_BEATS(256),1,1, F, SPLAT(16,fp(16,n)), vfmacc.vv v24,v8,v16)
+CASE(fp32_fma_m8,     A2, FP,32,8,4,FP_BEATS(64),FP_BEATS(128),1,1, F, SPLAT(32,fp(32,n)), vfmacc.vv v24,v8,v16)
+CASE(fp64_fma_m8,     C,  FP,64,8,4,FP_BEATS(32),FP_BEATS(64),1,1, F, SPLAT(64,fp(64,n)), vfmacc.vv v24,v8,v16)
+CASE(fp16_add,        C,  FP,16,8,4,FP_BEATS(128),FP_BEATS(256),1,1, F, SPLAT(16,fp(16,2)), vfadd.vv v24,v8,v16)
+CASE(fp32_add,        C,  FP,32,8,4,FP_BEATS(64),FP_BEATS(128),1,1, F, SPLAT(32,fp(32,2)), vfadd.vv v24,v8,v16)
+CASE(fp64_add,        C,  FP,64,8,4,FP_BEATS(32),FP_BEATS(64),1,1, F, SPLAT(64,fp(64,2)), vfadd.vv v24,v8,v16)
+CASE(fp16_mul,        C,  FP,16,8,4,FP_BEATS(128),FP_BEATS(256),1,1, F, SPLAT(16,fp(16,1)), vfmul.vv v24,v8,v16)
+CASE(fp32_mul,        C,  FP,32,8,4,FP_BEATS(64),FP_BEATS(128),1,1, F, SPLAT(32,fp(32,1)), vfmul.vv v24,v8,v16)
+CASE(fp64_mul,        C,  FP,64,8,4,FP_BEATS(32),FP_BEATS(64),1,1, F, SPLAT(64,fp(64,1)), vfmul.vv v24,v8,v16)
+CASE(fp16w32_fma_m4,  A2, FP,16,4,4,FP_BEATS(64),FP_BEATS(128),1,1, F, WIDE(32,fp(32,n)), vfwmacc.vv v24,v8,v16)
+CASE(fp32w64_fma_m4,  C,  FP,32,4,4,FP_BEATS(32),FP_BEATS(64),1,1, F, WIDE(64,fp(64,n)), vfwmacc.vv v24,v8,v16)
 CASE(vfcvt_fx_e32_m8, A2, FP,32,8,4,32,64,1,1, I, SPLAT(32,fp(32,1)),vfcvt.f.x.v v24,v8)
 CASE(vfcvt_xf_e16,    C,  FP,16,8,4,64,128,1,1, F, SPLAT(16,1),        vfcvt.x.f.v v24,v8)
 CASE(vfwcvt_e16,      C,  FP,16,4,4,32,64,1,1, F, WIDE(32,fp(32,1)), vfwcvt.f.f.v v24,v8)
 CASE(vfncvt_e32,      C,  FP,32,4,4,16,32,1,1, WF,SPLAT(32,fp(32,1)),vfncvt.f.f.w v24,v8)
-CASE(vfmin_e32,       C,  FP,32,8,4,16,32,1,1, F, SPLAT(32,fp(32,1)),vfmin.vv v24,v8,v16)
-CASE(vmfeq_e32,       C,  FP,32,8,1,16,32,1,1, F, FIRST(~0UL),       vmfeq.vv v24,v8,v16)
+CASE(vfmin_e32,       C,  FP,32,8,4,FP_BEATS(64),FP_BEATS(128),1,1, F, SPLAT(32,fp(32,1)),vfmin.vv v24,v8,v16)
+CASE(vmfeq_e32,       C,  FP,32,8,1,FP_BEATS(64),FP_BEATS(128),1,1, F, FIRST(~0UL),       vmfeq.vv v24,v8,v16)
 CASE(vfmv_e64,        C,  FP,64,8,4, 8,8,1,1, F, SPLAT(64,fp(64,1)),vfmv.v.f v24,ft0)
 CASE(vfdiv_e16,       C,  FP,16,4,1,32,64,1,1, F, SPLAT(16,fp(16,1)),vfdiv.vv v24,v8,v16)
 CASE(vfdiv_e32,       C,  FP,32,4,1,16,32,1,1, F, SPLAT(32,fp(32,1)),vfdiv.vv v24,v8,v16)
@@ -111,7 +118,9 @@ CASE(rsqrt7_e32,      C,  FP,32,8,1,32,64,1,1, F, SPLAT(32,0x3f7f0000),vfrsqrt7.
 CASE(fp16_red,        C,  FP,16,4,1,64,128,1,1, F, FIRST(fp(16,1 + vlmax(t))),  vfredosum.vs v24,v8,v16)
 CASE(fp32_red,        C,  FP,32,8,1,64,128,1,1, F, FIRST(fp(32,1 + vlmax(t))),  vfredusum.vs v24,v8,v16)
 CASE(fp64_red,        C,  FP,64,8,1,32,64,1,1, F, FIRST(fp(64,1 + vlmax(t))),  vfredosum.vs v24,v8,v16)
-CASE(fp32_redmax,     C,  FP,32,8,1,16,32,1,1, F, FIRST(fp(32,1)),   vfredmax.vs v24,v8,v16)
+CASE(fp32_redmax,     C,  FP,32,8,1,FP_BEATS(64),FP_BEATS(128),1,1, F, FIRST(fp(32,1)),   vfredmax.vs v24,v8,v16)
+
+#undef FP_BEATS
 
 // One beat per core input (256-bit dual groups for AES, SHA-256 and GHASH; 4-lane Zvbc). Crypto references use eight operations per trip.
 CASE(aes_e32_m2,      A2, CRYPTO,32,2,8,2,4,1,1, I, FIRST(aes[ref]),   vaesem.vv v24,v8)

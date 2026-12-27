@@ -1,119 +1,73 @@
-# Vector floating-point lane expansion
+# Vector floating-point lanes
 
-Design checkpoint based on `60f01300b22d0d765a7c31e78ba6da857feb6cdb`.
-The original two-lane design is recorded below. At VLEN 256 and 512 the
-executor now has two full lanes and two reduced lanes for arithmetic and
-comparisons. Divide, square root, conversion and estimate instructions
-use the two full lanes. VLEN 128 keeps two lanes. The separate sum unit
-can take four source positions per beat and uses a fixed tree for
-unordered sums.
+A two-lane vector unit uses less logic. Four lanes let independent
+operations such as multiply-add start up to four elements together.
+Both configurations use the same register length, instructions, rounding
+rules and exception reporting.
 
-## Data movement
+| VLEN in bits | Legal FP lane counts | Simulation default | X3 default | VCU118 vector default |
+| --- | --- | --- | --- | --- |
+| 128 | 2 | 2 | n/a | 2 |
+| 256 | 2, 4 | 4 | 4 | 2 |
+| 512 | 2, 4 | 4 | n/a | 2 |
 
-Keep the executor's four existing VRF read addresses and registered register
-snapshots. Read three operand registers and the instruction mask, then extract
-several elements from each snapshot into separate operand registers. No extra
-VRF read or write ports are needed. A beat uses at most 128 source or destination
-bits: two FP64, four FP32, or eight FP16 elements with Zvfh. Widening and
-narrowing use the greater source/destination width to choose the element count.
-The implemented stage caps this count at two. The proposed wider stage would
-raise it to eight.
+Use [`build.py --vector-fp-lanes`](../fpga/build/README.md) to change the
+board setting. VCU118 needs `--vector`. In RTL, `VECTOR_FP_LANES` sets
+`vec_fp_exec.LANES`. Unsupported combinations fail at elaboration.
 
-Align beats to their element count. An unaligned `vstart` suppresses the earlier
-slots in the first beat; `vl` and the saved mask suppress the remaining inactive
-slots. A beat cannot cross an operand register boundary. The executor captures
-each needed source word before a destination write can overwrite its input
-bytes. This preserves supported same-register, widening-high-part and
-narrowing-low-part aliases.
+## What the lanes do
 
-Launch the active slots together when their lanes and the destination-tag FIFO
-can accept them. All lanes see one instruction's fixed operation and widths.
-Fixed-latency operations return all active slots together. For divide and
-square root, only one iterative beat may be outstanding. Each full lane can
-finish early. Save its result and flags until the last active slot returns.
-The union of saved and current returns then equals the oldest tag's active
-mask. The tag also holds the aligned element index. Empty beats do not
-allocate tags.
+The first two lanes support all operations. The optional second pair
+handles fused multiply-add and miscellaneous operations, including
+comparisons. Division, square root, estimates and conversions always use
+the first pair. An instruction may start fewer elements at a register
+boundary or when a mask, restart or short vector leaves positions inactive.
+Only active elements contribute flags or result bytes.
 
-Register returning data, flags and the destination tag. Pack each lane into a
-disjoint part of a 128-bit result and byte-enable beat, then register its shift
-into the existing VLEN-wide write port. This avoids result arbitration and
-multiple writes to the same register. Register every operand, arithmetic,
-returned-result and write-format boundary. Instruction completion waits for
-all tags, returned data, writes and the final flags pulse.
+The executor reads register snapshots and packs returning elements onto
+the existing write port. The lane count does not add register file ports
+or change memory access width. Ordered sums follow element order. For a
+given build, vector type and length, unordered sums use a fixed tree of
+element positions. Changing the lane count can change that tree, the
+rounded result and the exception flags.
+See the [execution details](../hw/rtl/cpu_and_mem/cpu/vector/README.md)
+and [operand forwarding](vector_fp_forward.md).
 
-## Arithmetic and reductions
+BF16 widening conversion uses two lanes. BF16 multiply-accumulate can use
+all the selected lanes. At VLEN 256 the default two-lane configuration
+uses dedicated BF16 read-ahead for eligible streams. Four lanes use
+general FP read-ahead for widening and multiply-accumulate. Device-tree
+generation lists all enabled BF16 extensions in both ISA properties,
+independently of read-ahead and lane count. Narrowing conversion uses the
+dedicated read-ahead only with two lanes at VLEN 256.
 
-Retain the existing per-format `vec_fp_lane` arithmetic for the first step.
-Its seven-stage scalar F/D alternative shares a double-width significand
-datapath even for FP32 and does not implement FP16. Replicating that whole unit
-for the single-only and half-only positions would waste resources. Instead,
-specialize extra lane positions by their maximum width: positions 0–1 support
-FP64, 2–3 FP32, and 4–7 FP16. Conversion logic must retain both widths of every
-supported widening or narrowing pair. A scalar-arithmetic adapter is a separate
-candidate if the measured cost of the existing lanes warrants it; no latency
-benefit is assumed from replication alone.
+## Limits
 
-The two-lane checkpoint expands independent element arithmetic and conversions.
-It retains the serial path for reductions, comparisons that update packed mask
-bytes, scalar moves, merges and slides. FP reductions use lane 0 sequentially,
-with the existing rounding order and seed handling. The dedicated FP32/FP64
-ordered-sum adders came later. See the
-[ordered accumulation notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md).
+Division and square root allow one beat in flight at a time. Neither
+configuration implements eight lanes or a fully parallel reduction tree.
+The [two-lane profile](vector_fp_profile.md) records the earlier
+measurements and the workloads behind them.
 
-A future full-width checkpoint would extend unordered reductions to the lane bank.
-Use a fixed tree of adjacent element positions within each beat, followed by
-accumulation into the instruction seed. Do not compact active operands: the
-tree layout is independent of the mask. An absent operand is bypassed,
-never replaced by an arithmetic zero. Widen operands exactly before summing,
-retain each node's flags, and return the seed unchanged when no element is
-active. The reference must model this tree explicitly and retain the sequential
-reference for ordered sums. Tree reassociation is permitted only for unordered
-sums; min/max retain the architectural signed-zero and NaN rules. These rules
-follow the [RVV 1.0 reduction specification](https://github.com/riscvarchive/riscv-v-spec/blob/v1.0/v-spec.adoc#vector-single-width-floating-point-reduction-instructions).
+## Resource use
 
-Each launched element uses the captured rounding mode. Masked, prestart and
-tail slots launch no arithmetic and contribute no flags. OR the returned active
-flags, then OR into the instruction accumulator exactly once per beat. Preserve
-the existing one-pulse, nonzero-only flag publication and idle ordering. Reset
-clears valid bits and ownership; wide operand registers need no reset.
+The comparison uses VLEN 256, the common board default. Yosys 0.70 reads
+the synthesis sources for `vec_unit` with the default vector options.
+Only `VECTOR_FP_LANES` varies. Both runs use
+`synth_xilinx -flatten -top vec_unit -family xcup -noiopad -noclkbuf`.
 
-## Acceptance sequence
+| FP lanes | LUTs | Flip-flops | DSP blocks | Logic levels |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 163,944 | 62,958 | 124 | 56 |
+| 4 | 182,566 | 69,569 | 152 | 56 |
 
-1. Freeze the gate executable and record base results at all three VLENs.
-2. Implement two lanes, then pass the SoftFloat differential and both VRF
-   register-latency variants at VLEN 128/256/512. Cover every rounding mode,
-   exceptional class, flags, aliases, masks, tails, unaligned starts and reset.
-   Check simultaneous lane launch and packed writeback as well as values.
-3. Run vector FP programs and paired measurements at every VLEN. CoreMark and
-   `csr_test` must match the base exactly; every non-FP pair must keep its count
-   and no FP pair may regress. Preserve raw results and executable hashes.
-4. The proposed wider stage would repeat these checks after expanding unordered
-   reductions and beat width. That stage is deferred; measure the remaining
-   instruction and memory costs before adding more arithmetic lanes.
-5. Compare physical results with same-day main using the supplied touched-block
-   limit and weighted endpoint growth policy. Stop at the widest passing version
-   if the larger implementation cannot satisfy those limits. The exception
-   roster may only lose entries, and final checks must consume the final source.
+At this width, selecting two lanes saves 18,622 LUTs, 6,611 flip-flops
+and 28 DSP blocks. The longest chain in each case contains one LUT and
+55 carry cells.
 
-The principal physical risks are register-to-lane extraction, replicated
-arithmetic resources, operation/mask fanout, and packed write formatting. The
-unchanged VRF port count, bounded beat width, specialized lane formats and
-registered boundaries bound those risks; they are not substitutes for measured
-results.
-
-## Two-lane result and follow-up plan
-
-The [two-lane profile summary](vector_fp_profile.md) records the profiling
-method, scalar control checks, and ranked follow-up priorities. Memory
-admission/service and sequential reduction chains account for more time than
-element launch width. Full beat expansion remains deferred; the committed RTL
-retains two lanes.
-
-## Later work
-
-The [shared arithmetic and instruction overlap work](vector_fp_next.md) kept two
-lanes. The
-[inference roadmap](../ROADMAP.md#vector-unit-for-language-model-inference)
-calls for a choice of two or four floating-point lanes on each board. The full
-eight-element design remains a separate proposal.
+The counts include the whole vector unit. LUTs count LUT1 through LUT6,
+flip-flops count FD cells, and DSP blocks count DSP48E2 cells. Logic levels
+count the longest chain of LUTs, carry cells, multiplexers and inverters.
+Each carry cell counts as one level. Registers, RAM, shift registers and
+DSP blocks bound the paths. The figures apply to generic
+synthesis of the vector unit. Only a full build can show how much space
+the complete design occupies on a particular device.

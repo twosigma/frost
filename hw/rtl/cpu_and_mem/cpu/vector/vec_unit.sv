@@ -38,25 +38,26 @@
       words eight bytes apart inside one page is a span too.
 */
 module vec_unit #(
-    parameter  int unsigned VLEN           = 256,
-    parameter  bit          CACHED_TIER_EN = 1'b1,
+    parameter  int unsigned VLEN            = 256,
+    parameter  bit          CACHED_TIER_EN  = 1'b1,
     // 0 keeps one command in vec_vmu at a time (comparison configuration)
-    parameter  bit          VMU_CONCURRENT = 1'b1,
-    parameter  bit          FP_ROLLING     = vec_pkg::FpRolling,
+    parameter  bit          VMU_CONCURRENT  = 1'b1,
+    parameter  bit          FP_ROLLING      = vec_pkg::FpRolling,
     // Issue an eligible FP instruction beside a live packed dot
-    parameter  bit          DOT_FP_PAIR    = vec_pkg::DotFpPair,
-    localparam bit          Pair           = DOT_FP_PAIR && VLEN == 256 && riscv_pkg::VectorDot4,
+    parameter  bit          DOT_FP_PAIR     = vec_pkg::DotFpPair,
+    localparam bit          Pair            = DOT_FP_PAIR && VLEN == 256 && riscv_pkg::VectorDot4,
     // 1 lets a retired load read memory beside older vector arithmetic
-    parameter  bit          EARLY_LOAD     = vec_pkg::EarlyLoad,
+    parameter  bit          EARLY_LOAD      = vec_pkg::EarlyLoad,
     // 1 runs a stride-8 word load inside one page as a span
-    parameter  bit          STRIDE_SPAN    = vec_pkg::StrideSpan,
+    parameter  bit          STRIDE_SPAN     = vec_pkg::StrideSpan,
     // Reuse a memory context, and free a load's registers, one cycle earlier
-    parameter  bit          FAST_TURN      = vec_pkg::FastTurn,
-    localparam int unsigned XLEN           = riscv_pkg::XLEN,
-    localparam int unsigned TagW           = riscv_pkg::ReorderBufferTagWidth,
-    localparam int unsigned VmtIdxW        = $clog2(riscv_pkg::VmtDepth),
-    localparam int unsigned SegW           = 1 + riscv_pkg::VmtPpnBits + 14,
-    localparam int unsigned PhysAddrBits   = riscv_pkg::PhysAddrBits
+    parameter  bit          FAST_TURN       = vec_pkg::FastTurn,
+    parameter  int unsigned VECTOR_FP_LANES = (VLEN >= 256) ? 4 : 2,
+    localparam int unsigned XLEN            = riscv_pkg::XLEN,
+    localparam int unsigned TagW            = riscv_pkg::ReorderBufferTagWidth,
+    localparam int unsigned VmtIdxW         = $clog2(riscv_pkg::VmtDepth),
+    localparam int unsigned SegW            = 1 + riscv_pkg::VmtPpnBits + 14,
+    localparam int unsigned PhysAddrBits    = riscv_pkg::PhysAddrBits
 ) (
     input  logic                                                 i_clk,
     input  logic                                                 i_rst,
@@ -1337,6 +1338,7 @@ module vec_unit #(
       .FP_ROLLING           (FP_ROLLING && VLEN == 256),
       .DOT_FP_PAIR          (Pair),
       .VLEN                 (VLEN),
+      .VECTOR_FP_LANES      (VECTOR_FP_LANES),
       .SPLIT_ISSUE          (1'b1),
       .FP_PREDECODED_OVERLAP(1'b1),
       .FP_REGISTERED_HAZARD (1'b1)

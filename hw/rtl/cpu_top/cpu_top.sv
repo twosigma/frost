@@ -80,7 +80,8 @@ module cpu_top #(
     // memory (see cpu_top/README.md). 0 connects them directly.
     parameter int unsigned MEMORY_LINK_STAGES = 0,
     // A second port can update Normal RAM while the hart is running.
-    parameter bit NORMAL_MEMORY_WRITER = 1'b0
+    parameter bit NORMAL_MEMORY_WRITER = 1'b0,
+    parameter int unsigned VECTOR_FP_LANES = (VLEN >= 256) ? 4 : 2
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -836,6 +837,7 @@ module cpu_top #(
       .PERF_COUNTERS(PERF_COUNTERS),
       .VECTOR(VECTOR),
       .VLEN(VLEN),
+      .VECTOR_FP_LANES(VECTOR_FP_LANES),
       .VECTOR_ADVERTISE(VECTOR_ADVERTISE),
       .MISALIGNED_HW(MISALIGNED_HW),
       .DATA_BYTES(L2_LINE_BYTES),

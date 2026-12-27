@@ -136,6 +136,7 @@ endmodule
 
 module vec_fp_release_formal #(
     parameter int unsigned VLEN = 128,
+    parameter int unsigned LANES = (VLEN >= 256) ? 4 : 2,
     parameter bit VRF_REG_DATA = 1'b1,
     // The two options that change when the executor reads registers. Each
     // needs VLEN 256.
@@ -162,6 +163,7 @@ module vec_fp_release_formal #(
 
   vec_fp_exec #(
       .VLEN(VLEN),
+      .LANES(LANES),
       .VRF_REG_DATA(VRF_REG_DATA),
       .PREDECODED_OVERLAP(1'b1),
       .REGISTERED_HAZARD(1'b1),
@@ -213,6 +215,9 @@ module vec_fp_release_formal #(
       .o_wbe()
   );
 
+  // Check the elaborated executor in both induction and cover mode.
+  initial assert (dut.LANES == LANES);
+
   logic [1:0] live, finished;
   logic running, reads, owner;
   assign live = dut.u_contexts.valid_q;
@@ -254,7 +259,8 @@ module vec_fp_release_formal #(
       c_beside_sum :
       cover (dut.g_sum.u_sum.busy_q && live == 2'b11 && running && reads && finished[!owner] &&
              (dut.u_contexts.rw_q[!owner] & ~held_rw) != 0);
-      c_accept_beside_sum : cover (valid && dut.g_sum.u_sum.busy_q && !dut.g_sum.u_sum.o_done);
+      c_accept_beside_sum :
+      cover (dut.LANES == LANES && valid && dut.g_sum.u_sum.busy_q && !dut.g_sum.u_sum.o_done);
     end
   end
   if (ROLLING) begin : g_rolling

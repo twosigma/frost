@@ -202,7 +202,7 @@ module vec_fp_modes_formal #(
   wire [4:0] sources = {
     x.bf_roll_request, x.request_next, x.prefetch_candidate, x.state == Address, step
   };
-  initial assert (x.Pair && x.Rolling && (x.Bf16Rolling == (LANES == 2)));
+  initial assert (x.LANES == LANES && x.Pair && x.Rolling && (x.Bf16Rolling == (LANES == 2)));
   always_ff @(posedge i_clk) begin
     past_valid <= 1'b1;
     if (!past_valid) assume (i_rst);

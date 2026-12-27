@@ -8,8 +8,8 @@ instruction owners, VRF ports and tagged return calendar.
 Ordinary streaming instructions starting at element zero capture their first
 operand register group alongside the mask snapshot. The admission read already
 provides those addresses, including the optional VRF output register.
-With the read-ahead option enabled, two or four lanes (default four at
-`VLEN >= 256`), VLEN 256 and registered VRF data, independent elements of
+With the read-ahead option enabled, two or four lanes, VLEN 256
+and registered VRF data, independent elements of
 eligible multi-register operations use rolling snapshots. For multi-beat
 groups, the penultimate step saves the last beat in the lane operand registers
 and captures the next group, and the final step extracts the first beat of the
