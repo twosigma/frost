@@ -5145,6 +5145,10 @@ each sign combination. `vec_operand_widths` covers every vtype and lengths
 outside the range that vector configuration can produce. The
 `vec_unit_memorder_v*` tests include dependent dot accumulations and a
 flush while committed work drains.
+The packed-dot and MAC distance sweeps each require an active accumulator
+bypass. In the m1 reduction train, the first read follows the last MAC read
+by four, three or two clocks at VLEN 128, 256 or 512. Further reductions
+start every two clocks. At VLEN 512 both beats read on consecutive clocks.
 
 `vec_dot4_q4_bench_v256` is CLI-only. The firmware also accepts VLEN 512
 and selects the shared 32-output panel kernel at that width. The registered
