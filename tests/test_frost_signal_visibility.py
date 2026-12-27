@@ -2570,10 +2570,15 @@ def test_visibility_resolver_detects_downgraded_write_rules(
     )
 
 
-def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
+def test_selective_visibility_makefile_and_thread_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Check visibility and threads for each build mode, and the Verilator 5.052 check."""
     if shutil.which("cocotb-config") is None:
         pytest.skip("cocotb-config is not on PATH")
+    # Give the Makefile enough visible CPUs for a leaked --threads in the
+    # single-threaded modes to be observable even on a one-CPU worker.
+    monkeypatch.setenv("PYTHON_CPU_COUNT", "4")
     full_overrides = (
         "FROST_COVERAGE=1 FROST_COVERAGE_TOGGLE=1",
         "FROST_COVERAGE=1 FROST_COVERAGE_TOGGLE=control",
@@ -2590,14 +2595,6 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
         "unit_cmd": (
             "cdb_arbiter",
             ("FROST_VERILATOR_THREADS=4", "FROST_RETIRE_TRACE=0"),
-        ),
-        "threaded_capped": (
-            "frost",
-            ("FROST_VERILATOR_THREADS=8", "NUMBER_OF_CPU_CORES=2"),
-        ),
-        "threaded_single": (
-            "frost",
-            ("FROST_VERILATOR_THREADS=4", "NUMBER_OF_CPU_CORES=1"),
         ),
         **{
             f"full:{override}": (
@@ -2699,12 +2696,6 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
     assert "+define+FROST_NO_RETIRE_TRACE" not in unit_cmd
     assert "--threads" not in unit_cmd
 
-    threaded_capped = dry_runs["threaded_capped"]
-    assert "--threads 2 -Wno-UNOPTTHREADS" in threaded_capped
-
-    threaded_single = dry_runs["threaded_single"]
-    assert "--threads" not in threaded_single
-
     # A Verilator lacking -fico-change-detect (e.g. 5.045) must fail with one clear sentence.
     old_vlt_dir = tmp_path / "verilator_5045_stub"
     old_vlt_dir.mkdir()
@@ -2786,6 +2777,43 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
     for expected, proc in bad_results:
         assert proc.returncode != 0
         assert expected in proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("requested", "build_limit", "available", "expected"),
+    [
+        (2, 6, 4, 2),  # Requested count wins.
+        (8, 2, 4, 2),  # Build limit wins.
+        (8, 6, 3, 3),  # Process limit wins.
+        (4, 1, 3, 1),
+        (4, 3, 1, 1),
+    ],
+)
+def test_verilator_thread_limits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    requested: int,
+    build_limit: int,
+    available: int,
+    expected: int,
+) -> None:
+    """Each limit can independently determine the selective build's thread count."""
+    # Only the dry run sees the synthetic process limit. On Python 3.12
+    # make's Python helper uses the actual affinity mask instead.
+    monkeypatch.setenv("PYTHON_CPU_COUNT", str(available))
+    if sys.version_info < (3, 13):
+        expected = min(requested, build_limit, len(os.sched_getaffinity(0)))
+    command = _make_dry_run(
+        tmp_path,
+        "frost",
+        f"FROST_VERILATOR_THREADS={requested}",
+        f"NUMBER_OF_CPU_CORES={build_limit}",
+    )
+    if expected == 1:
+        assert "--threads" not in command
+    else:
+        assert command.count("--threads") == 1
+        assert f"--threads {expected} -Wno-UNOPTTHREADS" in command
 
 
 def test_compiler_choice_changes_only_the_compiler_flags(tmp_path: Path) -> None:

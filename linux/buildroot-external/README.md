@@ -164,6 +164,13 @@ before the first counter read, exceeding NFS's default directory attribute
 cache lifetime. The stage checks a root write, sync and removal after
 restoring MTU, flags and IPv6.
 
+With loopback enabled, two consecutive carrier reads must succeed. On a
+five-second timeout the test dumps the NIC link registers and receive
+counters before taking the interface down. It watches carrier for another
+30 seconds and reports the first late rise measured from the original
+wait. A late rise or a diagnostic read error leaves the timeout verdict
+unchanged. The test skips this check while loopback is disabled.
+
 On an NFS root the kernel may send frames of its own while the interface is
 looped back, typically ARP requests for the server about once a second. They
 pass through the NIC like test frames. The test captures traffic on a second

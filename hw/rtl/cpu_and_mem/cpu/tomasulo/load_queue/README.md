@@ -784,7 +784,8 @@ FROST_VERILATOR_EXTRA_ARGS=-GL0_CACHE_DEPTH=256 ./scripts/frost.py cocotb corema
 ### LR and SC
 
 The LR reservation (`o_reservation_valid`, `o_reservation_addr`) lives here.
-An LR reads memory and sets the reservation when its response is accepted.
+Launching an LR clears the previous reservation. Only an accepted,
+successful response without a matching invalidation sets the new one.
 Separate registers capture the set event, clear event and held validity.
 Their combined output gives clears priority on that same edge. A full flush
 clears the reservation on its edge; commit-time branch recovery preserves it.
@@ -805,6 +806,7 @@ branch recovered at commit preserves it. The SC goes through the SQ and
 [`sc_pending_unit`](../tomasulo_wrapper/atomics/sc_pending_unit.sv).
 Both cached and uncached SC selection require the exact LR address and size.
 The cached path repeats that check locally for a Modified sector or at home.
+An SC that completes without trapping returns 0 on success or 1 on failure.
 
 ### AMO sequence
 
