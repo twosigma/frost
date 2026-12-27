@@ -999,7 +999,7 @@ async def detached_sums(dut: Any) -> None:
             await b.send(Instruction(name, sew=sew, vl=n, vd=6, vs2=8, vs1=3))
             await b.drain()
 
-    # A reset of one clock in the longest sum, with the next sum right behind
+    # A reset of one clock in the longest FP32 sum, with another right behind
     # it. No addition of the first may follow into the second.
     n = b.vlen // 4
     for name in ("redosum", "redusum"):
@@ -1020,6 +1020,64 @@ async def detached_sums(dut: Any) -> None:
         b.sums_passed,
         waited,
     )
+
+
+@cocotb.test()
+async def reset_half_sum_queue(dut: Any) -> None:
+    """Cancel a queued LMUL=8 reduction, then reuse its destination and sources."""
+    start_clock_in_reset(dut, 10)
+    dut.i_rdata.value = 0
+    b = OverlapBench(dut)
+    if not b.sum_unit:
+        dut._log.info("This build has no sum unit")
+        return
+    await b.tick(reset=True)
+    await b.tick(reset=True)
+    unit = dut.g_sum.u_sum
+    vl = 8 * b.vlen // 16
+    # The smaller profiles can only send 32 beats in one instruction.
+    # The adder has already consumed part of the group by the last beat.
+    fills = vl // b.lanes > 32
+    for widen in (False, True):
+        b.fill(1953)
+        b.model.regs[0] = 1 << (vl - 2)
+        b.model.regs[3] = 0x3C00 if widen else 0x3F800000
+        for i in range(vl):
+            b.model.set_elem(8, i, 16, 0x7C01)
+        # The replay adds a half-ulp to one. All other inputs are signaling
+        # NaNs, including the element in the tail of the replay.
+        b.model.set_elem(8, vl - 2, 16, 0x1000 if widen else 1)
+        b.memory[:] = b.model.regs
+        before = b.memory.copy()
+        old = "wredosum" if widen else "redosum"
+        await b.send(Instruction(old, sew=16, vl=vl, vd=5, vs2=8, vs1=3, rm=2))
+        for _ in range(512):
+            if int(dut.sum_issue_q.value):
+                blocked = not int(dut.sum_ready.value)
+                if blocked or int(unit.i_last.value):
+                    assert blocked == fills, (b.vlen, b.lanes, old)
+                    count = int(unit.count_q.value)
+                    assert count == 32 if fills else 0 < count < 32
+                    break
+            await b.tick()
+        else:
+            raise AssertionError(f"{old} never reached the reset point")
+        assert int(unit.flags_q.value) & 0x10
+        await b.tick(reset=True)
+        assert int(dut.sum_free.value) and not int(dut.o_flags_valid.value)
+        assert b.memory == before
+        new = "redusum" if widen else "wredusum"
+        await b.send(
+            Instruction(new, sew=16, vl=vl - 1, vd=5, vs2=8, vs1=3, vm=0, rm=4)
+        )
+        await b.drain()
+        assert b.model.elem(5, 0, 16 if widen else 32) == (
+            0x3C01 if widen else 0x3F800001
+        )
+        dut._log.info(
+            "%s reset with %d queued beats, %s replay passed", old, count, new
+        )
+    assert b.completed == 2
 
 
 @cocotb.test()
