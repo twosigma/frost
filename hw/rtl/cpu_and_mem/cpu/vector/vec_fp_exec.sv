@@ -30,7 +30,6 @@
 // into a snapshot of old vd, and emit one final VRF write. With two or four
 // lanes, min/max reductions stream into a pool of partial results across the
 // miscellaneous lanes, combine the partials and emit one final write.
-// Single-lane min/max reductions evaluate in element order.
 // A rolling stream replaces one word while saving its last beat (or reads
 // ahead three words in single-beat FP64 mode) and keeps the instruction mask
 // for every group.
