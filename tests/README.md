@@ -2196,7 +2196,7 @@ for the limits that retirement and recovery impose on a running program.
 | --- | --- |
 | Cache fill, shared line ports, lookup and home placement | `frost_cache_errors`, `line_port_arbiter_fixed`, `coherence_l1d`, `l1d_lookup_cpu`, `coherence_home` |
 | Pending reads, store traffic and instruction walks | `cpu_uncached_adapter`, `data_mem_request_router`, `cached_tier_adapter`, `walk_request_select` |
-| Result lanes, a head square root and low-row reuse ahead of a ready INT instruction | `cdb_arbiter`, `reservation_station`, `tomasulo_wrapper`, `cpu_cdb_progress` |
+| Result lanes, head square-root progress, age priority over lower INT rows and held issue packets | `cdb_arbiter`, `reservation_station`, `tomasulo_wrapper`, `cpu_cdb_progress` |
 | Head fault, store conditional and aged writes | `load_queue`, `tomasulo_wrapper`, `store_wbuf` |
 | PAUSE and data frames | `nic_pause_tx`, `nic_pause_tx_gmii` |
 | Gather reads, head and off-head service and sector writeback | `vec_vrf_read_arbiter`, `vec_unit_offhead_v128`, `vec_vmu_v128` |
