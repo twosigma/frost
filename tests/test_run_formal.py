@@ -3390,8 +3390,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rob_alloc_legality.sby",
-        "Separated scalar and vector allocation faults equal the original predicate "
-        "for both slots and arbitrary privilege, CSR and vector state",
+        "Both allocation slots match an independent RV64 CSR map and legality "
+        "predicate for arbitrary requests and privilege gates, with and without V",
         tasks=("bmc", "bmc_vector"),
     ),
     FormalTarget(
