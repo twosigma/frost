@@ -23,6 +23,13 @@ module vec_vmu_short_formal #(
     localparam int unsigned VmtBits = $clog2(riscv_pkg::VmtDepth)
 ) (
     input logic clk,
+    input logic [11:0] probe_offset,
+    input logic [15:0] probe_first,
+    input logic [15:0] probe_last,
+    input logic probe_store,
+    input logic probe_retired,
+    input logic probe_sector,
+    input logic probe_stride,
     input logic full,
     input logic upper_half,
     input logic [1:0] eew,
@@ -76,21 +83,21 @@ module vec_vmu_short_formal #(
       .i_cmd_valid(offer),
       .i_ppn0(ppn),
       .i_ppn1('0),
-      .i_page_offset({sector, high, 4'b0}),
-      .i_first_elem('0),
-      .i_last_elem(count - 16'd1),
+      .i_page_offset(reset ? probe_offset : {sector, high, 4'b0}),
+      .i_first_elem(reset ? probe_first : '0),
+      .i_last_elem(reset ? probe_last : count - 16'd1),
       .i_eew_log2(eew),
-      .i_run_sector(1'b0),
-      .i_stride2(1'b0),
+      .i_run_sector(reset && probe_sector),
+      .i_stride2(reset && probe_stride),
       .i_cancel_run(1'b0),
       .i_row_stride('0),
       .i_row_count(16'd1),
       .i_active_mask(active),
-      .i_is_store(1'b0),
+      .i_is_store(reset && probe_store),
       .i_vd_vs3(vd),
       .i_reg_mask((pair ? 32'd3 : 32'd1) << vd),
       .i_vmt_idx(entry),
-      .i_free_vmt_on_done(1'b1),
+      .i_free_vmt_on_done(!reset || probe_retired),
       .i_wb_hold({2{hold}}),
       .i_seg0({1'b1, ppn, sector, sector}),
       .i_seg1('0),
@@ -118,6 +125,23 @@ module vec_vmu_short_formal #(
       .i_lc_resp_error(1'b0),
       .o_fatal(fatal)
   );
+
+  // No command is issued during reset. Use that frame to check the
+  // combinational selector for every descriptor, including invalid
+  // geometry. Count bytes in 20 bits so the largest index cannot wrap.
+  wire [19:0] probe_bytes = (20'(probe_last) + 1'b1) << eew;
+  wire fits = (probe_bytes == 16 && probe_offset[3:0] == 0) ||
+      (probe_bytes == 32 && probe_offset[4:0] == 0);
+  wire eligible = !probe_store && probe_retired && !probe_sector && !probe_stride &&
+      probe_first == 0 && fits;
+  logic [31:0] prior_active;
+  for (genvar b = 0; b < 32; b++) begin : gen_reference
+    assign prior_active[b] = active[$clog2(VLEN)'(b)>>eew];
+  end
+  always_comb begin
+    if (reset) p_decode : assert (dut.short_load == eligible);
+    p_expand : assert (dut.short_active == prior_active);
+  end
 
   wire second = VLEN == 128 && wa != vd_q;
   wire [31:0] placed = second ? 32'(be) << 16 : 32'(be);

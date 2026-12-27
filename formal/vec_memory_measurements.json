@@ -51,14 +51,14 @@
     {
       "target": "vec_vmu_short",
       "task": "v128_bmc",
-      "seconds": 48.584,
-      "source": "local-vector-short-load"
+      "seconds": 78.01,
+      "source": "local-vector-short-select"
     },
     {
       "target": "vec_vmu_short",
       "task": "v128_cover",
-      "seconds": 30.118,
-      "source": "local-vector-short-load"
+      "seconds": 30.551,
+      "source": "local-vector-short-select"
     },
     {
       "target": "vec_vmu_short",
@@ -75,8 +75,8 @@
     {
       "target": "vec_vmu_short",
       "task": "v512_bmc",
-      "seconds": 101.255,
-      "source": "local-vector-short-load"
+      "seconds": 132.408,
+      "source": "local-vector-short-select"
     },
     {
       "target": "vec_vmu_short",
@@ -536,11 +536,11 @@
     {
       "target": "vec_vmu_ctx",
       "task": "v512_cover",
-      "seconds": 141.694,
+      "seconds": 150.476,
       "reference_seconds": 93.0,
-      "rerun_seconds": 141.694,
+      "rerun_seconds": 150.476,
       "previous_rerun_seconds": 74.41,
-      "source": "local-vector-short-load"
+      "source": "local-vector-short-select"
     },
     {
       "target": "vec_vmu_ctx",

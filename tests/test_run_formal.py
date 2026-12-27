@@ -3977,7 +3977,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_vmu_short.sby",
-        "Retired 16- and 32-byte contiguous loads from acceptance to release, "
+        "Short-load qualification on arbitrary descriptors, mask expansion and "
+        "retired 16- and 32-byte contiguous loads from acceptance to release, "
         "including first request, mask placement, disabled bytes and stalled writes",
         tasks=(
             "v128_bmc",
