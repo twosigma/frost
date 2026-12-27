@@ -20,6 +20,7 @@ from typing import Any
 import cocotb
 from cocotb.triggers import Timer
 
+from cocotb_tests.ex_stage.test_divider import Operation, expected_latency, reference
 from models import alu_model
 from .test_int_muldiv_shim import MUL_LATENCIES, SHORT_WORD_OPS, _op, setup
 
@@ -524,3 +525,79 @@ async def test_direct_flush_every_position_and_wrap(dut: Any) -> None:
                 else:
                     assert not result["valid"], (short_op, fresh_tag, step_idx, result)
                 await iface.step()
+
+
+@cocotb.test()
+async def test_direct_reset_and_divide_replay(dut: Any) -> None:
+    """Reset six live products with the divider iterating or holding a result."""
+    iface = await setup(dut)
+    iface.drive_mul_accepted()
+    full = ("MULH", "MULHU", "MULHSU") * 2
+    mixed = ("CLMULR", "CLMULH", "CLMUL", "MUL", "MULW", "MULHSU")
+
+    async def run(word: bool, cancel: bool) -> None:
+        # REMUW ignores the nonzero high word of the divisor. DIVU runs
+        # all 16 digits. Neither result can leave until accepted.
+        if word:
+            name, a, b = "REMUW", 0x0123_4567_8000_0001, 1 << 32
+        else:
+            name, a, b = "DIVU", MASK64, 3
+        op = Operation(a, b, signed=False, word=word, rem=word)
+        ready, _ = expected_latency(op, 64)
+        answer = reference(op, 64)
+        assert not iface.read_div_busy()
+        iface.drive_issue(True, 28, _op(name), a, b)
+        await iface.step()
+        assert not iface.read_div_fu_complete()["valid"]
+        assert not iface.read_mul_fu_complete()["valid"]
+
+        products = full if cancel else mixed
+        due: dict[int, tuple[int, int, bool]] = {}
+        for cycle in range(1, 7 if cancel else 23):
+            iface.clear_issue()
+            if cycle <= len(products):
+                name = products[cycle - 1]
+                tag = (28 + cycle) % 32
+                a = 0x8000_0001_8000_0000 | cycle
+                b = MASK64 - 2 * cycle
+                iface.drive_issue(True, tag, _op(name), a, b)
+                slot = cycle + MUL_LATENCIES[name] - 1
+                assert slot not in due
+                value = getattr(alu_model, name.lower())(a, b)
+                due[slot] = (tag, value, name.startswith("CL"))
+            await Timer(1, unit="ns")
+            assert not iface.read_busy(), (cycle, name)
+            if cycle in due:
+                assert int(dut.o_mul_next_tag.value) == due[cycle][0]
+            await iface.step()
+            mul = iface.read_mul_fu_complete()
+            assert mul["valid"] == (cycle in due), (cycle, mul, due)
+            if mul["valid"]:
+                carryless = bool(dut.o_mul_is_cl.value)
+                assert (mul["tag"], mul["value"], carryless) == due.pop(cycle)
+                assert not mul["exception"] and not mul["fp_flags"]
+            div = iface.read_div_fu_complete()
+            assert iface.read_div_busy()
+            assert div["valid"] == (cycle >= ready), (cycle, ready, div)
+            if div["valid"]:
+                assert (div["tag"], div["value"]) == (28, answer)
+                assert not div["exception"] and not div["fp_flags"]
+
+        iface.clear_issue()
+        if cancel:
+            assert len(due) == 5
+            dut.i_rst_n.value = 0
+        else:
+            assert not due
+            iface.drive_div_accepted()
+        await iface.step()
+        dut.i_rst_n.value = 1
+        iface.clear_div_accepted()
+        assert not iface.read_div_busy()
+        assert not iface.read_mul_fu_complete()["valid"]
+        assert not iface.read_div_fu_complete()["valid"]
+
+    for word in (False, True):
+        await run(word, cancel=True)
+        # Reuse all seven tags starting on the first edge after reset.
+        await run(not word, cancel=False)
