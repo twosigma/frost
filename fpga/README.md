@@ -513,13 +513,16 @@ debugfs scrub self-test and requires its pass line and counters. With
 `patrol_seconds=10`, it requires patrol progress and a full pass within 150
 one-second waits, then reloads the module at the daily default.
 
-The `debug_port` stage, which follows `hello_world`, checks the debug
-transport through OpenOCD (`debug/hw_debug_check.tcl`): it reads `dtmcs` over
-JTAG and `dmstatus` and `hartinfo` over the debug module interface, halts the
-running hart, reads `dpc`, resumes it, and reads `dtmcs` (without clearing
-sticky status) and `hartinfo` again. OpenOCD's background polling is switched
-off for the whole script (a poll between a raw scan's instruction and data
-steps would read another register) and switched on again on every path.
+The `debug_port` stage, which follows `hello_world`, reads `dtmcs` and
+`dmstatus` through OpenOCD (`debug/hw_debug_check.tcl`). It starts a raw DMI
+read and issues `dmihardreset` before collecting the response. It checks the
+reset capture and uses the next DMI access to read `hartinfo`. It halts the
+running hart, reads `dpc`, resumes it, reads `dtmcs` with sticky status intact,
+and repeats the reset and `hartinfo` checks while DMI is idle. Earlier
+designs that retain DMI address or data across `dmihardreset` fail this
+check cleanly while leaving the hart running. Background polling stays off
+during the raw scans so their instructions stay selected. The script restores
+polling on every exit path.
 The [RTL debug guide](../hw/rtl/README.md#debug) describes DMI capture,
 abstract commands and resume acknowledgements.
 

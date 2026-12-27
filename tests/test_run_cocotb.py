@@ -471,6 +471,14 @@ def _dot_fp_isolated_args(pair: int) -> tuple[str, ...]:
     )
 
 
+# The OpenOCD checks use the shared 4 KiB cache model.
+_OPENOCD_CACHE_MODEL_ARGS = (
+    "-GPERF_COUNTERS=1",
+    "-GL1_CACHE_BYTES=4096",
+    "-GL2_CACHE_BYTES=4096",
+)
+
+
 # Single source of truth for every runnable test, keyed by test name.
 TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     **{
@@ -3664,11 +3672,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Cache profiling counters read over JTAG while a program runs "
             "(missing OpenOCD skips unless FROST_REQUIRE_OPENOCD=1)"
         ),
-        verilator_extra_args=(
-            "-GPERF_COUNTERS=1",
-            "-GL1_CACHE_BYTES=4096",
-            "-GL2_CACHE_BYTES=4096",
-        ),
+        verilator_extra_args=_OPENOCD_CACHE_MODEL_ARGS,
     ),
     # The debug-port check of fpga/hw_regression.py (fpga/debug/hw_debug_check.tcl)
     # through OpenOCD against the simulated core.
@@ -3677,14 +3681,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="cache_counter_target",
         description=(
-            "Debug-port check (halt, dpc, resume) of fpga/hw_regression.py on the "
+            "Debug-port hard reset, halt, dpc and resume checks on the "
             "simulated core (missing OpenOCD skips unless FROST_REQUIRE_OPENOCD=1)"
         ),
-        verilator_extra_args=(
-            "-GPERF_COUNTERS=1",
-            "-GL1_CACHE_BYTES=4096",
-            "-GL2_CACHE_BYTES=4096",
-        ),
+        verilator_extra_args=_OPENOCD_CACHE_MODEL_ARGS,
     ),
     "satp_drain_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
