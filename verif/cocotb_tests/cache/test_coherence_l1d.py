@@ -942,7 +942,10 @@ async def buffered_masked_hits_preserve_order_and_cadence(dut: Any) -> None:
     else:
         raise AssertionError("buffered hit burst did not drain")
     assert len(install_cycles) == len(writes)
-    assert {b - a for a, b in zip(install_cycles, install_cycles[1:])} == {6}
+    # Each sector needs one tag lookup. Every subsequent head reuses
+    # the way of the store two positions earlier in program order.
+    gaps = [b - a for a, b in zip(install_cycles, install_cycles[1:])]
+    assert gaps == [6] + [4] * (len(writes) - 2)
     assert two_sectors and b.acknowledged == 34 and b.installed == 34
     # Probe launch directly follows StoreOp and must read the full dirty image.
     for address, data in expected.items():
@@ -2157,8 +2160,9 @@ async def _lookup_pressure(dut: Any, depth: int, phase: int | None) -> int:
     for cycle in range(2100):
         pressure = cycle < 2052 and waited < 0
         write = pressure and credit and b.get("store_count") < depth and cycle != 3
-        # Store hits take six clocks. Present an earlier slot one or two
-        # clocks before the sample that controls the next continuation.
+        # Cycling through three sectors keeps the six-clock tag path.
+        # Present an earlier slot one or two clocks before the sample
+        # that controls the next continuation.
         hit = pressure and not write and cycle > 3 and cycle % 6 == phase
         rid = 7 if cycle == 3 else hits % 7
         addr = hot + 32 * (1 + writes % 3) if write else cold if cycle == 3 else hot

@@ -459,8 +459,14 @@ in another home row in parallel. The winning one-hot mask selects the address
 and encodes the index independently.
 
 Only the head installs. A Modified hit uses a tag-only lookup and the array's
-byte enables. A buffered successor can start its lookup after the head's
-masked update completes. Registered read demand gives a waiting data read a
+byte enables. At the end of a masked store hit, a plain store selected
+as the immediate successor can reuse the Modified way of either of the
+last two store hits in the same uninterrupted run. The full physical
+sector address must match. The successor takes its own sealed bytes and
+mask from the promoted head and skips the two cycles waiting for tags.
+It waits for the same write acceptance and completion as a tag hit.
+An intervening probe, fill, miss or return to Idle ends the run.
+Registered read demand gives a waiting data read a
 turn between store selections, including permission misses. While the read
 selector's current pick (`rd_pick`) is a load in hit-path stage 1 or stage 2,
 that pick does not assert read demand for the store turn even if another read

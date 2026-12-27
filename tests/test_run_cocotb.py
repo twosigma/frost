@@ -7553,7 +7553,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_coherence_l1d_overlap_races",
         hdl_toplevel_module="coherence_l1d",
         include_in_pytest=False,
-        description="L1D write retirement races with reads, probes, grants, cbo.zero, backpressure and reset",
+        description="L1D store hit continuations and write retirement races with reads, probes, grants, cbo.zero, backpressure and reset",
     ),
     "coherence_l1d_grant_pressure": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GCACHE_BYTES=4096", "-GMISSES=4"),

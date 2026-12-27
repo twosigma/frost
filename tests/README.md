@@ -1780,7 +1780,12 @@ The bench uses four endpoints and
 first `UpdateWait` cycle must block the read launch. A push at commit
 comes too late to cancel it. The bench also checks dirty probe replies
 at three write stages, grant errors and write-back credit, hit-port and
-`cbo.zero` interlocks, and reset during a read or store handoff. Run it with
+`cbo.zero` interlocks, and reset during a read or store handoff.
+Alternating Modified sectors exercise way reuse across ring wrap, including
+two different tags in the same set. A recall during a reused store must
+see its bytes and exclude younger bytes. A merge on the promotion edge
+must supply the newest byte. A fatal stop on that edge must keep the
+promoted store from writing before reset. Run the bench with
 `./scripts/frost.py cocotb coherence_l1d_overlap_races`.
 
 `perf_csr_half` drives dispatch independently of CSR commit to check HPM3

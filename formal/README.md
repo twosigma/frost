@@ -312,9 +312,11 @@ The depth-2 induction tasks `prove` and `prove_withdraw` enable write overlap.
 `prove_serial_keep` and `prove_serial_withdraw` use serial writes. Only the
 withdraw variants suppress an absorbed W offer. Each checks the entire row
 on Grant, Twin and maintenance entry to Freeze, including bank ownership,
-response data validity and the three store-bank taint assertions. A separate
-resetful packet writer, two reference endpoints and a selector check the
-capture, lifetime and every W offer, including the first cycle of a stall.
+response data validity and the three store-bank taint assertions. The
+writer invariant includes the store that enters Update from Lookup by
+reusing a Modified way. A separate resetful packet writer, two reference
+endpoints and a selector check the capture, lifetime and every W offer,
+including the first cycle of a stall.
 A probe saves the matched generation before the reply copies it. The
 comparison follows that copy through R independently of slot retirement.
 A separate check tracks a filter answer and its canceled lookup through

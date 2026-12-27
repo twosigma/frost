@@ -33,7 +33,7 @@ LOOKUP, LOOKUP_WAIT, ACQUIRE, UPDATE, UPDATE_WAIT = 1, 2, 3, 5, 6
 
 
 async def _reset(b: StreamPrivate) -> None:
-    # This bench never claims a following store or combines consecutive writes.
+    # Keep same-sector claims off. A later write may still merge on arrival.
     await b.set(i_clk=0, i_rst=1, i_next_same=0, i_write_more=0)
     await b.reset()
 
@@ -747,3 +747,123 @@ async def overlap_backpressure_and_mid_overlap_reset(dut: Any) -> None:
 
     for read in (False, True):
         await _reset_successor(dut, read=read)
+
+
+@cocotb.test()
+async def store_hit_continuations(dut: Any) -> None:
+    """Alternate two Modified sectors across ring wrap and recall each result."""
+    for other in (A + 32, A + 128):
+        b = Races(dut)
+        await _reset(b)
+        await b.warm(A, dirty=True)
+        await b.warm(other, dirty=True)
+        await b.tick(4)
+        baseline_hits = b.perf_hits
+        sent = 0
+        pops: list[int] = []
+        credit = False
+        for _ in range(240):
+            if sent < 24 and credit:
+                addr = (other if sent % 2 else A) + 8 * ((sent // 2) % 4)
+                mask = (0xFF, 0x33, 0x5A)[sent % 3]
+                data = 0x0101010101010101 * (sent + 1)
+                b.write(addr, data, mask)
+                await b.set(i_address=addr, i_write_mask=mask, i_write_data=data)
+                sent += 1
+            else:
+                await b.set(i_write_mask=0)
+            if b.get("store_pop"):
+                assert b.get("pending_addr_q") == (other if len(pops) % 2 else A)
+                pops.append(b.cycles)
+            credit = bool(b.get("o_store_ready"))
+            await b.tick()
+            if len(pops) == 24:
+                break
+        await b.finish(2)
+        assert sent == len(pops) == 24
+        assert b.installed == b.acknowledged == 26
+        assert b.perf_hits - baseline_hits == 24
+        assert [y - x for x, y in zip(pops, pops[1:])] == [6] + [4] * 22
+        for sector in (A, other):
+            assert await collect_modified(b, sector) == b.image(sector, 32)
+
+
+@cocotb.test()
+async def recall_during_store_hit_continuation(dut: Any) -> None:
+    """Check that a recall sees only the installed prefix."""
+    for edge in (LOOKUP, UPDATE, UPDATE_WAIT):
+        b = Races(dut)
+        await _reset(b)
+        await b.warm(A, dirty=True)
+        await b.warm(B, dirty=True)
+        # Four scattered records can exhaust credit after the warm-up
+        # misses. Stop at five so the third head is yet to be selected.
+        after_third = 0
+        for index in range(5):
+            await b.store(B if index % 2 else A, YOUNGER ^ index, 1 << index)
+            if index == 2:
+                after_third = b.image(A, 32)
+        await b.wait("store_reuse_q")
+        assert b.get("pending_addr_q") == A
+        await b.wait("phase_q", edge)
+        reply = await b.invalidate(A)
+        assert reply[7] and reply[8] == after_third
+        b.write(A, after_third, 0xFFFFFFFF, home=True)
+        # The pending store to A must acquire again after the invalidation.
+        await b.service(2, A, 1)
+        await b.finish(3)
+        assert b.installed == b.acknowledged == 7
+        for sector in (A, B):
+            assert await collect_modified(b, sector) == b.image(sector, 32)
+
+
+@cocotb.test()
+async def merge_on_store_hit_promotion(dut: Any) -> None:
+    """Keep a byte merged on the very edge that seals a repeat hit."""
+    b = Races(dut)
+    await _reset(b)
+    await b.warm(A, dirty=True)
+    await b.store(A, 0x1234, 3)
+    await b.wait("phase_q", LOOKUP)
+    await b.store(A + 8, 0xAABB, 3)
+    await b.wait("phase_q", UPDATE_WAIT)
+    assert b.get("o_store_ready")
+    await b.tick()
+    assert b.get("store_pop")
+    b.write(A + 8, 0xCC, 1)
+    await b.set(i_address=A + 8, i_write_data=0xCC, i_write_mask=1)
+    assert b.get("store_combined") and b.get("store_continue")
+    await b.tick()
+    await b.set(i_write_mask=0)
+    assert b.get("store_reuse_q")
+    await b.finish(1)
+    assert b.acknowledged == 4 and b.installed == 3
+    assert await collect_modified(b, A) == b.image(A, 32)
+
+
+@cocotb.test()
+async def stop_on_store_hit_promotion(dut: Any) -> None:
+    """Stop service as a pop selects a repeat hit and resume only after reset."""
+    b = Races(dut)
+    await _reset(b)
+    await b.warm(A, dirty=True)
+    await b.store(A, MASKED)
+    await b.wait("phase_q", LOOKUP)
+    await b.store(A + 8, YOUNGER)
+    await b.wait("store_pop")
+    assert b.get("store_continue")
+    await b.set(i_fatal_stop=1)
+    await b.tick()
+    assert b.get("store_reuse_q") and b.get("o_pending_store")
+    for _ in range(6):
+        assert not b.get("active") and not b.get("store_pop")
+        assert not b.get("array_req_valid") and not b.get("array_update_phase")
+        await b.tick()
+    assert b.installed == 2
+    await b.set(i_fatal_stop=0, i_rst=1)
+    await b.tick()
+    assert not b.get("store_reuse_q") and not b.get("store_prior_valid_q")
+    b = Races(dut)
+    await _reset(b)
+    await b.warm(A, dirty=True)
+    await b.finish(1)
