@@ -1030,6 +1030,7 @@ module tomasulo_wrapper #(
   logic alu_result_via_alu2;
   logic alu_adapter_result_pending;
   logic alu2_adapter_result_pending;
+  logic alu2_adapter_full;
   logic [riscv_pkg::FLEN-1:0] alu_adapter_held_value;
   logic [riscv_pkg::FLEN-1:0] alu2_adapter_held_value;
   logic alu_value_is_live;
@@ -1654,7 +1655,7 @@ module tomasulo_wrapper #(
   // staged conditional branch on port 0 (writeback hint clear and not JALR)
   // produces no CDB write and issues without waiting on either adapter. A
   // staged port-0 writer waits on the ALU adapter unless it spills through an
-  // idle ALU2 adapter while port 1 holds no staged packet and port 0 is not a
+  // available ALU2 slot while port 1 holds no staged packet and port 0 is not a
   // JALR: a JALR's branch update marks it done, so its link broadcast stays
   // on the ALU slot where alu_result_held_q guards retirement.
   logic int_rs_issue_ready_base;
@@ -1663,16 +1664,16 @@ module tomasulo_wrapper #(
   (* keep = "true" *) logic int_rs_port0_admit_ready;
   assign int_rs_issue_ready_base = i_rs_fu_ready && !i_backend_recovery_hold;
 
-  assign alu_result_via_alu2 = alu_adapter_result_pending && !alu2_adapter_result_pending &&
+  assign alu_result_via_alu2 = alu_adapter_result_pending && !alu2_adapter_full &&
       int_rs_issue_staged && int_rs_issue_writes_cdb_hint && !int_rs_issue_is_jalr &&
       !int_rs_issue_2_staged;
   assign int_rs_port0_admit_ready = !int_rs_issue_staged || !alu_adapter_result_pending ||
       (!int_rs_issue_is_jalr &&
        (!int_rs_issue_writes_cdb_hint ||
-        (!alu2_adapter_result_pending && !int_rs_issue_2_staged)));
+        (!alu2_adapter_full && !int_rs_issue_2_staged)));
   assign int_rs_fu_ready = int_rs_issue_ready_base && int_rs_port0_admit_ready;
   assign int_rs_fu_ready_2 = int_rs_issue_ready_base &&
-      (!int_rs_issue_2_staged || !alu2_adapter_result_pending);
+      (!int_rs_issue_2_staged || !alu2_adapter_full);
 
   // ===========================================================================
   // MUL/DIV Pipeline: MUL_RS issue -> shim -> adapters -> CDB arbiter slots 1,2
@@ -2676,14 +2677,14 @@ module tomasulo_wrapper #(
   // Port 0's issue valid feeds the ALU shim and branch resolution. At a high
   // ready base port 0 issues from stage 2 when the ALU adapter is idle, the
   // staged packet is a non-writing conditional branch (not JALR), or a
-  // non-JALR writer spills through an idle ALU2 adapter with port 1 idle. The
+  // non-JALR writer spills into a free ALU2 slot with port 1 idle. The
   // kept registered part leaves the ready base for the last gate. This equals
   // the INT RS's issue valid with the recovery hold applied.
   (* keep = "true" *) logic int_rs_issue_staged_ready;
   assign int_rs_issue_staged_ready = int_rs_issue_staged && (!alu_adapter_result_pending ||
       (!int_rs_issue_is_jalr &&
        (!int_rs_issue_writes_cdb_hint ||
-        (!alu2_adapter_result_pending && !int_rs_issue_2_staged))));
+        (!alu2_adapter_full && !int_rs_issue_2_staged))));
 
   always_comb begin
     int_rs_issue_w = int_rs_issue_raw;
@@ -4540,12 +4541,12 @@ module tomasulo_wrapper #(
   // ===========================================================================
   // ALU CDB Adapter: result holding register between ALU and CDB arbiter
   // ===========================================================================
-  // The input valids are formed from stage2 with the pending bits last. With
-  // the ALU adapter idle, port 0's ready is the ready base, so its result
-  // valid is stage2's packet with the CDB-write hint. The ALU2 adapter takes
-  // a valid input only while idle, which leaves its port-0 select as
-  // alu2_input_from_port0 at a high ready base; either port's ready is then
-  // the ready base. The payload follows alu_result_via_alu2.
+  // The input valids are formed from stage2 with the adapter capacity bits
+  // last. With the ALU adapter idle, port 0's ready is the ready base, so its
+  // result valid is stage2's packet with the CDB-write hint. The two-entry
+  // ALU2 adapter takes a valid input while not full, which leaves its port-0
+  // select as alu2_input_from_port0 at a high ready base; either port's ready
+  // is then the ready base. The payload follows alu_result_via_alu2.
   logic alu_issue_staged_writes_cdb;
   logic alu2_issue_staged_writes_cdb;
   logic alu2_input_from_port0;
@@ -4567,7 +4568,7 @@ module tomasulo_wrapper #(
     alu_adapter_in.valid  = !alu_adapter_result_pending && int_rs_issue_ready_base &&
         alu_issue_staged_writes_cdb;
     alu2_adapter_in = alu_result_via_alu2 ? alu_shim_out : alu2_shim_out;
-    alu2_adapter_in.valid = !alu2_adapter_result_pending && int_rs_issue_ready_base &&
+    alu2_adapter_in.valid = !alu2_adapter_full && int_rs_issue_ready_base &&
         (alu2_input_from_port0 ? alu_issue_staged_writes_cdb : alu2_issue_staged_writes_cdb);
   end
 
@@ -4585,6 +4586,7 @@ module tomasulo_wrapper #(
       .o_held_value       (alu_adapter_held_value),
       .i_grant            (o_cdb_grant[0]),
       .o_result_pending   (alu_adapter_result_pending),
+      .o_result_full      (),
       .i_flush            (speculative_flush_all),
       .i_flush_en         (speculative_flush_en),
       .i_flush_tag        (i_flush_tag),
@@ -4609,14 +4611,12 @@ module tomasulo_wrapper #(
   );
 
   fu_cdb_adapter #(
-      // Pending gates alu2_adapter_in.valid, alu_result_via_alu2, and staged
-      // port-1 issue (empty stage2b refills emit no valid issue), so
-      // input-valid and pending are mutually exclusive. The held-payload write
-      // enable can omit grant-refill checks.
-      .ALLOW_GRANT_REFILL_PAYLOAD_WRITE(1'b0),
+      // Two-entry FIFO buffering on slot 7 so one held ALU2 result does not
+      // stall port-1 issue or port-0 spill-to-ALU2 execution.
+      .DEPTH(2),
       // The input tag follows the late port select; alu2_input_younger forms
       // the age compare from both ports' stage2 tags instead.
-      .INPUT_YOUNGER_PRECOMPUTED       (1'b1)
+      .INPUT_YOUNGER_PRECOMPUTED(1'b1)
   ) u_alu2_adapter (
       .i_clk              (i_clk),
       .i_rst_n            (i_rst_n),
@@ -4626,6 +4626,7 @@ module tomasulo_wrapper #(
       .o_held_value       (alu2_adapter_held_value),
       .i_grant            (o_cdb_grant[riscv_pkg::FU_ALU2]),
       .o_result_pending   (alu2_adapter_result_pending),
+      .o_result_full      (alu2_adapter_full),
       .i_flush            (speculative_flush_all),
       .i_flush_en         (speculative_flush_en),
       .i_flush_tag        (i_flush_tag),
@@ -4633,8 +4634,8 @@ module tomasulo_wrapper #(
   );
 
 `ifndef SYNTHESIS
-  // A pending adapter takes no input, which protects the ALU adapters'
-  // simplified payload write enables.
+  // A full adapter takes no input, which protects the ALU adapter's simplified
+  // payload write enable and prevents overwriting a held second ALU2 result.
 `ifdef FORMAL
   always_comb begin
 `else
@@ -4643,8 +4644,8 @@ module tomasulo_wrapper #(
     if (i_rst_n && sc_check_armed) begin
       p_alu_pending_blocks_payload_refill :
       assert (!(alu_adapter_result_pending && alu_adapter_in.valid));
-      p_alu2_pending_blocks_payload_refill :
-      assert (!(alu2_adapter_result_pending && alu2_adapter_in.valid));
+      p_alu2_full_blocks_payload_refill :
+      assert (!(alu2_adapter_full && alu2_adapter_in.valid));
     end
   end
 
@@ -4688,10 +4689,14 @@ module tomasulo_wrapper #(
       if (commit_bus.valid) begin
         p_commit_waits_for_held_alu2_result :
         assert (!(alu2_adapter_result_pending && alu2_adapter_to_arbiter.tag == commit_bus.tag));
+        p_commit_waits_for_held_alu2_slot1 :
+        assert (!(alu2_adapter_full && u_alu2_adapter.slot1_result.tag == commit_bus.tag));
       end
       if (commit_bus_2.valid) begin
         p_commit_2_waits_for_held_alu2_result :
         assert (!(alu2_adapter_result_pending && alu2_adapter_to_arbiter.tag == commit_bus_2.tag));
+        p_commit_2_waits_for_held_alu2_slot1 :
+        assert (!(alu2_adapter_full && u_alu2_adapter.slot1_result.tag == commit_bus_2.tag));
       end
 `endif
     end
@@ -4836,6 +4841,7 @@ module tomasulo_wrapper #(
         .o_held_value       (),
         .i_grant            (o_cdb_grant[riscv_pkg::FU_FP_MUL]),
         .o_result_pending   (vcfg_adapter_result_pending),
+        .o_result_full      (),
         .i_flush            (speculative_flush_all),
         .i_flush_en         (speculative_flush_en),
         .i_flush_tag        (i_flush_tag),
@@ -4916,6 +4922,7 @@ module tomasulo_wrapper #(
       .o_held_value       (),
       .i_grant            (o_cdb_grant[1]),
       .o_result_pending   (mul_adapter_result_pending),
+      .o_result_full      (),
       .i_flush            (speculative_flush_all),
       .i_flush_en         (speculative_flush_en),
       .i_flush_tag        (i_flush_tag),
@@ -4937,6 +4944,7 @@ module tomasulo_wrapper #(
       .o_held_value       (),
       .i_grant            (o_cdb_grant[2]),
       .o_result_pending   (div_adapter_result_pending),
+      .o_result_full      (),
       .i_flush            (speculative_flush_all),
       .i_flush_en         (speculative_flush_en),
       .i_flush_tag        (i_flush_tag),
@@ -5335,6 +5343,7 @@ module tomasulo_wrapper #(
       .o_held_value       (),
       .i_grant            (o_cdb_grant[3]),
       .o_result_pending   (mem_adapter_result_pending),
+      .o_result_full      (),
       .i_flush            (speculative_flush_all),
       .i_flush_en         (speculative_flush_en),
       .i_flush_tag        (i_flush_tag),
@@ -6268,6 +6277,7 @@ module tomasulo_wrapper #(
       .o_held_value       (),
       .i_grant            (o_cdb_grant[4]),
       .o_result_pending   (fp_adapter_result_pending),
+      .o_result_full      (),
       .i_flush            (speculative_flush_all),
       .i_flush_en         (speculative_flush_en),
       .i_flush_tag        (i_flush_tag),
@@ -6293,6 +6303,7 @@ module tomasulo_wrapper #(
       // Slot 6's grant is the pipeline's only while cpu_ooo presents nothing there.
       .i_grant            (o_cdb_grant[riscv_pkg::FU_FP_DIV] && !i_fu_complete_6.valid),
       .o_result_pending   (fp_pipe_adapter_result_pending),
+      .o_result_full      (),
       .i_flush            (speculative_flush_all),
       .i_flush_en         (speculative_flush_en),
       .i_flush_tag        (i_flush_tag),

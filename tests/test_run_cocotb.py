@@ -5128,6 +5128,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="fu_cdb_adapter",
         description="FU completion buffering, backpressure, and flush handling",
     ),
+    "fu_cdb_adapter_2e": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.fu_cdb_adapter.test_fu_cdb_adapter_2e",
+        hdl_toplevel_module="fu_cdb_adapter",
+        description=(
+            "Two-entry ALU2 CDB adapter fill, streaming, drain, live value capture, "
+            "and partial-flush compaction"
+        ),
+        unit_shard="g",
+        verilator_extra_args=("-GDEPTH=2",),
+    ),
     "fu_cdb_adapter_payload_no_refill": CocotbRunConfig(
         python_test_module=(
             "cocotb_tests.tomasulo.fu_cdb_adapter.test_fu_cdb_adapter_payload_no_refill"

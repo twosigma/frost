@@ -361,7 +361,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_sector", "bmc_value_stride"): 300,
     ("vec_sector", "cover_ff"): 780,
     ("vec_sector", "cover_stride"): 720,
-    ("coherent_local_atomic", "sc_bmc"): 3840,
+    ("coherent_local_atomic", "sc_bmc"): 5400,
     ("lq_capture", "coh_lq_capture16_prove"): 300,
     ("lq_units", "prove"): 180,
     ("lq_units", "cover"): 180,
@@ -1114,8 +1114,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rs_age_branch_selector", "sel_p1_d16_presplit_prove"): 120,
     ("rs_age_branch_selector", "cover"): 90,
     ("rs_int_stage_admission", "prove"): 90,
-    ("rs_int_stage_admission", "bmc"): 1200,
-    ("rs_int_stage_admission", "cover"): 240,
+    ("rs_int_stage_admission", "bmc"): 1500,
+    ("rs_int_stage_admission", "cover"): 300,
     ("rs_mem_onehot", "select_prove"): 1800,
     ("rs_mem_onehot", "raw_bmc"): 1800,
     ("rs_mem_onehot", "raw_export_bmc"): 1800,
@@ -1412,7 +1412,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("store_completion_cofactor", "cover"): 180,
     ("coherent_hart_cache", "coh_hart_snapshot_bmc"): 3060,
     ("tomasulo_wrapper", "bmc"): 3060,
-    ("coherent_local_atomic", "sc_cover"): 3060,
+    ("coherent_local_atomic", "sc_cover"): 3300,
     ("coherence_store_boundary", "cover_probe_kept_other"): 2880,
     ("store_wbuf", "bmc"): 2580,
     ("vec_fixed_mul_div_equiv", "div_bmc"): 420,
@@ -4611,7 +4611,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rs_int_stage_admission.sby",
-        "Decoupled INT stage-2 admission and CDB-adapter handoff: unbounded pending=0 equivalence, "
+        "Decoupled INT stage-2 admission and CDB-adapter handoff: unbounded equivalence with space in both adapters, "
         "adapter no-overwrite and JALR/conditional invariants, two-stage conservation BMC, and "
         "reachability covers across empty refills, conditional bypass, B2B holds, and wrap flushes",
         tasks=("prove", "bmc", "cover"),
@@ -4702,6 +4702,18 @@ FORMAL_TARGETS = [
             "cover_precomputed",
             "bmc_always_granted",
             "cover_always_granted",
+        ),
+    ),
+    FormalTarget(
+        "fu_cdb_adapter_2e.sby",
+        "Two-entry ALU2 CDB adapter FIFO equivalence, live capture, partial-flush compaction and tag reuse",
+        tasks=(
+            "prove",
+            "bmc",
+            "cover",
+            "prove_precomputed",
+            "bmc_precomputed",
+            "cover_precomputed",
         ),
     ),
     FormalTarget(
@@ -10728,6 +10740,10 @@ SBY_TASKS = [
     (
         "cover_no_refill",
         "Cover checking without grant refill, as the FP pipe's adapter",
+    ),
+    (
+        "prove_precomputed",
+        "Unbounded proof with a precomputed age compare, as the second ALU's adapter",
     ),
     (
         "bmc_precomputed",

@@ -748,6 +748,7 @@ def test_scalar_replay_matches_elaborated_cpu(tmp_path: Path) -> None:
         check(cell(wrapper, adapter), REGISTER_OUTPUT=0)
     for adapter in ("u_mul_adapter", "u_mem_adapter"):
         check(cell(wrapper, adapter), ALWAYS_GRANTED=1)
+    check(cell(wrapper, "u_alu2_adapter"), DEPTH=model.ALU2_DEPTH)
     shim = cell(wrapper, "u_muldiv_shim")
     check(
         shim,

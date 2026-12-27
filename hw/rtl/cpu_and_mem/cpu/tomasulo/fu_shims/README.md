@@ -35,14 +35,11 @@ The wrapper instantiates two copies on the dual-issue INT RS: `u_alu_shim` on
 issue port 0 (CDB slot `FU_ALU`) and `u_alu2_shim` on port 1 (`FU_ALU2`). The
 ALU is single-cycle and has no multiplier or divider; M-extension operations
 go to `int_muldiv_shim`, and the shim asserts in simulation that none arrive
-here. The tag travels with the data and `o_fu_busy` is tied low. Adapter
-back-pressure blocks writes to a pending adapter while permitting empty
-stage-2 refills on both ports and non-writing conditional branch issue on port
-0: a pending ALU2 adapter stalls port 1 only while stage 2b holds a packet,
-and while the ALU adapter is pending, port 0 presents either a non-writing
-conditional branch (which writes neither adapter) or a non-`JALR` writer whose
-result passes through the idle ALU2 adapter with port 1 empty
-(tomasulo_wrapper README). Each shim's result
+here. The tag travels with the data and `o_fu_busy` is tied low. A full
+ALU2 adapter blocks staged port-1 issue. When the ALU adapter is pending,
+port 0 can send a non-`JALR` result to ALU2 if that adapter has space and
+port 1 is empty. Empty slots can refill and port 0 can resolve non-writing
+conditional branches even with both adapters full. Each shim's result
 also goes to INT_RS, MEM_RS and MUL_RS. While early wakeup is admitted, an
 operation can issue on that result in the same cycle (reservation station
 README, back-to-back wakeup). The result remains exported while the wrapper defers consuming these lanes

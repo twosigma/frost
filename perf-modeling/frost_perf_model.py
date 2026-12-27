@@ -4273,6 +4273,7 @@ MemoryHierarchy = CpuTopMemoryHierarchy
 # then the product pipeline (int_muldiv_shim) feeds the registered CDB.
 SELECT_TO_LAUNCH = 1
 CDB_REGISTER = 1
+ALU2_DEPTH = 2
 MUL_DEPTH = 5
 MULH_DEPTH = 6
 MULW_DEPTH = 2
@@ -4416,7 +4417,7 @@ class FrostPipeline:
         self._early_ready_ids: set[int] = set()
         self._early_mem_ready_ids: set[int] = set()
         self.alu_stage: list[RobEntry | None] = [None, None]
-        self.alu_pending: list[RobEntry | None] = [None, None]
+        self.alu_pending: list[deque[RobEntry]] = [deque(), deque()]
         self.alu_ready = (True, True)
         self._alu_wakeups: set[int] = set()
         self._early_product: int | None = None
@@ -5071,17 +5072,18 @@ class FrostPipeline:
         """Move stage 2 to the two ALU adapters using their registered occupancy."""
         first, second = self.alu_stage
         held, held2 = self.alu_pending
+        second_full = len(held2) == ALU2_DEPTH
         jalr = first is not None and first.op.instruction & 127 == 0x67
-        # tomasulo_wrapper.alu_result_via_alu2: port 0 may borrow an idle
+        # tomasulo_wrapper.alu_result_via_alu2: port 0 may borrow space in the
         # second adapter when port 1 has no packet. JALR cannot spill.
-        spill = held is not None and held2 is None and second is None and not jalr
+        spill = bool(held) and not second_full and second is None and not jalr
         # Stage admission is independent of the next packet's needs. An
         # empty port can refill under pressure. A resident branch without
         # a link does not need a result slot.
         no_result = first is not None and first.op.kind == "branch" and not jalr
         self.alu_ready = (
-            first is None or held is None or no_result or spill,
-            second is None or held2 is None,
+            first is None or not held or no_result or spill,
+            second is None or not second_full,
         )
         self._alu_wakeups.clear()
         if self.loop.cycle < self.recovery_hold_until:
@@ -5106,7 +5108,7 @@ class FrostPipeline:
                 self.loop.after(1, lambda entry=entry: self._mark_done(entry))
                 self.stats["branches_without_cdb"] += 1
             else:
-                self.alu_pending[1 if spill else port] = entry
+                self.alu_pending[1 if spill else port].append(entry)
 
     def _scalar_cdb(self) -> None:
         """Grant MUL, MEM, ALU, ALU2 in order. Broadcast on the next edge."""
@@ -5141,13 +5143,13 @@ class FrostPipeline:
                 self._early_product = tag
                 self.stats["early_product_tokens"] += 1
         self._load_was_staged = load is not None
-        for port, entry in enumerate(self.alu_pending):
-            if entry is None:
+        for pending in self.alu_pending:
+            if not pending:
                 continue
             if granted == self.config.cdb_width:
                 self.stats["cdb_contention"] += 1
                 continue
-            self.alu_pending[port] = None
+            entry = pending.popleft()
             granted += 1
             self.loop.after(CDB_REGISTER, lambda entry=entry: self._mark_done(entry))
         self._registered_cdb_count = granted
@@ -5787,6 +5789,7 @@ def run_instruction_stream(
         "carryless_multiply_select_to_wakeup_cycles": instruction_execution_cycles(
             0x0A001033
         ),
+        "alu2_depth": ALU2_DEPTH,
         "multiply_credits": MUL_CREDITS,
         "instruction_provider_hit_cycles": 1,
         "instruction_provider_lines": config.normal_fetch_lines,

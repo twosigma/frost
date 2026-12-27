@@ -19,7 +19,7 @@
 // MODE 0 (prove): Unbounded combinational proof with zero assumptions over
 //   the decoupled INT admission, staged-ready, ALU2 spill, and adapter-input
 //   equations:
-//   - pending0=0 && pending1=0 equivalence against adapter-coupled readiness
+//   - pending0=0 && full1=0 equivalence against adapter-coupled readiness
 //   - port-0 valid identity (int_rs_issue_w.valid == o_issue.valid & !hold)
 //   - JALR exclusion from bypass and spill while the ALU adapter is pending
 //   - pure conditional bypass without adapter writes
@@ -47,7 +47,7 @@ module rs_int_stage_admission_formal #(
     input logic i_wr1,
     input logic i_is_jalr0,
     input logic i_pending0,
-    input logic i_pending1,
+    input logic i_full1,
     input riscv_pkg::fu_complete_t i_alu_shim_payload,
     input riscv_pkg::fu_complete_t i_alu2_shim_payload,
     // MODE 1 sequential inputs
@@ -104,13 +104,12 @@ module rs_int_stage_admission_formal #(
     wire base = i_rs_fu_ready && !i_backend_recovery_hold;
 
     // Decoupled INT admission equations (matching tomasulo_wrapper.sv).
-    wire alu_result_via_alu2 = i_pending0 && !i_pending1 && i_v0 && i_wr0 && !i_is_jalr0 && !i_v1;
+    wire alu_result_via_alu2 = i_pending0 && !i_full1 && i_v0 && i_wr0 && !i_is_jalr0 && !i_v1;
     wire port0_admit_ready = !i_v0 || !i_pending0 ||
-        (!i_is_jalr0 && (!i_wr0 || (!i_pending1 && !i_v1)));
+        (!i_is_jalr0 && (!i_wr0 || (!i_full1 && !i_v1)));
     wire ready0 = base && port0_admit_ready;
-    wire ready1 = base && (!i_v1 || !i_pending1);
-    wire staged_ready0 = i_v0 && (!i_pending0 ||
-        (!i_is_jalr0 && (!i_wr0 || (!i_pending1 && !i_v1))));
+    wire ready1 = base && (!i_v1 || !i_full1);
+    wire staged_ready0 = i_v0 && (!i_pending0 || (!i_is_jalr0 && (!i_wr0 || (!i_full1 && !i_v1))));
     wire issue0_raw_valid = i_v0 && ready0;
     wire issue0_w_valid = base && staged_ready0;
     wire issue1_raw_valid = i_v1 && ready1;
@@ -131,23 +130,23 @@ module rs_int_stage_admission_formal #(
       alu_in = alu_shim;
       alu_in.valid = !i_pending0 && base && alu_writes;
       alu2_in = alu_result_via_alu2 ? alu_shim : alu2_shim;
-      alu2_in.valid = !i_pending1 && base && (alu2_from_p0 ? alu_writes : alu2_writes);
+      alu2_in.valid = !i_full1 && base && (alu2_from_p0 ? alu_writes : alu2_writes);
     end
 
-    // Reference adapter-coupled equations (pending0 == 0 && pending1 == 0).
-    wire ref_via_alu2 = !i_pending1 && i_pending0 && !i_is_jalr0 && !(i_v1 && base);
+    // Reference adapter-coupled equations (pending0 == 0 && full1 == 0).
+    wire ref_via_alu2 = !i_full1 && i_pending0 && !i_is_jalr0 && !(i_v1 && base);
     wire ref_ready0 = base && (!i_pending0 || ref_via_alu2);
-    wire ref_ready1 = base && !i_pending1;
-    wire ref_staged_ready0 = i_v0 && (!i_pending0 || (!i_pending1 && !i_is_jalr0 && !i_v1));
+    wire ref_ready1 = base && !i_full1;
+    wire ref_staged_ready0 = i_v0 && (!i_pending0 || (!i_full1 && !i_is_jalr0 && !i_v1));
     wire ref_issue0_w_valid = base && ref_staged_ready0;
     wire ref_issue1_w_valid = i_backend_recovery_hold ? 1'b0 : (i_v1 && ref_ready1);
     wire ref_alu_in_valid = !i_pending0 && base && alu_writes;
-    wire ref_alu2_in_valid = !i_pending1 && base &&
+    wire ref_alu2_in_valid = !i_full1 && base &&
         ((i_pending0 && !i_is_jalr0 && !i_v1) ? alu_writes : alu2_writes);
 
     always_comb begin
-      // 1. Exact equivalence whenever both adapters are idle (pending0 == 0 && pending1 == 0).
-      if (!i_pending0 && !i_pending1) begin
+      // 1. Exact equivalence whenever both adapters have space (pending0 == 0 && full1 == 0).
+      if (!i_pending0 && !i_full1) begin
         p_pending0_ready_equiv : assert (ready0 == ref_ready0 && ready1 == ref_ready1);
         p_pending0_issue_equiv :
         assert (issue0_w_valid == ref_issue0_w_valid && issue1_w_valid == ref_issue1_w_valid);
@@ -159,7 +158,7 @@ module rs_int_stage_admission_formal #(
       // 2. Port-0 and port-1 valid identities and empty-stage quietness.
       p_p0_valid_identity :
       assert (issue0_w_valid == (issue0_raw_valid && !i_backend_recovery_hold));
-      p_p1_valid_identity : assert (issue1_w_valid == (i_v1 && base && !i_pending1));
+      p_p1_valid_identity : assert (issue1_w_valid == (i_v1 && base && !i_full1));
       p_empty_stage_emits_nothing : assert ((i_v0 || !issue0_w_valid) && (i_v1 || !issue1_w_valid));
       p_empty_stage_admits_on_base :
       assert ((!(base && !i_v0) || ready0) && (!(base && !i_v1) || ready1));
@@ -172,7 +171,7 @@ module rs_int_stage_admission_formal #(
 
       // 4. Adapter no-overwrite and spill packet coherence.
       p_no_alu_overwrite : assert (!(i_pending0 && alu_in.valid));
-      p_no_alu2_overwrite : assert (!(i_pending1 && alu2_in.valid));
+      p_no_alu2_overwrite : assert (!(i_full1 && alu2_in.valid));
       p_spill_complete_cover : assert (!(i_pending0 && alu_shim.valid) || alu_result_via_alu2);
       p_spill_port1_idle_and_exact :
       assert (!alu_result_via_alu2 || (!alu2_shim.valid && alu2_in == alu_shim));
@@ -209,16 +208,15 @@ module rs_int_stage_admission_formal #(
     riscv_pkg::fu_complete_t alu_shim_out, alu2_shim_out;
     riscv_pkg::fu_complete_t alu_adapter_in, alu2_adapter_in;
     riscv_pkg::fu_complete_t alu_to_arb, alu2_to_arb;
-    logic pending0, pending1;
+    logic pending0, pending1, full1;
 
     (* anyconst *) logic [TagW-1:0] f_watched;
 
-    wire alu_result_via_alu2 = pending0 && !pending1 && v0 && wr0 && !is_jalr0 && !v1;
-    wire port0_admit_ready = !v0 || !pending0 || (!is_jalr0 && (!wr0 || (!pending1 && !v1)));
+    wire alu_result_via_alu2 = pending0 && !full1 && v0 && wr0 && !is_jalr0 && !v1;
+    wire port0_admit_ready = !v0 || !pending0 || (!is_jalr0 && (!wr0 || (!full1 && !v1)));
     wire int_rs_fu_ready = base && port0_admit_ready;
-    wire int_rs_fu_ready_2 = base && (!v1 || !pending1);
-    wire int_rs_issue_staged_ready = v0 && (!pending0 ||
-        (!is_jalr0 && (!wr0 || (!pending1 && !v1))));
+    wire int_rs_fu_ready_2 = base && (!v1 || !full1);
+    wire int_rs_issue_staged_ready = v0 && (!pending0 || (!is_jalr0 && (!wr0 || (!full1 && !v1))));
 
     always_comb begin
       issue_w = issue_raw;
@@ -238,7 +236,7 @@ module rs_int_stage_admission_formal #(
       alu_adapter_in = alu_shim_out;
       alu_adapter_in.valid = !pending0 && base && alu_issue_staged_writes_cdb;
       alu2_adapter_in = alu_result_via_alu2 ? alu_shim_out : alu2_shim_out;
-      alu2_adapter_in.valid = !pending1 && base &&
+      alu2_adapter_in.valid = !full1 && base &&
           (alu2_input_from_port0 ? alu_issue_staged_writes_cdb : alu2_issue_staged_writes_cdb);
     end
 
@@ -382,6 +380,7 @@ module rs_int_stage_admission_formal #(
         .o_held_value(),
         .i_grant(i_grant_alu),
         .o_result_pending(pending0),
+        .o_result_full(),
         .i_flush(i_flush_all),
         .i_flush_en(i_flush_en),
         .i_flush_tag(i_flush_tag),
@@ -389,7 +388,7 @@ module rs_int_stage_admission_formal #(
     );
 
     fu_cdb_adapter #(
-        .ALLOW_GRANT_REFILL_PAYLOAD_WRITE(1'b0),
+        .DEPTH(2),
         .INPUT_YOUNGER_PRECOMPUTED(1'b1)
     ) u_alu2_adapter (
         .i_clk(i_clk),
@@ -400,6 +399,7 @@ module rs_int_stage_admission_formal #(
         .o_held_value(),
         .i_grant(i_grant_alu2),
         .o_result_pending(pending1),
+        .o_result_full(full1),
         .i_flush(i_flush_all),
         .i_flush_en(i_flush_en),
         .i_flush_tag(i_flush_tag),
@@ -463,9 +463,17 @@ module rs_int_stage_admission_formal #(
     wire in_stage2 = v0 && (issue_raw.rob_tag == f_watched);
     wire in_stage2b = v1 && (issue_2_raw.rob_tag == f_watched);
     wire in_alu_adp = pending0 && (alu_to_arb.tag == f_watched);
-    wire in_alu2_adp = pending1 && (alu2_to_arb.tag == f_watched);
+    // The back slot captures the last accepted tag. Its contents matter
+    // only at occupancy two. The adapter proof checks the stored payload.
+    logic [TagW-1:0] back_tag_q;
+    always_ff @(posedge i_clk) begin
+      if (alu2_adapter_in.valid) back_tag_q <= alu2_adapter_in.tag;
+    end
+    wire in_front = pending1 && (alu2_to_arb.tag == f_watched);
+    wire in_back = full1 && (back_tag_q == f_watched);
+    wire in_alu2_adp = in_front || in_back;
 
-    wire [4:0] loc_vec = {in_alu2_adp, in_alu_adp, in_stage2b, in_stage2, in_rs};
+    wire [5:0] loc_vec = {in_front, in_back, in_alu_adp, in_stage2b, in_stage2, in_rs};
     wire watched_present = |loc_vec;
 
     wire watched_killed = i_flush_all || (i_flush_en && is_younger(
@@ -508,7 +516,7 @@ module rs_int_stage_admission_formal #(
 
     always_comb begin
       if (f_past_valid && i_rst_n) begin
-        // Exact conservation and mutual exclusion across all five storage sites.
+        // Exact conservation and mutual exclusion across all six storage sites.
         p_adm_watched_onehot0 : assert ($onehot0(loc_vec));
         p_adm_watched_conserved :
         assert (watched_present == f_live_q && f_live_q == f_live_mask_q[f_watched]);
@@ -522,7 +530,7 @@ module rs_int_stage_admission_formal #(
         assert (!(f_live_q && f_is_jalr_q) || (!in_stage2b && !in_alu2_adp));
         // Adapter no-overwrite and spill coherence.
         p_adm_no_alu_overwrite : assert (!(pending0 && alu_adapter_in.valid));
-        p_adm_no_alu2_overwrite : assert (!(pending1 && alu2_adapter_in.valid));
+        p_adm_no_alu2_overwrite : assert (!(full1 && alu2_adapter_in.valid));
         p_adm_issue_valid_exact :
         assert (issue_w.valid == (issue_raw.valid && !i_backend_recovery_hold));
         p_adm_spill_cover : assert (!(pending0 && alu_shim_out.valid) || alu_result_via_alu2);
@@ -588,7 +596,7 @@ module rs_int_stage_admission_formal #(
         v0 && wr0 && b2b_exp_admitted[0] &&
         (b2b_exp_tag[0*TagW+:TagW] == f_watched_src1_tag_q) &&
         (issue_raw.rob_tag == f_watched_src1_tag_q) &&
-        base && pending0 && pending1 && !int_rs_fu_ready &&
+        base && pending0 && full1 && !int_rs_fu_ready &&
         !v1 && int_rs_fu_ready_2 &&
         !i_cdb.valid && !i_cdb_2.valid && (i_repair_valid == '0) &&
         (alu_shim_out.value[riscv_pkg::XLEN-1:0] != f_watched_disp_src1_val_q);
@@ -619,6 +627,9 @@ module rs_int_stage_admission_formal #(
     end
     always @(posedge i_clk) begin
       if (f_past_valid && i_rst_n && $past(i_rst_n)) begin
+        c_adm_spill_to_back :
+        cover (pending1 && !full1 && alu_result_via_alu2 && alu2_adapter_in.valid &&
+               !i_grant_alu2 && !i_flush_all && !i_flush_en);
         c_adm_empty_p0_refill_both_pending :
         cover ($past(
             !v0 && pending0 && pending1 && !issue_w.valid && !i_flush_all && !i_flush_en

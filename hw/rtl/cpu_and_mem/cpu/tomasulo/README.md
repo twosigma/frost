@@ -51,7 +51,7 @@ badges identify allocation and store-retirement connections.
 | [`load_queue/`](load_queue/README.md) | Loads, L0 cache, MMIO, LR/AMO |
 | [`store_queue/`](store_queue/README.md) | Stores, store-to-load forwarding, drain to memory |
 | [`cdb_arbiter/`](cdb_arbiter/README.md) | Two-lane CDB priority arbiter |
-| [`fu_cdb_adapter/`](fu_cdb_adapter/README.md) | One-entry holding register per FU slot |
+| [`fu_cdb_adapter/`](fu_cdb_adapter/README.md) | Per-FU holding buffer (two-entry FIFO on ALU2, one-entry on all other slots) |
 | [`fu_shims/`](fu_shims/README.md) | Adapters from RS issue ports to the functional units |
 
 Some blocks split out helper modules, such as `rob_serializer` and

@@ -14,6 +14,7 @@
 
 """Tomasulo wrapper tests with SPLIT_RS_DISPATCH=1, as used by cpu_ooo."""
 
+from collections import Counter
 from typing import Any
 
 import cocotb
@@ -35,6 +36,9 @@ from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_model import (
     FU_MEM,
     FU_MUL,
     FuComplete,
+)
+from cocotb_tests.tomasulo.fu_cdb_adapter.fu_cdb_adapter_interface import (
+    unpack_fu_complete,
 )
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
     AllocationRequest,
@@ -1770,3 +1774,301 @@ async def test_held_jalr_link_at_head_next(dut: Any) -> None:
 async def test_split_payload_and_live_counters(dut: Any) -> None:
     """Check both payload muxes and the positive control for disabled profiling."""
     await check_wrapper_ports(await setup_test(dut), split=True, enabled=True)
+
+
+@cocotb.test()
+async def test_alu2_two_entry_buffer_fill_b2b_and_drain(dut: Any) -> None:
+    """ALU2 absorbs a second port-1 writer while holding one result and wakes a B2B consumer."""
+    dut_if = await setup_test(dut)
+    dut_if.set_commit_hold(True)
+    dut_if.set_fu_ready(RS_INT, False)
+
+    # Allocate tags for: 2 MUL/MEM blockers per cycle, 2 ALU/ALU2 pair 1, 2 ALU/ALU2 pair 2,
+    # and a dependent consumer of the second ALU2 result.
+    mul_tags = [
+        await dut_if.dispatch(AllocationRequest(pc=0x1000 + 4 * i)) for i in range(4)
+    ]
+    mem_tags = [
+        await dut_if.dispatch(AllocationRequest(pc=0x1100 + 4 * i)) for i in range(4)
+    ]
+    a0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2000))
+    b0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2004))
+    b1_tag = await dut_if.dispatch(AllocationRequest(pc=0x2008))
+    dep_tag = await dut_if.dispatch(AllocationRequest(pc=0x200C))
+
+    # Dispatch a0 (ALU0) and b0 (ALU2) so both issue together while MUL+MEM take both CDB lanes.
+    dut_if.drive_split_rs_dispatch(
+        RS_INT,
+        rob_tag=a0_tag,
+        op=0,
+        src1_ready=True,
+        src1_value=0x1000,
+        src2_ready=True,
+        src2_value=0x11,
+        src3_ready=True,
+    )
+    await step_and_clear_dispatch(dut_if)
+    dut_if.drive_split_rs_dispatch(
+        RS_INT,
+        rob_tag=b0_tag,
+        op=0,
+        src1_ready=True,
+        src1_value=0x2000,
+        src2_ready=True,
+        src2_value=0x22,
+        src3_ready=True,
+    )
+    await step_and_clear_dispatch(dut_if)
+    # b1 waits in INT_RS to refill port 1 as soon as b0 issues; dep depends on b1.
+    dut_if.drive_split_rs_dispatch(
+        RS_INT,
+        rob_tag=b1_tag,
+        op=0,
+        src1_ready=True,
+        src1_value=0x3000,
+        src2_ready=True,
+        src2_value=0x33,
+        src3_ready=True,
+    )
+    await step_and_clear_dispatch(dut_if)
+    dut_if.drive_split_rs_dispatch(
+        RS_INT,
+        rob_tag=dep_tag,
+        op=0,
+        src1_ready=False,
+        src1_tag=b1_tag,
+        src2_ready=True,
+        src2_value=0x0100,
+        src3_ready=True,
+    )
+    await step_and_clear_dispatch(dut_if)
+
+    # Enable INT issue while MUL and MEM occupy both CDB lanes for two cycles:
+    # cycle 0: a0 + b0 issue, both lose -> alu_adapter holds a0, alu2_adapter occ=1 (holds b0),
+    #          b1 loads into stage2b because alu2_adapter_full is still 0.
+    # cycle 1: MUL + MEM block again; port 1 issues b1 into alu2_adapter slot1 (occ=2 -> full=1!)
+    #          while dep wakes up via port-1 B2B!
+    dut_if.set_fu_ready(RS_INT, True)
+    saw_occ1_ready = False
+    saw_occ2_full = False
+    b1_cdb_delivered = False
+    dep_issued_before_b1_cdb = False
+    cdb_counts: Counter[int] = Counter()
+    tracked_tags = {a0_tag, b0_tag, b1_tag, dep_tag}
+
+    def sample_cycle() -> None:
+        nonlocal b1_cdb_delivered, dep_issued_before_b1_cdb
+        for cdb in read_cdb_lanes(dut):
+            if cdb.valid and cdb.tag in tracked_tags:
+                cdb_counts[cdb.tag] += 1
+        if (
+            int(dut.int_rs_issue_cdb_valid.value)
+            and int(dut.int_rs_issue_cdb_tag.value) == b1_tag
+        ) or (
+            int(dut.int_rs_issue_cdb_2_valid.value)
+            and int(dut.int_rs_issue_cdb_2_tag.value) == b1_tag
+        ):
+            b1_cdb_delivered = True
+        p0_out = unpack_fu_complete(int(dut.alu_shim_out.value))
+        p1_out = unpack_fu_complete(int(dut.alu2_shim_out.value))
+        if not b1_cdb_delivered and (
+            (p0_out.valid and p0_out.tag == dep_tag)
+            or (p1_out.valid and p1_out.tag == dep_tag)
+        ):
+            dep_issued_before_b1_cdb = True
+
+    for cyc in range(4):
+        if cyc < 3:
+            dut_if.drive_fu_complete(FU_MUL, tag=mul_tags[cyc], value=0x5000 + cyc)
+            dut_if.drive_fu_complete(FU_MEM, tag=mem_tags[cyc], value=0x6000 + cyc)
+        else:
+            dut_if.clear_fu_complete(FU_MUL)
+            dut_if.clear_fu_complete(FU_MEM)
+        await Timer(1, unit="ps")
+        sample_cycle()
+        if int(dut.alu2_adapter_result_pending.value) and not int(
+            dut.alu2_adapter_full.value
+        ):
+            assert int(dut.int_rs_fu_ready_2.value), (
+                "port 1 must remain ready at ALU2 occupancy 1"
+            )
+            saw_occ1_ready = True
+        if int(dut.alu2_adapter_full.value):
+            staged = int(dut.int_rs_issue_2_staged.value)
+            assert int(dut.int_rs_fu_ready_2.value) == 1 - staged
+            assert not unpack_fu_complete(int(dut.alu2_adapter_in.value)).valid
+            saw_occ2_full = True
+        await dut_if.step()
+
+    dut_if.clear_fu_complete(FU_MUL)
+    dut_if.clear_fu_complete(FU_MEM)
+    for _ in range(10):
+        await Timer(1, unit="ps")
+        sample_cycle()
+        await dut_if.step()
+
+    assert saw_occ1_ready, "never observed ALU2 occupancy 1 with port 1 ready"
+    assert saw_occ2_full, "never observed ALU2 occupancy 2 (buffer full)"
+    assert b1_cdb_delivered, "b1 never reached INT RS on the registered CDB by drain"
+    assert dep_issued_before_b1_cdb, (
+        "dependent op did not issue via back-to-back wakeup before registered b1 delivery"
+    )
+    for tag, exp in (
+        (a0_tag, 0x1011),
+        (b0_tag, 0x2022),
+        (b1_tag, 0x3033),
+        (dep_tag, 0x3133),
+    ):
+        assert cdb_counts[tag] == 1, (
+            f"ROB tag {tag} broadcast {cdb_counts[tag]} times (expected 1)"
+        )
+        assert dut_if.rob_entry_done(tag), f"ROB tag {tag} did not complete"
+        got = await dut_if.read_rob_entry_value(tag)
+        assert got == exp, f"ROB tag {tag}: got {got:#x}, expected {exp:#x}"
+    cocotb.log.info("=== ALU2 two-entry fill, B2B wakeup, and drain passed ===")
+
+
+@cocotb.test()
+async def test_alu2_two_entry_partial_flush_slot_matrix(dut: Any) -> None:
+    """Partial flush at ALU2 occupancy 2 kills slot0 only, slot1 only, both, or neither."""
+    # Mode selects which of the two buffered ALU2 entries (younger vs older relative to branch)
+    # are placed after the branch cut in the ROB.
+    for mode in ("kill_slot1_only", "kill_slot0_only", "kill_both", "keep_both"):
+        dut_if = await setup_test(dut)
+        dut_if.set_commit_hold(True)
+        dut_if.set_fu_ready(RS_INT, False)
+
+        mul_tags = [
+            await dut_if.dispatch(AllocationRequest(pc=0x1000 + 4 * i))
+            for i in range(6)
+        ]
+        mem_tags = [
+            await dut_if.dispatch(AllocationRequest(pc=0x1100 + 4 * i))
+            for i in range(6)
+        ]
+
+        # Build ROB order around a checkpointed branch to test every kill mask:
+        # For kill_slot0_only, give the younger op ready operands first so it
+        # enters slot0 before the older op (which waits 1 cycle) enters slot1.
+        cp_id = int(dut.o_checkpoint_alloc_id.value)
+        if mode == "kill_slot1_only":
+            a0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2000))
+            s0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2004))
+            br_tag = await dut_if.dispatch(
+                AllocationRequest(pc=0x2008, is_branch=True), checkpoint_save=True
+            )
+            s1_tag = await dut_if.dispatch(AllocationRequest(pc=0x200C))
+            exp_survive = {a0_tag: 0x1001, s0_tag: 0x2002}
+            exp_killed = {s1_tag}
+        elif mode == "kill_slot0_only":
+            a0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2000))
+            s1_tag = await dut_if.dispatch(AllocationRequest(pc=0x2004))
+            br_tag = await dut_if.dispatch(
+                AllocationRequest(pc=0x2008, is_branch=True), checkpoint_save=True
+            )
+            s0_tag = await dut_if.dispatch(AllocationRequest(pc=0x200C))
+            exp_survive = {a0_tag: 0x1001, s1_tag: 0x3003}
+            exp_killed = {s0_tag}
+        elif mode == "kill_both":
+            a0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2000))
+            br_tag = await dut_if.dispatch(
+                AllocationRequest(pc=0x2004, is_branch=True), checkpoint_save=True
+            )
+            s0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2008))
+            s1_tag = await dut_if.dispatch(AllocationRequest(pc=0x200C))
+            exp_survive = {a0_tag: 0x1001}
+            exp_killed = {s0_tag, s1_tag}
+        else:
+            a0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2000))
+            s0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2004))
+            s1_tag = await dut_if.dispatch(AllocationRequest(pc=0x2008))
+            br_tag = await dut_if.dispatch(
+                AllocationRequest(pc=0x200C, is_branch=True), checkpoint_save=True
+            )
+            exp_survive = {a0_tag: 0x1001, s0_tag: 0x2002, s1_tag: 0x3003}
+            exp_killed = set()
+
+        # Dispatch a0 (ALU0) and s0 (ALU2 slot0) ready immediately; dispatch s1
+        # one cycle later (after s0 enters stage2b) so s0 is guaranteed to enter
+        # slot0 and s1 enters slot1 even when s0 is younger than s1.
+        for tag, base in ((a0_tag, 0x1000), (s0_tag, 0x2000)):
+            dut_if.drive_split_rs_dispatch(
+                RS_INT,
+                rob_tag=tag,
+                op=0,
+                src1_ready=True,
+                src1_value=base,
+                src2_ready=True,
+                src2_value=1 if tag == a0_tag else 2,
+                src3_ready=True,
+            )
+            await step_and_clear_dispatch(dut_if)
+
+        # Let a0 and s0 move into stage2 / stage2b, while MUL+MEM block CDB.
+        dut_if.set_fu_ready(RS_INT, True)
+        dut_if.drive_fu_complete(FU_MUL, tag=mul_tags[0], value=0x7000)
+        dut_if.drive_fu_complete(FU_MEM, tag=mem_tags[0], value=0x8000)
+        await dut_if.step()
+
+        # Now dispatch s1 ready; it loads into stage2b as s0 issues into slot0.
+        dut_if.drive_split_rs_dispatch(
+            RS_INT,
+            rob_tag=s1_tag,
+            op=0,
+            src1_ready=True,
+            src1_value=0x3000,
+            src2_ready=True,
+            src2_value=3,
+            src3_ready=True,
+        )
+        dut_if.drive_fu_complete(FU_MUL, tag=mul_tags[1], value=0x7001)
+        dut_if.drive_fu_complete(FU_MEM, tag=mem_tags[1], value=0x8001)
+        await dut_if.step()
+        dut_if.clear_split_rs_dispatch()
+
+        # Wait until alu2_adapter_full == 1 (slot0=s0, slot1=s1) while MUL+MEM block.
+        for cyc in range(2, 6):
+            dut_if.drive_fu_complete(FU_MUL, tag=mul_tags[cyc], value=0x7000 + cyc)
+            dut_if.drive_fu_complete(FU_MEM, tag=mem_tags[cyc], value=0x8000 + cyc)
+            await Timer(1, unit="ps")
+            if int(dut.alu2_adapter_full.value):
+                break
+            await dut_if.step()
+        assert int(dut.alu2_adapter_full.value), f"[{mode}] ALU2 did not reach full=1"
+        front_pkt = unpack_fu_complete(int(dut.u_alu2_adapter.held_result.value))
+        back_pkt = unpack_fu_complete(int(dut.u_alu2_adapter.slot1_result.value))
+        assert front_pkt.tag == s0_tag and back_pkt.tag == s1_tag, (
+            f"[{mode}] unexpected slot order before flush: "
+            f"front={front_pkt.tag} (exp {s0_tag}), back={back_pkt.tag} (exp {s1_tag})"
+        )
+
+        # Release CDB blockers and apply partial flush at br_tag.
+        dut_if.clear_fu_complete(FU_MUL)
+        dut_if.clear_fu_complete(FU_MEM)
+        dut_if.drive_branch_update(
+            BranchUpdate(tag=br_tag, taken=True, target=0x9000, mispredicted=True)
+        )
+        dut.i_flush_en.value = 1
+        dut.i_flush_tag.value = br_tag
+        dut.i_early_recovery_flush.value = 1
+        dut_if.drive_checkpoint_restore(cp_id)
+        await dut_if.step()
+        dut_if.clear_branch_update()
+        dut_if.clear_flush_en()
+        dut.i_early_recovery_flush.value = 0
+        dut_if.clear_checkpoint_restore()
+
+        # Drain remaining valid entries and verify zero stale broadcasts of killed tags.
+        for _ in range(8):
+            await Timer(1, unit="ps")
+            for _fu, tag, _val in cdb_lane_packets(dut):
+                assert tag not in exp_killed, (
+                    f"[{mode}] killed tag {tag} broadcast on CDB!"
+                )
+            await dut_if.step()
+
+        for tag, exp_val in exp_survive.items():
+            assert dut_if.rob_entry_done(tag), f"[{mode}] surviving tag {tag} not done"
+            got = await dut_if.read_rob_entry_value(tag)
+            assert got == exp_val, f"[{mode}] tag {tag}: got {got:#x}, exp {exp_val:#x}"
+        cocotb.log.info(f"[{mode}] passed")

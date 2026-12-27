@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[mul_completion_tag_prove]": {
-    "seconds": 1.6,
-    "source": "ci-50453837634",
+    "seconds": 2.663,
+    "source": "local-scalar-regression-elapsed",
     "memory_peak_bytes": 1945166644,
     "memory_source": "ci-50661477473",
     "observations": [

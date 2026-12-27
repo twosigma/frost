@@ -8167,8 +8167,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 598 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 26 in E,
-120 in F, 92 in G, 126 in H, 48 in I and two in J. Hosted Clang CI run
+The ten jobs run 599 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 26 in E,
+120 in F, 93 in G, 126 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
 random start) measured all 591 benches in Unit Tests A through I (589 passing;
@@ -8184,7 +8184,7 @@ cap while keeping heavy full-core builds (`frost`, `platform_top`, `cpu_top`,
 whose three sibling workers are projected by the scheduler model to finish
 inside its duration (14.2-15.0 minutes of projected headroom at 1.00x-1.05x
 scaling; not yet measured on a hosted four-worker run). `Unit Tests G` remains
-scalar-only (92 benches, including the coalesced `platform_dma_reset_async` and
+scalar-only (93 benches, including the coalesced `platform_dma_reset_async` and
 `memory_cdc_late_alias_core_reset` pair so zero identical model keys are split
 across unit shards), and `Unit Tests J` remains vector-only (two benches). The
 shard checks require each unit bench to appear once.
@@ -8197,7 +8197,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests D | 4 | 68 | 2,366 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
 | Unit Tests E | 4 | 26 | 2,320 | Includes `dmmu_pa56` |
 | Unit Tests F | 4 | 120 | 6,660 | Retains conservative prior budgets for failed `coherent_zero_c0*` |
-| Unit Tests G | 4 | 92 | 2,361 | Scalar-only; coalesces `platform_dma_reset_async` + `memory_cdc_late_alias_core_reset` |
+| Unit Tests G | 4 | 93 | 2,377 | Scalar-only; coalesces `platform_dma_reset_async` + `memory_cdc_late_alias_core_reset` |
 | Unit Tests H | 4 | 126 | 2,446 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
 | Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |

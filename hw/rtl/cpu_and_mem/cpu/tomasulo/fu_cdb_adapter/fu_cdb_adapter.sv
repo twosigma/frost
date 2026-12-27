@@ -17,31 +17,41 @@
 /*
  * FU CDB Adapter
  *
- * One-entry buffer between an FU and the CDB arbiter. Idle inputs pass through
- * with zero latency unless REGISTER_OUTPUT is set for timing. An ungranted
- * result is held until granted; o_result_pending provides back-pressure.
- * REGISTER_OUTPUT captures inputs before presenting them, adding one cycle.
+ * One-entry (DEPTH=1) or two-entry FIFO (DEPTH=2) buffer between an FU and
+ * the CDB arbiter. Idle inputs pass through with zero latency unless
+ * REGISTER_OUTPUT is set for timing. An ungranted result is held until
+ * granted; o_result_pending marks occupancy >= 1 and o_result_full marks full
+ * occupancy (equal to o_result_pending when DEPTH=1, occupancy == 2 when
+ * DEPTH=2). REGISTER_OUTPUT captures inputs before presenting them, adding
+ * one cycle (DEPTH=1 only).
  *
- * With ALLOW_GRANT_REFILL, a grant can replace a held result with a new input.
- * A pending adapter ignores new inputs without a grant. A grant without a
- * refill returns it to idle.
+ * When DEPTH=1 with ALLOW_GRANT_REFILL, a grant can replace a held result
+ * with a new input; a pending adapter ignores new inputs without a grant, and
+ * a grant without a refill returns it to idle. When DEPTH=2, occupancy 0
+ * captures every valid arrival into held_result for live CDB value restore,
+ * occupancy 1 holds the front result and accepts one more arrival (into the
+ * front slot on a grant or front-slot partial flush, otherwise into the back
+ * slot), and occupancy 2 asserts o_result_full and promotes the back slot to
+ * the front slot when the front slot leaves.
  *
  * i_flush clears pending state at the next edge; the arbiter must suppress
  * broadcasts during that cycle. i_flush_en suppresses held and incoming
  * results younger than i_flush_tag, measured from i_rob_head_tag. A squashed
- * input cannot refill the buffer, and a squashed held result returns it to idle.
+ * input cannot enter the buffer, and squashed held entries are removed
+ * independently (compacting a surviving back entry to the front when DEPTH=2).
  */
 
 module fu_cdb_adapter #(
+    parameter int unsigned DEPTH = 1,
     parameter bit ALLOW_GRANT_REFILL = 1'b1,
-    // Set to 0 only if valid inputs cannot arrive while pending. This uses
-    // i_fu_result.valid as the payload write enable; ALLOW_GRANT_REFILL still
-    // controls result_pending.
+    // Set to 0 only if valid inputs cannot arrive while pending (DEPTH=1).
+    // This uses i_fu_result.valid as the payload write enable;
+    // ALLOW_GRANT_REFILL still controls result_pending.
     parameter bit ALLOW_GRANT_REFILL_PAYLOAD_WRITE = 1'b1,
     parameter bit REGISTER_OUTPUT = 1'b0,
     // Requires a grant for every valid output unless i_flush discards it,
-    // with REGISTER_OUTPUT=0 and ALLOW_GRANT_REFILL=0. Pending stays zero.
-    // The wrapper uses this for the two highest-priority CDB sources.
+    // with DEPTH=1, REGISTER_OUTPUT=0 and ALLOW_GRANT_REFILL=0. Pending stays
+    // zero. The wrapper uses this for the two highest-priority CDB sources.
     parameter bit ALWAYS_GRANTED = 1'b0,
     // Take the input's partial-flush age compare from i_fu_result_younger,
     // which a producer that selects the input tag late forms ahead of the
@@ -66,8 +76,10 @@ module fu_cdb_adapter #(
     // See the CDB arbiter README, "Live ALU values".
     output logic [riscv_pkg::FLEN-1:0] o_held_value,
 
-    // A result is held here (back-pressure for the producer)
+    // At least one result is held (occupancy >= 1)
     output logic o_result_pending,
+    // Buffer is full (occupancy == DEPTH; back-pressure for the producer)
+    output logic o_result_full,
 
     // Pipeline flush (full)
     input logic i_flush,
@@ -99,13 +111,19 @@ module fu_cdb_adapter #(
   // ---------------------------------------------------------------------------
   // Internal state
   // ---------------------------------------------------------------------------
+  // held_result / result_pending hold the single entry (DEPTH=1) or front FIFO
+  // entry (DEPTH=2). slot1_result / slot1_valid hold the back FIFO entry when
+  // DEPTH=2 and are tied low when DEPTH=1.
   logic                    result_pending;
   riscv_pkg::fu_complete_t held_result;
+  logic                    slot1_valid;
+  riscv_pkg::fu_complete_t slot1_result;
 
   // ---------------------------------------------------------------------------
   // Partial flush detection (combinational)
   // ---------------------------------------------------------------------------
   logic                    partial_flush_held;
+  logic                    partial_flush_slot1;
   logic                    partial_flush_input;
 
   assign partial_flush_held = i_flush_en & result_pending & is_younger(
@@ -158,65 +176,134 @@ module fu_cdb_adapter #(
   end
 
   assign o_result_pending = result_pending;
+  assign o_result_full    = (DEPTH == 2) ? slot1_valid : result_pending;
   assign o_held_value     = held_result.value;
 
   // ---------------------------------------------------------------------------
   // Register logic
   // ---------------------------------------------------------------------------
-  // ALWAYS_GRANTED removes pending state and its payload mux.
   generate
-    if (ALWAYS_GRANTED) begin : gen_always_granted
-      assign result_pending = 1'b0;
-`ifndef SYNTHESIS
-      initial begin
+    if (DEPTH == 2) begin : gen_depth2
 `ifdef FROST_SIM_ASSERTIONS
-        if (!(!REGISTER_OUTPUT && !ALLOW_GRANT_REFILL))
-          $fatal(1, "fu_cdb_adapter: invalid static configuration");
-`else
-        assert (!REGISTER_OUTPUT && !ALLOW_GRANT_REFILL);
-`endif
-      end
-      always_ff @(posedge i_clk) begin
-        if (reset_seen_q && i_rst_n && o_fu_complete.valid && !i_flush) begin
-          p_valid_result_is_granted : assert (i_grant);
-        end
+      initial begin
+        if (REGISTER_OUTPUT || ALWAYS_GRANTED || !ALLOW_GRANT_REFILL ||
+            !ALLOW_GRANT_REFILL_PAYLOAD_WRITE)
+          $fatal(1, "fu_cdb_adapter: DEPTH=2 requires default combinational refill mode");
       end
 `endif
-    end else begin : gen_pending_state
+
+      assign partial_flush_slot1 = i_flush_en & slot1_valid & is_younger(
+          slot1_result.tag, i_flush_tag, i_rob_head_tag
+      );
+
+      logic slot0_survives;
+      logic slot0_stays;
+      logic slot0_leave;
+      logic slot1_survives;
+      logic input_survives;
+      logic back_survives;
+
+      assign slot0_survives = result_pending && !partial_flush_held;
+      assign slot0_stays    = slot0_survives && !i_grant;
+      assign slot0_leave    = i_grant || partial_flush_held;
+      assign slot1_survives = slot1_valid && !partial_flush_slot1;
+      assign input_survives = i_fu_result.valid && !partial_flush_input;
+      assign back_survives  = slot1_valid ? slot1_survives : input_survives;
+
       always_ff @(posedge i_clk) begin
         if (!i_rst_n) begin
           result_pending <= 1'b0;
-        end else if (i_flush || partial_flush_held) begin
+          slot1_valid    <= 1'b0;
+        end else if (i_flush) begin
           result_pending <= 1'b0;
-        end else if (result_pending && i_grant) begin
-          // Refills must obey the same partial-flush filter as idle captures.
-          result_pending <= ALLOW_GRANT_REFILL && i_fu_result.valid && !partial_flush_input;
-        end else if (!result_pending && i_fu_result.valid && !partial_flush_input) begin
-          result_pending <= REGISTER_OUTPUT || !i_grant;
+          slot1_valid    <= 1'b0;
+        end else begin
+          result_pending <= result_pending ? (slot0_stays || back_survives) :
+                                             (input_survives && !i_grant);
+          slot1_valid    <= slot0_stays && back_survives;
         end
       end
-    end
-  endgenerate
 
-  // held_result needs no reset: result_pending gates its use in o_fu_complete.
-  // Capturing idle inputs during grant/flush is safe; a later pending capture
-  // overwrites stale data. The wrapper's o_held_value uses require every idle
-  // input to be captured, including inputs granted in the same cycle.
-  generate
-    if (ALLOW_GRANT_REFILL_PAYLOAD_WRITE) begin : gen_grant_refill_payload_write
-      // Capture an idle input or a granted refill.
+      // At occupancy 0, every valid input writes held_result (including granted
+      // or flushed pass-throughs) so o_held_value restores the live value after
+      // the CDB register. At occupancy 1, a front departure pulls the input
+      // into held_result; otherwise the input lands in slot1_result. At
+      // occupancy 2, a front departure promotes slot1_result into held_result.
       always_ff @(posedge i_clk) begin
-        if ((ALLOW_GRANT_REFILL && result_pending && i_grant && i_fu_result.valid) ||
-            (!result_pending && i_fu_result.valid)) begin
-          held_result <= i_fu_result;
+        if (slot1_valid ? slot0_leave :
+            (i_fu_result.valid && (!result_pending || slot0_leave))) begin
+          held_result <= slot1_valid ? slot1_result : i_fu_result;
         end
       end
-    end else begin : gen_unqualified_payload_write
-      // Requires i_fu_result.valid -> !result_pending, so this is equivalent
-      // to the idle-capture arm above.
+
       always_ff @(posedge i_clk) begin
-        if (i_fu_result.valid) begin
-          held_result <= i_fu_result;
+        if (!slot1_valid && i_fu_result.valid) begin
+          slot1_result <= i_fu_result;
+        end
+      end
+    end else begin : gen_depth1
+`ifdef FROST_SIM_ASSERTIONS
+      initial begin
+        if (DEPTH != 1) $fatal(1, "fu_cdb_adapter: unsupported DEPTH=%0d", DEPTH);
+      end
+`endif
+
+      assign slot1_valid         = 1'b0;
+      assign slot1_result        = '0;
+      assign partial_flush_slot1 = 1'b0;
+
+      // ALWAYS_GRANTED removes pending state and its payload mux.
+      if (ALWAYS_GRANTED) begin : gen_always_granted
+        assign result_pending = 1'b0;
+`ifndef SYNTHESIS
+        initial begin
+`ifdef FROST_SIM_ASSERTIONS
+          if (!(!REGISTER_OUTPUT && !ALLOW_GRANT_REFILL))
+            $fatal(1, "fu_cdb_adapter: invalid static configuration");
+`else
+          assert (!REGISTER_OUTPUT && !ALLOW_GRANT_REFILL);
+`endif
+        end
+        always_ff @(posedge i_clk) begin
+          if (reset_seen_q && i_rst_n && o_fu_complete.valid && !i_flush) begin
+            p_valid_result_is_granted : assert (i_grant);
+          end
+        end
+`endif
+      end else begin : gen_pending_state
+        always_ff @(posedge i_clk) begin
+          if (!i_rst_n) begin
+            result_pending <= 1'b0;
+          end else if (i_flush || partial_flush_held) begin
+            result_pending <= 1'b0;
+          end else if (result_pending && i_grant) begin
+            // Refills must obey the same partial-flush filter as idle captures.
+            result_pending <= ALLOW_GRANT_REFILL && i_fu_result.valid && !partial_flush_input;
+          end else if (!result_pending && i_fu_result.valid && !partial_flush_input) begin
+            result_pending <= REGISTER_OUTPUT || !i_grant;
+          end
+        end
+      end
+
+      // held_result needs no reset: result_pending gates its use in o_fu_complete.
+      // Capturing idle inputs during grant/flush is safe; a later pending capture
+      // overwrites stale data. The wrapper's o_held_value uses require every idle
+      // input to be captured, including inputs granted in the same cycle.
+      if (ALLOW_GRANT_REFILL_PAYLOAD_WRITE) begin : gen_grant_refill_payload_write
+        // Capture an idle input or a granted refill.
+        always_ff @(posedge i_clk) begin
+          if ((ALLOW_GRANT_REFILL && result_pending && i_grant && i_fu_result.valid) ||
+              (!result_pending && i_fu_result.valid)) begin
+            held_result <= i_fu_result;
+          end
+        end
+      end else begin : gen_unqualified_payload_write
+        // Requires i_fu_result.valid -> !result_pending, so this is equivalent
+        // to the idle-capture arm above.
+        always_ff @(posedge i_clk) begin
+          if (i_fu_result.valid) begin
+            held_result <= i_fu_result;
+          end
         end
       end
     end
@@ -235,6 +322,254 @@ module fu_cdb_adapter #(
   initial f_past_valid = 1'b0;
   always @(posedge i_clk) f_past_valid <= 1'b1;
 
+  generate
+    if (DEPTH == 2) begin : gen_formal_depth2
+      // Independent unsigned extended-subtraction age oracle
+      function automatic logic f_ref_younger(input logic [TagW-1:0] entry_tag,
+                                             input logic [TagW-1:0] flush_tag,
+                                             input logic [TagW-1:0] head);
+        logic [TagW:0] entry_age;
+        logic [TagW:0] flush_age;
+        begin
+          entry_age     = {1'b0, entry_tag} - {1'b0, head};
+          flush_age     = {1'b0, flush_tag} - {1'b0, head};
+          f_ref_younger = (entry_age > flush_age);
+        end
+      endfunction
+
+      // Precomputed input age must match the tag compare whenever used.
+      always_comb begin
+        if (INPUT_YOUNGER_PRECOMPUTED && i_fu_result.valid && i_flush_en) begin
+          a_input_younger_matches_tag :
+          assume (i_fu_result_younger ==
+                  f_ref_younger(i_fu_result.tag, i_flush_tag, i_rob_head_tag));
+        end
+      end
+
+      // Prove the production age helper matches unsigned extended subtraction.
+      always_comb begin
+        p_age_fn_slot0 :
+        assert (is_younger(held_result.tag, i_flush_tag, i_rob_head_tag) ==
+                f_ref_younger(held_result.tag, i_flush_tag, i_rob_head_tag));
+        p_age_fn_slot1 :
+        assert (is_younger(slot1_result.tag, i_flush_tag, i_rob_head_tag) ==
+                f_ref_younger(slot1_result.tag, i_flush_tag, i_rob_head_tag));
+        p_age_fn_input :
+        assert (is_younger(i_fu_result.tag, i_flush_tag, i_rob_head_tag) ==
+                f_ref_younger(i_fu_result.tag, i_flush_tag, i_rob_head_tag));
+      end
+
+      // Independent two-entry FIFO reference model
+      logic                    [1:0] f_q_count;
+      riscv_pkg::fu_complete_t       f_q0;
+      riscv_pkg::fu_complete_t       f_q1;
+
+      logic                          f_kill_q0;
+      logic                          f_kill_q1;
+      logic                          f_kill_in;
+      assign f_kill_q0 = i_flush_en && (f_q_count >= 2'd1) &&
+          f_ref_younger(f_q0.tag, i_flush_tag, i_rob_head_tag);
+      assign f_kill_q1 = i_flush_en && (f_q_count == 2'd2) &&
+          f_ref_younger(f_q1.tag, i_flush_tag, i_rob_head_tag);
+      assign f_kill_in = i_flush_en && i_fu_result.valid &&
+          f_ref_younger(i_fu_result.tag, i_flush_tag, i_rob_head_tag);
+
+      logic                    [1:0] f_next_count;
+      riscv_pkg::fu_complete_t       f_next_q0;
+      riscv_pkg::fu_complete_t       f_next_q1;
+      always_comb begin
+        f_next_count = 2'd0;
+        f_next_q0    = '0;
+        f_next_q1    = '0;
+        if (!i_flush) begin
+          if ((f_q_count >= 2'd1) && !f_kill_q0 && !i_grant) begin
+            f_next_q0    = f_q0;
+            f_next_count = 2'd1;
+          end
+          if ((f_q_count == 2'd2) && !f_kill_q1) begin
+            if (f_next_count == 2'd0) begin
+              f_next_q0    = f_q1;
+              f_next_count = 2'd1;
+            end else begin
+              f_next_q1    = f_q1;
+              f_next_count = 2'd2;
+            end
+          end
+          if ((f_q_count < 2'd2) && i_fu_result.valid && !f_kill_in) begin
+            if ((f_q_count == 2'd0) && i_grant) begin
+              // Pass-through granted on arrival: does not remain buffered.
+            end else if (f_next_count == 2'd0) begin
+              f_next_q0    = i_fu_result;
+              f_next_count = 2'd1;
+            end else begin
+              f_next_q1    = i_fu_result;
+              f_next_count = 2'd2;
+            end
+          end
+        end
+      end
+
+      always_ff @(posedge i_clk) begin
+        if (!i_rst_n) begin
+          f_q_count <= 2'd0;
+          f_q0      <= '0;
+          f_q1      <= '0;
+        end else begin
+          f_q_count <= f_next_count;
+          f_q0      <= f_next_q0;
+          f_q1      <= f_next_q1;
+        end
+      end
+
+      logic                    f_ref_out_valid;
+      riscv_pkg::fu_complete_t f_ref_out_pkt;
+      assign f_ref_out_valid =
+          (f_q_count >= 2'd1) ? !f_kill_q0 : (i_fu_result.valid && !f_kill_in);
+      assign f_ref_out_pkt = (f_q_count >= 2'd1) ? f_q0 : i_fu_result;
+
+      always_comb begin
+        if (f_past_valid) begin
+          p_count_range : assert (f_q_count <= 2'd2);
+          p_compacted_valid : assert (!slot1_valid || result_pending);
+          p_pending_matches_ref : assert (o_result_pending == (f_q_count >= 2'd1));
+          p_full_matches_ref : assert (o_result_full == (f_q_count == 2'd2));
+          p_slot0_matches_ref : assert (!result_pending || (held_result == f_q0));
+          p_slot1_matches_ref : assert (!slot1_valid || (slot1_result == f_q1));
+          p_out_valid_matches_ref : assert (o_fu_complete.valid == f_ref_out_valid);
+          if (f_ref_out_valid) begin
+            p_out_payload_matches_ref :
+            assert (o_fu_complete.tag == f_ref_out_pkt.tag &&
+                    o_fu_complete.value == f_ref_out_pkt.value &&
+                    o_fu_complete.exception == f_ref_out_pkt.exception &&
+                    o_fu_complete.exc_cause == f_ref_out_pkt.exc_cause &&
+                    o_fu_complete.fp_flags == f_ref_out_pkt.fp_flags);
+          end
+          if (result_pending && !partial_flush_held) begin
+            p_held_value_matches_output : assert (o_held_value == o_fu_complete.value);
+          end
+        end
+      end
+
+      always @(posedge i_clk) begin
+        if (f_past_valid && i_rst_n && $past(i_rst_n && !result_pending && i_fu_result.valid)) begin
+          p_live_value_captured : assert (o_held_value == $past(i_fu_result.value));
+        end
+      end
+
+      always @(posedge i_clk) begin
+        if (f_past_valid && !$past(i_rst_n)) begin
+          p_reset_idle : assert (!result_pending && !slot1_valid);
+        end
+        if (f_past_valid && i_rst_n && $past(i_rst_n && i_flush)) begin
+          p_flush_clears : assert (!result_pending && !slot1_valid);
+        end
+      end
+
+      always @(posedge i_clk) begin
+        if (f_past_valid && i_rst_n && $past(
+                i_rst_n && result_pending && i_grant && !i_fu_result.valid &&
+                !i_flush && !i_flush_en
+            )) begin
+          p_grant_drains_strictly : assert (f_q_count < $past(f_q_count));
+        end
+      end
+
+      // Watch-tag non-reappearance after partial or full flush
+      (* anyconst *) logic [TagW-1:0] f_watch_tag;
+
+      logic f_watch_accept;
+      assign f_watch_accept =
+          !slot1_valid && i_fu_result.valid && (i_fu_result.tag == f_watch_tag);
+
+      logic f_watch_present_or_accept;
+      assign f_watch_present_or_accept =
+          (result_pending && held_result.tag == f_watch_tag) ||
+          (slot1_valid && slot1_result.tag == f_watch_tag) ||
+          f_watch_accept;
+
+      logic f_watch_squashed_now;
+      assign f_watch_squashed_now = f_watch_present_or_accept &&
+          (i_flush || (i_flush_en && f_ref_younger(f_watch_tag, i_flush_tag, i_rob_head_tag)));
+
+      logic f_watch_dead_q;
+      initial f_watch_dead_q = 1'b0;
+      always @(posedge i_clk) begin
+        if (!i_rst_n) f_watch_dead_q <= 1'b0;
+        else if (f_watch_squashed_now) f_watch_dead_q <= 1'b1;
+        else if (f_watch_accept) f_watch_dead_q <= 1'b0;
+      end
+
+      always_comb begin
+        if (f_past_valid) begin
+          p_watch_slot0_clean :
+          assert (!(f_watch_dead_q && result_pending && held_result.tag == f_watch_tag));
+          p_watch_slot1_clean :
+          assert (!(f_watch_dead_q && slot1_valid && slot1_result.tag == f_watch_tag));
+          if (i_rst_n && f_watch_dead_q && !(!result_pending && f_watch_accept) &&
+              o_fu_complete.valid) begin
+            p_no_stale_output : assert (o_fu_complete.tag != f_watch_tag);
+          end
+        end
+      end
+
+      // A killed tag can return with a different payload. Follow its
+      // replacement through the back entry even if the front is blocked.
+      logic f_back_killed_q;
+      wire f_reuse_back = f_watch_dead_q && f_watch_accept && result_pending &&
+          !partial_flush_held && !i_grant && !partial_flush_input && !i_flush;
+      always_ff @(posedge i_clk) begin
+        if (!i_rst_n || i_flush || f_watch_accept) f_back_killed_q <= 1'b0;
+        else if (partial_flush_slot1 && slot1_result.tag == f_watch_tag)
+          f_back_killed_q <= 1'b1;
+      end
+
+      always @(posedge i_clk) begin
+        if (f_past_valid && $past(i_rst_n && f_reuse_back)) begin
+          p_reused_back_payload : assert (slot1_valid && slot1_result == $past(i_fu_result));
+        end
+        if (f_past_valid && i_rst_n) begin
+          cover_killed_back_reused : cover (f_back_killed_q && f_reuse_back);
+        end
+      end
+
+      always @(posedge i_clk) begin
+        if (i_rst_n) begin
+          cover_passthrough_granted : cover (!result_pending && i_fu_result.valid && i_grant);
+          cover_fill_to_two :
+          cover (f_past_valid && $past(result_pending && !slot1_valid) && slot1_valid);
+          cover_stream_at_one :
+          cover (result_pending && !slot1_valid && !partial_flush_held && i_grant &&
+                 i_fu_result.valid && !partial_flush_input && !i_flush);
+          cover_drain_two_to_one :
+          cover (f_past_valid && $past(slot1_valid && !partial_flush_held && i_grant && !i_flush) &&
+                 result_pending && !slot1_valid);
+          cover_pflush_kill_slot0_keep_slot1 :
+          cover (slot1_valid && partial_flush_held && !partial_flush_slot1 && !i_flush);
+          cover_pflush_keep_slot0_kill_slot1 :
+          cover (slot1_valid && !partial_flush_held && partial_flush_slot1 && !i_flush);
+          cover_pflush_kill_both :
+          cover (slot1_valid && partial_flush_held && partial_flush_slot1 && !i_flush);
+          cover_pflush_keep_both_ooo_tags :
+          cover (slot1_valid && !partial_flush_held && !partial_flush_slot1 && i_flush_en &&
+                 !i_flush && is_younger(held_result.tag, slot1_result.tag, i_rob_head_tag));
+          cover_pflush_occ1_kill_slot0_keep_input :
+          cover (result_pending && !slot1_valid && partial_flush_held && i_fu_result.valid &&
+                 !partial_flush_input && !i_flush);
+          cover_pflush_occ1_keep_slot0_kill_input :
+          cover (result_pending && !slot1_valid && !partial_flush_held && partial_flush_input &&
+                 !i_flush);
+          cover_full_flush_at_two : cover (slot1_valid && i_flush);
+          cover_watch_squashed_slot1 :
+          cover (f_watch_squashed_now && slot1_valid && slot1_result.tag == f_watch_tag);
+          cover_output_while_watch_dead :
+          cover (f_watch_dead_q && !f_watch_accept && o_fu_complete.valid);
+        end
+        if (f_past_valid && !i_rst_n) begin
+          cover_reset_while_full : cover (slot1_valid);
+        end
+      end
+    end else begin : gen_formal_depth1
+
   // -------------------------------------------------------------------------
   // Structural constraints (assumes)
   // -------------------------------------------------------------------------
@@ -244,8 +579,9 @@ module fu_cdb_adapter #(
     a_no_grant_while_idle : assume (!i_grant || result_pending || i_fu_result.valid);
 
     if (!ALLOW_GRANT_REFILL_PAYLOAD_WRITE) begin
-      // The caller must establish this invariant. In tomasulo_wrapper, each
-      // pending ALU adapter blocks its RS issue-ready input.
+      // The caller must establish this invariant. In tomasulo_wrapper, the
+      // single-entry primary ALU adapter blocks its RS issue-ready input while
+      // pending.
       a_no_input_while_pending : assume (!(result_pending && i_fu_result.valid));
     end
   end
@@ -496,8 +832,7 @@ module fu_cdb_adapter #(
     end
   end
 
-  generate
-    if (REGISTER_OUTPUT) begin : gen_registered_output_cover
+  if (REGISTER_OUTPUT) begin : gen_registered_output_cover
       // A captured result reaches the registered output.
       always @(posedge i_clk) begin
         if (i_rst_n) cover_registered_output_valid : cover (o_fu_complete.valid);
@@ -510,7 +845,6 @@ module fu_cdb_adapter #(
         end
       end
     end
-  endgenerate
 
   // -------------------------------------------------------------------------
   // A tag squashed in held state or an incoming refill must not reappear on a
@@ -569,8 +903,7 @@ module fu_cdb_adapter #(
     end
   end
 
-  generate
-    if (ALWAYS_GRANTED) begin : gen_always_granted_formal
+  if (ALWAYS_GRANTED) begin : gen_always_granted_formal
       // Even without pending state, every valid input updates o_held_value.
       always @(posedge i_clk) begin
         if (f_past_valid && i_rst_n && $past(i_rst_n && i_fu_result.valid)) begin
@@ -592,6 +925,7 @@ module fu_cdb_adapter #(
                  (o_held_value == $past(i_fu_result.value)) && (o_held_value != '0));
         end
       end
+    end
     end
   endgenerate
 

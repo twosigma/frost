@@ -92,6 +92,7 @@ module fp_forward_service_formal (
       .o_held_value(),
       .i_grant(pipe_grant),
       .o_result_pending(adapter_pending),
+      .o_result_full(),
       .i_flush(full),
       .i_flush_en(partial),
       .i_flush_tag(boundary),

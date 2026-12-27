@@ -20,7 +20,7 @@ script free_undefined.ys
 prep -top fu_cdb_adapter
 select -assert-count 21 t:$check r:FLAVOR=assert %i
 # In cover, a_no_input_while_pending forbids result_pending && i_fu_result.valid.
-cover: chformal -cover -remove c:cover_back_to_back c:cover_watch_squashed_refill
+cover: chformal -cover -remove c:*cover_back_to_back c:*cover_watch_squashed_refill
 bmc: select -assert-count 16 t:$check r:FLAVOR=cover %i
 cover: select -assert-count 14 t:$check r:FLAVOR=cover %i
 
