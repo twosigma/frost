@@ -294,30 +294,48 @@ def test_intended_btb_geometry_mutation_is_credited(
 
 
 @pytest.mark.parametrize(
-    ("reference_exists", "compatible", "error"),
+    ("reference_exists", "ports", "body", "error"),
     [
-        (False, True, "not present in git history"),
-        (True, False, "i_span_btb_fire"),
-        (True, True, None),
+        (False, "input i_span_btb_fire", "", "not present in git history"),
+        (
+            True,
+            "input i_f0_span_btb_fire, input i_collapsed_span_btb_fire",
+            "",
+            "i_span_btb_fire",
+        ),
+        (
+            True,
+            "input i_f0_span_btb_fire",
+            "// input i_span_btb_fire\n",
+            "i_span_btb_fire",
+        ),
+        (True, "input i_f0_span_btb_fire", "logic i_span_btb_fire;", "i_span_btb_fire"),
+        (True, "output logic i_span_btb_fire", "", "i_span_btb_fire"),
+        (True, "input logic i_span_btb_fire", "", None),
+        (True, "input logic i_span_btb_fire = 1'b0", "", None),
     ],
-    ids=["missing-reference", "split-port", "compatible"],
+    ids=[
+        "missing-reference",
+        "split-port",
+        "comment",
+        "local",
+        "output",
+        "compatible",
+        "default-value",
+    ],
 )
 def test_fetch_pc_controls_checks_pinned_reference_port(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     reference_exists: bool,
-    compatible: bool,
+    ports: str,
+    body: str,
     error: str | None,
 ) -> None:
     """Exercise reference availability and compatibility with a local fixture."""
     fetch_pc = tmp_path / pc_controls.FETCH_PC
     fetch_pc.parent.mkdir(parents=True)
-    ports = (
-        "input i_span_btb_fire"
-        if compatible
-        else "input i_f0_span_btb_fire, input i_collapsed_span_btb_fire"
-    )
-    fetch_pc.write_text(f"module fetch_pc_decoupled({ports}); endmodule\n")
+    fetch_pc.write_text(f"module fetch_pc_decoupled({ports});\n{body}\nendmodule\n")
 
     def rev_parse(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         assert argv == [
