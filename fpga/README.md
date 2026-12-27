@@ -128,9 +128,11 @@ skip the single-ELF checks and omit both the configuration hash and
 
 Prebuilt applications using `common.mk` need a DDR capacity in `CFLAGS`
 matching the board. Applications using `standalone_asm.mk` record assembler
-flags instead. The loader still checks their ELF addresses against the
-board's memory map. Even a single initialized DDR word needs a nonempty
-`sw_ddr.txt` and a working DDR master. `--skip-build` does not check whether
+flags instead. Prebuilt images must fit their BRAM and DDR windows.
+The dense `sw_ddr.txt` starts at `0x80000000` and must reach the last
+initialized DDR byte in the ELF, including gaps between sections. Even
+one word needs a working DDR master. The length check does not compare
+the file contents to the ELF. `--skip-build` does not check whether
 the sources have changed. Rebuild to load the current sources. Keep the
 build files in place until the load finishes and debug with the ELF you
 loaded. The CoreMark-PRO workloads share a build directory, so building

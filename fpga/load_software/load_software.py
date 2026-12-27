@@ -1039,19 +1039,32 @@ def compile_app_for_board(
         return False
 
 
+def _image_bytes(path: Path, capacity: int) -> int:
+    """Count the bytes loaded by a dense JTAG image, one word per line."""
+    size = 0
+    with path.open() as image:
+        for line in image:
+            if not re.fullmatch(r"[0-9a-fA-F]{8}\n?", line):
+                raise ValueError(f"{path.name} contains invalid 32-bit image words")
+            size += 4
+            if size > capacity:
+                raise ValueError(f"{path.name} exceeds its {capacity}-byte window")
+    return size
+
+
 def inspect_debug_elf(
     elf: bytes,
     require_dwarf: bool,
     *,
-    empty_ddr: bool = False,
+    ddr_image_bytes: int | None = None,
     ddr_bytes: int = 1 << 30,
 ) -> tuple[int, bool, bool]:
     """Return (entry, has_main, writable_ddr) for a bare-metal ELF.
 
     ``has_main`` is true when a ``main`` symbol lies inside an executable
     section, and ``writable_ddr`` when the ELF initializes writable data in the
-    board DDR region starting at 0x8000_0000. An empty image is only valid
-    without initialized DDR content. Every table, string, and payload
+    board DDR region starting at 0x8000_0000. When supplied, the dense image
+    must cover all initialized DDR bytes. Every table, string, and payload
     access is bounds-checked. Extended ELF section counts are not supported;
     these small bare-metal images do not use them. A malformed ELF must fail
     before target discovery.
@@ -1095,14 +1108,22 @@ def inspect_debug_elf(
     writable_ddr = False
 
     def initializes_ddr(address: int, size: int) -> bool:
-        in_ddr = (
-            size > 0
-            and address < 0x80000000 + ddr_bytes
-            and address + size > 0x80000000
-        )
-        if in_ddr and empty_ddr:
+        # Both bare-metal linkers load initialized DDR in place. Gaps
+        # before a section consume space in the dense image as well.
+        base = 0x80000000
+        end = address + size
+        if not size or end <= base:
+            return False
+        if address < base or end > base + ddr_bytes:
+            raise ValueError("initialized ELF data outside the board DDR window")
+        if ddr_image_bytes == 0:
             raise ValueError("sw_ddr.txt is empty but the ELF initializes DDR")
-        return in_ddr
+        if ddr_image_bytes is not None and end - base > ddr_image_bytes:
+            raise ValueError(
+                f"sw_ddr.txt covers {ddr_image_bytes} bytes but the ELF needs "
+                f"at least {end - base} bytes"
+            )
+        return True
 
     for section in sections:
         name = string(names, section[0])
@@ -1317,23 +1338,18 @@ def validate_prebuilt_app(
             raise ValueError(
                 "prebuilt Zvvm configuration differs, run --build-only first"
             )
+    if not _image_bytes(app_dir / "sw.txt", 256 << 10):
+        raise ValueError("sw.txt is empty")
+    aperture = ddr_bytes if ddr_bytes is not None else 1 << 30
+    image_bytes = _image_bytes(app_dir / "sw_ddr.txt", aperture)
     entry, has_main, writable_ddr = inspect_debug_elf(
         (app_dir / "sw.elf").read_bytes(),
         debug,
-        empty_ddr=(app_dir / "sw_ddr.txt").stat().st_size == 0,
-        ddr_bytes=ddr_bytes if ddr_bytes is not None else 1 << 30,
+        ddr_image_bytes=image_bytes,
+        ddr_bytes=aperture,
     )
-    for name in ("sw.txt", "sw_ddr.txt"):
-        words = (app_dir / name).read_text().splitlines()
-        if (
-            name == "sw.txt" or effective_memory == "ddr" or writable_ddr
-        ) and not words:
-            raise ValueError(f"{name} is empty")
-        if any(
-            len(word) != 8 or any(c not in "0123456789abcdefABCDEF" for c in word)
-            for word in words
-        ):
-            raise ValueError(f"{name} contains invalid 32-bit image words")
+    if effective_memory == "ddr" and not image_bytes:
+        raise ValueError("sw_ddr.txt is empty")
     # Only common.mk builds consume the board aperture through CFLAGS.
     # Recognize standalone_asm.mk by its own fields so a damaged common.mk
     # stamp missing CFLAGS cannot bypass the capacity check.
