@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Full-core MOP state, dependent-consumer, privilege and reserved-parcel checks."""
+"""Full-core MOP and NTL state, privilege, reserved parcels and LR/SC progress."""
 
 from typing import Any
 
@@ -198,3 +198,59 @@ async def test_reserved_compressed_mtval(dut: Any) -> None:
         assert int(csr.mcause.value) == 2, f"cause {parcel:#x}"
         assert int(csr.mepc.value) == pc, f"PC {parcel:#x}"
         assert int(csr.mtval.value) == parcel, f"mtval {parcel:#x}"
+
+
+@cocotb.test()
+async def test_ntl_before_sc_in_retry_loop(dut: Any) -> None:
+    """A native or compressed NTL before SC must allow an uncontended retry loop to finish."""
+    from encoders.op_tables import BRANCHES
+    from models.memory_model import peek_dut_memory_word, poke_dut_memory_dword
+
+    bench = MopBench(dut)
+    address = 0x400
+    old = 0x1_FFFF_FFFF
+    for compressed in (False, True):
+        for reg in (0, 2, 3, 4, 5):
+            # Use a matching NOP control for each instruction length. Put the
+            # compressed hint in the upper parcel so its target is the SC.
+            if compressed:
+                hint = 0x9002 | reg << 2 if reg else 0x0001
+                pair = hint << 16 | 0x0001  # C.NOP then C.NTL or C.NOP
+            else:
+                pair = 0x33 | reg << 20 if reg else bench.nop
+            case = (compressed, reg)
+            await bench.reset()
+            poke_dut_memory_dword(dut, address, old)
+            await bench.word(bench.addi(11, 0, address))
+            bench.retired.clear()
+            lr = 0x1005_B52F  # LR.D x10, (x11)
+            start = await bench.word(lr)
+            program = {
+                start: lr,
+                start + 4: bench.addi(12, 10, 1),
+                start + 8: pair,
+                start + 12: 0x18C5_B6AF,  # SC.D x13, x12, (x11)
+                start + 16: BRANCHES["bne"](0, 13, -16),
+                start + 20: bench.addi(14, 0, 1),
+            }
+            # Supply instructions by PC so redirects fetch the same loop again.
+            for _ in range(512):
+                await FallingEdge(bench.clk)
+                pc = int(dut.o_pc.value)
+                bench.dut_if.instruction = program.get(pc, bench.nop)
+                await RisingEdge(bench.clk)
+                if start + 20 in bench.retired:
+                    break
+            assert not bench.takes, (case, bench.takes)
+            assert start + 20 in bench.retired, ("LR/SC loop did not exit", case)
+            await bench.drain()
+            assert program.keys() <= bench.retired, case
+            if compressed:
+                assert start + 10 in bench.retired, case
+            regs = bench.registers()
+            assert (regs[10], regs[12], regs[13], regs[14]) == (old, old + 1, 0, 1), (
+                case
+            )
+            low = peek_dut_memory_word(dut, address)
+            high = peek_dut_memory_word(dut, address + 4)
+            assert (high << 32 | low) == old + 1, case
