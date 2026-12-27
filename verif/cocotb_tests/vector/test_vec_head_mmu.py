@@ -679,12 +679,15 @@ async def _strided_case(
             completion = cycle
             assert consumed == len(expected), (expected, launches, consumed)
             assert pkt["exception"] == int(fault is not None)
-            if errors and fault is not None:
-                assert pkt["exc_cause"] == (7 if store else 5)
-                assert pkt["value"] == fault[1]
             if fault is None:
                 assert not int(dut.o_vmem_fault_vstart_valid.value)
             else:
+                # A cached response error is an access fault. The other faults
+                # here are injected page faults or noncanonical addresses.
+                if errors:
+                    assert pkt["exc_cause"] == (7 if store else 5)
+                else:
+                    assert pkt["exc_cause"] == (15 if store else 13)
                 assert int(dut.o_vmem_fault_vstart_valid.value)
                 assert int(dut.o_vmem_fault_vstart.value) == fault[0]
                 # The completion carries this register as xtval.

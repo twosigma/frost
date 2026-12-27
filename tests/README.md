@@ -3977,6 +3977,9 @@ base and `vstart`.
 page fault or a cached read error on field seven. The first active segment
 traps at index zero and trims `vl` at a later index even if all earlier
 segments were masked off or before `vstart`. An empty mask skips the walk.
+For synchronous traps, the cached strided, indexed, segment and fault-only-first
+cases distinguish page faults (causes 13 and 15) from late data access faults
+(causes 5 and 7) and check both the fault address and the restart index.
 
 `test_line_stride_read_routing` checks a load from four consecutive 64-byte
 lines. Only cached DDR produces VMU descriptors that can train the L2.
@@ -8510,7 +8513,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests A | 4 | 76 | 2,340 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
 | Unit Tests C | 4 | 16 | 2,483 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
-| Unit Tests D | 4 | 68 | 2,366 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
+| Unit Tests D | 4 | 68 | 2,367 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
 | Unit Tests E | 4 | 45 | 3,369 | Includes `dmmu_pa56`, tile and matrix tests |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,379 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
@@ -8521,6 +8524,9 @@ shard checks require each unit bench to appear once.
 The `vec_cfg_unit_v*` budgets keep the hosted allowance and add 2.2 times
 the measured local simulation time for the full AVL sweep, rounded up.
 The expanded checks reuse the same RTL build.
+The `vec_head_mmu_v*` budgets add 2.2 times the larger of two local simulation
+totals for the fault-only-first, device replay and uncached forms cases to
+each hosted measurement, then round up to whole seconds.
 
 The `vec_unit_memorder` programs run the same integer subtests in
 the default and tile configurations. The allowances add 2.2 times
