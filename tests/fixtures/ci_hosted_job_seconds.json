@@ -210,7 +210,7 @@
     "Load and store queues serial 1": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 6539 s.",
     "Memory management and interrupts": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 6793.43563607340 s.",
     "Load and store queues 2": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 7998.9921929 s.",
-    "Scheduling and commit 1": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 7961.91799460350 s.",
+    "Scheduling and commit 1": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 7967.29163674480 s.",
     "Payload twin and retire": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 6032.493 s.",
     "Coherence L1D serial 7": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 7844.9168 s.",
     "Vector and floating-point 5": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 7690.22270 s."
@@ -285,7 +285,7 @@
     "Load and store queues serial 1": 6539,
     "Memory management and interrupts": 6794,
     "Load and store queues 2": 7999,
-    "Scheduling and commit 1": 7962,
+    "Scheduling and commit 1": 7968,
     "Payload twin and retire": 6033,
     "Coherence L1D serial 7": 7845,
     "Vector and floating-point 5": 7691
