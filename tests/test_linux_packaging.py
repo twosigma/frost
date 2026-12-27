@@ -5165,6 +5165,45 @@ def test_sbi_packer_rejects_empty_inputs(
         packer.main(args)
 
 
+@pytest.mark.parametrize("damage", ["first", "middle", "early", "late"])
+def test_prebuilt_initrd_coverage(tmp_path: Path, damage: str) -> None:
+    """A matching last word alone cannot establish a valid initramfs range."""
+    packer = _load_module(SBI_PACKER)
+    layout = packer.plan_layout(4)
+    shim = packer.build_shim(tmp_path, layout, "riscv64-linux-", "rv64i_zicsr", "lp64")
+    (tmp_path / "sw.mem").write_text("@0\n" + "\n".join(packer.to_words(shim)) + "\n")
+    path = tmp_path / "sw_ddr.mem"
+    base = packer.DDR_BASE + layout.initrd_offset
+    limit = 64 << 20
+
+    def stage(shift: int, missing: int | None) -> bytes:
+        dts = packer.gen_dts(
+            clk_hz=packer.X3_CLK_HZ,
+            initrd_range=(base + shift, base + 9),
+            bootargs="",
+            model="FROST",
+            mem_size=limit,
+        )
+        dtb = packer.compile_dtb(dts, tmp_path, "dtc")
+        # Nine bytes occupy three words. Adjacent address records are legal.
+        records = ["@0", "00000013", "@80000", "00000013"]
+        records.append(f"@{layout.dtb_offset // 4:x}")
+        records.extend(packer.to_words(dtb))
+        for i, word in enumerate(packer.to_words(b"123456789")):
+            if i != missing:
+                records.extend([f"@{layout.initrd_offset // 4 + i:x}", word])
+        path.write_text("\n".join(records) + "\n")
+        return dtb
+
+    expected = stage(0, None)
+    assert packer.read_prebuilt_dtb(path, limit) == expected
+    stage(
+        {"early": -4, "late": 4}.get(damage, 0), {"first": 0, "middle": 1}.get(damage)
+    )
+    with pytest.raises(ValueError, match="initrd"):
+        packer.read_prebuilt_dtb(path, limit)
+
+
 def test_sbi_packer_accepts_supplied_dtb_and_checks_initrd_range(
     tmp_path: Path,
 ) -> None:

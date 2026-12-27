@@ -636,7 +636,9 @@ its RJ45 or boot SPI node, and X3 through Svpbmt without those nodes. When
 Svpbmt identifies X3, both ISA properties must agree if both are present. The
 chosen initrd range must match the packed initrd exactly and be absent for a
 boot without one. The loader uses the DTB address passed by the staged BRAM
-shim to validate prebuilt images. Regenerate prebuilt images after changing the
+shim to validate prebuilt images. The initramfs must begin immediately after
+the 64 KiB DTB slot. A sparse DDR image must supply every word of the archive,
+including the final padded word. Regenerate prebuilt images after changing the
 board, memory size or payload. The packer rejects OpenSBI heap-size overrides.
 
 Each binary supplied to `frost_boot_image.py` must be nonempty, even when
