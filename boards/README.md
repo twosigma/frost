@@ -43,7 +43,7 @@ data and instruction miss streams.
 | `x3/constr/x3_cdc.tcl` | Linked NIC clock checks, DDR reset checks and JTAG FIFO bounds |
 | `../fpga/build/nic_recovery.tcl` | Per-launch checks for both boards and reset recovery constraints for out-of-context MACs |
 | `../fpga/build/ddr_isolation.tcl` | Common hardware DDR mask, sampler and reset distribution checks on both boards |
-| `x3/constr/cpu_clock_boundary.tcl` | Debug transport clock/CDC and optional CPU clock-boundary constraints, applied after synthesis |
+| `x3/constr/cpu_clock_boundary.tcl` | Debug transport clock/CDC and optional CPU clock-boundary constraints, applied after synthesis. The Tcl tests reject missing or duplicate sources and destinations in both cancellation directions. |
 
 `x3/x3_frost.f` lists the board RTL. The Vivado flow generates the loader,
 DDR, and transceiver IP from `fpga/build/build_step.tcl`, `x3_ddr_bd.tcl`, and
