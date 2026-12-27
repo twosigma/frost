@@ -213,7 +213,7 @@
     "cpu_debug_slice_cross_page": 22,
     "cpu_memory_fabric": 28,
     "cpu_memory_fabric_line": 16,
-    "cpu_top_boundary": 580,
+    "cpu_top_boundary": 619,
     "cpu_top_custom_map": 292,
     "cpu_top_debug_vector": 547,
     "cpu_top_early_jal_ras_flush": 200,
@@ -3473,6 +3473,22 @@
         "lq_coherence_port": 1096753152
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "c33f12a62e694ea6e6fead31141204c5ed6203c5",
+      "description": "Clean Clang build with eight compiler jobs, one simulation thread, random start 270129, RTL assertions and toggle coverage. The allowance adds the simulation time for the mixed-width and aliasing programs to the hosted measurement.",
+      "measured_seconds": {
+        "cpu_top_boundary": 1561.6
+      },
+      "container_memory_peak_bytes": {
+        "cpu_top_boundary": 4861956096
+      },
+      "measured_peak_rss_bytes": {
+        "cpu_top_boundary": 5568192512
+      },
+      "additional_simulation_seconds": {
+        "cpu_top_boundary": 39.65
+      }
     }
   ],
   "hosted_measurements": [
@@ -3571,7 +3587,7 @@
     "allowance_multiplier": 2.2
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 2340,
+    "Unit Tests A": 2422,
     "Unit Tests B": 7017,
     "Unit Tests C": 2483,
     "Unit Tests D": 2367,

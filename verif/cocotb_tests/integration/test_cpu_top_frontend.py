@@ -1042,3 +1042,26 @@ async def _interrupt_at_cold_call(dut: Any, *, defer_jal: bool) -> None:
     assert ras_after_trap == (1, outer_link), (
         f"RAS after MTIP={ras_after_trap}, expected (1, {outer_link:#x})"
     )
+
+
+@cocotb.test()
+async def mixed_width_retirement_and_training(dut: Any) -> None:
+    """Check the complete retirement stream and commit-time branch updates."""
+    from .frontend_stream import check_frontend_stream
+
+    await check_frontend_stream(dut)
+
+
+@cocotb.test()
+async def aliasing_branches_and_alternate_links(dut: Any) -> None:
+    """Follow bounded loops through register dependencies and coroutine calls."""
+    from .frontend_random import program
+    from .frontend_stream import check_stream
+
+    for seed in (0x5EED, 0xB1A5):
+        dut._log.info("Branch stream seed %d", seed)
+        counts = await check_stream(dut, program(seed))
+        assert all(
+            counts[k]
+            for k in ("aliases", "redirect", "dual", "swap", "pop", "overflow")
+        ), seed
