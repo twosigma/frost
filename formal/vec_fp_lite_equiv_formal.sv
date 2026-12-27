@@ -72,9 +72,10 @@ module vec_fp_lite_equiv_formal #(
 
   if (KIND <= 1) begin : g_lane_miter
     localparam bit ExecOnly = (KIND == 1);
-    // Deterministic witness driver for COVER_MODE (exercises real unabstracted
-    // vec_fd_fma, vec_fp_misc_multi and vec_f2f_widen across FP16, FP32, FP64,
-    // widening .vv/.wv with sNaNs, misc ops, and the wide_valid_q[0] stall).
+    // COVER_MODE drives the real FMA, miscellaneous and widening lanes at
+    // FP16, FP32 and FP64, including sNaNs and a wide_valid_q[0] stall.
+    // Widening covers use narrow/narrow or wide/narrow operand widths. The
+    // cycle-two wide-A, narrow-B stimulus is a lane FMA with operation zero.
     logic [7:0] cyc = 8'd0;
     if (COVER_MODE) always @(posedge i_clk) cyc <= cyc + 8'd1;
     wire i_rst = COVER_MODE ? (cyc == 8'd0) : raw_i_rst;

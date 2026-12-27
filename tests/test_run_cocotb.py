@@ -6011,7 +6011,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_estimate_multi",
             description=(
                 f"FP{width} pipelined estimates: every table index, subnormal blz "
-                "boundaries, mixed-format o_fmt, flags and fixed 4-cycle throughput"
+                "boundaries, mixed-format o_fmt, flags, four-cycle latency and one issue per cycle"
             ),
             verilator_extra_args=("--assert",),
             extra_env=(("FROST_ESTIMATE_WIDTH", str(width)),),

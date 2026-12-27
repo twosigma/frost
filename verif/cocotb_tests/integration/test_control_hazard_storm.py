@@ -348,9 +348,9 @@ async def _branch_trial(
 async def partial_branch_flush_every_ov_state_q(dut: Any) -> None:
     """Count actual younger cancellations on the trained branch's exit."""
     hits: Counter[str] = Counter()
-    # Sweep the dividend shift with divisor 3 to vary the radix-8 latency
-    # (5, 6, or 7 cold cycles including issue). Place vadd.vv after the divide
-    # to hold either the younger v8 reader or the older v4 reader in CHK.
+    # Sweep the dividend shift with divisor 3 to vary the exit latency.
+    # Place vadd.vv after the divide to hold either the younger v8 reader
+    # or the older v4 reader in CHK.
     for shift, producer, move_first in [
         (6, 0, False),
         (8, 0, False),
