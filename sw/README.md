@@ -163,7 +163,11 @@ FP32 words from the signed samples before packing them. It uses scales in
 eighths so the sums are exact. The Q8_0 data include adjacent pairs of
 −128 × −128. Each call checks every result word, 16 guard words on each
 side and the product counts. A packed beat covers 32 products with four
-multiply lanes or 64 with eight lanes at VLEN 512.
+multiply lanes or 64 with eight lanes at VLEN 512. The program infers
+the lane count once from a full group and requires consistent counts
+on all subsequent calls. Direct Q8_0 widens 32 byte products per
+instruction and can use all eight lanes. Direct Q4_0 and both repacked
+kernels widen only 16 products, so four lanes suffice for one beat.
 
 Simulated useful MACs per cycle for **768 columns, cold weights** with
 warm activations. These measurements use the native Verilator runner

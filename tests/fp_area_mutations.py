@@ -415,8 +415,8 @@ MUTATIONS = (
         "vec_fixed_mul_div_equiv",
         "w8_bmc",
         "vec_int_exec",
-        "      o_sat <= fx_valid_q && (|(fx_sat & fx_be_q));",
-        "      o_sat <= fx_valid_q && (|fx_sat);",
+        "      o_sat <= gm_sat || (fx_valid_q && (|(fx_sat & fx_be_q)));",
+        "      o_sat <= gm_sat || (fx_valid_q && (|fx_sat));",
         "assert (active && first",
     ),
     Mutation(

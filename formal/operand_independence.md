@@ -93,9 +93,10 @@ the rounding inputs for the covered operations. The executor proofs leave all
 operand read-data bits free, including inactive elements and old destination
 values, except for these explicit architectural control exemptions:
 
-- Execution masks are shared except for extensions in the integer executor,
-  where predicates are independent. Carry and borrow inputs also vary
-  independently. The integer lane and group scheduling proofs
+- Execution masks match except for integer extensions and eight-lane
+  products, including packed dots and fractional multiply. The two copies
+  may use different predicates for these operations. Carry and borrow
+  inputs also vary independently. The integer lane and group scheduling proofs
   also allow independent masks used by merge.
 - Vector gather indices in the vs1 read port are equal for VRGATHER.VV and
   VRGATHEREI16.VV. Their source vector data remain independent.
@@ -191,14 +192,17 @@ Vector SM3/SM4 are not implemented. Storage, divide/remainder, saturating and
 averaging operations, clip, compress, mask scans/population-count-to-scalar,
 min/max, reductions, rounded shifts and vector configuration are excluded by
 Zvkt. FP slide-one is explicitly included despite the general FP exclusion.
+The eight-lane integer timing proof additionally compares completion and
+write strobes for `vsmul` and all enabled `vdot4a*` forms. This extra
+coverage does not change the instructions required by Zvkt.
 
-The packed fixed-point operations additionally have a data-independent
-schedule, checked by `vec_fixed_packed` at VLEN 128, 256 and 512. The
+The `vec_fixed_packed` checks cover the packed fixed-point schedule at
+VLEN 128, 256 and 512, including fractional multiply on two or four lanes. The
 first read follows issue and preparation. Nonempty instructions read
 one destination beat per clock, starting at the register containing
 `vstart`. The registered write slot follows each read by seven clocks
-(eleven for `vsmul`). Predication controls byte enables and may suppress
-the entire write. The final slot allows handoff whether it writes or
+(eleven for the packed `vsmul`). Predication controls byte enables and
+may suppress the entire packed write. The final slot allows handoff whether it writes or
 not. Empty bodies release after preparation. These predictions use
 the instruction, SEW, length, restart and mask. The same check covers carry,
 borrow and extension. A mask result writes once, on the last beat. Neither
@@ -206,6 +210,11 @@ v0 nor any other data changes those three families' timing. Scalar and vector da
 including shift amounts and saturation, cannot move any slot. The
 proof allows both pair controls to change on every edge. It covers
 executor timing, without fixing stalls upstream of acceptance.
+
+With eight lanes, `vsmul` uses the product pipeline. Every returned
+beat asserts the write strobe, even when the byte enables are all
+zero. The two-copy timing check varies the mask as well as the data
+on this path. The instruction holds the executor until its final write.
 
 ## Results and limits
 
@@ -234,6 +243,8 @@ samples taken every 50 ms include other tasks running at the same time.
 The integer proofs preserve the initial state and every transition by
 one-step induction. The other induction tasks retain four frames.
 Covers use 90 frames for the integer executor.
+The VLEN 512 integer tasks include independent product masks, packed dots
+and fractional multiplies on eight lanes.
 
 Times include elaboration and round up to whole seconds. The integer
 executor and group rows retain the larger of earlier costs and the CPU

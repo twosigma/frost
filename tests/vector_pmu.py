@@ -33,11 +33,20 @@ class Case:
     beats: int
     divisor: int
 
+    def sim_trips(self, vlen: int) -> int:
+        """Include the control trip in the long window of each simulated row."""
+        if self.tier != "A1":
+            return 9
+        if vlen == 512 and self.groups == 4 and self.event in ("MUL", "DOT"):
+            return 65
+        return 33
 
-def cases(vlen: int = 256, *, fp_lanes: int = 4) -> dict[str, Case]:
+
+def cases(vlen: int = 256, *, fp_lanes: int = 4, mul_lanes: int = 8) -> dict[str, Case]:
     """Read only constant fields, leaving assembly and reference expressions alone."""
     assert vlen in (256, 512), f"unsupported matrix VLEN {vlen}"
     assert fp_lanes in (2, 4)
+    assert mul_lanes in (4, 8)
     wide = int(vlen == 512)
     result = {}
     for line in (APP / "matrix.def").read_text().splitlines():
@@ -52,6 +61,11 @@ def cases(vlen: int = 256, *, fp_lanes: int = 4) -> dict[str, Case]:
             if beats.startswith("FP_BEATS("):
                 elements = int(beats.removeprefix("FP_BEATS(").removesuffix(")"))
                 beats = str(elements // fp_lanes)
+            if beats.startswith("MUL_BEATS("):
+                registers = int(beats.removeprefix("MUL_BEATS(").removesuffix(")"))
+                beats = str(registers * 8 // mul_lanes)
+            if name == "frac_e16" and wide and mul_lanes == 8:
+                event = "MUL"
             result[name] = Case(
                 tier,
                 event,
@@ -65,10 +79,15 @@ def cases(vlen: int = 256, *, fp_lanes: int = 4) -> dict[str, Case]:
 
 
 def check_output(
-    output: str, page: str = "", *, vlen: int = 256, fp_lanes: int = 4
+    output: str,
+    page: str = "",
+    *,
+    vlen: int = 256,
+    fp_lanes: int = 4,
+    mul_lanes: int = 8,
 ) -> int:
     """Require exact integer grades, full coverage and representative stall pulses."""
-    expected = cases(vlen, fp_lanes=fp_lanes)
+    expected = cases(vlen, fp_lanes=fp_lanes, mul_lanes=mul_lanes)
     if page:
         assert page in {"bare", "4k", "2m"}
         expected = {"vle32_m8_warm": expected["vle32_m8_warm"]}
@@ -102,7 +121,7 @@ def check_output(
         assert (tier, env, trips) == (
             case.tier,
             f"B1-{page}" if page else "B0",
-            "33" if case.tier == "A1" else "9",
+            str(case.sim_trips(vlen)),
         ), name
         assert 0 < beats <= active <= cycles, name
         per_trip = case.repeat * case.beats

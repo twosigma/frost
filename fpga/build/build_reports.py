@@ -39,6 +39,8 @@ GTY_RX_EQ_MODES = ("LPM", "DFE")
 # Numeric vector and floating-point switches, with the values the RTL uses when
 # they are unset. build.py records each from the environment, or that default,
 # and build_step.tcl defines the same value for synthesis on both boards.
+MUL_LANES_ENV = "FROST_VEC_MUL_LANES"
+MUL_LANES_DEFAULT = 8
 FP_SWITCHES = {
     "FROST_VEC_FP_ROLLING": 1,
     "FROST_VECTOR_DOT4": 1,
@@ -190,6 +192,13 @@ def selected_fp_switches(
             selected[name] = int(value)
         else:
             selected[name] = default
+
+    # Only the 512-bit vector configuration has a choice of lane count.
+    if vector and vlen == 512:
+        lanes = env.get(MUL_LANES_ENV, str(MUL_LANES_DEFAULT))
+        if lanes not in ("4", "8"):
+            raise ValueError(f"{MUL_LANES_ENV} must be 4 or 8, got {lanes!r}")
+        selected[MUL_LANES_ENV] = int(lanes)
 
     if dot4 is not None and "FROST_VECTOR_DOT4" not in env:
         selected["FROST_VECTOR_DOT4"] = int(dot4)

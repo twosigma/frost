@@ -1,0 +1,34 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_mul512_mul_w32_bmc]": {
+    "seconds": 108.784,
+    "source": "local-vector-packed-512",
+    "memory_peak_bytes": 1372141978,
+    "memory_source": "local-vector-packed-512",
+    "observations": [
+      {
+        "seconds": 90.327,
+        "source": "local-vector-mul512",
+        "memory_peak_bytes": 931463168,
+        "memory_source": "local-vector-mul512"
+      },
+      {
+        "seconds": 85.485,
+        "source": "local-vector-packed-512",
+        "memory_peak_bytes": 1289207808,
+        "memory_source": "local-vector-packed-512"
+      },
+      {
+        "seconds": 90.327,
+        "source": "local-vector-mul512",
+        "memory_peak_bytes": 1289207808,
+        "memory_source": "local-vector-packed-512"
+      },
+      {
+        "seconds": 108.784,
+        "source": "local-vector-packed-512",
+        "memory_peak_bytes": 1372141978,
+        "memory_source": "local-vector-packed-512"
+      }
+    ]
+  }
+}

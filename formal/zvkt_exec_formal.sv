@@ -55,6 +55,15 @@ module zvkt_exec_formal #(
   assign f6 = insn[31:26];
   assign iv = insn[14:12] inside {3'd0, 3'd3, 3'd4};
   assign mv = insn[14:12] inside {3'd2, 3'd6};
+  localparam int MulLanes = VLEN == 512 ? vec_pkg::MulLanes512 : VLEN / 64;
+  wire extra_mul_op = MulLanes == 8 && (riscv_pkg::vector_dot4(
+      insn
+  ) || (insn[14:12] inside {3'd0, 3'd4} && f6 == 6'h27));
+  // The product pipeline also fixes the write schedule across mask changes.
+  wire product_mask = KIND == 0 && MulLanes == 8 &&
+      ((running_insn[14:12] inside {3'd2, 3'd6} &&
+        running_insn[31:26] >= 6'h24) ||
+       (running_insn[14:12] inside {3'd0, 3'd4} && running_insn[31:26] == 6'h27));
   assign carry_data = KIND == 0 && (running_insn[14:12] inside {3'd0,3'd3,3'd4}) &&
       (running_insn[31:26] inside {6'h10,6'h11,6'h12,6'h13});
   wire extend_data = KIND == 0 && running_insn[14:12] == 2 && running_insn[31:26] == 18;
@@ -262,7 +271,7 @@ module zvkt_exec_formal #(
     // unrestricted, so the proof also includes empty bodies and fractional LMUL.
     if (KIND == 0) begin
       assume (riscv_pkg::vector_int_exec_ok(insn));
-      assume ((iv && (f6 inside {6'h0c,6'h0e,6'h0f,6'h10,6'h11,6'h12,6'h13})) ||
+      assume (extra_mul_op || (iv && (f6 inside {6'h0c,6'h0e,6'h0f,6'h10,6'h11,6'h12,6'h13})) ||
           (mv && (f6 inside {6'h0e,6'h0f,6'h10,6'h12,6'h18,6'h19,6'h1a,6'h1b,
                              6'h1c,6'h1d,6'h1e,6'h1f,6'h24,6'h25,6'h26,6'h27,
                              6'h29,6'h2b,6'h2d,6'h2f,6'h38,6'h3a,6'h3b,6'h3c,
@@ -281,7 +290,7 @@ module zvkt_exec_formal #(
     if (scalar_control) scalar_data[1] = scalar[0];
     if (gather_vector) operand_data[1][1] = data[0][1];
     // Even an all-masked extension reserves the same write slots.
-    if (!carry_data && !extend_data) operand_data[1][3] = data[0][3];
+    if (!carry_data && !extend_data && !product_mask) operand_data[1][3] = data[0][3];
   end
   for (genvar c = 0; c < 2; c++) begin : gen_copy
     if (KIND == 0) begin : gen_int
@@ -489,10 +498,17 @@ module zvkt_exec_formal #(
               && !gen_copy[0].gen_int.dut.divide_op
               && !gen_copy[0].gen_int.dut.compress
               && !gen_copy[0].gen_int.dut.reduce_op
-              && !gen_copy[0].gen_int.dut.fractional
+              && (!gen_copy[0].gen_int.dut.fractional ||
+                  (MulLanes == 8 && gen_copy[0].gen_int.dut.grp_mul_op))
               && !gen_copy[0].gen_int.dut.mask_unit_op
           );
           assert (riscv_pkg::vector_int_exec_ok(running_insn));
+          // Product predicates may differ. Prove they never reach a
+          // serial state whose progress requires equal mask snapshots.
+          if (product_mask) begin
+            assert (gen_copy[0].gen_int.dut.grp_mul_op);
+            assert (gen_copy[0].gen_int.dut.state inside {6'd0, 6'd1, 6'd24, 6'd25});
+          end
           assert (gen_copy[0].gen_int.dut.lmul_q == gen_copy[1].gen_int.dut.lmul_q);
           assert (gen_copy[0].gen_int.dut.vstart_q == gen_copy[1].gen_int.dut.vstart_q);
           assert (gen_copy[0].gen_int.dut.vlmax_q == gen_copy[1].gen_int.dut.vlmax_q);
@@ -605,7 +621,7 @@ module zvkt_exec_formal #(
         end
       end
     end
-    for (genvar l = 1; l < ((VLEN / 64 >= 4) ? 4 : (VLEN / 64)); l++) begin : gen_mul_rel
+    for (genvar l = 1; l < MulLanes; l++) begin : gen_mul_rel
       always_comb begin
         if (started && !rst) begin
           assert (gen_copy[0].gen_int.dut.gen_mul[l].u_mul.s0_valid ==

@@ -585,6 +585,7 @@ async def continuous_integer_beats(dut: Any) -> None:
         )
     forms.append(("dotus", 0x2E, 6, None))
     assert len(forms) == 46
+    mul_bits = 64 * int(dut.u_int_exec.MUL_LANES.value)
     checked = 0
     for name, f6, f3, _ in forms:
         red = name.startswith(("red", "wred"))
@@ -595,7 +596,7 @@ async def continuous_integer_beats(dut: Any) -> None:
             if wide and sew == 64:
                 continue
             per_reg = vlen // sew
-            beat_bits = min(vlen, 256) // (2 if (wide and not red) else 1)
+            beat_bits = min(vlen, 256) if red else mul_bits // (2 if wide else 1)
             per_beat = beat_bits // sew
             size = sew // 8 * (2 if wide else 1)
             for code in (5, 6, 7, 0, 1, 2, 3):
@@ -1245,6 +1246,8 @@ async def zvkt_arithmetic_latency(dut: Any) -> None:
 async def packed_carry_and_extension(dut: Any) -> None:
     """Check all forms, exact write slots, byte enables and overlapping groups."""
     vlen = len(dut.i_xw_data)
+    # One packed beat spans all active 64-bit multiply lanes.
+    beat_bits = 64 * int(dut.u_int_exec.MUL_LANES.value)
     rng = random.Random(0xADC)
     full = (1 << vlen) - 1
     model = Model(vlen)
@@ -1262,7 +1265,7 @@ async def packed_carry_and_extension(dut: Any) -> None:
             if sew < 8 * factor:
                 continue
             per_reg = vlen // sew
-            per_beat = min(vlen, 256) // sew
+            per_beat = beat_bits // sew
             for vm in range(2 if mask or ext else 1):
                 forms += 1
                 # Disjoint and overlapping groups, including a source at the
@@ -1565,16 +1568,18 @@ async def check_boundary(
         dut.i_xw_data.value = model.regs[reg]
         await FallingEdge(dut.i_clk)
     dut.i_xw_en.value = 0
-    # A nonempty beat writes once. At VLEN 512 the two halves of a
-    # register have the same address and distinct byte enables.
-    per_beat = min(regbytes, 32) // size
+    # The product stream writes a zero byte mask for a fully masked beat.
+    # The packed path suppresses that write.
+    lanes = int(dut.u_int_exec.MUL_LANES.value)
+    product = name == "smul" and lanes == 8
+    per_beat = 8 * lanes // size
     writes = []
     for first in range(0, vl, per_beat):
         enables = 0
         for i in range(max(start, first), min(first + per_beat, vl)):
             if vm or (model.regs[0] >> i) & 1:
                 enables |= ((1 << size) - 1) << (i * size % regbytes)
-        if enables:
+        if enables or (product and start < vl and first + per_beat > start):
             writes.append((vd + first * size // regbytes, enables))
     sat = execute(model, name, sew, lm, vl, vm, vd, vs1, vs2, count, f3 != 0, rm, start)
     field = count if f3 == 3 else vs1
@@ -2454,7 +2459,7 @@ async def perm_slide_gather_compress_pipe(dut: Any) -> None:
 
 @cocotb.test()
 async def mul_4x_edge_cases(dut: Any) -> None:
-    """Check drained multiply and MAC results, write counts, masking and rounding."""
+    """Check drained multiply and MAC results, write counts, masking and vsmul rounding."""
     vlen = len(dut.i_xw_data)
     rng = random.Random(0x4444 + vlen)
     model = Model(vlen)
@@ -2483,11 +2488,12 @@ async def mul_4x_edge_cases(dut: Any) -> None:
         vs1: int,
         scalar: int = 0,
         rm: int = 0,
+        start: int = 0,
     ) -> tuple[int, int]:
         lm = 2 ** (lm_code if lm_code < 4 else lm_code - 8)
         check_operands(name, f3, f6, None, vm, vd, vs1, vs2, sew, lm)
         exp_sat = execute(
-            model, name, sew, lm, vl, vm, vd, vs1, vs2, scalar, f3 in (4, 6), rm, 0
+            model, name, sew, lm, vl, vm, vd, vs1, vs2, scalar, f3 in (4, 6), rm, start
         )
         dut.i_insn.value = (
             (f6 << 26)
@@ -2501,7 +2507,7 @@ async def mul_4x_edge_cases(dut: Any) -> None:
         dut.i_vsew.value = sew.bit_length() - 4
         dut.i_vlmul.value = lm_code
         dut.i_vl.value = vl
-        dut.i_vstart.value = 0
+        dut.i_vstart.value = start
         dut.i_rs1.value = scalar
         dut.i_vxrm.value = rm
         dut.i_valid.value = 1
@@ -2535,9 +2541,10 @@ async def mul_4x_edge_cases(dut: Any) -> None:
     #    o_idle and reads all 32 registers between calls; streaming back-to-back
     #    bypass chains are exercised in test_vec_engine_split.py and
     #    test_vec_dot_fp_pair.py): vmul/vmacc/vnmsac/vmadd/vnmsub/vdot4*/vwmacc,
-    #    masked partial-byte updates, interleaved redsum, and beat-parallel vsmul.
-    mul_beats_per_reg = max(1, vlen // 256)
-    wide_beats_per_src = max(2, vlen // 128)
+    #    masked partial-byte updates, interleaved redsum, and vsmul.
+    mul_bits = 64 * int(dut.u_int_exec.MUL_LANES.value)
+    mul_beats_per_reg = vlen // mul_bits
+    wide_beats_per_src = 2 * mul_beats_per_reg
     checked = 0
     for lm_code, lm in ((0, 1), (1, 2), (2, 4), (3, 8)):
         epr32 = vlen // 32
@@ -2585,13 +2592,65 @@ async def mul_4x_edge_cases(dut: Any) -> None:
             await run_one("wmacc", 0x3D, 2, 16, lm_code, vl16, 0, 8, 16, 24)
             checked += 1
 
-    # 2. Interleaved reduction -> MAC non-poisoning + beat-parallel vsmul
+    # 2. Interleaved reduction -> MAC non-poisoning + vsmul
     epr32 = vlen // 32
     await run_one("redsum", 0x00, 2, 32, 0, epr32, 1, 8, 16, 24)
     await run_one("macc", 0x2D, 2, 32, 0, epr32, 1, 8, 16, 24)
     await run_one("smul", 0x27, 0, 16, 0, vlen // 16, 1, 8, 16, 24, rm=1)
     await run_one("macc", 0x2D, 2, 16, 0, vlen // 16, 1, 8, 16, 24)
     checked += 4
+    if mul_bits == 512:
+        # Place the only saturating product in the upper half. Disable it
+        # with v0, the tail or vstart, then enable it. Check constant latency
+        # across opposite operands, masks and all four rounding modes.
+        for sew in (8, 16, 32, 64):
+            count = vlen // sew
+            pivot = count + count // 2
+            minimum = 1 << (sew - 1)
+            for f3 in (0, 4):
+                for start, vl in (
+                    (1, 2 * count - 1),
+                    (pivot + 1, 2 * count),
+                    (1, pivot),
+                ):
+                    schedules = set()
+                    for rm in range(4):
+                        for active in (False, True):
+                            for r in (16, 17, 24, 25):
+                                model.regs[r] = rng.getrandbits(vlen)
+                            for i in range(2 * count):
+                                if model.elem(16, i, sew) == minimum:
+                                    model.set_elem(16, i, sew, 0)
+                            model.set_elem(16, pivot, sew, minimum)
+                            model.set_elem(24, pivot, sew, minimum)
+                            model.regs[0] = ((1 << (2 * count)) - 1) ^ (
+                                int(not active) << pivot
+                            )
+                            dut.i_xw_en.value = 1
+                            for r in (0, 16, 17, 24, 25):
+                                dut.i_xw_addr.value = r
+                                dut.i_xw_data.value = model.regs[r]
+                                await FallingEdge(dut.i_clk)
+                            dut.i_xw_en.value = 0
+                            cycles, writes = await run_one(
+                                "smul",
+                                0x27,
+                                f3,
+                                sew,
+                                1,
+                                vl,
+                                0,
+                                8,
+                                16,
+                                24,
+                                minimum,
+                                rm,
+                                start,
+                            )
+                            assert writes == 2 - start // count
+                            schedules.add(cycles)
+                            checked += 1
+                    assert len(schedules) == 1, (f3, sew, start, vl, schedules)
     dut._log.info("mul_4x_edge_cases VLEN=%d: %d cases matched", vlen, checked)
 
 
@@ -2877,7 +2936,9 @@ async def fixed_beat_stream(dut: Any) -> None:
         ctx = name, sew, code, start, vl, vm, rm, vd
         lm = 2 ** (code if code < 4 else code - 8)
         f6, f3 = next((f, t) for n, f, t, _ in SPECS if n == name and t in (0, 2))
-        per = min(256, vlen) // sew
+        lanes = int(dut.u_int_exec.MUL_LANES.value)
+        product = name == "smul" and lanes == 8
+        per = 64 * lanes // sew
         expected = []
         for first in range(0, vl, per):
             lo, hi = max(start, first), min(first + per, vl)
@@ -2887,7 +2948,7 @@ async def fixed_beat_stream(dut: Any) -> None:
                 for i in range(lo, hi)
                 if vm or (model.regs[0] >> i) & 1
             )
-            if be:
+            if be or (product and lo < hi):
                 pulse = execute(
                     model, name, sew, lm, hi, vm, vd, 24, 8, 0, False, rm, lo
                 )
@@ -3034,7 +3095,13 @@ async def reset_before_arithmetic_write(dut: Any) -> None:
             for _ in range(40):
                 assert not dut.aux_we.value and not dut.o_sat.value
                 if product:
-                    if unit.fx_valid_q.value:
+                    # Reset on the last edge before the saturating write.
+                    # Eight lanes send vsmul through the multiplier stream.
+                    if int(unit.MUL_LANES.value) == 8:
+                        valid = unit.gm_valid_q.value
+                        if valid[valid.left]:
+                            break
+                    elif unit.fx_valid_q.value:
                         break
                 elif int(unit.div_lane_done_q.value).bit_count() == 4 - rm:
                     break

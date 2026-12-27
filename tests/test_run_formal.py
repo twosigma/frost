@@ -116,6 +116,31 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_lane_dead_ff_equiv", "crypto_exec256_prove"): 600,
     ("vec_fp_lane_dead_ff_equiv", "int_exec512_prove"): 9120,
     ("vec_fp_lane_dead_ff_equiv", "crypto_exec512_prove"): 600,
+    ("vec_mul512", "mul_w8_bmc"): 300,
+    ("vec_mul512", "mul_w16_bmc"): 300,
+    ("vec_mul512", "mul_w32_bmc"): 300,
+    ("vec_mul512", "mul_w64_bmc"): 300,
+    ("vec_mul512", "mac_w8_bmc"): 420,
+    ("vec_mul512", "mac_w16_bmc"): 420,
+    ("vec_mul512", "mac_w32_bmc"): 420,
+    ("vec_mul512", "mac_w64_bmc"): 540,
+    ("vec_mul512", "smul_w8_bmc"): 300,
+    ("vec_mul512", "smul_w16_bmc"): 300,
+    ("vec_mul512", "smul_w32_bmc"): 300,
+    ("vec_mul512", "smul_w64_bmc"): 240,
+    ("vec_mul512", "wmul_w8_bmc"): 300,
+    ("vec_mul512", "wmul_w16_bmc"): 300,
+    ("vec_mul512", "wmul_w32_bmc"): 300,
+    ("vec_mul512", "wmac_w8_bmc"): 300,
+    ("vec_mul512", "wmac_w16_bmc"): 300,
+    ("vec_mul512", "wmac_w32_bmc"): 300,
+    ("vec_mul512", "dot_w32_bmc"): 360,
+    ("vec_dot_exec", "v512_bmc"): 960,
+    ("vec_dot_exec", "v512_cover"): 420,
+    ("vec_dot_exec", "bmc"): 480,
+    ("vec_dot_exec", "cover"): 180,
+    ("vec_dot_lane", "prove"): 180,
+    ("vec_dot_lane", "cover"): 60,
     ("vec_int_red_equiv", "gold128_prove"): 600,
     ("vec_int_red_equiv", "dut128_prove"): 600,
     ("vec_int_red_equiv", "v128_cover"): 600,
@@ -697,11 +722,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fixed_packed", "v128_prove"): 600,
     ("vec_fixed_packed", "v256_prove"): 600,
     ("vec_fixed_packed", "v512_prove"): 600,
+    ("vec_fixed_packed", "v512_half_prove"): 600,
     ("vec_fixed_packed", "product_bmc"): 600,
-    ("vec_fixed_packed", "w8_bmc"): 600,
-    ("vec_fixed_packed", "w16_bmc"): 600,
-    ("vec_fixed_packed", "w32_bmc"): 600,
-    ("vec_fixed_packed", "w64_bmc"): 600,
+    ("vec_fixed_packed", "w8_bmc"): 660,
+    ("vec_fixed_packed", "w16_bmc"): 780,
+    ("vec_fixed_packed", "w32_bmc"): 1200,
+    ("vec_fixed_packed", "w64_bmc"): 1140,
     ("vec_int_idle", "v128_prove"): 300,
     ("vec_int_idle", "v512_prove"): 300,
     ("vec_int_idle", "prove"): 300,
@@ -796,7 +822,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_exec", "int128_cover"): 1440,
     ("zvkt_exec", "int256_prove"): 480,
     ("zvkt_exec", "int256_cover"): 2760,
-    ("zvkt_exec", "int512_prove"): 900,
+    ("zvkt_exec", "int512_prove"): 2160,
     ("zvkt_exec", "int512_cover"): 4200,
     ("zvkt_exec", "crypto128_prove"): 180,
     ("zvkt_exec", "crypto128_cover"): 600,
@@ -4077,8 +4103,34 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_dot_exec.sby",
-        "VLEN 256 packed dot execution with restart, masking and register group crossing",
-        tasks=("bmc", "cover"),
+        "Packed dot execution at VLEN 256 and 512 with restart, masking and register group crossing",
+        tasks=("bmc", "cover", "v512_bmc", "v512_cover"),
+    ),
+    FormalTarget(
+        "vec_mul512.sby",
+        "Eight-lane integer products on a full VLEN 512 source register, including "
+        "widening, packed dots and fractional rounding with arbitrary masks",
+        tasks=(
+            "mul_w8_bmc",
+            "mul_w16_bmc",
+            "mul_w32_bmc",
+            "mul_w64_bmc",
+            "mac_w8_bmc",
+            "mac_w16_bmc",
+            "mac_w32_bmc",
+            "mac_w64_bmc",
+            "smul_w8_bmc",
+            "smul_w16_bmc",
+            "smul_w32_bmc",
+            "smul_w64_bmc",
+            "wmul_w8_bmc",
+            "wmul_w16_bmc",
+            "wmul_w32_bmc",
+            "wmac_w8_bmc",
+            "wmac_w16_bmc",
+            "wmac_w32_bmc",
+            "dot_w32_bmc",
+        ),
     ),
     FormalTarget(
         "vec_lmul_legality_equiv.sby",
@@ -5846,6 +5898,7 @@ FORMAL_TARGETS = [
             "v128_prove",
             "v256_prove",
             "v512_prove",
+            "v512_half_prove",
             "product_bmc",
             "w8_bmc",
             "w16_bmc",
@@ -6686,6 +6739,25 @@ LOCAL_FORMAL_TARGETS.extend(
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("mul_w8_bmc", "VLEN 512 mul at SEW 8, 16 frames"),
+    ("mul_w16_bmc", "VLEN 512 mul at SEW 16, 16 frames"),
+    ("mul_w32_bmc", "VLEN 512 mul at SEW 32, 16 frames"),
+    ("mul_w64_bmc", "VLEN 512 mul at SEW 64, 16 frames"),
+    ("mac_w8_bmc", "VLEN 512 mac at SEW 8, 16 frames"),
+    ("mac_w16_bmc", "VLEN 512 mac at SEW 16, 16 frames"),
+    ("mac_w32_bmc", "VLEN 512 mac at SEW 32, 16 frames"),
+    ("mac_w64_bmc", "VLEN 512 mac at SEW 64, 16 frames"),
+    ("smul_w8_bmc", "VLEN 512 smul at SEW 8, 16 frames"),
+    ("smul_w16_bmc", "VLEN 512 smul at SEW 16, 16 frames"),
+    ("smul_w32_bmc", "VLEN 512 smul at SEW 32, 16 frames"),
+    ("smul_w64_bmc", "VLEN 512 smul at SEW 64, 16 frames"),
+    ("wmul_w8_bmc", "VLEN 512 wmul at SEW 8, 16 frames"),
+    ("wmul_w16_bmc", "VLEN 512 wmul at SEW 16, 16 frames"),
+    ("wmul_w32_bmc", "VLEN 512 wmul at SEW 32, 16 frames"),
+    ("wmac_w8_bmc", "VLEN 512 wmac at SEW 8, 16 frames"),
+    ("wmac_w16_bmc", "VLEN 512 wmac at SEW 16, 16 frames"),
+    ("wmac_w32_bmc", "VLEN 512 wmac at SEW 32, 16 frames"),
+    ("dot_w32_bmc", "VLEN 512 dot at SEW 32, 16 frames"),
     ("age_order_d4_prove", "age_order d4 prove"),
     ("age_order_d8_prove", "age_order d8 prove"),
     ("age_order_d16_prove", "age_order d16 prove"),
@@ -6725,6 +6797,7 @@ SBY_TASKS = [
     ("v128_prove", "v128 prove"),
     ("v256_prove", "v256 prove"),
     ("v512_prove", "v512 prove"),
+    ("v512_half_prove", "VLEN 512 induction with four multiplier lanes."),
     ("gold128_prove", "gold128 prove"),
     ("dut128_prove", "dut128 prove"),
     ("gold256_prove", "gold256 prove"),
@@ -14736,6 +14809,7 @@ def test_dma_hold_diagnostic() -> None:
         ("tage_history_owners", "prove", "cover", 6),
         ("vec_dot_lane", "prove", "cover", 10),
         ("vec_dot_exec", "bmc", "cover", 25),
+        ("vec_dot_exec", "v512_bmc", "v512_cover", 25),
         ("vec_head_mmu_pm", "pm_unaligned_fault_bmc", "pm_unaligned_fault_cover", 34),
         ("store_wbuf_responses", "bmc", "cover", 14),
         ("lq_l0_store_update", "bmc", "cover", 13),
@@ -14812,10 +14886,81 @@ def test_data_mem_response_mux_models_match() -> None:
             ] == expected
 
 
+def test_mul512_covers_decoder(tmp_path: Path) -> None:
+    """Match the union of all task choices to legal product dispatch."""
+    root = Path(__file__).resolve().parents[1]
+    directory = root / FORMAL_DIR
+    target = next(t for t in FORMAL_TARGETS if t.name == "vec_mul512")
+    partitions: set[tuple[int, int]] = set()
+    for name in target.tasks:
+        sections = formal_task_config(target.name, name)
+        assert "depth 16" in sections["[options]"]
+        commands = sections["[script]"]
+        assert "select -assert-none t:$check r:FLAVOR=assume %i" in commands
+        read = next(cmd for cmd in commands if cmd.startswith("read_slang "))
+        params = [arg for arg in read.split() if arg.startswith("-G")]
+        width, group = (int(arg.split("=")[1]) for arg in params)
+        assert params == [f"-GW={width}", f"-GGROUP={group}"]
+        assert width in (8, 16, 32, 64) and 0 <= group <= 5
+        assert (width, group) not in partitions
+        partitions.add((width, group))
+    terms = [
+        f"(width == {width} && encoding == mul_encoding({group}, 3'd{choice}))"
+        for width, group in sorted(partitions)
+        for choice in range(8)
+    ]
+    # Check the actual execution decoder with a masked or unmasked m1
+    # instruction, using the disjoint registers in the arithmetic proof.
+    top = tmp_path / "dispatch.sv"
+    top.write_text(
+        """module dispatch(input logic [8:0] encoding, input logic [1:0] sew,
+                input logic vm, output logic mismatch);
+  `include "vec_mul512_ops.svh"
+  wire [31:0] word = {encoding[8:3], vm, 5'd8, 5'd24, encoding[2:0], 5'd16, 7'h57};
+  wire [8:0] vt = {4'd0, sew, 3'd0};
+  wire [6:0] width = 7'd8 << sew;
+  vec_int_exec #(.VLEN(512)) dut (
+      .i_clk(1'b0), .i_rst(1'b0), .i_valid(1'b0), .i_insn(word), .i_sew(sew),
+      .i_lmul(3'd0), .i_vl(16'd64 >> sew), .i_vstart('0),
+      .i_scalar('0), .i_vxrm('0), .i_rdata('0)
+  );
+  wire accepted = riscv_pkg::vector_int_exec_ok(word) && dut.grp_mul_op &&
+      !riscv_pkg::vector_arith_illegal(vt, word, 512, 16'd64 >> sew, 16'd0);
+  assign mismatch = accepted != (
+"""
+        + " ||\n".join(terms)
+        + ");\nendmodule\n"
+    )
+    cpu = root / "hw/rtl/cpu_and_mem/cpu"
+    rtl = " ".join(
+        str(cpu / "vector" / f"vec_{unit}.sv")
+        for unit in (
+            "pkg",
+            "mul_lane",
+            "mask_unit",
+            "red_unit",
+            "fixed_lane",
+            "div_lane",
+            "mask_bit",
+            "int_exec",
+        )
+    )
+    script = (
+        f"read_slang --top dispatch --single-unit -DSYNTHESIS -I{directory} "
+        f"{cpu}/riscv_pkg.sv {rtl} {top}; hierarchy -top dispatch; "
+        f"script {directory}/free_undefined.ys; "
+        "connect -nomap -set dut.insn_q word; setattr -unset keep; opt_clean -purge; "
+        "prep -top dispatch -flatten; check -assert; "
+        "sat -verify -prove mismatch 0 -show-inputs"
+    )
+    subprocess.run(["yosys", "-Q", "-p", script], check=True, timeout=120)
+
+
 @pytest.mark.parametrize(
     ("target", "task", "assertions", "covers"),
     [
         ("vec_dot_exec", "bmc", 7, 11),
+        ("vec_dot_exec", "v512_bmc", 7, 11),
         ("rob_wrap", "bmc", 9, 2),
         ("rob_wrap", "successor_bmc", 18, 3),
     ],
@@ -15485,7 +15630,19 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "flush_rat_bridge": ["bmc", "cover"],
         "tage_history_owners": ["prove", "cover"],
         "vec_dot_lane": ["prove", "cover"],
-        "vec_dot_exec": ["bmc", "cover"],
+        "vec_dot_exec": ["bmc", "cover", "v512_bmc", "v512_cover"],
+        "vec_mul512": [
+            f"{group}_w{width}_bmc"
+            for group, widths in (
+                ("mul", (8, 16, 32, 64)),
+                ("mac", (8, 16, 32, 64)),
+                ("smul", (8, 16, 32, 64)),
+                ("wmul", (8, 16, 32)),
+                ("wmac", (8, 16, 32)),
+                ("dot", (32,)),
+            )
+            for width in widths
+        ],
         "bf16_mac_arith": ["sum_bmc"],
         "bf16_walk_v256": [
             "bf16_rolling_bmc",

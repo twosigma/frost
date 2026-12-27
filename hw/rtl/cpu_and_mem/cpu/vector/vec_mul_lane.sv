@@ -24,7 +24,9 @@
   multiplies, element k at bits 2*SEW*k; vwmul, vwmulu and vwmulsu use vec_pkg::VM_MULH,
   vec_pkg::VM_MULHU and vec_pkg::VM_MULHSU for their signedness. Every result appears a fixed
   six cycles after the cycle that takes the input, whatever the operation
-  and operands.
+  and operands. With FRAC_ROUND the final stage also registers a rounded
+  and clamped fractional product. The executor supplies the rounding mode
+  at this stage and tests overflow at each element's first byte.
 
   SEW 16, 32 and 64 share four 33x33 signed multipliers (one 17x17 slice each
   at SEW 16, two 33x33 slices at SEW 32, and the four 32-bit quadrant products
@@ -35,7 +37,9 @@
   stages, one product-assembly register stage, and the final output/accumulate
   register stage.
 */
-module vec_mul_lane (
+module vec_mul_lane #(
+    parameter bit FRAC_ROUND = 1'b0
+) (
     input  logic                     i_clk,
     input  logic                     i_rst,
     input  logic                     i_valid,
@@ -46,6 +50,9 @@ module vec_mul_lane (
     input  logic             [ 63:0] i_z,
     input  logic             [  7:0] i_late_z_en = 8'd0,
     input  logic             [ 63:0] i_late_z = 64'd0,
+    input  logic             [  1:0] i_vxrm = 2'd0,
+    output logic             [ 63:0] o_scaled,
+    output logic             [  7:0] o_overflow,
     output logic                     o_valid,
     output logic             [ 63:0] o_result,
     output logic             [127:0] o_wide
@@ -64,11 +71,27 @@ module vec_mul_lane (
     else s0_valid <= i_valid;
     x_signed <= i_op[3] ? i_op[1] : (i_op == vec_pkg::VM_MULH || i_op == vec_pkg::VM_MULHSU);
     y_signed <= i_op[3] ? i_op[0] : (i_op == vec_pkg::VM_MULH);
-    s0_op <= i_op;
-    s0_sew <= i_sew;
     s0_x <= i_x;
     s0_y <= i_y;
     s0_z <= i_z;
+  end
+
+  // Local opcode and SEW registers drive operand selection and seed
+  // the width and packed dot pipelines in each full-width lane.
+  if (FRAC_ROUND) begin : gen_local_tags
+    (* keep = "true", dont_touch = "true" *) vec_pkg::sew_e sew_q;
+    (* keep = "true", dont_touch = "true" *) vec_pkg::mul_op_e op_q;
+    (* keep = "true" *) always_ff @(posedge i_clk) begin
+      sew_q <= i_sew;
+      op_q  <= i_op;
+    end
+    assign s0_sew = sew_q;
+    assign s0_op  = op_q;
+  end else begin : gen_tags
+    always_ff @(posedge i_clk) begin
+      s0_sew <= i_sew;
+      s0_op  <= i_op;
+    end
   end
 
   // For ordinary products x is signed for MULH and MULHSU, y only for MULH. The low-half results
@@ -240,6 +263,45 @@ module vec_mul_lane (
     s2_sew  <= psew[MulStages-1];
     s2_z    <= pz[MulStages-1];
     s2_prod <= prod_next;
+  end
+
+  // Round the signed high half with one extra product bit. Keep both
+  // sign bits through the increment so even a carry into the sign bit
+  // clips in the correct direction. The ordinary late add runs in parallel.
+  logic [3:0][63:0] scaled;
+  logic [3:0][ 7:0] overflow;
+  if (FRAC_ROUND) begin : gen_frac
+    for (genvar s = 0; s < 4; s++) begin : gen_width
+      localparam int unsigned W = 8 << s;
+      for (genvar e = 0; e < 64 / W; e++) begin : gen_elem
+        logic [2*W-1:0] product;
+        logic guard_bit, sticky, inc, clip;
+        logic [W+1:0] rounded;
+        assign product = s2_prod[2*W*e+:2*W];
+        assign guard_bit = product[W-2];
+        assign sticky = |product[W-3:0];
+        always_comb begin
+          unique case (i_vxrm)
+            2'd0: inc = guard_bit;
+            2'd1: inc = guard_bit && (sticky || product[W-1]);
+            2'd2: inc = 1'b0;
+            default: inc = !product[W-1] && (guard_bit || sticky);
+          endcase
+        end
+        assign rounded = {product[2*W-1], product[2*W-1:W-1]} + (W + 2)'(inc);
+        assign clip = rounded[W+1:W-1] != {3{rounded[W-1]}};
+        assign scaled[s][W*e+:W] = clip ?
+            {rounded[W+1], {(W-1){!rounded[W+1]}}} : rounded[W-1:0];
+        assign overflow[s][e*(W/8)+:W/8] = (W / 8)'(clip);
+      end
+    end
+    always_ff @(posedge i_clk) begin
+      o_scaled   <= scaled[s2_sew];
+      o_overflow <= overflow[s2_sew];
+    end
+  end else begin : gen_no_frac
+    assign o_scaled   = '0;
+    assign o_overflow = '0;
   end
 
   // Final stage: low or high halves, the accumulate, and the wide products.

@@ -2,6 +2,7 @@
 v128_prove stream
 v256_prove stream
 v512_prove stream
+v512_half_prove stream
 product_bmc
 w8_bmc arithmetic
 w16_bmc arithmetic
@@ -15,7 +16,11 @@ stream: depth 1
 arithmetic: depth 5
 product_bmc: depth 8
 timeout 600
+w8_bmc: timeout 660
 vcd_sim on
+w16_bmc: timeout 780
+w32_bmc: timeout 1200
+w64_bmc: timeout 1140
 
 [engines]
 ~stream: btor btormc
@@ -25,6 +30,7 @@ stream: smtbmc --nopresat boolector -- --noincr
 v128_prove: read_slang --single-unit --top vec_fixed_stream_formal -GVLEN=128 -DSYNTHESIS --blackboxed-module vec_div_lane --blackboxed-module vec_mask_bit --blackboxed-module vec_mask_unit --blackboxed-module vec_red_unit riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_stream_formal.sv
 v256_prove: read_slang --single-unit --top vec_fixed_stream_formal -GVLEN=256 -DSYNTHESIS --blackboxed-module vec_div_lane --blackboxed-module vec_mask_bit --blackboxed-module vec_mask_unit --blackboxed-module vec_red_unit riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_stream_formal.sv
 v512_prove: read_slang --single-unit --top vec_fixed_stream_formal -GVLEN=512 -DSYNTHESIS --blackboxed-module vec_div_lane --blackboxed-module vec_mask_bit --blackboxed-module vec_mask_unit --blackboxed-module vec_red_unit riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_stream_formal.sv
+v512_half_prove: read_slang --single-unit --top vec_fixed_stream_formal -GVLEN=512 -GLanes=4 -DSYNTHESIS --blackboxed-module vec_div_lane --blackboxed-module vec_mask_bit --blackboxed-module vec_mask_unit --blackboxed-module vec_red_unit riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_stream_formal.sv
 stream: hierarchy -top vec_fixed_stream_formal
 product_bmc: read_slang --single-unit --top vec_fixed_product_formal -DSYNTHESIS riscv_pkg.sv vec_pkg.sv vec_mul_lane.sv vec_fixed_product_formal.sv
 product_bmc: hierarchy -top vec_fixed_product_formal
@@ -69,13 +75,23 @@ arithmetic: connect -nomap -set \g_vlen[1].dut.fx_products products[511:0]
 arithmetic: connect -nomap -set \g_vlen[2].dut.insn_q word
 arithmetic: connect -nomap -set \g_vlen[2].dut.sew_q size
 arithmetic: connect -nomap -set \g_vlen[2].dut.rm_q rm
-arithmetic: connect -nomap -set \g_vlen[2].dut.fx_cin carry_in[31:0]
+arithmetic: connect -nomap -set \g_vlen[2].dut.fx_cin carry_in[63:0]
 arithmetic: connect -nomap -set \g_vlen[2].dut.operands registers[1535:0]
-arithmetic: connect -nomap -set \g_vlen[2].dut.ext_slot_ex_q portion[3:0]
-arithmetic: connect -nomap -set \g_vlen[2].dut.fx_src source[511:0]
-arithmetic: connect -nomap -set \g_vlen[2].dut.beat_a left[255:0]
-arithmetic: connect -nomap -set \g_vlen[2].dut.beat_b right[255:0]
-arithmetic: connect -nomap -set \g_vlen[2].dut.fx_products products[511:0]
+arithmetic: connect -nomap -set \g_vlen[2].dut.ext_slot_ex_q portion[2:0]
+arithmetic: connect -nomap -set \g_vlen[2].dut.fx_src source[1023:0]
+arithmetic: connect -nomap -set \g_vlen[2].dut.beat_a left[511:0]
+arithmetic: connect -nomap -set \g_vlen[2].dut.beat_b right[511:0]
+arithmetic: connect -nomap -set \g_vlen[2].dut.fx_products products[1023:0]
+arithmetic: connect -nomap -set \g_vlen[3].dut.insn_q word
+arithmetic: connect -nomap -set \g_vlen[3].dut.sew_q size
+arithmetic: connect -nomap -set \g_vlen[3].dut.rm_q rm
+arithmetic: connect -nomap -set \g_vlen[3].dut.fx_cin carry_in[31:0]
+arithmetic: connect -nomap -set \g_vlen[3].dut.operands registers[1535:0]
+arithmetic: connect -nomap -set \g_vlen[3].dut.ext_slot_ex_q portion[3:0]
+arithmetic: connect -nomap -set \g_vlen[3].dut.fx_src source[511:0]
+arithmetic: connect -nomap -set \g_vlen[3].dut.beat_a left[255:0]
+arithmetic: connect -nomap -set \g_vlen[3].dut.beat_b right[255:0]
+arithmetic: connect -nomap -set \g_vlen[3].dut.fx_products products[511:0]
 setattr -unset keep
 opt_clean -purge
 product_bmc: prep -top vec_fixed_product_formal -flatten

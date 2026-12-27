@@ -265,11 +265,14 @@ For X3, `--normal-fetch-lines 256` retains the default 8 KiB instruction cache f
 
 ## Vector and floating-point switches
 
-`build.py` passes these environment variables to synthesis on both boards. Each
-must be `0` or `1`, and an unset variable has its default:
+`build.py` passes the selected environment variables to synthesis.
+`FROST_VEC_MUL_LANES` accepts `4` or `8` with `--vector --vlen 512`.
+Four lanes use two beats per destination register. The remaining switches
+accept `0` or `1`. An unset variable uses its default.
 
 | Variable | Default |
 | --- | --- |
+| `FROST_VEC_MUL_LANES` | `8` at VLEN 512 only |
 | `FROST_VEC_FP_ROLLING` | `1` with 256-bit vectors, otherwise `0` |
 | `FROST_VECTOR_DOT4` | `1` |
 | `FROST_DOT_FP_PAIR` | `1` with 256-bit vectors and `FROST_VECTOR_DOT4=1`, otherwise `0` |

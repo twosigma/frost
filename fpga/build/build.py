@@ -58,6 +58,8 @@ from build_reports import (  # noqa: E402
     GTY_RX_EQ_DEFAULT,
     GTY_RX_EQ_ENV,
     GTY_RX_EQ_MODES,
+    MUL_LANES_DEFAULT,
+    MUL_LANES_ENV,
     STEP_REPORT_PREFIX,
     X3_BASE_CLOCK,
     X3_NETLIST_CONFIG_NAME,
@@ -1502,7 +1504,9 @@ def require_rtl_reads_fp_switches(selected: Mapping[str, int]) -> None:
     hardware that the checkpoint does not have.
     """
     overrides = {
-        name: value for name, value in selected.items() if value != FP_SWITCHES[name]
+        name: value
+        for name, value in selected.items()
+        if value != (MUL_LANES_DEFAULT if name == MUL_LANES_ENV else FP_SWITCHES[name])
     }
     if not overrides:
         return
@@ -3778,6 +3782,8 @@ Behavior:
   * X3 includes the vector unit unless --no-vector omits it. A resume must give the
     same choice as the checkpoint, and such a build does not update the README
     utilization table.
+  * With --vector --vlen 512, FROST_VEC_MUL_LANES selects 4 or 8 integer
+    multiply lanes. The default of 8 writes one register per beat.
   * Use 0 or 1 for the vector and floating-point synthesis switches.
     FROST_VECTOR_DOT4, FROST_ZFBFMIN, FROST_VECTOR_ZVFBFMIN,
     FROST_VECTOR_ZVFBFWMA, FROST_VECTOR_ZVFH, FROST_VEC_EARLY_LOAD,
@@ -4191,6 +4197,8 @@ Examples:
         require_rtl_reads_fp_switches(fp_switches)
     except (OSError, ValueError) as error:
         parser.error(str(error))
+    if MUL_LANES_ENV in os.environ and MUL_LANES_ENV not in fp_switches:
+        parser.error(f"{MUL_LANES_ENV} requires --vector --vlen 512")
     memory_link_stages = args.memory_link_stages or 0
     if board_name != "vcu118" and memory_link_stages:
         parser.error("--memory-link-stages is only supported for vcu118")

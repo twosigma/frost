@@ -346,6 +346,16 @@ int_m4: connect -nomap -set \g_integration.g_int_exec.dut.gen_mul[2].u_mul.o_res
 int_m4: connect -nomap -set \g_integration.g_int_exec.dut.gen_mul[2].u_mul.o_wide g_integration.g_int_exec.g_contracts.int_mul2_dut[191:64]
 int_m4: connect -nomap -set \g_integration.g_int_exec.dut.gen_mul[3].u_mul.o_result g_integration.g_int_exec.g_contracts.int_mul3_dut[63:0]
 int_m4: connect -nomap -set \g_integration.g_int_exec.dut.gen_mul[3].u_mul.o_wide g_integration.g_int_exec.g_contracts.int_mul3_dut[191:64]
+int_exec512_prove: connect -nomap -set \g_integration.g_int_exec.dut.gen_mul[4].u_mul.o_result g_integration.g_int_exec.g_contracts.int_mul4_dut[63:0]
+int_exec512_prove: connect -nomap -set \g_integration.g_int_exec.dut.gen_mul[4].u_mul.o_wide g_integration.g_int_exec.g_contracts.int_mul4_dut[191:64]
+int_exec512_prove: connect -nomap -set \g_integration.g_int_exec.dut.gen_mul[5].u_mul.o_result g_integration.g_int_exec.g_contracts.int_mul5_dut[63:0]
+int_exec512_prove: connect -nomap -set \g_integration.g_int_exec.dut.gen_mul[5].u_mul.o_wide g_integration.g_int_exec.g_contracts.int_mul5_dut[191:64]
+int_exec512_prove: connect -nomap -set \g_integration.g_int_exec.dut.gen_mul[6].u_mul.o_result g_integration.g_int_exec.g_contracts.int_mul6_dut[63:0]
+int_exec512_prove: connect -nomap -set \g_integration.g_int_exec.dut.gen_mul[6].u_mul.o_wide g_integration.g_int_exec.g_contracts.int_mul6_dut[191:64]
+int_exec512_prove: connect -nomap -set \g_integration.g_int_exec.dut.gen_mul[7].u_mul.o_result g_integration.g_int_exec.g_contracts.int_mul7_dut[63:0]
+int_exec512_prove: connect -nomap -set \g_integration.g_int_exec.dut.gen_mul[7].u_mul.o_wide g_integration.g_int_exec.g_contracts.int_mul7_dut[191:64]
+int_exec512_prove: connect -nomap -set g_integration.g_int_exec.dut.mul_scaled scaled_other[511:0]
+int_exec512_prove: connect -nomap -set g_integration.g_int_exec.dut.mul_overflow scaled_other[575:512]
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_mask.o_result g_integration.g_int_exec.g_contracts.int_mask_gold
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_red.o_acc g_integration.g_int_exec.g_contracts.int_red_gold
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_red.o_acc g_integration.g_int_exec.g_contracts.int_red_dut

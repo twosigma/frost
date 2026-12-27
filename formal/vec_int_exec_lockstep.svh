@@ -40,12 +40,12 @@
 //   enabled writes and saturation pulses independently of the serial
 //   schedule. vec_fixed_packed checks the arithmetic and live issue.
 // - For group multiplies/MACs/dots/widening multiplies (mul_txn_q == 1, where
-//   dut streams 2/4 64-bit lanes per beat vs 1 lane in gold), proves decode,
+//   dut streams 2/4/8 64-bit lanes per beat vs 1 lane in gold), proves decode,
 //   beat bounds, source/destination VRF addressing, lane occupancy, zero-hole
 //   pipeline contiguity, progress (d_mul_rem <= g_mul_rem), and zero false
 //   late-z forwarding in STREAM_ISSUE=0 (concrete arithmetic and late-z
 //   forwarding data checks live in vec_dot_lane, vec_dot_exec,
-//   vec_fixed_mul_div_equiv, and cocotb).
+//   vec_mul512, vec_fixed_mul_div_equiv, and cocotb).
 // - For nonempty reductions check control, active elements, addressing
 //   and writeback with a common symbolic accumulator result on the
 //   respective final returns. vec_int_red_equiv checks the arithmetic
@@ -89,12 +89,12 @@ localparam int IntRedRegShift = (VLEN == 512) ? 1 : 0;
 localparam int IntByteBits = $clog2(Bytes);
 localparam int IntMaskBits = $clog2(VLEN);
 localparam int IntMaskCountBits = $clog2(VLEN + 1);
-localparam int IntMulLanes = (IntLanes >= 4) ? 4 : IntLanes;
+localparam int IntMulLanes = (VLEN == 512) ? vec_pkg::MulLanes512 : IntLanes;
 localparam int IntMulActW = 8 * IntMulLanes;
 localparam int IntMulShiftBase = $clog2(IntMulActW);
 localparam int IntMulBeatsPerReg = IntLanes / IntMulLanes;
 localparam int IntMulBeatShift = (IntMulBeatsPerReg > 1) ? $clog2(IntMulBeatsPerReg) : 0;
-localparam int IntWideMulLanes = (IntMulLanes >= 4) ? 2 : 1;
+localparam int IntWideMulLanes = IntMulLanes / 2;
 localparam int IntWideWidth = 128 * IntWideMulLanes;
 localparam int IntWideActW = 8 * IntWideMulLanes;
 localparam int IntWideShiftBase = $clog2(IntWideActW);
@@ -761,6 +761,33 @@ wire red_pre_launch = (gold.state == 5'd1) && gold.reduce_op && gold.body;
 wire mask_pre_launch = (gold.state == 5'd1) && (gold.mask_scan || gold.iota || gold.id_op);
 wire perm_pre_launch = (gold.state == 5'd1) && (gold.permute || gold.compress);
 wire [18:0] mul_occ = {mul_byp_from_txn_q, dut.gm_valid_q, dut.gm_read_q};
+// Preserve instruction identity through the reference schedule translation.
+// Saturation arithmetic is checked separately. Here the pulse follows a
+// live fractional write with the correct SEW, never an older product.
+logic mul_sat_q;
+if (IntMulLanes == 8) begin : g_frac_contract
+  logic [31:0] issued_q;
+  always @(posedge i_clk) begin
+    if (i_valid) issued_q <= word;
+    if (i_rst) mul_sat_q <= 1'b0;
+    else mul_sat_q <= dut.gm_valid_q[6] && dut.fractional && |(dut.mul_overflow & dut.gm_wbe_next);
+  end
+  always_comb begin
+    if (seen) begin
+      if (!dut.o_idle) assert (dut.insn_q == issued_q);
+      if (mul_txn_q) begin
+        if (dut.fractional) assert (!dut.o_stream_ready);
+        for (int k = 0; k < 9; k++) begin
+          if ({dut.gm_valid_q, dut.gm_read_q} & (9'd1 << k))
+            assert (dut.gen_smul.frac_q[k] == dut.fractional);
+        end
+      end
+    end
+  end
+end else begin : g_no_frac_contract
+  assign mul_sat_q = 1'b0;
+end
+
 wire mul_pre_launch = (gold.state == 5'd1) && gold.grp_mul_op && gold.body;
 wire fx_mask_dest = gold.carry_op && gold.f6[0];
 wire fx_decode = gold.carry_op || gold.extend_op ||
@@ -1255,7 +1282,7 @@ always @(posedge i_clk) begin
       mul_swap_ac_q <= (gold.f6 == 6'h29) || (gold.f6 == 6'h2b);
       mul_scalar_b_q <= gold.use_scalar;
       mul_offset_q <= gold.offset_start;
-      mul_insn_q <= gold.insn_q;
+      mul_insn_q <= dut.insn_q;
       mul_sew_q <= gold.sew_q;
       mul_lmul_q <= gold.lmul_q;
       mul_vl_q <= gold.vl_q;
@@ -1323,6 +1350,10 @@ wire int_mul_ret_eq = !mul_txn_q && gold.mul_ovalid && dut.mul_ovalid;
 (* keep *) wire [191:0] int_mul1_dut = eng_lane_val[191:0];
 (* keep *) wire [191:0] int_mul2_dut = eng_lane_val[383:192];
 (* keep *) wire [191:0] int_mul3_dut = eng_lane_val[575:384];
+(* keep *) wire [191:0] int_mul4_dut = eng_lane_val[767:576];
+(* keep *) wire [191:0] int_mul5_dut = eng_lane_other[383:192];
+(* keep *) wire [191:0] int_mul6_dut = eng_lane_other[575:384];
+(* keep *) wire [191:0] int_mul7_dut = eng_lane_other[767:576];
 // Only the gold vec_mask_unit's result is cut. Gold feeds that unit one
 // element at SEW64. The DUT's packed vec_mask_unit remains concrete.
 (* keep *) wire [63:0] int_mask_gold = misc_value[63:0];
@@ -1358,6 +1389,7 @@ wire int_ml_eq = (gold.state == 5'd29) && (dut.state == 6'd29);
 // 3. Leaf pipeline valid vectors (generate-scoped for u_red and gen_mul)
 // ---------------------------------------------------------------------------
 wire [4:0] ist = gold.state;
+wire [31:0] mapped_insn = mul_ref_word(dut.insn_q);
 wire insert_txn = gold.scalar_move && ist >= 5'd2 && ist <= 5'd21;
 wire insert_live = gold.vstart_q == 0 && gold.vl_q != 0;
 wire [Bytes-1:0] insert_be = (Bytes'(1) << (4'd1 << gold.sew_q)) - Bytes'(1);
@@ -1786,7 +1818,8 @@ always_comb begin
               !dut.gm_read_q[1] && !dut.red_read_q[1]);
     if (ist != 5'd20) assert (!gold.o_sat);
     assert (dut.fx_pipe_q == fx_reads_q && dut.fx_valid_q == fx_wb_q);
-    assert (dut.o_sat == fx_sat_q && (!dut.o_sat || dut.o_we));
+    assert (!(fx_sat_q && mul_sat_q));
+    assert (dut.o_sat == (fx_sat_q || mul_sat_q) && (!dut.o_sat || dut.o_we));
     if (!fx_txn_q) begin
       assert (!fx_feed_q && fx_reads_q == 0 && !fx_wb_q && !fx_wrote_q && !fx_sat_q);
       assert (!dut.fx_read && dut.state != 38);
@@ -1896,10 +1929,10 @@ always_comb begin
           else
             assert (dut.raddr_q[0] == 5'(dut.vs2 +
                 ((dut.rd_beat_q >> (dut.narrow ? 0 : IntMulBeatShift)) <<
-                 (dut.narrow && VLEN != 512))));
+                 (dut.narrow && IntMulBeatsPerReg == 1))));
         if (fx_mask_dest) assert (dut.raddr_q[2] == gold.vd);
         assert (dut.raddr_q[1] == 5'(dut.vs1 + (dut.rd_beat_q >> IntMulBeatShift)));
-        if (dut.narrow && VLEN != 512) assert (dut.raddr_q[2] == dut.raddr_q[0] + 5'd1);
+        if (dut.narrow && IntMulBeatsPerReg == 1) assert (dut.raddr_q[2] == dut.raddr_q[0] + 5'd1);
       end
       for (int k = 0; k <= 8; k++)
       if (fx_reads_q[k] && fx_ends_q[k])
@@ -1989,7 +2022,7 @@ always_comb begin
         assert ({gold.insn_q, gold.sew_q, gold.lmul_q, gold.rm_q, gold.vl_q, gold.vstart_q,
                  gold.out_idx_q, gold.vlmax_q, gold.scalar_q,
                  gold.raddr_q} ==
-                {dut.insn_q, dut.sew_q, dut.lmul_q, dut.rm_q, dut.vl_q, dut.vstart_q,
+                {mapped_insn, dut.sew_q, dut.lmul_q, dut.rm_q, dut.vl_q, dut.vstart_q,
                  dut.out_idx_q, dut.vlmax_q, dut.scalar_q,
                  dut.raddr_q});
         if (!insert_txn || ist < 4)
@@ -3007,13 +3040,14 @@ always_comb begin
     end else if (mul_txn_q) begin
       // ---------------------------------------------------------------------
       // 4e. Active multi-lane multiply / MAC / dot / widening transaction
-      //     (mul_txn_q == 1): 128/256b beat-parallel dut vs 64b gold
+      //     (mul_txn_q == 1): 128/256/512b beat-parallel dut vs 64b gold
       // ---------------------------------------------------------------------
       assert (!red_dut_wrote_q);
       assert (int_age_q >= 2'd1);
       assert (!gold.o_idle);
       if (!i_rst) assert (!gold.accept && !dut.accept);
-      assert (!gold.o_sat && !dut.o_sat);
+      assert (!gold.o_sat && dut.o_sat == mul_sat_q);
+      if (dut.o_sat) assert (dut.o_we && dut.fractional);
       assert (gold.red_read_q == 2'd0 && gold.red_last_sr_q == 6'd0);
       assert (dut.red_read_q == 2'd0 && dut.red_last_sr_q == 6'd0 && dut.red_rem_q == 4'd0);
       assert (g_red_v == 6'd0 && d_red_v == 6'd0);
@@ -3031,7 +3065,7 @@ always_comb begin
       assert (mul_insn_q[6:0] == 7'h57 && riscv_pkg::vector_int_exec_ok(mul_insn_q));
       assert (mul_vl_q != 16'd0 && mul_vl_q <= 16'(VLEN) && mul_vstart_q < mul_vl_q);
       assert (gold.grp_mul_op && dut.grp_mul_op);
-      assert (gold.insn_q == mul_insn_q && dut.insn_q == mul_insn_q);
+      assert (gold.insn_q == mul_ref_word(mul_insn_q) && dut.insn_q == mul_insn_q);
       assert (gold.sew_q == mul_sew_q && dut.sew_q == mul_sew_q);
       assert (gold.lmul_q == mul_lmul_q && dut.lmul_q == mul_lmul_q);
       assert (gold.vl_q == mul_vl_q && dut.vl_q == mul_vl_q);
@@ -3081,7 +3115,7 @@ always_comb begin
                 gold.gm_read_q == 2'd0 && gold.gm_valid_q == 7'd0);
       end
 
-      // DUT 128/256-bit multi-lane multiply stream state, addressing,
+      // DUT 128/256/512-bit multi-lane multiply stream state, addressing,
       // active-mask, lane occupancy, and zero-false-bypass invariants.
       assert (dut.state inside {6'd0, 6'd24, 6'd25});
       assert (dut.rd_last_q == mul_last_beat_q);
@@ -3205,10 +3239,9 @@ always_comb begin
         for (int l = 0; l < IntMulLanes; l++) begin
           assert (dut.mul_lane_valid[l] == ((l == 0) || (l < IntWideMulLanes) || !mul_wide_q));
         end
-        if (IntMulActW == 32 && !i_rst)
+        if (IntMulActW >= 32 && !i_rst)
           c_full_byte_beat : cover (!mul_wide_q && mul_sew_q == 0 && &dut.mul_act_in);
-        // A full byte beat can have 32 elements, which exceeds the
-        // positive range of a signed six-bit count.
+        // A full beat may have 64 active bytes.
         for (int unsigned k = 0; k < IntMulActW; k++) begin
           e_idx = dut.ex_q.base + 16'(k);
           exp_act = (k < ((mul_wide_q ? IntWideActW : IntMulActW) >> mul_sew_q)) &&

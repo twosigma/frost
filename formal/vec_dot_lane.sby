@@ -6,6 +6,8 @@ cover
 prove: mode prove
 cover: mode cover
 depth 10
+prove: timeout 180
+cover: timeout 60
 
 [engines]
 smtbmc boolector

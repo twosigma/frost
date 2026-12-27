@@ -1,0 +1,22 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_packed_v512_half_prove]": {
+    "seconds": 189.562,
+    "source": "local-vector-packed-512",
+    "memory_peak_bytes": 998208308,
+    "memory_source": "local-vector-packed-512",
+    "observations": [
+      {
+        "seconds": 77.229,
+        "source": "local-vector-packed-512",
+        "memory_peak_bytes": 766713856,
+        "memory_source": "local-vector-packed-512"
+      },
+      {
+        "seconds": 189.562,
+        "source": "local-vector-packed-512",
+        "memory_peak_bytes": 998208308,
+        "memory_source": "local-vector-packed-512"
+      }
+    ]
+  }
+}

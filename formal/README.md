@@ -4114,7 +4114,7 @@ to check the cluster's four sources at the home interface. Its
 | `sq_live_count` | Both per-half live store counters' next values equal the reference arithmetic for each allocation outcome, and their sum equals the full-queue adder form. Each entry's staged removal equals one expression of its causes (the partial-flush kill and failed-SC terms that `sq_valid` uses, the Zicbom free and the completing write), and each half's next value equals the adder form over that expression's entries counted one at a time. Every register value and input is free, with no assumptions. `bmc` runs with the module's default parameters and `bmc_cpu` with the CPU's |
 | `sq_next_same` | The same-sector claim (`o_coherent_next_same`'s next value), formed for each launch outcome and selected by the launch, equals one expression of the cursor entry, sent marks and last write after the cycle's launch and allocation, for every register value and input and with no assumptions. The same check compares each sent register's input with allocation clearing followed by a completing write or a Zicbom drain. `bmc` uses the module's default parameters and `bmc_cpu` the CPU's: trusted dispatch room, precise uncached writes and buffered Normal-memory writes |
 | `vec_dot_lane` | Induction checks both 32-bit accumulators of the packed byte dot lane against signed or unsigned byte products with independent word wrap. Operands, signedness, bubbles and subsequent resets are free. The covers reach all four sign combinations, a back-to-back change of operation and maximal unsigned products wrapping both accumulators. |
-| `vec_dot_exec` | The 25-frame BMC and cover share seven assertions and eleven cover goals. The harness issues one legal `Zvdot4a8i` packed dot product (formerly `Zvqdotq`) to `vec_int_exec` at VLEN 256 with disjoint registers and fixed, distinguishable data. LMUL 1 and 2 use lengths 7 and 15, with restart at element 1 or in the second register. An arbitrary mask or unmasked execution determines the exact write set. Each active word must be written once with all four bytes and the expected sum, without saturation. Covers include all seven encodings, a register crossing, restart in the second register, a mask hole and an empty write set. |
+| `vec_dot_exec` | The 25-frame BMC and cover share seven assertions and eleven cover goals. The harness issues one legal `Zvdot4a8i` packed dot product (formerly `Zvqdotq`) to `vec_int_exec` with disjoint registers and fixed, distinguishable data. At the default VLEN 256, LMUL 1 and 2 use lengths 7 and 15. At VLEN 512 they use lengths 15 and 31. Restart is at element 1 or one element into the second register. An arbitrary mask or unmasked execution determines the exact write set. Each active word must be written once with all four bytes and the expected sum, without saturation. Covers include all seven encodings, a register crossing, restart in the second register, a mask hole and an empty write set. |
 | `vec_int_exec_mask` | VLEN-128 production packed mask executor against independent bit truth tables for all eight operations and four aliases. A symbolic shared VRF with two-cycle reads includes every overlap, legal SEW/LMUL, zero and partial-beat vl, arbitrary vstart, prestart and tail preservation, exact writes and bounded completion. Depth-12 BMC and 24 completed-execution covers; scope and assumptions above |
 | `vec_int_exec_mask_pair` | CI runs `pair_cover` at depth 24. The standalone `pair_bmc` at that depth is open. Both use VLEN 256 and a common byte-write VRF. The next instruction reads the first destination on the first idle issue opportunity with e8,m8, zero start, arbitrary opcode, destination, vs2 and legal VL. The assertions check both results, enabled bytes, untouched registers and completion by cycle 11 per operation. Pair witnesses require distinct operations and VL, including a two-beat result on either side of zero VL and a changed source bit consumed by XOR after four beats. `pair_cover` maps memories to registers with `memory_map -keepdc` so witness replay supports arrays with nonzero starting indices. |
 | `vec_fp_contexts` | Two committed FP instruction owners interlock RAW/WAW/WAR hazards unless the executor qualifies rounded operand forwarding from a finished producer. They keep read/write masks live through ordered completion and publish each owner's accumulated flags precisely. Completion may coincide with the final actual write. Seven-bit ghost balances prove the six-bit pending-write counters count every reservation and actual write without wrap, including simultaneous allocation, reservation, write, finish, flags and completion. Assumes an initial reset, allocation only when the independent reference admits it, an allocation matching the prepared hazard query while owners remain live, a read/write union containing the destination mask, events naming live owners, writes consuming reserved credits and finish occurring once with no later reservation. Admission uses registered finish state; an empty owner completing on its finish edge becomes available after that edge. Reset may recur at any cycle. BMC checks 16 frames; SMT k-induction proves the properties without a time bound. The 16-frame cover task has thirteen goals and reaches two live owners, each dependency block, qualified forwarding, completion on the final write, reuse of a completing owner, younger completion held behind older writes, simultaneous events and reset with both owners pending. Each task allows 300 seconds in both SBY and the runner. These tasks check the combinational hazard; `vec_unit` uses the registered conflict verdicts (`REGISTERED_HAZARD`), which `vec_fp_mem_overlap` and `vec_csr_pending` compose with the production queue |
@@ -5971,8 +5971,10 @@ alignment, 32 digit steps and sign restoration precede the response.
 `vec_fixed_packed` composes three checks at named data interfaces.
 
 1. At VLEN 128, 256 and 512, one-step induction observes the production
-   streaming executor. A saved issue predicts the first register, last
-   beat and every read. Two clocks later the checker compares the operand
+   streaming executor. At 512, `v512_prove` covers eight lanes and
+   `v512_half_prove` covers four. Both check exclusive dispatch of
+   fractional multiply to the product or packed fixed-point stream. A
+   saved issue predicts the first register, last beat and every read. Two clocks later the checker compares the operand
    buses against the returning read ports, the saved low-beat snapshot
    for upper halves, and the architecturally extended scalar or immediate.
    The read tags carry independently calculated byte masks and positions.
@@ -5998,8 +6000,8 @@ alignment, 32 digit steps and sign restoration precede the response.
    mode held as proved by the transaction checker, compare every output
    and every saturation bit four clocks later. The reference uses extended
    signed integers, a single arithmetic shift, discarded bits, rounding
-   and a range comparison. Fractional multiply uses the product arriving
-   one edge before this comparison. Signed W-bit products lie between
+   and a range comparison. On two or four lanes fractional multiply uses
+   the product arriving one edge before this comparison. Signed W-bit products lie between
    −2^(2W−2) and +2^(2W−2) inclusive. The checker spans the entire interval.
    For carry and borrow the checker uses unsigned arithmetic one bit
    wider than each element. It checks the extra bit at age two and the
@@ -6018,6 +6020,47 @@ arbitrary unrelated byte masks and divider
 readiness. Its covers retain the concrete decisions. Neither check
 requires a gap.
 See [operand independence](operand_independence.md) for the timing scope.
+
+## Full-register multiply checks
+
+At VLEN 512, `vec_mul512` checks the eight-lane product datapath.
+The 19 tasks cover low and high products, signed fractional products
+and multiply-add or subtract at SEW 8, 16, 32 and 64, widening multiply
+and MAC at SEW 8, 16 and 32, and the four packed dot signedness pairs
+at SEW 32. A symbolic choice selects the operation and vector or scalar
+source within each task. The decoder comparison checks these choices
+against legal group-multiply dispatch. The mask, source registers,
+old destination registers and rounding mode are independent inputs.
+
+Each task issues one instruction at cycle 1 with LMUL 1, a full source
+register, disjoint groups and `vstart` zero. It checks all eight lanes
+or both halves of the source on the four widening lanes. The write
+occurs at cycle 12 with a second write at cycle 13 for widening. The
+check includes the write addresses, every byte enable, all enabled
+data, the saturation pulse and return to idle by the last of 16 frames.
+
+The harness checks the signed multiplier inputs before replacing the
+combinational products with independent digits. An uncut instance of
+the same lane checks the digit equations even before the first clock,
+when its operand registers are arbitrary. The reference reassembles
+64-bit products modulo 2^128. The low unsigned halves multiply to
+less than 2^64. The high product contributes its low 64 bits. Bits
+above the low 96 of the signed cross sum shift past the result. The
+four-byte dot pairs adjacent products before adding the accumulator.
+A signed 129-bit value holds the product for fractional rounding.
+There is no assumption on a digit's range. This arithmetic
+check does not cover dependence between successive instructions.
+`vec_dot_exec` checks restart and register crossings on distinguishable
+words. The standalone executor proof checks variable lengths and group
+control with symbolic products.
+
+Each VLEN 512 product task has its own limit in `vec_mul512.sby`.
+The matching runner limits are in `tests/test_run_formal.py`. The 25-frame
+VLEN 512 dot BMC and cover allow 960 and 360 seconds. The VLEN 256
+tasks allow 480 and 180 seconds. The ten-frame lane proof and cover
+allow 180 and 60 seconds. The product limits allow at least 2.42 times
+the measured cost, rounded up to whole minutes. Each measurement source
+records whether the cost uses processor or elapsed time.
 
 ## Vector and floating-point area checks
 
@@ -6307,6 +6350,14 @@ barrel shifter and staging buffer invariants, the same writeback
 checks and strictly earlier completion. The reference independently
 decodes slide direction, one-element slides, scalar and immediate
 gathers and the 16-bit indices of `vrgatherei16.vv` at acceptance.
+
+Group products (including MACs, dots and widening forms)
+check decode, beat bounds, register addressing, active elements, occupancy,
+progress and absence of false forwarding. They do not compare final
+enabled data. The product check covers a full 64-byte beat at VLEN 512.
+With eight lanes the reference uses `vmulh` to schedule the signed
+inputs of `vsmul`. A separate tracker checks the original instruction,
+the fractional tag and the write cycle for saturation.
 
 For integer reductions the checker verifies control, addressing,
 byte enables, destination tags and local `vec_red_unit` arithmetic.

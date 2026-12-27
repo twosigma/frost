@@ -26,10 +26,10 @@
 // occur in every state. No fairness, gap or eventual-grant premise.
 module vec_fixed_stream_formal #(
     parameter int VLEN = 256,
+    parameter int Lanes = VLEN == 512 ? vec_pkg::MulLanes512 : VLEN / 64,
     localparam int Bytes = VLEN / 8,
-    localparam int Lanes = VLEN == 128 ? 2 : 4,
     localparam int Beat = Lanes * 8,
-    localparam int Half = VLEN == 512 ? 1 : 0,
+    localparam int Half = Bytes / Beat - 1,
     localparam int LaneBits = $clog2(VLEN / 64)
 ) (
     input logic clk,
@@ -55,6 +55,7 @@ module vec_fixed_stream_formal #(
   wire valid = offer && (idle || finishing || (ready && stream_form(insn, length, restart)));
   vec_int_exec #(
       .VLEN(VLEN),
+      .MUL_LANES(Lanes),
       .STREAM_ISSUE(1)
   ) dut (
       .i_clk(clk),
@@ -100,7 +101,9 @@ module vec_fixed_stream_formal #(
     if (form == 2 || form == 6) return op >= 8 && op <= 11;
     if (form != 0 && form != 3 && form != 4) return 0;
     if (op >= 16 && op <= 19) return (form != 3 || op < 18) && (op[0] || !word[25]);
-    if (op == 39 || op == 34 || op == 35) return form != 3;
+    // The eight-lane product stream has its own vsmul arithmetic check.
+    if (op == 39) return Lanes != 8 && form != 3;
+    if (op == 34 || op == 35) return form != 3;
     return op == 32 || op == 33 || op == 42 || op == 43 || (sew != 3 && (op == 46 || op == 47));
   endfunction
   function automatic logic [15:0] capacity(input logic [2:0] lm, input logic [1:0] sew);
@@ -273,7 +276,13 @@ module vec_fixed_stream_formal #(
       odd ? previous[1][VLEN-1-:8*Beat] : rd[1][8*Beat-1:0];
   wire [16*Beat-1:0] wide = Half ? (16 * Beat)'(rd[0]) : {rd[2], rd[0]};
 
+  // Check ownership even for the fractional form in the product stream.
   always_comb begin
+    if (dut.fractional) begin
+      assert (dut.grp_mul_op == (Lanes == 8));
+      assert (dut.fx_op == (Lanes != 8));
+    end
+    assert (!(dut.fx_op && dut.grp_mul_op));
     if (watch) begin
       assert (fixed_form(word, sew) && vl <= capacity(lm, sew));
       assert ({dut.insn_q,dut.sew_q,dut.rm_q,dut.lmul_q,dut.vl_q,dut.vstart_q,dut.scalar_q} ==

@@ -13,6 +13,12 @@ switching configurations. When running the simulator, also set
 `FROST_VERILATOR_EXTRA_ARGS=-GVECTOR_FP_LANES=2` to select matching hardware.
 Division, square root, estimates and conversions use two lanes either way.
 
+At VLEN 512 the default is eight integer multiplier lanes. For a four-lane
+configuration set `FROST_VEC_MUL_LANES=4` when building either program and
+`FROST_VERILATOR_EXTRA_ARGS=-DFROST_VEC_MUL_LANES=4` in simulation.
+The setting affects multiply, packed dot and packed fixed-point beats.
+VLEN 256 always uses four multiplier lanes.
+
 ## Bare metal
 
 From the repository root run these commands in the FROST image.
@@ -32,8 +38,11 @@ The same physical code and data are used for both page sizes. Pass C
 counts page-walker busy cycles, which can be zero after warmup.
 
 The default simulation uses a fixed cached DDR profile and checks 106
-cases in one boot. A1 gets 33 trips and the other rows get nine. The
-optional B1 simulation runs only `vle32_m8_warm` for a quick comparison.
+cases in one boot. A1 gets 33 trips, except for the four m4 multiply
+rows and the m4 dot chain at VLEN 512. These run 65 trips for either
+multiplier width to amortize the 16-sector result store. The gate still
+charges the full elapsed time. Other tiers get nine trips. The optional
+B1 simulation runs only `vle32_m8_warm` for a quick comparison.
 Full builds run 257 trips and include a separate 2 MiB streaming load.
 The stream runs 256 trips at VLEN 256 or 128 trips at VLEN 512. Its short
 control warms the first 32 groups. The stream provides a larger working
@@ -121,11 +130,13 @@ The divisor is one for full beats. It is two for alternating e8 lanes,
 32 useful prefix bits in a 64-bit mask beat at VLEN 256, or 16 useful bytes
 of a 32-byte memory beat. One e32 element per memory beat uses a divisor
 of eight. Saturating add, narrowing clip, fractional multiply, add with carry
-and zero extension count one packed destination beat at VLEN 256 and two
-at VLEN 512 for LMUL 1. Narrowing reads two source registers per destination
-register. Integer division counts each collected element. Serial FP
-operations count each enabled element launch. Their low percentages
-reflect the interval between launches. These ratios do not
+and zero extension count one destination beat per register by default.
+Four multiplier lanes at VLEN 512 take two beats per register. Fractional multiply counts product beats on
+eight lanes and group beats on four lanes.
+Narrowing reads two source registers per destination register. Integer
+division counts each collected element. Serial FP operations count each
+enabled element launch. Their low
+percentages reflect the interval between launches. These ratios do not
 measure the fraction of cycles spent inside an iterative unit. Masks,
 strides and unroll counts are fixed so partial occupancy is known.
 

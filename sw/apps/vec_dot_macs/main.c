@@ -138,16 +138,17 @@ static void measure(const struct fixture *job, const uint8_t *w, const char *tie
     VT_TRUE(hpm[9] > 0, "elapsed cycles");
     const int packed = run != direct4 && run != direct8 && run != ggml_gemv_q4_0_16x1_q8_0 &&
                        run != ggml_gemv_q8_0_16x1_q8_0;
-    /* A packed beat covers eight byte products per multiply lane.
-     * Only a full 512-bit group can supply eight lanes in one cycle. */
-    if (packed) {
-        VT_TRUE(hpm[3] == macs / 32 || (vt_vlenb() == 64 && hpm[3] == macs / 64),
-                "full product beats");
-        VT_EQ(hpm[4], hpm[3], "packed dot beats");
-    } else {
-        VT_EQ(hpm[3], macs / 16, "widening product beats");
-        VT_EQ(hpm[4], 0, "no packed dot beats");
-    }
+    /* direct4 and the two repacked kernels widen only 16 bytes.
+     * direct8 widens 32. Packed dots fill the destination group.
+     * Infer the width once, on a call that can use all eight lanes. */
+    static unsigned lanes;
+    const unsigned per_lane = packed ? 8 : 4;
+    const int full = packed || run == direct8;
+    if (!lanes && full)
+        lanes = vt_vlenb() == 64 && hpm[3] == macs / (8 * per_lane) ? 8 : 4;
+    const unsigned active = full ? lanes * per_lane : 16;
+    VT_EQ(hpm[3], macs / active, "product beats for active length");
+    VT_EQ(hpm[4], packed ? hpm[3] : 0, "packed dot beats");
 
     vt_puts("MAC ");
     vt_puts(job->name);

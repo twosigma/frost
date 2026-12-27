@@ -54,9 +54,15 @@
         "memory_source": "local-vector-carry-extension",
         "seconds": 2398.390582,
         "source": "local-vector-carry-extension"
+      },
+      {
+        "seconds": 3231.337,
+        "source": "local-vector-mul512",
+        "memory_peak_bytes": 2040639488,
+        "memory_source": "local-vector-mul512"
       }
     ],
-    "seconds": 3026.691188,
-    "source": "local-integer-transaction"
+    "seconds": 3231.337,
+    "source": "local-vector-mul512"
   }
 }

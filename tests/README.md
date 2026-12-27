@@ -5369,6 +5369,11 @@ results, then cancels a saturating product. It checks a masked narrowing
 clip and an in-place fractional multiply. The clip of -257 shifted by one
 returns -128 in every rounding mode. Only RDN and ROD should saturate.
 
+At VLEN 512 the benches use the configured integer multiply lane count.
+Eight-lane fractional multiply checks all four rounding modes with the
+only saturating product in the upper half, both enabled and suppressed
+by masking, restart or the tail. Opposite inputs must take equal time.
+
 The `vec_vrf` and `vec_vrf_3w` benches start with `unwritten_reads`.
 The clock and write enables are driven low before HDL evaluation to keep
 the rows unwritten until the directed write.
@@ -5385,7 +5390,9 @@ intervening reads wait for either source, old destination or v0.
 `reduction_handoffs` issues a reduction on the last read of an older
 reduction for all 16 pairs of element widths, or of a multiply for
 each new width. It checks the exact write cycles, enabled bytes and
-values with partial and empty masks.
+values with partial and empty masks. At VLEN 512 the two-register
+multiply takes two reads with eight lanes or four with four lanes.
+The following reduction reads at most 256 bits in either case.
 Before the bench fills the register file, `first_equal_reads` checks
 `vxor`, `vsub` and `vssub` of a register with itself, including the
 saturation output. It checks that `vfsgnjx` clears every sign, `vmflt`
@@ -6912,11 +6919,15 @@ The [formal guide](../formal/README.md#ci-task-budgets) describes the
 assumptions and witness traffic.
 
 CI runs the 25-frame `vec_dot_exec` BMC and cover for
-packed byte dot products at VLEN 256, and both
+packed byte dot products at VLEN 256 and 512, and both
 `rob_wrap` pairs. The 34-frame pair checks two reclaimed tags. The
 45-frame `successor_bmc` and `successor_cover` pair follows twelve
 redirected instructions through CDB completion and retirement, including
 stale writes on the reallocation edge.
+
+The 16-frame `vec_mul512` tasks check all multiply widths on a full
+source register with an arbitrary mask, including both widening writes.
+A decoder comparison checks the registered groups and scalar forms.
 
 Fast checks compare all tasks with the SBY files and match the dot and
 wrap witnesses to their safety models and bounds.

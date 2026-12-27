@@ -1479,12 +1479,14 @@ Path(flag_val("--summary-json")).write_text(json.dumps(summary), encoding="utf-8
     )
 
 
-def _util_matrix_lines(fp_lanes: int) -> list[str]:
+def _util_matrix_lines(fp_lanes: int, vlen: int = 256, mul_lanes: int = 8) -> list[str]:
     import vector_pmu
 
     util_lines: list[str] = []
-    for name, case in vector_pmu.cases(fp_lanes=fp_lanes).items():
-        trips = 33 if case.tier == "A1" else 9
+    for name, case in vector_pmu.cases(
+        vlen, fp_lanes=fp_lanes, mul_lanes=mul_lanes
+    ).items():
+        trips = case.sim_trips(vlen)
         per_trip = case.repeat * case.beats
         beats = trips * per_trip
         cycles = max(beats, (beats + case.divisor - 1) // case.divisor)
@@ -1530,6 +1532,25 @@ def test_native_utilization_fp_lanes() -> None:
             uart_text="\r\n".join(_util_matrix_lines(4)) + "\r\n<<PASS>>\r\n",
             env=env,
         )
+
+
+@pytest.mark.parametrize("mul_lanes", (4, 8))
+def test_native_utilization_mul_lanes(mul_lanes: int) -> None:
+    """Reject the other multiplier geometry at VLEN 512."""
+    env = {"VLEN": "512", "FROST_VEC_MUL_LANES": str(mul_lanes)}
+
+    def validate(lanes: int) -> None:
+        lines = _util_matrix_lines(4, 512, lanes)
+        runner._validate_native_uart(
+            test_name="vec_util_matrix",
+            app_name="vec_util_matrix",
+            uart_text="\r\n".join(lines) + "\r\n<<PASS>>\r\n",
+            env=env,
+        )
+
+    validate(mul_lanes)
+    with pytest.raises(AssertionError, match="int_mul_e8_m4"):
+        validate(12 - mul_lanes)
 
 
 def test_run_native_benchmark_validates_calibrated_vector_and_coremark_uart(

@@ -13,8 +13,8 @@ uses the same numbers.
 | Code | Event | One count |
 | --- | --- | --- |
 | 020 | VEC_ACTIVE_CYC | Non-idle arithmetic backend (including queue, push or issue), memory descriptor or busy VMU, active memory head, head check or off-head operation |
-| 021 | VEC_USEFUL_GRP_BEAT | Valid group E2 with a nonempty active mask. Also covers the disjoint non-product integer paths, one active reduction input beat (up to 256 bits; 128 bits at VLEN 128), 64-bit mask logic write, active 64-bit mask-unit beat (prefix scans, `viota.m`, `vid.v`), active full-`VLEN` slide or scalar-gather beat, active pipelined vector-gather or `vcompress.vm` element, active packed fixed-point, carry, borrow or extension beat, collected integer divide element, or active integer scalar insert in PRE |
-| 022 | VEC_USEFUL_MUL_BEAT | First product stage with any active element, including packed dots and widening products |
+| 021 | VEC_USEFUL_GRP_BEAT | Valid group E2 with a nonempty active mask. Also covers the disjoint non-product integer paths, one active reduction input beat (up to 256 bits; 128 bits at VLEN 128), 64-bit mask logic write, active 64-bit mask-unit beat (prefix scans, `viota.m`, `vid.v`), active full-`VLEN` slide or scalar-gather beat, active pipelined vector-gather or `vcompress.vm` element, active packed fixed-point (including fractional multiply on two or four lanes), carry, borrow or extension beat, collected integer divide element, or active integer scalar insert in PRE |
+| 022 | VEC_USEFUL_MUL_BEAT | First product stage with any active element, including packed dots, widening products and eight-lane `vsmul`. A full VLEN 512 destination takes one beat with eight lanes and two with four. |
 | 023 | VEC_USEFUL_DOT4_BEAT | Subset of 022 with a packed dot tag and an active e32 accumulator |
 | 024 | VEC_USEFUL_FP_BEAT | Active stream return, active serial launch, FP scalar insert write, active ordered feedback launch, addition in the sum unit, active min/max reduction stream beat, or granted register broadcast. Simultaneous ones count once |
 | 025 | VEC_USEFUL_CRYPTO_BEAT | Active first-stage beat for carry-less multiply, AES, GHASH or SHA-2 |
@@ -77,11 +77,11 @@ a narrowing instruction reads two source registers in one beat.
 | Operation | Slot unit | K at VLEN 256 | K at VLEN 512 |
 | --- | --- | ---: | ---: |
 | Group ALU, slides and scalar-index gathers | Elements | 32/16/8/4 | 64/32/16/8 |
-| Packed fixed point, carry, borrow and extension | Elements | 32/16/8/4 | 32/16/8/4 |
+| Packed fixed point, carry, borrow and extension | Elements | 32/16/8/4 | 64/32/16/8 |
 | Integer reductions | Input elements | 32/16/8/4 | 32/16/8/4 |
-| Ordinary multiply on the four-lane product path | Elements | 32/16/8/4 | 32/16/8/4 |
-| Widening multiply on the four-lane product path | Input elements at e8/e16/e32 | 16/8/4 | 16/8/4 |
-| Packed dot products on the four-lane product path | Byte products | 32 | 32 |
+| Ordinary multiply | Elements | 32/16/8/4 | 64/32/16/8 |
+| Widening multiply | Input elements at e8/e16/e32 | 16/8/4 | 32/16/8 |
+| Packed dot products | Byte products | 32 | 64 |
 | FP arithmetic, comparisons and min/max reductions | Elements | 2 or 4 | 2 or 4 |
 | FP conversions, divides, square roots and estimates | Elements | 2 | 2 |
 | FP register broadcasts | Elements at e16/e32/e64 | 16/8/4 | 32/16/8 |
@@ -94,11 +94,13 @@ a narrowing instruction reads two source registers in one beat.
 | `viota.m` and `vid.v` | Elements | 8/4/2/1 | 8/4/2/1 |
 | Aligned full vector memory sectors | Bytes | 32 | 32 |
 
-Fractional multiply contributes to event `021` only. A packed arithmetic
-beat covers up to 128 bits at VLEN 128 and 256 bits at VLEN 256 or 512.
-Use the destination width for fixed point and extensions, and the input
-width for carry and borrow, including mask results. Each packed dot beat
-produces eight e32 accumulators. Group beats can span
+The table uses the default integer lane counts. With four multiplier lanes
+at VLEN 512 use the VLEN 256 column for multiply, packed dot, fixed point,
+carry, borrow and extension. Count destination bits for fixed point and
+extensions and input bits for carry and borrow, including mask results.
+A packed dot produces two e32 accumulators per lane. Fractional multiply
+contributes to event `022` with eight lanes and `021` otherwise.
+Group beats can span
 a full destination register for `vslideup`, `vslidedown`,
 `vslide1up`, `vslide1down` and `vrgather.vx` or `vrgather.vi`.
 A vector-index gather (`vrgather.vv` or `vrgatherei16.vv`) processes an

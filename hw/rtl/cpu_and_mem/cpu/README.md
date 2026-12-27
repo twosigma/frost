@@ -2380,9 +2380,11 @@ halves for expansion into the existing lanes. Narrowing packs the low
 half of each shifted element and enables bytes in just the corresponding
 half of the destination. Mask, tail and restart checks use the element
 index of the wide group. No extra register file port is needed.
-`vec_int_exec` streams integer multiplies, multiply-accumulates and packed
-dots through two 64-bit lanes at VLEN 128 or four at VLEN 256 and 512.
-Widening multiply uses one source lane at VLEN 128 or two at VLEN 256 and 512.
+`vec_int_exec` streams single-width and widening integer multiplies,
+multiply-accumulates and packed dots at one destination register per beat.
+VLEN 512 defaults to eight 64-bit lanes and supports four lanes at two
+beats per register. Eight lanes also stream fractional multiply.
+See the [lane counts](vector/README.md#integer-multiply-and-reduction).
 Multiply-accumulates can forward active destination bytes over ten clocks. The
 multiply stream bounds register groups and high beats using `vstart` and `vl`.
 

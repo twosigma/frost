@@ -53,8 +53,9 @@ load/store path for all tile loads and stores.
    operations, or run selected floating-point instructions alongside packed dot
    products. Extend those features to VLEN 512, close the gaps in its tests,
    proofs and boot images, and include it in the design of `Zvvm`.
-3. Let the integer multiply lanes grow with VLEN. The same four lanes serve
-   VLEN 256 and 512 today. Try eight for VLEN 512.
+3. Let the integer multiply lanes grow with VLEN. VLEN 512 now defaults to
+   eight 64-bit integer multiply lanes (with `FROST_VEC_MUL_LANES=4` kept
+   as a reduced-area option).
 4. [Model two memory channels](#memory-system) with 16 to 48 outstanding reads.
    Any hardware changes for a second memory channel must wait until RVY is
    integrated.

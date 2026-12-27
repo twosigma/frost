@@ -578,17 +578,20 @@ reservations until the engine is idle.
 After setup, the executor reads one destination beat each cycle for
 saturating add/subtract, averaging add/subtract, scaling shifts, narrowing
 clips, fractional multiply, carry, borrow and extension. Each beat holds
-128 bits at VLEN 128 and 256 bits at VLEN 256 or 512. At VLEN 512 the two
-data beats write disjoint halves of a register. The executor retains the
-instruction until the last result drains. These instructions do not use
+64 bits per multiply lane.
+Four lanes at VLEN 512 write disjoint halves of a register in two beats.
+Other configurations write a full register per beat. The executor retains
+the instruction until the last result drains. These instructions do not use
 the early stream handoff.
 
 For `vnclip[u]`, ports 0 and 2 read adjacent wide source registers at
-VLEN 128 and 256. At VLEN 512 port 0 supplies a whole wide register per
-beat. Ascending reads consume each source before a low-part overlapping
-destination can overwrite it. Shift stages preserve the guard bit and
+all widths with full-register beats. With four lanes at VLEN 512,
+port 0 supplies a whole wide register per beat. Ascending reads consume
+each source before a low-part overlapping destination can overwrite it. Shift stages preserve the guard bit and
 accumulate discarded low bits for all four `vxrm` modes. `vsmul` reuses the
-packed multiply lanes and bypasses the MAC forwarding ring. Only enabled
+packed multiply lanes. With eight lanes its results enter the MAC
+forwarding history and its useful beats count as multiply beats. With
+two or four lanes its useful beats count as group beats. Only enabled
 bytes contribute to the saturation pulse, so prestart, masked and tail
 elements retain their old values and cannot set `vxsat`. The integer PMU
 counts a beat with any active element.
@@ -630,12 +633,32 @@ It also measures ordinary multiply, reduction and slide controls.
 
 ## Integer multiply and reduction
 
-`vec_int_exec` sends up to four 64-bit multiply lanes (`128` bits/beat at VLEN
-128, `256` bits/beat at VLEN 256/512; widening up to two lanes = `128` dest
-bits/beat at VLEN 128, `256` dest bits/beat at VLEN 256/512) each cycle across
-register boundaries, a 128-bit (VLEN 128) or 256-bit (VLEN 256/512) reduction
-beat each cycle into the parameterized `vec_red_unit` tree, and (via
-`vec_mask_unit`) 64-bit mask-unit beats for `vmsbf.m`, `vmsof.m`, `vmsif.m`
+`vec_int_exec.MUL_LANES` selects the number of 64-bit multiply lanes.
+The default writes one destination register per beat for ordinary
+multiplies, MACs, packed dots and widening products. Widening consumes
+half as many source bits as the destination width.
+
+| VLEN | MUL_LANES | Destination bits per beat | 128-bit widening results per beat | Reduction bits per beat |
+| --- | --- | --- | --- | --- |
+| 128 | 2 | 128 | 1 | 128 |
+| 256 | 4 | 256 | 2 | 256 |
+| 512 | 8 (default) | 512 | 4 | 256 |
+| 512 | 4 | 256 | 2 | 256 |
+
+Define `FROST_VEC_MUL_LANES=4` at VLEN 512 to use two beats per
+destination register. Explicit lane counts require the vector unit at
+VLEN 512. In simulation pass the define with
+`FROST_VERILATOR_EXTRA_ARGS=-DFROST_VEC_MUL_LANES=4`.
+The eight-lane configuration also streams `vsmul.vv` and `vsmul.vx`.
+Each `vec_mul_lane` with `FRAC_ROUND` enabled rounds and clamps the
+signed product according to `vxrm` in parallel with the final accumulate.
+The writeback stage checks the overflow bit at the first byte of each
+enabled element to set `vxsat`. The instruction retains the executor until
+the last write. With two or four lanes the packed fixed-point path rounds
+the full products from the same multipliers.
+
+`vec_red_unit` accepts one reduction beat per cycle.
+`vec_mask_unit` handles 64-bit beats for `vmsbf.m`, `vmsof.m`, `vmsif.m`
 (64 mask bits/cycle) and `viota.m`/`vid.v` (`64/SEW` elements/cycle).
 Mask-unit operations snapshot `vs2`, `v0`, and (for scans) old `vd` once before
 their first writeback, preserving prestart, masked-off and tail bits/bytes.
@@ -1384,7 +1407,7 @@ the tail leaves the destination unchanged. A successful instruction clears
 `vstart` even when the body is empty.
 
 The lane registers the two signedness controls with the operands.
-Each of the four 64-bit multiply lanes (`2` at VLEN 128) reuses eight signed
+Each 64-bit multiply lane reuses eight signed
 9×9 multipliers. Two registered
 addition levels form four 17-bit pairs and two 18-bit sums alongside
 the last multiplier stage and product assembly. The existing e32

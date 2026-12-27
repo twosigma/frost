@@ -57,6 +57,7 @@ def default_fp_switches(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start each test without the caller's floating-point or GTY build switches."""
     for name in fpga_build.FP_SWITCHES:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv(fpga_build.MUL_LANES_ENV, raising=False)
     monkeypatch.delenv(fpga_build.GTY_RX_EQ_ENV, raising=False)
 
 
@@ -4935,6 +4936,35 @@ def test_matrix_switch_stamp(tmp_path: Path, vector: int, vlen: int) -> None:
                 )
                 assert _defined_switches(result)[key] == expected
                 assert fpga_build.selected_fp_switches(selected)[key] == expected
+
+
+def test_integer_mul_lanes(tmp_path: Path) -> None:
+    """Synthesis and the checkpoint agree on the VLEN 512 product width."""
+    name = fpga_build.MUL_LANES_ENV
+    env = {"FROST_VECTOR": "1", "FROST_VLEN": "512"}
+    for value in (None, "4", "8"):
+        selected = env if value is None else env | {name: value}
+        result = _synthesis_fp_defines(tmp_path, selected, board="vcu118")
+        assert result.returncode == 0, result.stderr
+        recorded = fpga_build.selected_fp_switches(selected)
+        assert _defined_switches(result)[name] == recorded[name] == int(value or "8")
+        fpga_build.require_rtl_reads_fp_switches(recorded)
+        with pytest.raises(ValueError, match=name):
+            fpga_build.require_fp_switches(
+                {"fp_switches": recorded | {name: 12 - recorded[name]}}, recorded
+            )
+    for bad in ("", "1", "2", "6", "04", "4+4"):
+        with pytest.raises(ValueError, match=name):
+            fpga_build.selected_fp_switches(env | {name: bad})
+        result = _synthesis_fp_defines(tmp_path, env | {name: bad}, board="vcu118")
+        assert result.returncode != 0 and name in result.stderr
+    for board, selected, fileset in (
+        ("vcu118", env, f"{name}=4"),
+        ("vcu118", env | {"FROST_VLEN": "256", name: "4"}, ""),
+        ("x3", {name: "8"}, ""),
+    ):
+        result = _synthesis_fp_defines(tmp_path, selected, fileset, board=board)
+        assert result.returncode != 0 and name in result.stderr
 
 
 def test_fp_switch_auto_gating_and_explicit_preservation(tmp_path: Path) -> None:

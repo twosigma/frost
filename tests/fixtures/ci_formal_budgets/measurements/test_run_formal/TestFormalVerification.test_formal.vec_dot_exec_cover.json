@@ -8,9 +8,43 @@
         "source": "local-dot-rob",
         "memory_peak_bytes": 2017166132,
         "memory_source": "ci-50897768355"
+      },
+      {
+        "seconds": 8.167873,
+        "source": "local-dot-rob"
+      },
+      {
+        "seconds": 60.879,
+        "source": "local-vector-mul512",
+        "memory_peak_bytes": 473653248,
+        "memory_source": "local-vector-mul512"
+      },
+      {
+        "seconds": 60.879,
+        "source": "local-vector-mul512",
+        "memory_peak_bytes": 2017166132,
+        "memory_source": "ci-50897768355"
+      },
+      {
+        "seconds": 62.972,
+        "source": "local-vector-packed-512",
+        "memory_peak_bytes": 693416756,
+        "memory_source": "local-vector-packed-512"
+      },
+      {
+        "memory_peak_bytes": 11077222400,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 66.106023,
+        "source": "local-vector-carry-extension"
+      },
+      {
+        "seconds": 71.232,
+        "source": "local-vector-packed-512",
+        "memory_peak_bytes": 727788749,
+        "memory_source": "local-vector-packed-512"
       }
     ],
-    "seconds": 66.106023,
-    "source": "local-vector-carry-extension"
+    "seconds": 71.232,
+    "source": "local-vector-packed-512"
   }
 }

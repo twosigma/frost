@@ -865,8 +865,12 @@ def test_zvvm_runner_rejects_conflicting_and_illegal_overrides(
         # Env vs raw Verilator define conflicts.
         monkeypatch.setenv("FROST_VECTOR_ZVVM_STATE", "1")
         monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "-DFROST_VECTOR_ZVVM_STATE=0")
-        with pytest.raises(ValueError, match="FROST_VECTOR_ZVVM_STATE"):
-            CocotbRunner.for_test("vec_vsetvl_test_v256").setup_environment()
+        # The runner installs VEC_VLEN before checking for a conflict.
+        # Restore it before monkeypatch records any later flag overrides.
+        with patch.dict(os.environ):
+            with pytest.raises(ValueError, match="FROST_VECTOR_ZVVM_STATE"):
+                CocotbRunner.for_test("vec_vsetvl_test_v256").setup_environment()
+        assert "EXTRA_CFLAGS" not in os.environ
 
         monkeypatch.setenv("FROST_VECTOR_ZVVM_STATE", "0")
         monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS", raising=False)

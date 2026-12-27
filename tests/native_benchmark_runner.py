@@ -807,6 +807,7 @@ def _validate_native_uart(
             env.get("FROST_VEC_UTIL_PAGE", ""),
             vlen=int(env.get("VLEN", "256")),
             fp_lanes=int(env.get("FROST_VECTOR_FP_LANES", "4")),
+            mul_lanes=int(env.get("FROST_VEC_MUL_LANES", "8")),
         )
     elif app_name == "vec_perf_bench":
         vlen_raw = env.get("VLEN", "").strip()
