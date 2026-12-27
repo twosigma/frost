@@ -8305,8 +8305,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 619 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 45 in E,
-120 in F, 93 in G, 127 in H, 48 in I and two in J. Hosted Clang CI run
+The ten jobs run 620 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 45 in E,
+120 in F, 93 in G, 128 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
 random start) measured all 591 benches in Unit Tests A through I (589 passing;
@@ -8336,7 +8336,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests E | 4 | 45 | 3,211 | Includes `dmmu_pa56`, tile and matrix tests |
 | Unit Tests F | 4 | 120 | 6,660 | Retains conservative prior budgets for failed `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,379 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
-| Unit Tests H | 4 | 127 | 2,467 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
+| Unit Tests H | 4 | 128 | 2,467 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
 | Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
 
@@ -8348,6 +8348,14 @@ The estimate benches in F and H share a 2 GB reservation for
 `vec_fp_estimate_multi`. This conservative estimate allows for the wider
 pipeline above the 1.2 GB allowance of the single-format top. The hosted
 case times and RSS samples describe the single-format measurements.
+
+`sync_dist_ram_fifo` in H drives the 512-entry, 32-bit configuration shared
+by both MMIO FIFOs. A Python queue checks each readable head, the flags,
+empty reads with and without a write, full replacement through pointer wrap,
+drain and a reset during simultaneous read and write. The
+[bounded FIFO proof](../formal/sync_dist_ram_fifo.sby) checks an eight-entry
+instance. The unit budget includes 2.2 times the simulation and clean build
+time with coverage.
 
 #### Historical pre-Clang (`g++`, three-worker) calibration notes for F through I
 
@@ -9512,7 +9520,7 @@ coverage across every architecture:
   scalar BRAM + DDR programs plus all non-empty BRAM unit shards (`81` Verilator
   rows when `supports_vector=False`, omitting all-vector unit shards such as
   `Unit Tests J` and rewriting mixed-shard `pytest_filter` expressions to
-  preserve all `477` scalar unit tests across the remaining `9` unit shards;
+  preserve all `482` scalar unit tests across the remaining `9` unit shards;
   `84` rows including all `10` unit shards when `supports_vector=True`), PA
   boundary checks, scalar architecture compliance
   (`10` rows when `supports_vector=False`, `11` with `Zfa_H` when

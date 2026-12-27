@@ -8951,6 +8951,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "31"),),
     ),
+    "sync_dist_ram_fifo": CocotbRunConfig(
+        python_test_module="cocotb_tests.lib.test_sync_dist_ram_fifo",
+        hdl_toplevel_module="sync_dist_ram_fifo",
+        description="512-word MMIO FIFO empty reads, full replacement, wrap, drain and reset",
+        verilator_extra_args=("-GADDR_WIDTH=9", "-GDATA_WIDTH=32"),
+        required_cases=("test_mmio_fifo_boundaries",),
+        unit_shard="h",
+    ),
     "async_fifo": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_async_fifo",
         hdl_toplevel_module="async_fifo",

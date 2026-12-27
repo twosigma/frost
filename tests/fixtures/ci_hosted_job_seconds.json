@@ -6,7 +6,7 @@
     "Vector profile checks": "Use the planned BRAM job allowance until a hosted measurement is available.",
     "Unit Tests F": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
     "Unit Tests G": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
-    "Unit Tests H": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
+    "Unit Tests H": "Use the four-worker Clang plan with local measurements for vector decode and the MMIO FIFO until a hosted run measures the shard.",
     "Unit Tests I": "Use the four-worker plan with hosted Clang measurements and the local 64 KiB cache measurement.",
     "Unit Tests J": "Use the unit-shard plan based on local clean builds until a hosted measurement is available.",
     "Vector strings 001-015": "Use each four-worker BRAM plan including setup until hosted runs measure these groups.",
