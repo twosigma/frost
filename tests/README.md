@@ -6866,6 +6866,12 @@ mutation uses alternating loads and stores at one address and
 `stolen_credit` stalls dequeue in the admission queue model. Both require
 a named assertion failure and a VCD with early loads enabled.
 
+At VLEN 256 the [issue and memory checks](../formal/README.md#vlen-256-issue-and-memory-traffic)
+follow nonzero restart state to the engine, compare each VMU writeback
+byte and check two-command routing. The shared-port FP case checks the
+effective register reservations beside loads. The queue and VMU writeback
+checks use induction. The two traffic models check 14 frames each.
+
 In formal CI, `test_predictor_mutations.py` changes one
 expression, condition, or register assignment in a private copy of the RTL for
 John Goodacre's backing BTB and TAGE/ITTAGE predictor design. It corrupts the

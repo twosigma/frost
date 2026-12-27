@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_write_prove]": {
+    "seconds": 108.123,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 3551772672,
+    "observations": [
+      {
+        "seconds": 110.913,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 4822470656
+      }
+    ]
+  }
+}

@@ -543,6 +543,29 @@ FP owner from step 17, retaining all transitions from reset. These checks
 concern register ownership.
 The FP sum datapath is checked separately.
 
+### VLEN 256 issue and memory traffic
+
+| Target | What the checks establish |
+| --- | --- |
+| [`vec_restart_queue`](vec_restart_queue.sby) | Depth-three induction from the sampled instruction, VL and live vstart at arithmetic retirement through the staging register, eight queue entries and engine pins. The tracker checks every valid slot and both pointer advances. The 24-frame covers exercise a stalled packed dot at SEW 32, LMUL 2, VL 15 and vstart 9 after the live input has gone to zero, a simultaneous handoff and the last slot before a wrap. |
+| [`vec_vmu_write`](vec_vmu_write.sby) | Depth-two induction from each response sector at writeback to the VRF write port. An independent byte loop places the sector in the register group at its signed byte offset. It checks every data byte, enable, register number, cancellation and progression to the next row. Only the first reset is assumed. The proof begins after the VMU selects the response sector. A 14-frame cover requires an enabled write to byte 31 on the same port. |
+| [`vec_vmu_route_256`](vec_vmu_route_256.sby) | The 41 routing assertions and two witnesses for forwarding a changed, nonzero byte, at depth 14. Two byte-element commands choose v8 through v15, eight page offsets, masks, pages and complete or partial registers. The spans are 0–31, 0–63, 5–46 and 35–62. The watched command is a load. The other may be a load or a store. Reply order, service stalls and write holds are free under the original interface rules. |
+| [`vec_fp_memory_256`](vec_fp_memory_256.sby) | Fourteen frames with the shared ports and FP source release enabled. Thirteen assertions check register reservations and conflict decisions. Four witnesses exercise a load beside queued FP work, the older FP issue, release of the read dependency and a disjoint load beside two FP owners. |
+
+The queue check retains the engine boundary and abstracts the register
+file and execution units. It checks transfer of the restart state.
+`vec_dot_exec` checks the separate arithmetic path. Neither result
+establishes end-to-end execution of an arbitrary sequence of instructions.
+
+The FP overlap check uses the issue and descriptor cutpoints of
+`vec_fp_release:memory_bmc`. A descriptor stays in one aligned 32-byte
+sector with eight contiguous 32-bit elements or four at stride eight.
+With port sharing, issuing FP work can leave stale bits in the unowned
+integer masks. The check requires the auxiliary reservation to be invalid
+and both effective integer masks to be zero. The original 128-bit task
+still checks the stored non-group masks while busy. This is a check of
+register ownership. It does not compare FP values or store payloads.
+
 ### Local reachability diagnostics
 
 Select one of the following targets explicitly, for example

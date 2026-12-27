@@ -3342,6 +3342,28 @@ jobs:
               or test_formal[coherence_l1d_link_s3_absorbed_cover]
               or test_formal[coherence_l1d_link_s3_amo_cover]
               or test_formal[coherence_l1d_coh_l1d_control_ownership_bmc]
+          - shard: Core and vector serial 6
+            memory_index: 72
+            workers: 3
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_admission_rejects_planted_bug[retired_flush]
+              or test_formal[fp_leaf_ieee_equiv_scalar64_bmc]
+              or test_formal[load_queue_bmc]
+              or test_formal[load_queue_bmc_probe_launch]
+              or test_formal[vec_vmu_ctx_route_v512_bmc]
+              or test_vec_vmu_fwd_rejects_planted_bug[exemption_drops_load_report]
+              or test_formal[cache_flash_valid_
+              or test_formal[cache_way_choice_
+              or test_formal[pd_
+              or test_formal[vec_hold_
+              or test_formal[vec_ordered_add_
+              or test_formal[vec_fp_lane_dead_ff_equiv_specialized_
+              or test_formal[vec_fp_lane_dead_ff_equiv_general_cover]
+              or test_formal[fp_leaf_ieee_equiv_sqrt64_
+              or test_formal[vec_fp_memory_256_
+              or test_formal[vec_restart_queue_
           - shard: Coherence L1D serial 16
             memory_index: 49
             workers: 1
@@ -3369,6 +3391,15 @@ jobs:
               or test_formal[vec_int_red_equiv_
               or test_formal[coherence_l1d_coh_l1d_stream_free_grant_bmc]
               or test_formal[coherence_l1d_grant_line_records_prove]
+          - shard: Load and store queues serial 1
+            memory_index: 76
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[tomasulo_wbuf_wbuf_unchecked_bmc]
+              or test_formal[vec_vmu_write_
+              or test_formal[fp_forward_wake_slot2_cover]
           - shard: Coherence L1D 9
             memory_index: 8
             workers: 3
@@ -3411,14 +3442,6 @@ jobs:
               or test_formal[coherence_l1d_tail_
               or test_formal[vec_pair_bf16_
               or test_formal[coherence_l1d_coh_l1d_stream_store_prove]
-          - shard: Load and store queues serial 1
-            memory_index: 76
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[tomasulo_wbuf_wbuf_unchecked_bmc]
-              or test_formal[fp_forward_wake_slot2_cover]
           - shard: Load and store queues 1
             memory_index: 24
             workers: 3
@@ -3461,26 +3484,6 @@ jobs:
               or test_formal[coherence_l1d_sc_
               or test_formal[coherence_l1d_zero_
               or test_l1d_progress_rejects_planted_bug[lookahead_turn]
-          - shard: Core and vector serial 6
-            memory_index: 72
-            workers: 3
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_admission_rejects_planted_bug[retired_flush]
-              or test_formal[fp_leaf_ieee_equiv_scalar64_bmc]
-              or test_formal[load_queue_bmc]
-              or test_formal[load_queue_bmc_probe_launch]
-              or test_formal[vec_vmu_ctx_route_v512_bmc]
-              or test_vec_vmu_fwd_rejects_planted_bug[exemption_drops_load_report]
-              or test_formal[cache_flash_valid_
-              or test_formal[cache_way_choice_
-              or test_formal[pd_
-              or test_formal[vec_hold_
-              or test_formal[vec_ordered_add_
-              or test_formal[vec_fp_lane_dead_ff_equiv_specialized_
-              or test_formal[vec_fp_lane_dead_ff_equiv_general_cover]
-              or test_formal[fp_leaf_ieee_equiv_sqrt64_
           - shard: Coherence L1D serial 12
             memory_index: 45
             workers: 2
@@ -3565,6 +3568,7 @@ jobs:
               or test_formal[coherence_store_boundary_bmc_amo_other_fatal]
               or test_formal[coherence_store_boundary_bmc_load_same]
               or test_formal[coherence_grant_images_
+              or test_formal[vec_vmu_route_256_
           - shard: Payload twin and retire
             memory_index: 75
             workers: 2

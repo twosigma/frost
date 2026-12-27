@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_restart_queue_prove]": {
+    "seconds": 63.048,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 2378862592,
+    "observations": [
+      {
+        "seconds": 55.751,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 2551001088
+      }
+    ]
+  }
+}
