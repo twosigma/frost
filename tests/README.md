@@ -972,7 +972,9 @@ inside FROST's pinned Yosys, without nested Docker. The dedicated CI job and
 manual hook use the same checker. The CI job reuses the shared FROST image
 and skips unrelated submodule initialization. A missing Yosys or `read_slang`, a source
 error, or any nonzero frontend exit fails the check; there are no tolerated
-source errors. Run it directly or through the manual hook:
+source errors. Each frontend invocation has a ten-minute watchdog, and a
+source projection has a two-minute watchdog. Run the checker directly or
+through the manual hook:
 
 ```bash
 ./scripts/frost.py run python3 tests/slang_frontend.py

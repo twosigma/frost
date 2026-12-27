@@ -19,11 +19,12 @@ import importlib.util
 import json
 import os
 import re
+import select
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
-import time
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -1389,23 +1390,54 @@ def test_riscv_timeout_keeps_diagnostics(
     assert not any(tmp_path.iterdir())
 
 
-def test_run_in_process_group_kills_grandchildren_on_timeout(tmp_path: Path) -> None:
+def test_run_in_process_group_kills_grandchildren_on_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A timeout kills the command's whole process group, not just its shell."""
     pid_file = tmp_path / "child.pid"
-    with pytest.raises(subprocess.TimeoutExpired):
-        test_run_cocotb.run_in_process_group(
-            ["bash", "-c", f"sleep 60 & echo $! > {pid_file}; wait"],
-            env=os.environ,
-            timeout=1,
+    communicate = subprocess.Popen.communicate
+    child_fd: int | None = None
+
+    def time_out_after_spawn(
+        process: subprocess.Popen[str],
+        input: str | None = None,
+        timeout: float | None = None,
+    ) -> tuple[str, str]:
+        nonlocal child_fd
+        if child_fd is not None:
+            return communicate(process, input, timeout=60)
+        assert timeout == 1
+        assert process.stdout is not None
+        assert select.select([process.stdout], [], [], 60)[0], "no child PID"
+        assert process.stdout.readline() == "ready\n"
+        child_fd = os.pidfd_open(int(pid_file.read_text()))
+        raise subprocess.TimeoutExpired(process.args, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", time_out_after_spawn)
+    try:
+        with pytest.raises(subprocess.TimeoutExpired) as expired:
+            test_run_cocotb.run_in_process_group(
+                [
+                    "bash",
+                    "-c",
+                    "sleep 120 </dev/null >/dev/null 2>&1 & "
+                    'echo "$!" > "$1"; echo ready; wait',
+                    "launcher",
+                    str(pid_file),
+                ],
+                env=os.environ,
+                timeout=1,
+            )
+        assert expired.value.timeout == 1
+        assert child_fd is not None
+        assert select.select([child_fd], [], [], 30)[0], (
+            "grandchild survived the timeout"
         )
-    child = int(pid_file.read_text())
-    for _ in range(50):
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.1)
-    pytest.fail(f"grandchild {child} survived the timeout")
+    finally:
+        if child_fd is not None:
+            with contextlib.suppress(ProcessLookupError):
+                signal.pidfd_send_signal(child_fd, signal.SIGKILL)
+            os.close(child_fd)
 
 
 @pytest.mark.parametrize(

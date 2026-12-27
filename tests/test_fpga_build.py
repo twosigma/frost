@@ -21,6 +21,7 @@ from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
 import re
+import select
 import shutil
 import socket
 import subprocess
@@ -9260,6 +9261,35 @@ def _launch_stuck_vivado(
     return fpga_build.run_vivado_step(["vivado"], tmp_path)
 
 
+def test_stuck_launcher_is_given_two_minutes_before_it_is_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The grace period after the session's exit line, on a simulated clock."""
+    # Each wait on the launcher moves the clock a second. The exit after 4,000
+    # waits only ends the loop if the launcher is never signalled.
+    launcher = _StuckLauncher(waits_before_exit=4000)
+    original_wait = launcher.wait
+    now = 0.0
+
+    def wait(timeout: float | None = None) -> int:
+        nonlocal now
+        now += 1.0
+        return original_wait(timeout)
+
+    def popen(*_args: Any, **_kwargs: Any) -> _StuckLauncher:
+        (tmp_path / "vivado.log").write_text(_DONE_LOG)
+        return launcher
+
+    launcher.wait = wait  # type: ignore[method-assign]
+    monkeypatch.setattr(fpga_build.subprocess, "Popen", popen)
+    monkeypatch.setattr(fpga_build, "time", SimpleNamespace(monotonic=lambda: now))
+    assert fpga_build.run_vivado_step(["vivado"], tmp_path) == 0
+    # The first wait sees the exit line; the launcher is ended just over two
+    # minutes of the clock later.
+    assert launcher.terminated or launcher.killed
+    assert 121 < now <= 125
+
+
 @pytest.mark.parametrize(("marker", "expected"), (("** DONE", 0), ("", 1)))
 def test_launcher_outliving_vivado_is_terminated_and_judged_by_done_marker(
     platform: str,
@@ -9338,15 +9368,16 @@ def test_real_launcher_group_is_ended_with_its_descendants(
     monkeypatch.setattr(fpga_build, "VIVADO_POLL_S", 0.3)
     assert fpga_build.run_vivado_step([str(script)], tmp_path) == 0
     child = int(pid_file.read_text())
-    for _ in range(50):
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.1)
-    else:
-        os.kill(child, 9)
-        pytest.fail("the launcher's descendant survived")
+    try:
+        child_fd = os.pidfd_open(child)
+    except ProcessLookupError:
+        return
+    try:
+        if not select.select([child_fd], [], [], 30)[0]:
+            fpga_build.signal.pidfd_send_signal(child_fd, fpga_build.signal.SIGKILL)
+            pytest.fail("the launcher's descendant survived")
+    finally:
+        os.close(child_fd)
 
 
 def test_launcher_still_running_before_vivado_exits_is_left_alone(
@@ -9584,41 +9615,48 @@ def test_failed_step_with_unreadable_log_says_so(
     assert "cannot be read" in capsys.readouterr().out
 
 
-def test_child_run_exit_line_does_not_end_the_vivado_step(tmp_path: Path) -> None:
+def test_child_run_exit_line_does_not_end_the_vivado_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A child run's ``Exiting Vivado`` copied into the parent log is not the parent's exit."""
-    fpga_build = _load_fpga_build()
     child_echo = (
         "INFO: [Common 17-206] Exiting Vivado at Fri Nov 13 15:07:46 2026...\n"
         "[Fri Nov 13 15:07:47 2026] axi_bram_ctrl_0_synth_1 finished\n"
         "[Fri Nov 13 15:07:47 2026] Waiting for ddr4_c2_synth_1 to finish...\n"
     )
     assert not fpga_build.vivado_log_ends_with_exit(child_echo)
-    assert fpga_build.vivado_log_ends_with_exit(
+    parent_log = (
         child_echo
         + "** DONE\nINFO: [Common 17-206] Exiting Vivado at Fri Nov 13 16:00:00 2026...\n\n"
     )
+    assert fpga_build.vivado_log_ends_with_exit(parent_log)
     assert not fpga_build.vivado_log_ends_with_exit("")
 
-    # A session that echoes a child exit line, keeps running past the grace period and
-    # then exits by itself is waited for, not terminated.
-    script = tmp_path / "fake_vivado.py"
-    script.write_text(
-        "import sys, time\n"
-        "log = open('vivado.log', 'w')\n"
-        f"log.write({child_echo!r}); log.flush()\n"
-        "time.sleep(0.3)\n"
-        "log.write('** DONE\\nINFO: [Common 17-206] Exiting Vivado at end...\\n'); log.flush()\n"
-        "sys.exit(7)\n"
+    # The launcher runs through several watchdog polls, each a grace period
+    # apart, before returning the parent session's own exit status.
+    log = tmp_path / "vivado.log"
+    launcher = _StuckLauncher(waits_before_exit=3, exit_code=7)
+    original_wait = launcher.wait
+
+    def wait(timeout: float | None = None) -> int:
+        if launcher.waits == launcher.waits_before_exit:
+            log.write_text(parent_log)
+        return original_wait(timeout)
+
+    def popen(*_args: Any, **_kwargs: Any) -> _StuckLauncher:
+        log.write_text(child_echo)
+        return launcher
+
+    launcher.wait = wait  # type: ignore[method-assign]
+    grace = fpga_build.VIVADO_EXIT_GRACE_S
+    monkeypatch.setattr(fpga_build.subprocess, "Popen", popen)
+    monkeypatch.setattr(
+        fpga_build,
+        "time",
+        SimpleNamespace(monotonic=lambda: launcher.waits * (grace + 1)),
     )
-    original_grace = fpga_build.VIVADO_EXIT_GRACE_S
-    original_poll = fpga_build.VIVADO_POLL_S
-    fpga_build.VIVADO_EXIT_GRACE_S = 0.1
-    fpga_build.VIVADO_POLL_S = 0.05
-    try:
-        assert fpga_build.run_vivado_step([sys.executable, str(script)], tmp_path) == 7
-    finally:
-        fpga_build.VIVADO_EXIT_GRACE_S = original_grace
-        fpga_build.VIVADO_POLL_S = original_poll
+    assert fpga_build.run_vivado_step(["vivado"], tmp_path) == 7
+    assert not launcher.terminated and not launcher.killed
 
 
 def test_caught_error_before_done_succeeds_under_stuck_launcher(
@@ -9702,21 +9740,20 @@ def test_crashed_parent_session_under_stuck_launcher_terminates_and_fails(
     if not Path("/proc").is_dir():
         pytest.skip("requires /proc process inspection")
     ready = tmp_path / "ready"
-    release = tmp_path / "release"
     child = tmp_path / "session.py"
     child.write_text(
-        "import signal, time\n"
+        "import signal, sys\n"
         "from pathlib import Path\n"
-        "signal.alarm(30)\n"
+        "signal.alarm(60)\n"
         "with open('vivado.log', 'w') as log:\n"
         "    log.write('Running synth\\n')\n"
         "    log.flush()\n"
         f"    Path({ready.name!r}).touch()\n"
-        f"    while not Path({release.name!r}).exists():\n"
-        "        time.sleep(0.01)\n"
+        "    sys.stdin.buffer.read(1)\n"
+        "sys.exit(7)\n"
     )
     wrapper = tmp_path / "wrapper.sh"
-    wrapper.write_text('#!/bin/bash\n"$1" "$2"\nsleep 30 &\nwait\n')
+    wrapper.write_text('#!/bin/bash\n"$1" "$2"\nread -r -t 60\nexit 7\n')
     wrapper.chmod(0o755)
 
     session_is_alive = fpga_build._vivado_session_is_alive
@@ -9729,20 +9766,28 @@ def test_crashed_parent_session_under_stuck_launcher_terminates_and_fails(
         alive: bool | None = session_is_alive(process, log_path)
         if alive is True and ready.exists() and not saw_ready_alive:
             saw_ready_alive = True
-            release.touch()
+            assert process.stdin is not None
+            process.stdin.write(b"\n")
+            process.stdin.flush()
         return alive
 
     real_popen = fpga_build.subprocess.Popen
     launched: list[subprocess.Popen[bytes]] = []
 
     def record_popen(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
-        proc: subprocess.Popen[bytes] = real_popen(*args, **kwargs)
+        proc: subprocess.Popen[bytes] = real_popen(
+            *args, stdin=subprocess.PIPE, **kwargs
+        )
         launched.append(proc)
         return proc
 
     monkeypatch.setattr(fpga_build, "_vivado_session_is_alive", observe_session)
     monkeypatch.setattr(fpga_build.subprocess, "Popen", record_popen)
-    monkeypatch.setattr(fpga_build, "VIVADO_EXIT_GRACE_S", 0.05)
+    grace = fpga_build.VIVADO_EXIT_GRACE_S
+    clock = iter(range(10))
+    monkeypatch.setattr(
+        fpga_build, "time", SimpleNamespace(monotonic=lambda: next(clock) * (grace + 1))
+    )
     monkeypatch.setattr(fpga_build, "VIVADO_POLL_S", 0.02)
     try:
         assert (
@@ -9752,19 +9797,15 @@ def test_crashed_parent_session_under_stuck_launcher_terminates_and_fails(
             == 1
         )
     finally:
-        release.touch()
         for proc in launched:
             if proc.poll() is None:
                 fpga_build._signal_launcher(proc, kill=True)
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    pass
+                proc.wait(timeout=60)
+            assert proc.stdin is not None
+            proc.stdin.close()
     assert saw_ready_alive
-    assert release.exists()
     assert len(launched) == 1
-    assert launched[0].poll() is not None
-    assert launched[0].returncode != 0
+    assert launched[0].returncode == -fpga_build.signal.SIGKILL
 
 
 @pytest.mark.parametrize("exit_code", (1, 2))

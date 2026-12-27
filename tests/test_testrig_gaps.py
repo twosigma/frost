@@ -1479,9 +1479,9 @@ def test_unordered_pte_load_engine_control(
 
     def serve(side: int) -> None:
         try:
-            listeners[side].settimeout(10)
+            listeners[side].settimeout(testrig.DII_TEST_TIMEOUT_S)
             with listeners[side].accept()[0] as peer:
-                peer.settimeout(10)
+                peer.settimeout(testrig.DII_TEST_TIMEOUT_S)
                 reader = wire.PacketReader(peer)
                 records: list[bytes] = []
                 while True:
@@ -1549,7 +1549,9 @@ def test_unordered_pte_load_engine_control(
         threading.Thread(target=serve, args=(side,), daemon=True) for side in (0, 1)
     ]
     monitors = [
-        testrig.TraceMonitor(name, listener.getsockname()[1], 10)
+        testrig.TraceMonitor(
+            name, listener.getsockname()[1], testrig.DII_TEST_TIMEOUT_S
+        )
         for name, listener in zip(("Sail", "FROST"), listeners, strict=True)
     ]
     for worker in workers:
@@ -1573,7 +1575,7 @@ def test_unordered_pte_load_engine_control(
             cwd=tmp_path,
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=testrig.DII_TEST_TIMEOUT_S,
             check=False,
         )
     finally:
@@ -1581,7 +1583,7 @@ def test_unordered_pte_load_engine_control(
             monitor.close()
         for listener, worker in zip(listeners, workers, strict=True):
             listener.close()
-            worker.join(timeout=10)
+            worker.join(timeout=testrig.DII_TEST_TIMEOUT_S)
     assert not errors
     assert all(not monitor.errors for monitor in monitors)
     assert (result.returncode == 0) == expect_pass, result.stdout + result.stderr

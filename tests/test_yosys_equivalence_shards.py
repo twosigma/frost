@@ -22,6 +22,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yosys_equivalence_shards as shards
@@ -200,11 +201,16 @@ for name in ('directory', 'view', 'cases', 'result-file'): p.add_argument('--' +
 a = p.parse_args()
 ident = json.loads(a.cases)[0]
 target = Path(a.result_file)
+# No stand-in worker outlives this, whatever the shard does with it.
+signal.alarm(120)
 if ident in ('killed', 'timeout'):
-    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], process_group=0)
-    (target.parent / (ident + '.pid')).write_text(str(child.pid))
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], process_group=0)
+    pid_file = target.parent / (ident + '.pid')
+    staged = pid_file.with_suffix('.tmp')
+    staged.write_text(str(child.pid))
+    staged.replace(pid_file)
     if ident == 'killed': os.kill(os.getpid(), signal.SIGKILL)
-    time.sleep(60)
+    signal.pause()
 if ident == 'exit124': sys.exit(124)
 if ident == 'missing': sys.exit(0)
 target.write_text(json.dumps([{'id': 'other' if ident == 'wrong' else ident, 'status': 'fail' if ident == 'failed' else 'pass'}]))
@@ -231,7 +237,7 @@ def worker_fixture(tmp_path: Path, cases: list[str]) -> tuple[dict, list[str]]:
     "failure", ["killed", "timeout", "exit124", "missing", "wrong", "failed", "badexit"]
 )
 def test_worker_failure_never_becomes_a_passing_shard(
-    tmp_path: Path, failure: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     """Name the failed module, finish peers, and reap a dead worker's tool group."""
     shard, command = worker_fixture(tmp_path, [failure, "passing", "later"])
@@ -241,8 +247,27 @@ def test_worker_failure_never_becomes_a_passing_shard(
     (receipts / f"{failure}.json").write_text(
         json.dumps([{"id": failure, "status": "pass"}])
     )
+    watchdog = 60
+    if failure == "timeout":
+        # The shard's clock stands still until the stalled worker has spawned its
+        # tool and both passing comparisons have finished in the other slot. It
+        # then reads one second short of the limit, and then one second past it.
+        now = 0.0
+        readings = iter((watchdog - 1.0, watchdog + 1.0))
+
+        def poll(delay: float) -> None:
+            nonlocal now
+            if (receipts / "timeout.pid").is_file():
+                rows = json.loads((receipts.parent / "results.json").read_text())
+                if all(row["status"] == "pass" for row in rows if row["id"] != failure):
+                    now = next(readings, now)
+            time.sleep(delay)
+
+        monkeypatch.setattr(
+            shards, "time", SimpleNamespace(monotonic=lambda: now, sleep=poll)
+        )
     with pytest.raises(RuntimeError, match=failure):
-        run_shard(tmp_path, shard, 2, command=command)
+        run_shard(tmp_path, shard, watchdog, command=command)
     results = {
         r["id"]: r for r in json.loads((tmp_path / "generic/results.json").read_text())
     }
@@ -250,8 +275,13 @@ def test_worker_failure_never_becomes_a_passing_shard(
     assert results[failure]["status"] == "fail"
     assert results["passing"]["status"] == results["later"]["status"] == "pass"
     if failure in ("killed", "timeout"):
+        if failure == "timeout":
+            assert results[failure]["error"] == "comparison timed out"
+            # It was left alone at the reading short of the limit.
+            assert results[failure]["seconds"] == watchdog + 1.0
         pid = int((receipts / f"{failure}.pid").read_text())
-        for _ in range(100):
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
             stat = Path(f"/proc/{pid}/stat")
             try:
                 state = stat.read_text().rsplit(")", 1)[1].split()[0]
@@ -277,7 +307,7 @@ def test_shard_deadline_records_unstarted_modules_as_failures(tmp_path: Path) ->
 def test_success_requires_every_module_receipt(tmp_path: Path) -> None:
     """Accept the shard only after all selected workers have reported a pass."""
     shard, command = worker_fixture(tmp_path, ["first", "second", "third"])
-    run_shard(tmp_path, shard, 3, command=command)
+    run_shard(tmp_path, shard, 60, command=command)
     results = json.loads((tmp_path / "generic/results.json").read_text())
     assert len(results) == 3 and all(r["status"] == "pass" for r in results)
     shards.verify_shard_evidence(tmp_path, shard)

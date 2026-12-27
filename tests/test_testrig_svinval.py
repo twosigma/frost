@@ -107,9 +107,9 @@ def test_ordered_access_comparison(
 
     def serve(side: int) -> None:
         try:
-            listeners[side].settimeout(10)
+            listeners[side].settimeout(testrig.DII_TEST_TIMEOUT_S)
             with listeners[side].accept()[0] as peer:
-                peer.settimeout(10)
+                peer.settimeout(testrig.DII_TEST_TIMEOUT_S)
                 reader = wire.PacketReader(peer)
                 records: list[bytes] = []
                 while True:
@@ -156,7 +156,9 @@ def test_ordered_access_comparison(
         threading.Thread(target=serve, args=(side,), daemon=True) for side in (0, 1)
     ]
     monitors = [
-        testrig.TraceMonitor(name, listener.getsockname()[1], 10)
+        testrig.TraceMonitor(
+            name, listener.getsockname()[1], testrig.DII_TEST_TIMEOUT_S
+        )
         for name, listener in zip(("Sail", "FROST"), listeners, strict=True)
     ]
     for worker in workers:
@@ -180,7 +182,7 @@ def test_ordered_access_comparison(
             cwd=tmp_path,
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=testrig.DII_TEST_TIMEOUT_S,
             check=False,
         )
     finally:
@@ -188,7 +190,7 @@ def test_ordered_access_comparison(
             monitor.close()
         for listener, worker in zip(listeners, workers, strict=True):
             listener.close()
-            worker.join(timeout=10)
+            worker.join(timeout=testrig.DII_TEST_TIMEOUT_S)
             assert not worker.is_alive()
     assert not errors
     assert all(not monitor.errors for monitor in monitors)
