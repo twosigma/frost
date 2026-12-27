@@ -119,7 +119,7 @@ transfer. The DDR helper limits each burst to
 | `--expected-build-config-sha256 HASH` | With `--skip-build`, require the configuration hash reported by `--build-only` for a single-ELF application |
 | `--vlen BITS` | Override `VEC_VLEN` for vector-width applications (`128`, `256`, or `512`; `vec_state_test` also accepts `0` for scalar). With `linux_boot` on a VCU118 `--vector` image built with `build.py --vlen`, names Zvl32b up to Zvl<BITS>b in the device tree |
 | `--vec-advertise` / `--no-vec-advertise` | Override `VEC_ADVERTISE` (`1` or `0`) for `vec_state_test` |
-| `--vector` / `--no-vector` | Select the VCU118 vector or scalar configuration. Vector mode selects the vector CPU clock, enables the vector-unit applications (except `vec_bf16_test`, which loads on X3 only), defaults `VEC_ADVERTISE` to `1`, and advertises V and the implemented Zv extensions in the generated Linux device tree. For X3 the loader always uses the vector configuration and has no option for an image built with `build.py x3 --no-vector`. |
+| `--vector` / `--no-vector` | Select the VCU118 vector or scalar configuration. Vector mode selects the vector CPU clock, enables the vector-unit applications (except `vec_bf16_test`, which the Python loader selects on X3 only), defaults `VEC_ADVERTISE` to `1`, and advertises V and the implemented Zv extensions in the generated Linux device tree. For X3 the loader always uses the vector configuration and has no option for an image built with `build.py x3 --no-vector`. |
 
 `--debug` and `--skip-build` apply to single-ELF applications. With
 `--build-only`, composite applications `linux_boot` and `opensbi_smoke`
@@ -310,8 +310,10 @@ base vector configuration. An explicit `1` requires vectors at VLEN 128
 or 256. See [Linux discovery](../linux/README.md#integrated-matrix-extension)
 for the device tree names, packaging override and ISA probe.
 
-The `vec_bf16_test` program loads on X3 only: it needs `VLEN=256`, which a
-VCU118 vector build need not select. It expects each BF16 instruction to run or
+The Python loader and regression CLI offer `vec_bf16_test` on
+X3 only. The firmware requires `VLEN=256`. Direct Tcl loading uses the
+supplied image and application name. The caller selects the matching width.
+The program expects each BF16 instruction to run or
 trap according to the switches compiled into it. Without `EXTRA_CFLAGS`, it
 expects the three default BF16 extensions (`Zfbfmin`, `Zvfbfmin`, `Zvfbfwma`)
 and binary16 (`Zvfh`) to be enabled, matching a default X3 image:
