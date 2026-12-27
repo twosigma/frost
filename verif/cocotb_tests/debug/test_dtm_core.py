@@ -213,13 +213,13 @@ async def _wait_answered(jtag: Bscan, model: DebugModuleModel, count: int) -> No
 @cocotb.test()
 @cocotb.parametrize(before=("failed", "busy"))
 async def test_first_capture_after_power_on(dut: Any, before: str) -> None:
-    """The first dmi scan after power-on reset captures op 0 and requests nothing.
+    """The first DMI scan after power-on reset captures all zeros and requests nothing.
 
     Keep this test first in the file: its first scan then sees the power-up
     state, which a random start randomizes. The second reset interrupts a
-    sticky failure or a request in flight. The captured address and data are
-    logged but not checked: §6.1.5 lists zero for both, but dtm_core leaves
-    them unspecified until a request completes.
+    sticky failure or a request in flight. Capture precedes the first
+    Update-DR. The unspecified payload after a NOP in §6.1.5 applies
+    only to a subsequent capture.
     """
     jtag, model = await _setup(dut)
 
@@ -235,8 +235,9 @@ async def test_first_capture_after_power_on(dut: Any, before: str) -> None:
             captured >> 34,
             (captured >> 2) & 0xFFFF_FFFF,
         )
-        assert captured & 3 == STATUS_OK
-        assert _dmistat(await jtag.dtmcs()) == 0
+        assert captured == 0, f"{when}: first DMI capture {captured:#x}"
+        # Version 1, seven address bits, idle hint 3, no sticky error.
+        assert await jtag.dtmcs() == 0x3071
         assert len(model.requests) == count, "a nop scan reached the module"
 
     await first_scan("power-on")
@@ -282,6 +283,14 @@ async def test_read_write_roundtrip(dut: Any) -> None:
     await jtag.dmi(OP_READ, 0x04)
     assert await jtag.result() == (STATUS_OK, 0x1234_5678)
     assert model.requests == [(OP_WRITE, 0x04, 0x1234_5678), (OP_READ, 0x04, 0)]
+
+    # A successful read returns all seven address bits as well as data.
+    model.regs[0x69] = 0x89AB_CDEF
+    await jtag.dmi(OP_READ, 0x69)
+    await _wait_answered(jtag, model, 3)
+    captured = await jtag.capture_shift(OP_NOP, DMI_WIDTH, dmi=True)
+    await jtag.update(dmi=True)
+    assert captured == (0x69 << 34) | (0x89AB_CDEF << 2) | STATUS_OK
 
 
 @cocotb.test()

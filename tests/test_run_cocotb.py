@@ -8818,7 +8818,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_dtm_core",
         hdl_toplevel_module="dtm_core",
         description=(
-            "Debug transport requests, first capture after power-on reset, sticky status, "
+            "Debug transport requests, zero first capture after power-on reset, sticky status, "
             "hard reset and replacement requests"
         ),
     ),
