@@ -26,6 +26,7 @@ fw_jump, built to pass a1 through. DDR offsets from 0x8000_0000 are:
 
   D = align_up(max(16 MiB, 2 MiB + footprint), 2 MiB)
 
+Each supplied binary must be nonempty. Omit --initrd for a boot without one.
 The footprint is the Image header's image_size (including bss), or the raw
 payload's length unless --payload-footprint specifies a larger runtime span.
 With STRICT_KERNEL_RWX, Linux reserves through the next
@@ -1297,6 +1298,10 @@ def main(argv: list[str] | None = None) -> int:
     firmware = Path(args.firmware).read_bytes()
     payload = Path(args.payload).read_bytes()
     initrd = Path(args.initrd).read_bytes() if args.initrd else None
+    if not firmware or not payload:
+        raise ValueError("firmware and payload must be nonempty")
+    if initrd == b"":
+        raise ValueError("initrd must be nonempty when supplied")
     footprint = payload_footprint(payload)
     if args.payload_footprint is not None:
         if args.payload_footprint < footprint:

@@ -5148,6 +5148,23 @@ def test_rj45_dhcp_uses_device_identity(
     assert "eth0" not in calls
 
 
+@pytest.mark.parametrize("empty", ["firmware", "payload", "initrd"])
+def test_sbi_packer_rejects_empty_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, empty: str
+) -> None:
+    """A declared memory footprint cannot stand in for file data."""
+    packer = _load_module(SBI_PACKER)
+    args = ["--out", str(tmp_path), "--payload-footprint", "1"]
+    for name in ("firmware", "payload", "initrd"):
+        path = tmp_path / name
+        path.write_bytes(b"" if name == empty else b"X")
+        args.extend([f"--{name}", str(path)])
+    # Reject before replacing a staged DTB or invoking a cross compiler.
+    monkeypatch.setattr(packer, "compile_dtb", lambda *_: pytest.fail("compiled DTB"))
+    with pytest.raises(ValueError, match=rf"{empty}.*nonempty"):
+        packer.main(args)
+
+
 def test_sbi_packer_accepts_supplied_dtb_and_checks_initrd_range(
     tmp_path: Path,
 ) -> None:
