@@ -1,0 +1,5 @@
+{
+  "local-station-vector-recovery": {
+    "description": "Each registered task ran alone in a fresh project container with YOSYS_MAX_THREADS=1. Seconds measure elapsed time around the formal runner. Memory is the container's cgroup peak in bytes."
+  }
+}

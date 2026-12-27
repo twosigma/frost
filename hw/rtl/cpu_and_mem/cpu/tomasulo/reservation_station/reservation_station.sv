@@ -1601,6 +1601,83 @@ module reservation_station #(
         end
       end
     end
+
+`ifndef SYNTHESIS
+    // The ROB's circular order is independent of the station's allocation policy.
+    function automatic logic age_matches_rob(input int i, input int j);
+      logic [ReorderBufferTagWidth-1:0] di, dj;
+      di = rs_rob_tag[i] - i_rob_head_tag;
+      dj = rs_rob_tag[j] - i_rob_head_tag;
+      age_matches_rob = di != dj && age_tri[(i*(i-1))/2+j] == (dj < di);
+    endfunction
+
+`ifndef FORMAL
+    always @(posedge i_clk) begin
+      if (reset_seen_q && i_rst_n) begin
+        for (int i = 1; i < int'(DEPTH); i++) begin
+          for (int j = 0; j < i; j++) begin
+            if (rs_valid[i] && rs_valid[j]) begin
+              p_age_rob_order : assert (age_matches_rob(i, j))
+              else $error("RS: age of rows %0d and %0d disagrees with ROB order", i, j);
+            end
+          end
+        end
+      end
+    end
+`elsif RS_AGE_ROB_PROOF
+    // Arbitrary fixed pair. No other pair needs to be in order for the
+    // chosen one to preserve order as rows enter or leave the station.
+    (* anyconst *) logic [AgeIdxWidth-1:0] hi, lo;
+    always_comb assume (hi > lo);
+    wire [ReorderBufferTagWidth-1:0] hi_distance = rs_rob_tag[hi] - i_rob_head_tag;
+    wire [ReorderBufferTagWidth-1:0] lo_distance = rs_rob_tag[lo] - i_rob_head_tag;
+    always @(posedge i_clk) begin
+      if (reset_seen_q && i_rst_n && rs_valid[hi] && rs_valid[lo]) begin
+        p_age_rob_order : assert (age_matches_rob(int'(hi), int'(lo)));
+      end
+    end
+
+    // Standalone ROB contract. Dispatch appends in slot order and the head
+    // cannot retire past a waiting instruction. Tags can wrap or have gaps.
+    wire push1 = dispatch_fire && !i_flush_all && !i_flush_en;
+    wire push2 = dispatch_fire_2 && !i_flush_all && !i_flush_en;
+    wire [ReorderBufferTagWidth-1:0] d1 = dispatch_rob_tag - i_rob_head_tag;
+    wire [ReorderBufferTagWidth-1:0] d2 = dispatch_rob_tag_2 - i_rob_head_tag;
+    always @(posedge i_clk) begin
+      // The head advances by at most the two commit slots.
+      if (reset_seen_q && $past(i_rst_n))
+        assume (i_rob_head_tag - $past(i_rob_head_tag) <= ReorderBufferTagWidth'(2));
+      if (i_rst_n && !i_flush_all && i_flush_en) assume (!dispatch_valid && !dispatch_valid_2);
+      if (push2) assume (i_intent_1 == dispatch_valid);
+      // Dispatch cannot send more instructions than there are free rows.
+      if (i_rst_n && (push1 || push2)) assume (!(&rs_valid));
+      if (i_rst_n && push1 && push2) assume (!$onehot(~rs_valid));
+      if (i_rst_n && push1 && push2) assume (d1 < d2);
+      if (i_rst_n && rs_valid[hi]) begin
+        if (push1) assume (hi_distance < d1);
+        if (push2) assume (hi_distance < d2);
+      end
+      if (i_rst_n && rs_valid[lo]) begin
+        if (push1) assume (lo_distance < d1);
+        if (push2) assume (lo_distance < d2);
+      end
+      if (reset_seen_q && $past(i_rst_n && !i_flush_all && rs_valid[hi]))
+        assume (i_rob_head_tag - $past(i_rob_head_tag) <= $past(hi_distance));
+      if (reset_seen_q && $past(i_rst_n && !i_flush_all && rs_valid[lo]))
+        assume (i_rob_head_tag - $past(i_rob_head_tag) <= $past(lo_distance));
+      if (reset_seen_q && $past(i_rst_n && push1))
+        assume (i_rob_head_tag - $past(i_rob_head_tag) <= $past(d1));
+      if (reset_seen_q && $past(i_rst_n && push2))
+        assume (i_rob_head_tag - $past(i_rob_head_tag) <= $past(d2));
+      c_age_rob_wrap :
+      cover (reset_seen_q && i_rst_n && hi == 1 && lo == 0 &&
+             rs_valid[0] && rs_valid[1] && age_tri[0] &&
+             $past(i_rst_n && push1 && push2 && dispatch_rob_tag > dispatch_rob_tag_2) &&
+             rs_rob_tag[0] == $past(dispatch_rob_tag) &&
+             rs_rob_tag[1] == $past(dispatch_rob_tag_2));
+    end
+`endif
+`endif
   end else begin : gen_no_age_tri
     assign age_tri = '0;
   end

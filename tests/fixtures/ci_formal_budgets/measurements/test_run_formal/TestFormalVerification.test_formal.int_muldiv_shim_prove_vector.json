@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[int_muldiv_shim_prove_vector]": {
+    "seconds": 18.317,
+    "source": "local-station-vector-recovery",
+    "memory_peak_bytes": 296906752
+  }
+}

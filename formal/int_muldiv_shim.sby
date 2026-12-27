@@ -28,6 +28,9 @@ prove_alignment_direct_mulw2_cl2 alignment direct mulw2cl2 mulw2_align short2 co
 cover_mulw2_cl2 control mulw2cl2 mulw2_cover short2 cov_buf_mulw2
 cover_direct_mulw2_cl2 control direct mulw2cl2 mulw2_cover short2 cov_dir_mulw2
 
+prove_vector control vector short2
+cover_vector control vector short2
+
 [options]
 prove: mode prove
 prove: depth 8
@@ -37,6 +40,10 @@ prove_fallback: depth 8
 prove_alignment_fallback: mode prove
 cover: mode cover
 cover: depth 40
+prove_vector: mode prove
+prove_vector: depth 8
+cover_vector: mode cover
+cover_vector: depth 40
 
 prove_direct: mode prove
 prove_direct: depth 8
@@ -61,6 +68,7 @@ mulw2_cover: mode cover
 mulw2_cover: depth 40
 
 [engines]
+vector: smtbmc boolector
 prove: smtbmc boolector
 prove_alignment: abc pdr
 prove_fallback: smtbmc boolector
@@ -85,6 +93,7 @@ mulw2_cover: smtbmc boolector
 [script]
 read -formal -sv riscv_pkg.sv
 read -sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv
+vector: read -sv vec_cfg_unit.sv
 control: read -formal -sv int_muldiv_shim.sv
 alignment: read -formal -D F_MULDIV_ALIGNMENT -sv int_muldiv_shim.sv
 fallback: chparam -set SHORT_WORD_OPS 0 int_muldiv_shim
@@ -98,6 +107,7 @@ mulw2: chparam -set MULW_TWO_STAGE 1 -set CL_TWO_STAGE 0 int_muldiv_shim
 mulw2cl2: chparam -set MULW_TWO_STAGE 1 -set CL_TWO_STAGE 1 int_muldiv_shim
 # The other tasks use one-stage carry-less, three-stage word or full-width MULW, and six-stage MUL.
 ~short2: chparam -set CL_TWO_STAGE 0 -set MULW_TWO_STAGE 0 -set MUL_LOW_EARLY 0 int_muldiv_shim
+vector: chparam -set VECTOR 1 -set VLEN 256 int_muldiv_shim
 hierarchy -top int_muldiv_shim
 script free_undefined.ys
 prep -top int_muldiv_shim -flatten
@@ -136,6 +146,9 @@ prove_direct_mulw2_cl2: select -assert-count 87 t:$check r:FLAVOR=assert %i
 cover_direct_mulw2_cl2: select -assert-count 87 t:$check r:FLAVOR=assert %i
 prove_alignment_direct_mulw2_cl2: select -assert-count 82 t:$check r:FLAVOR=assert %i
 
+vector: select -assert-count 72 t:$check r:FLAVOR=assert %i
+vector: select -assert-count 14 t:$check r:FLAVOR=cover %i
+
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
@@ -143,5 +156,6 @@ prove_alignment_direct_mulw2_cl2: select -assert-count 82 t:$check r:FLAVOR=asse
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/divider.sv
 ../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv
 free_undefined.ys
