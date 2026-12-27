@@ -11,16 +11,17 @@ the RISC-V reference simulator, and runs these tools on the result:
   that `../Makefile` builds with by default (`COREMARK_PGO=1`). Its output is
   committed and is a build input.
 
-The tools run only on demand and need the pinned toolchain and Spike, so run
-them inside the image. Spike counts retired instructions; it does not model
-FROST's cycles, caches, branch prediction, or issue width. Measure cycle
-counts in RTL simulation and CoreMark scores on hardware.
+The tools check the upstream source manifest and need the pinned toolchain
+and Spike, so run them inside the image. Spike counts retired instructions
+and does not model FROST's cycles, caches, branch prediction, or issue width.
+Measure cycle counts in RTL simulation and CoreMark scores on hardware.
 
 ## Counting instructions
 
 ```bash
 ./scripts/frost.py run sw/apps/coremark/iss/count_instructions.py --matrix    # the fixed flag-set matrix
 ./scripts/frost.py run sw/apps/coremark/iss/count_instructions.py             # base flags only
+./scripts/frost.py run sw/apps/coremark/iss/count_instructions.py --seed-set validation
 ./scripts/frost.py run sw/apps/coremark/iss/count_instructions.py \
     -- --param max-inline-insns-auto=200                                    # base flags plus your own
 ```
@@ -55,9 +56,10 @@ exactly that configuration:
 ./scripts/frost.py run sw/apps/coremark/iss/generate_profile.py
 ```
 
-The script compiles the benchmark with `-fprofile-arcs`, runs it under Spike,
-streams the counters out through Spike's host interface, converts the stream
-with `riscv64-linux-gcov-tool merge-stream`, and installs the
+The script compiles the benchmark with `-fprofile-arcs` and runs it under
+Spike. The port checks the training inputs and the benchmark's CRC verdict
+before streaming the counters through Spike's host interface. The script
+converts the stream with `riscv64-linux-gcov-tool merge-stream` and installs the
 `sw.elf-<source>.gcda` files next to `../Makefile`. Edge counts are
 architectural, so Spike's match the RTL's, except for `core_main.c`'s checks
 of elapsed time: the Spike port always reports one second, while FROST's
@@ -72,8 +74,9 @@ filesystem runtime, and the script rejects a training ELF that contains TLS,
 dynamic loading, or Linux syscalls.
 
 Regenerate the five committed profiles with `generate_profile.py` whenever
-the compiler or training flags change. Its `EXTENSIONS` value matches the
-Makefile's `FROST_MARCH_EXTENSIONS` with compressed instructions disabled.
+the upstream sources, compiler or training flags change. Its `EXTENSIONS`
+value matches the Makefile's `FROST_MARCH_EXTENSIONS` with compressed
+instructions disabled.
 After changing either ISA string, update the other and run the script.
 Arguments after `--` replace the training flags. The committed profiles
 use `COREMARK_BASE_TUNE` and `-mtune=sifive-7-series` for training.

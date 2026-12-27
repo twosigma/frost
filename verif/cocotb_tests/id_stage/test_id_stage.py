@@ -1947,6 +1947,134 @@ async def _decode_in_slot(dut: Any, word: int, *, slot2: bool) -> dict:
 
 
 @cocotb.test()
+async def test_rv64_shift_and_unary_encodings(dut: Any) -> None:
+    """Check bit 25 as a shift bit, a reserved bit, or part of a fixed key."""
+    await _setup_test(dut)
+
+    async def check(opcode: int, funct3: int, imm: int, name: str | None) -> None:
+        word = _pack_i(imm=imm, rs1=7, funct3=funct3, rd=13, opcode=opcode)
+        for slot2 in (False, True):
+            packet = await _decode_in_slot(dut, word, slot2=slot2)
+            where = (hex(word), name, slot2)
+            assert packet["is_real"], where
+            assert packet["is_illegal_instruction"] == (name is None), where
+            assert packet["rs_type"] == RS_INT, where
+            assert packet["has_int_dest"] == (name is not None), where
+            assert packet["uses_int_rs1"] == (name is not None), where
+            assert not packet["uses_int_rs2"], where
+            if name is not None:
+                assert packet["instruction_operation"] == _INSTR_OPS[name], where
+                assert packet["instruction"] == word, where
+
+    # SLLI.UW uses the word opcode but shifts a zero-extended word by 0..63.
+    for amount in range(64):
+        for funct3, base, name in (
+            (1, 0x000, "SLLI"),
+            (5, 0x000, "SRLI"),
+            (5, 0x400, "SRAI"),
+            (5, 0x600, "RORI"),
+            (1, 0x280, "BSETI"),
+            (1, 0x480, "BCLRI"),
+            (1, 0x680, "BINVI"),
+            (5, 0x480, "BEXTI"),
+        ):
+            await check(0x13, funct3, base | amount, name)
+        await check(0x1B, 1, 0x080 | amount, "SLLI_UW")
+        for funct3, base, name in (
+            (1, 0x000, "SLLIW"),
+            (5, 0x000, "SRLIW"),
+            (5, 0x400, "SRAIW"),
+            (5, 0x600, "RORIW"),
+        ):
+            await check(0x1B, funct3, base | amount, name if amount < 32 else None)
+
+    # The rs2 field selects a unary operation. In particular the RV32 REV8
+    # key (0x698) is reserved here, while 0x687 selects BREV8.
+    for opcode, funct3, base, ops in (
+        (0x13, 1, 0x600, {0: "CLZ", 1: "CTZ", 2: "CPOP", 4: "SEXT_B", 5: "SEXT_H"}),
+        (0x1B, 1, 0x600, {0: "CLZW", 1: "CTZW", 2: "CPOPW"}),
+        (0x13, 5, 0x280, {7: "ORC_B"}),
+        (0x13, 5, 0x680, {7: "BREV8"}),
+        (0x13, 5, 0x6A0, {24: "REV8"}),
+    ):
+        for key in range(32):
+            await check(opcode, funct3, base | key, ops.get(key))
+    for funct3 in (1, 5):  # ZIP and UNZIP are RV32-only.
+        await check(0x13, funct3, 0x08F, None)
+
+
+@cocotb.test()
+async def test_fence_ignored_fields(dut: Any) -> None:
+    """Both slots ignore reserved fields without turning them into operands."""
+    await _setup_test(dut)
+    # FENCE.TSO and the reserved modes use the ordinary FENCE path. Include
+    # empty ordering sets, and isolate each ignored field of FENCE.I.
+    fences = [(fm << 8 | 0x33, 31, 29) for fm in range(16)]
+    fences += [(0x8FF, 0, 0), (0x001, 0, 7), (0x010, 8, 0), (0xF00, 0, 0)]
+    syncs = [(0, 0, 0), (0xFFF, 0, 0), (0, 31, 0), (0, 0, 31), (0xFFF, 31, 31)]
+    for funct3, cases, op in ((0, fences, FENCE), (1, syncs, _INSTR_OPS["FENCE_I"])):
+        for imm, rs1, rd in cases:
+            word = _pack_i(imm=imm, rs1=rs1, funct3=funct3, rd=rd, opcode=0x0F)
+            for slot2 in (False, True):
+                packet = await _decode_in_slot(dut, word, slot2=slot2)
+                where = (hex(word), slot2)
+                assert packet["is_real"] and not packet["is_illegal_instruction"], where
+                assert packet["instruction_operation"] == op, where
+                assert packet["rs_type"] == RS_MEM, where
+                assert packet["is_fence"] == (funct3 == 0), where
+                assert packet["is_fence_i"] == (funct3 == 1), where
+                assert not packet["is_sfence_vma"], where
+                for field in (
+                    "uses_int_rs1",
+                    "uses_int_rs2",
+                    "has_int_dest",
+                    "has_fp_dest",
+                    "needs_lq",
+                    "needs_sq",
+                ):
+                    assert not packet[field], (where, field)
+
+
+@cocotb.test()
+async def test_rv64i_computational_hints(dut: Any) -> None:
+    """Standard and custom HINTs keep their x0 ALU operation in both slots."""
+    await _setup_test(dut)
+    hints = [
+        ("LUI", 0xFFFFF037),
+        ("AUIPC", 0xFFFFF017),
+        ("SLLI", 0x01F01013),  # Semihosting entry
+        ("SRAI", 0x40705013),  # Semihosting exit
+        ("ADD", 0x01F00033),  # rs1 = x0, outside the NTL range
+    ]
+    for opcode, names in (
+        (0x13, "ADDI SLLI SLTI SLTIU XORI SRLI ORI ANDI"),
+        (0x1B, "ADDIW SLLIW - - - SRLIW"),
+        (OPC_OP, "ADD SLL SLT SLTU XOR SRL OR AND"),
+        (OPC_OP_32, "ADDW SLLW - - - SRLW"),
+    ):
+        for funct3, name in enumerate(names.split()):
+            if name == "-":
+                continue
+            word = _pack_i(imm=31, rs1=7, funct3=funct3, rd=0, opcode=opcode)
+            hints.append((name, word))
+            if name in ("SRLI", "SRLIW", "SRL", "SRLW", "ADD", "ADDW"):
+                alt = name.replace("SRL", "SRA").replace("ADD", "SUB")
+                hints.append((alt, word | (1 << 30)))
+    for name, word in hints:
+        for slot2 in (False, True):
+            packet = await _decode_in_slot(dut, word, slot2=slot2)
+            where = (name, hex(word), slot2)
+            assert packet["instruction"] == word, where
+            assert packet["is_real"] and not packet["is_illegal_instruction"], where
+            assert packet["instruction_operation"] == _INSTR_OPS[name], where
+            assert packet["rs_type"] == RS_INT and packet["has_int_dest"], where
+            assert (
+                not packet["is_branch_or_jump"] and not packet["is_csr_instruction"]
+            ), where
+            assert not packet["needs_lq"] and not packet["needs_sq"], where
+
+
+@cocotb.test()
 async def test_zbkx_decodes_in_both_slots(dut: Any) -> None:
     """XPERM4/XPERM8 are INT_RS ops reading rs1 and rs2, for any registers."""
     await _setup_test(dut)

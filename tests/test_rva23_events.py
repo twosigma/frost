@@ -16,12 +16,13 @@
 
 The benches (test_rva23_parcel_edges.py and test_rva23_alias_device.py) only
 run through ./scripts/frost.py cocotb, so the claims they make live in
-verif/cocotb_tests/integration/rva23_events.py. Every check here feeds that
-module a correct observation and then a deliberately broken one, so a rewrite
+verif/cocotb_tests/integration/rva23_events.py. Check the selected cases
+and feed the oracles both correct and deliberately broken observations. A rewrite
 that stops rejecting a hybrid parcel, a wrapped strobe, a masked event stream
 or a misbinned race fails in the fast tests before it can weaken a CLI run.
 """
 
+from itertools import product
 import sys
 from pathlib import Path
 
@@ -77,7 +78,7 @@ def test_c_j_rejects_unencodable_offsets(offset: int) -> None:
 
 
 def test_sets_and_case_counts() -> None:
-    """The spec sweep is 38 pages, 50 blocks and 988 races, and the default is bounded."""
+    """Both sweeps must visit every requested combination exactly once."""
     assert len(ev.PAGES) == 38 and len(ev.BLOCKS) == 50 and len(ev.SITES) == 13
     assert max(ev.PAGES) == 0x3FFFF and max(ev.BLOCKS) == 0xFFFFFF
     for k in range(18):
@@ -92,12 +93,32 @@ def test_sets_and_case_counts() -> None:
         104,
         64,
     )
-    assert set(BOUNDED["pages"]) <= set(ev.PAGES)
-    assert set(BOUNDED["blocks"]) <= set(ev.BLOCKS)
-    assert {(b, k, o) for b, k, o in BOUNDED["cbo"]} <= {
-        (b, k, o) for b, k, o in FULL["cbo"]
-    }
-    assert len(BOUNDED["doorbell"]) == len(FULL["doorbell"]) == 4
+    # A repeated page or block can preserve all the counts above.
+    for plan, pages, blocks in (
+        (FULL, set(ev.PAGES), set(ev.BLOCKS)),
+        (BOUNDED, {0, 0x1FFFF, 0x20000, 0x3FFFF}, {0, 0x7FFFFF, 0x800000, 0xFFFFFF}),
+    ):
+        assert sorted(plan["pages"]) == sorted(pages)
+        assert sorted(plan["blocks"]) == sorted(blocks)
+        expected_sites = {
+            (page, offset, width)
+            for page in pages
+            for width, offsets in (
+                (2, (0, 2, 30, 32, 62, 64, 4094)),
+                (4, (0, 28, 32, 60, 64, 4092)),
+            )
+            for offset in offsets
+        }
+        assert {(s.page, s.offset, s.width) for s in plan["sites"]} == expected_sites
+        assert set(plan["cbo"]) == set(
+            product(blocks, ("inval", "clean", "flush", "zero"), (0, 31, 32, 63))
+        )
+        assert len(plan["doorbell"]) == 4
+        assert set(plan["doorbell"]) == {
+            (direction, payload, payload + 64)
+            for direction in ("cpu_to_peer", "peer_to_cpu")
+            for payload in (0x8000_0000, 0xBFFF_FF80)
+        }
 
 
 def test_sites_are_aligned_inside_one_sector_and_page() -> None:
@@ -112,6 +133,18 @@ def test_sites_are_aligned_inside_one_sector_and_page() -> None:
     last = ev.Site(0x3FFFF, 4094, 2)
     assert last.pc == 0xBFFF_FFFE and last.sector == 0xBFFF_FFE0
     assert ev.Site(0x3FFFF, 4092, 4).pc == 0xBFFF_FFFC
+
+
+@pytest.mark.parametrize("width", [2, 4])
+def test_site_offset_stays_within_its_page(width: int) -> None:
+    """A negative aligned offset can still land inside the physical aperture."""
+    for page in (0, 1, 0x3FFFF):
+        start = 0x8000_0000 + page * 4096
+        assert ev.Site(page, 0, width).pc == start
+        assert ev.Site(page, 4096 - width, width).pc == start + 4096 - width
+        for offset in (-width, -4096, 4096):
+            with pytest.raises(AssertionError, match="parcel offset outside page"):
+                ev.Site(page, offset, width)
 
 
 def test_every_site_image_is_distinguishable() -> None:

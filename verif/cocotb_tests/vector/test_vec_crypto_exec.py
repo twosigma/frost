@@ -1350,3 +1350,105 @@ async def stream_bypass_hazards(dut: Any) -> None:
     dut._log.info(
         "stream_bypass_hazards passed (VLEN=%d, VRF_REG_DATA=%d)", vlen, int(reg_data)
     )
+
+
+@cocotb.test()
+async def reset_group_writes(dut: Any) -> None:
+    """Interrupt an eight-register operation and immediately reuse its destination."""
+    vlen = len(dut.o_wdata)
+    latency = 8 + int(dut.VRF_REG_DATA.value)
+    memory, writes = await start_ports(dut)
+    model = Model(vlen)
+    rng = random.Random(0xACED + vlen)
+    checked = 0
+
+    async def issue(
+        f6: int, field: int, sew: int, start: int, vl: int, vm: int
+    ) -> None:
+        opcode = 0x57 if f6 == 13 else 0x77
+        dut.i_insn.value = (
+            f6 << 26 | vm << 25 | 8 << 20 | field << 15 | 2 << 12 | 16 << 7 | opcode
+        )
+        dut.i_sew.value = sew.bit_length() - 4
+        dut.i_vstart.value = start
+        dut.i_vl.value = vl
+        assert dut.o_idle.value and not dut.o_we.value
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+        assert not dut.o_idle.value
+
+    for name, f6, field, sew in (
+        ("MS", 0x2D, 24, 64),
+        ("GHSH", 0x2C, 24, 32),
+        ("EM", 0x29, 2, 32),
+        ("clmulh", 13, 24, 64),
+    ):
+        # Leave a group at each end undisturbed. A split SHA-512 group
+        # starts two clocks later and writes alternate clocks at VLEN 128.
+        split = name == "MS" and vlen == 128
+        vm = int(name != "clmulh")
+        start = 4 if vm else 1
+        vl = 8 * vlen // sew - start
+        per = min(256, vlen) // sew
+        size = sew // 8
+        initial = [rng.getrandbits(vlen) for _ in range(32)]
+        initial[0] = ((1 << vlen) - 1) // 3
+        model.regs = initial.copy()
+        execute(model, name, sew, vl, start, vm, 16, 8, 24, 0, f6, 2, field)
+        # Predict the visible prefix at each possible reset edge, including
+        # any write already offered on that edge.
+        schedule = {}
+        for beat, base in enumerate(range(start - start % per, vl, per)):
+            enables = sum(
+                ((1 << size) - 1) << (i * size % (vlen // 8))
+                for i in range(max(base, start), min(base + per, vl))
+                if vm or (initial[0] >> i) & 1
+            )
+            cycle = latency + (2 + 2 * beat if split else beat)
+            if enables:
+                schedule[cycle] = (16 + base * sew // vlen, enables)
+
+        prefix = initial.copy()
+        expected = []
+        for edge in range(1, cycle + 1):
+            memory[:] = initial
+            writes.clear()
+            await issue(f6, field, sew, start, vl, vm)
+            for _ in range(edge - 1):
+                await FallingEdge(dut.i_clk)
+            dut.i_rst.value = 1
+            await FallingEdge(dut.i_clk)
+            dut.i_rst.value = 0
+            if edge in schedule:
+                reg, enables = schedule[edge]
+                expected.append((reg, enables))
+                mask = sum(255 << (8 * j) for j in range(vlen // 8) if enables >> j & 1)
+                prefix[reg] = (prefix[reg] & ~mask) | (model.regs[reg] & mask)
+            assert writes == expected and memory == prefix, (
+                name,
+                edge,
+                writes,
+                expected,
+            )
+
+            # A new key and the partially written destination must be read
+            # from the register file on the very first request after reset.
+            fresh = Model(vlen)
+            fresh.regs = prefix.copy()
+            memory[8] = fresh.regs[8] = rng.getrandbits(vlen)
+            execute(fresh, "EF", 32, 8, 0, 1, 16, 8, 3, 0, 0x29, 2, 3)
+            writes.clear()
+            await issue(0x29, 3, 32, 0, 8, 1)
+            for tick in range(latency + int(vlen == 128)):
+                assert not dut.o_idle.value, (name, edge)
+                assert bool(dut.o_we.value) == (tick >= latency - 1), (name, edge, tick)
+                await FallingEdge(dut.i_clk)
+            assert dut.o_idle.value and not dut.o_we.value
+            assert writes == (
+                [(16, 0xFFFF), (17, 0xFFFF)] if vlen == 128 else [(16, 0xFFFF_FFFF)]
+            )
+            assert memory == fresh.regs, (name, edge)
+            checked += 1
+        assert prefix == model.regs
+    dut._log.info("%d group reset edges and immediate reissues checked", checked)

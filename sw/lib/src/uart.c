@@ -412,7 +412,7 @@ size_t uart_getline(char *buf, size_t maxlen)
         }
 
         /* Ignore the remaining control characters (below 0x20) */
-        if (c < 32)
+        if ((unsigned char) c < 32)
             continue;
 
         buf[pos++] = c;
