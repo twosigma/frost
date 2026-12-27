@@ -1427,9 +1427,10 @@ further fill. All replies must match and the fabric must drain.
 `cluster_alias_redirect` runs a hart on `platform_top`. The bench forces the
 cold conditional branch to predict not taken by holding the bimodal direction
 low and masking tagged predictor hits. It releases both controls when the
-execute redirect reaches the target. With 2, 4, 6, 8, 10 or 12 dependent adds
-before the taken branch, both fetches reach the slave before the fill. With
-14 or 16 adds the fill precedes the second fetch. Both fetches must queue
+execute redirect reaches the target. It sweeps 2, 4, 6, 8, 10, 12, 14 and
+16 dependent adds before the taken branch, records from AXI handshakes
+whether the fill reaches DDR before or after the second target fetch leaves,
+and fails if either order is missing. Both fetches must queue
 while the alias owns the local port. The fill, load, fetch lines and UART
 byte must match the programmed images.
 Run either target by name with `./scripts/frost.py cocotb`.
@@ -7195,11 +7196,15 @@ single DDR line fill.
 The stalled-AR cases hold DDR ARREADY low with an older speculative cold
 read in the SoC's AR skid buffer and the alias queued behind it in the
 crossing's AR FIFO. The no-reset control releases ARREADY and completes
-the original alias load. The reset case holds the stall through a CPU-only
-reset of 24 SoC clocks and releases ARREADY after reset. The older DDR
-response must drain before the alias can fill its line while ID 32 is stale.
-The master discards both old responses before the reboot fetch, and the
-rebooted load returns `0xa5` from the line filled by the old alias.
+the original alias load. The reset case holds the core-reset request
+high for 24 SoC clocks while DDR ARREADY stays low. It releases ARREADY
+after both core resets fall. The bench records CPU-side AXI read
+transfers and their replies. The stale mask must match the unanswered
+reads abandoned by core reset, including any queued fetch. A reply
+accepted on the first reset edge retires its ID on that edge. All old
+responses must drain before the reboot fetch, and the older DDR response
+must drain before the alias fills its line. The rebooted load returns
+`0xa5` from the line filled by the old alias.
 
 The store cases write `0x39` to the same byte. A fenced BRAM marker
 makes the rebooted hart skip the store. A halfword load checks the
