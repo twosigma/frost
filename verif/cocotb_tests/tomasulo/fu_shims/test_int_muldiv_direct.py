@@ -20,6 +20,7 @@ from typing import Any
 import cocotb
 from cocotb.triggers import Timer
 
+from cocotb_tests.ex_stage.test_divider import Operation, expected_latency, reference
 from models import alu_model
 from .test_int_muldiv_shim import MUL_LATENCIES, SHORT_WORD_OPS, _op, setup
 
@@ -49,7 +50,7 @@ async def test_direct_completion_schedule(dut: Any) -> None:
         1 << 35,
         (1 << 54) - 1,
     )
-    expected: dict[int, tuple[int, int]] = {}
+    expected: dict[int, tuple[int, int, str]] = {}
     issued = completed = killed = collisions = 0
     max_live = 0
     for cycle in range(4096 + 8):
@@ -60,7 +61,8 @@ async def test_direct_completion_schedule(dut: Any) -> None:
         want = expected.pop(cycle, None)
         assert result["valid"] == (want is not None), (cycle, result, want)
         if want is not None:
-            assert (result["tag"], result["value"]) == want, (cycle, result, want)
+            assert (result["tag"], result["value"]) == want[:2], (cycle, result, want)
+            assert bool(dut.o_mul_is_cl.value) == want[2].startswith("CLMUL")
             assert not result["exception"] and result["fp_flags"] == 0
             completed += 1
         # Busy is evaluated combinationally from the registered tracker state
@@ -112,9 +114,14 @@ async def test_direct_completion_schedule(dut: Any) -> None:
                     killed += 1
                 else:
                     assert due not in expected, (cycle, due, expected)
-                    expected[due] = (tag, getattr(alu_model, name.lower())(a, b))
+                    expected[due] = (tag, getattr(alu_model, name.lower())(a, b), name)
             else:
                 collisions += 1
+        # Score the tag one clock before the independently scheduled result.
+        # A one-cycle operation can also supply this preview on its issue edge.
+        if cycle + 1 in expected:
+            await Timer(1, unit="ps")
+            assert int(dut.o_mul_next_tag.value) == expected[cycle + 1][0], cycle
         await iface.step()
     assert not expected
     assert issued == completed + killed, (issued, completed, killed)
@@ -524,3 +531,188 @@ async def test_direct_flush_every_position_and_wrap(dut: Any) -> None:
                 else:
                     assert not result["valid"], (short_op, fresh_tag, step_idx, result)
                 await iface.step()
+
+
+@cocotb.test()
+async def test_direct_reset_and_divide_replay(dut: Any) -> None:
+    """Reset six live products with the divider iterating or holding a result."""
+    iface = await setup(dut)
+    iface.drive_mul_accepted()
+    full = ("MULH", "MULHU", "MULHSU") * 2
+    # A three-cycle MULW can collide with MUL. The final CLMULR also
+    # competes with a longer product in the default configuration.
+    mixed = ("MULHSU", "CLMULH", "CLMUL", "MUL", "MULW", "CLMULR")
+
+    async def run(word: bool, cancel: bool) -> None:
+        # REMUW ignores the nonzero high word of the divisor. DIVU runs
+        # all 16 digits. Neither result can leave until accepted.
+        if word:
+            name, a, b = "REMUW", 0x0123_4567_8000_0001, 1 << 32
+        else:
+            name, a, b = "DIVU", MASK64, 3
+        op = Operation(a, b, signed=False, word=word, rem=word)
+        ready, _ = expected_latency(op, 64)
+        answer = reference(op, 64)
+        assert not iface.read_div_busy()
+        iface.drive_issue(True, 28, _op(name), a, b)
+        await iface.step()
+        assert not iface.read_div_fu_complete()["valid"]
+        assert not iface.read_mul_fu_complete()["valid"]
+
+        products = full if cancel else mixed
+        due: dict[int, tuple[int, int, bool]] = {}
+        issued = 0
+        for cycle in range(1, 7 if cancel else 23):
+            iface.clear_issue()
+            if issued < len(products):
+                name = products[issued]
+                tag = (29 + issued) % 32
+                a = 0x8000_0001_8000_0000 | (issued + 1)
+                b = MASK64 - 2 * (issued + 1)
+                slot = cycle + MUL_LATENCIES[name] - 1
+                # Hold the candidate and its tag through each collision.
+                iface.drive_issue(False, tag, _op(name), a, b)
+                await Timer(1, unit="ns")
+                assert iface.read_busy() == (slot in due), (cycle, name, slot, due)
+                if slot not in due:
+                    iface.drive_issue(True, tag, _op(name), a, b)
+                    value = getattr(alu_model, name.lower())(a, b)
+                    due[slot] = (tag, value, name.startswith("CL"))
+                    issued += 1
+            else:
+                await Timer(1, unit="ns")
+                assert not iface.read_busy()
+            if cycle in due:
+                assert int(dut.o_mul_next_tag.value) == due[cycle][0]
+            await iface.step()
+            mul = iface.read_mul_fu_complete()
+            assert mul["valid"] == (cycle in due), (cycle, mul, due)
+            if mul["valid"]:
+                carryless = bool(dut.o_mul_is_cl.value)
+                assert (mul["tag"], mul["value"], carryless) == due.pop(cycle)
+                assert not mul["exception"] and not mul["fp_flags"]
+            div = iface.read_div_fu_complete()
+            assert iface.read_div_busy()
+            assert div["valid"] == (cycle >= ready), (cycle, ready, div)
+            if div["valid"]:
+                assert (div["tag"], div["value"]) == (28, answer)
+                assert not div["exception"] and not div["fp_flags"]
+
+        iface.clear_issue()
+        assert issued == len(products)
+        if cancel:
+            assert len(due) == 5
+            dut.i_rst_n.value = 0
+        else:
+            assert not due
+            iface.drive_div_accepted()
+        await iface.step()
+        dut.i_rst_n.value = 1
+        iface.clear_div_accepted()
+        assert not iface.read_div_busy()
+        assert not iface.read_mul_fu_complete()["valid"]
+        assert not iface.read_div_fu_complete()["valid"]
+
+    for word in (False, True):
+        await run(word, cancel=True)
+        # Reuse all seven tags starting on the first edge after reset.
+        await run(not word, cancel=False)
+
+
+@cocotb.test()
+async def test_direct_divide_held_across_six_products(dut: Any) -> None:
+    """A memo hit can wait for the DIV adapter beside a full direct pipeline."""
+    port = await setup(dut)
+    magnitude = 1 << 31
+    divisor = 11
+    mask32 = (1 << 32) - 1
+    for name in ("DIV", "DIVU", "REM", "REMU", "DIVW", "DIVUW", "REMW", "REMUW"):
+        a = magnitude if "U" in name else -magnitude & MASK64
+        b = divisor
+        if name.endswith("W"):
+            a = 0xBEEF_0000_0000_0000 | (a & mask32)
+            b |= 0xDEAD_0000_0000_0000
+        answer = getattr(alu_model, name.lower())(a, b)
+        for recovery in ("older", "younger", "reset"):
+            await port.reset(cycles=1)
+            port.drive_mul_accepted()
+            # Prime the magnitude pair with a full-width unsigned divide.
+            port.drive_issue(True, 25, _op("DIVU"), magnitude, divisor)
+            await port.step()
+            port.clear_issue()
+            for _ in range(20):
+                if port.read_div_fu_complete()["valid"]:
+                    break
+                await port.step()
+            cold = port.read_div_fu_complete()
+            assert cold["valid"] and cold["tag"] == 25
+            assert cold["value"] == magnitude // divisor
+            port.drive_div_accepted()
+            await port.step()
+            port.clear_div_accepted()
+            assert not port.read_div_busy()
+
+            # The branch at 31 separates the two sets of live ROB tags.
+            # Issue high products out of order to interleave both ages.
+            young = recovery == "younger"
+            div_tag = 0 if young else 29
+            tags = (1, 28, 2, 3, 4, 30)
+            survive = {27, 28, 29, 30} if recovery != "reset" else set()
+            port.drive_issue(True, div_tag, _op(name), a, b)
+            await port.step()
+            port.clear_issue()
+            assert port.read_div_busy() and not port.read_div_fu_complete()["valid"]
+            products = {}
+            for cycle, tag in enumerate(tags, 1):
+                left, right = MASK64 - 31 * tag, (tag + 1) << 55
+                products[cycle + 6] = tag, (left * right) >> 64
+                port.drive_issue(True, tag, _op("MULHU"), left, right)
+                await Timer(1, unit="ns")
+                assert not port.read_busy()
+                assert not port.read_mul_fu_complete()["valid"]
+                await port.step()
+                held = port.read_div_fu_complete()
+                assert held["valid"] and port.read_div_busy(), (name, recovery, cycle)
+                assert (held["tag"], held["value"]) == (div_tag, answer)
+
+            # The first completion is visible on the cut itself. Its
+            # adapter qualifies it; the shim must suppress later dead tags.
+            port.clear_issue()
+            if recovery == "reset":
+                dut.i_rst_n.value = 0
+            else:
+                port.drive_partial_flush(31, 27)
+            for cycle in range(7, 14):
+                expected = products.get(cycle)
+                mul = port.read_mul_fu_complete()
+                visible = expected is not None and (
+                    cycle == 7 or expected[0] in survive
+                )
+                assert mul["valid"] == visible, (name, recovery, cycle, mul)
+                if visible:
+                    assert (mul["tag"], mul["value"]) == expected
+                div = port.read_div_fu_complete()
+                div_live = cycle == 7 or (div_tag in survive and cycle <= 12)
+                assert div["valid"] == port.read_div_busy() == div_live
+                if div_live:
+                    assert (div["tag"], div["value"]) == (div_tag, answer)
+                if cycle == 12 and div_live:
+                    port.drive_div_accepted()
+                await port.step()
+                dut.i_rst_n.value = 1
+                port.clear_partial_flush()
+
+            # Reuse tag zero with different operands. In particular a
+            # squashed or reset divider must not report the old answer.
+            port.clear_div_accepted()
+            port.drive_issue(True, 0, _op("REMUW"), 0x8000_0001, 0)
+            await port.step()
+            port.clear_issue()
+            assert not port.read_div_fu_complete()["valid"]
+            await port.step()
+            fresh = port.read_div_fu_complete()
+            assert fresh["valid"] and fresh["tag"] == 0
+            assert fresh["value"] == 0xFFFF_FFFF_8000_0001
+            port.drive_div_accepted()
+            await port.step()
+            assert not port.read_div_busy() and not port.read_mul_fu_complete()["valid"]
