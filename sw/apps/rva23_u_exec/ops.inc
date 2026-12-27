@@ -162,9 +162,9 @@ end_\id:
 
     begin 8
     fence
+    rdtime t1
     site 8
     rdcycle t0
-    rdtime t1
     rdinstret t2
     fence
     sd t0, 0(a0)
