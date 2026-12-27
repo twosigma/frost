@@ -3032,10 +3032,13 @@ write following a narrow read. A resume request to a running hart clears
 the previous acknowledgement without queuing a resume for the next halt.
 The test repeats the request on the edge that observes a prior Debug Mode
 exit, with and without a simultaneous halt request, at each resume stage.
-The registered GO tests check slice completion after reactivation,
-stable targets, acknowledgement, reset and module deactivation. The first halt waits
-for slice publication. The write that activates the module ignores
-`haltreq`, `ndmreset` and `resumereq`, and repeating it applies them.
+The slice writer must present the initial words at fixed addresses and
+generate the correct instructions for all 32 GPRs with and without
+program-buffer execution. The registered GO tests check slice completion
+after reactivation, stable targets, acknowledgement, reset and module
+deactivation. The first halt waits for slice publication. The write that
+activates the module ignores `haltreq`, `ndmreset` and `resumereq`,
+and repeating it applies them.
 Core reset cancels commands and resumes awaiting GO acceptance. `ndmreset`
 cancels them on the clock after its write, with the core reset arriving 1, 3 or
 9 clocks later, and a resume in the same write never raises GO. On the clock

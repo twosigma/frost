@@ -19,7 +19,8 @@ system reset ends. The transport holds its payload through the answer or
 cancellation. GO tests drive the hart and slice-writer handshakes to check
 registered requests, target alignment, acknowledgement and cancellation.
 Slice requests exercise writer backpressure and overlapping program-buffer
-writes.
+writes. Check instruction words and addresses on activation and for
+supported GPR transfers before releasing GO.
 """
 
 from typing import Any
@@ -27,6 +28,14 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
+
+from cocotb_tests.debug.jtag_dtm import (
+    CSR_DDATA,
+    INSN_EBREAK,
+    INSN_NOP,
+    csrr,
+    csrw,
+)
 
 DM_DATA0 = 0x04
 DM_DMCONTROL = 0x10
@@ -326,7 +335,8 @@ async def test_dirty_words_wait_and_preserve_overlapping_write(dut: Any) -> None
     await FallingEdge(dut.i_clk)
     assert await _request(dut, OP_WRITE, DM_DMCONTROL, 1) == (STATUS_OK, 0)
     assert int(dut.o_slice_req_valid.value)
-    base_word = int(dut.o_slice_word_addr.value)
+    base_word = 0x17C00 >> 2
+    assert int(dut.o_slice_word_addr.value) == base_word
     assert int(dut.o_slice_data.value) == 0x0000_006F
     for _ in range(3):
         await FallingEdge(dut.i_clk)
@@ -1283,3 +1293,62 @@ async def test_resume_request_on_completion(dut: Any, stage: str, halt: bool) ->
     status = await _dmstatus(dut)
     assert status & DMSTATUS_HALTED == DMSTATUS_HALTED, hex(status)
     assert status & ack == (ack if halt else 0), hex(status)
+
+
+@cocotb.test()
+async def test_published_instructions(dut: Any) -> None:
+    """Check each slice write before the hart can run an abstract command."""
+    await _setup(dut)
+
+    async def drain(start: int, words: list[int]) -> None:
+        # Stall every word for one edge, then accept it.
+        for index, word in enumerate(words, start):
+            for ready in (0, 1):
+                dut.i_slice_req_ready.value = ready
+                assert not dut.o_go.value and dut.o_slice_req_valid.value
+                assert int(dut.o_slice_word_addr.value) == (0x17C00 >> 2) + index
+                assert int(dut.o_slice_data.value) == word, (index, hex(word))
+                await FallingEdge(dut.i_clk)
+        assert not dut.o_go.value and not dut.o_slice_req_valid.value
+        dut.i_slice_req_ready.value = 0
+
+    # The hart already in Debug Mode keeps its park loop on reactivation.
+    image = (
+        [0x0000_006F, INSN_NOP]
+        + [INSN_EBREAK] * 3
+        + [0] * 8
+        + [INSN_EBREAK, 0x7B20_0073, INSN_EBREAK]
+    )
+    for parked in (0, 1):
+        await _go_edge(dut, i_rst=1, i_slice_req_ready=0, i_slice_all_done=0)
+        await _go_edge(dut, i_rst=0, i_debug_mode=parked, i_parked=parked)
+        assert await _request(dut, OP_WRITE, DM_DMCONTROL, 1) == (STATUS_OK, 0)
+        start = 2 if parked else 0
+        await drain(start, image[start:])
+
+    for index in range(8):
+        assert await _request(dut, OP_WRITE, 0x20 + index, INSN_NOP) == (STATUS_OK, 0)
+    await drain(5, [INSN_NOP] * 8)
+
+    # Read xN by writing it to ddata. Write xN by reading ddata.
+    transfers = [(0, INSN_NOP)]
+    for reg in range(32):
+        transfers.extend(
+            [
+                (0x0022_1000 + reg, csrw(CSR_DDATA, reg)),  # read 32
+                (0x0032_1000 + reg, csrw(CSR_DDATA, reg)),  # read 64
+                (0x0033_1000 + reg, csrr(reg, CSR_DDATA)),  # write 64
+            ]
+        )
+    for command, instruction in transfers:
+        for postexec in (0, COMMAND_POSTEXEC):
+            await _go_edge(dut, i_slice_all_done=0)
+            assert await _request(dut, OP_WRITE, DM_COMMAND, command | postexec) == (
+                STATUS_OK,
+                0,
+            )
+            tail = INSN_NOP if postexec else INSN_EBREAK
+            await drain(2, [instruction, tail, tail])
+            assert (await _go_edge(dut, i_slice_all_done=1))[0] == 0
+            assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+            await _complete_go(dut, resume=False)
