@@ -6082,13 +6082,14 @@ views at module scope.
 Fast Python Tests runs `test_yosys_native_read.py` in the project image.
 It uses `read_verilog -sv -DSYNTHESIS` to read the two vector executors,
 their direct execution units and selected SoC modules outside the default
-platform hierarchy. It also flags unary operators directly before simple
-size casts in RTL. Group the cast first, as in `~(Bits'(1))`, so the native
-reader complements the mask. It can otherwise complement the width. In
-the vector issue queue and the floating-point sum pipeline, packed
-words retain the full entry width and depth when indexed. The reader
-can collapse an array of packed structs into a single entry and treat
-a field write as an assignment to an implicit one-bit wire.
+platform hierarchy. Its source check covers ungrouped unary operators before
+literal, named and common expression widths. Group the cast first, as in
+`~(Bits'(1))`, so the native reader complements the mask. It can otherwise
+complement the width. The source check also guards against arrays of packed
+structs or unions in the vector issue queue, FP executor and FP sum pipeline.
+Packed words retain the full entry width and depth when indexed. The reader
+can collapse an array of packed structs into a single entry and treat a
+field write as an assignment to an implicit one-bit wire.
 
 `test_vec_engine_byte_enables` and `test_axi_bridge_read_ids`, also marked
 `synthesis`, evaluate two selects of the design whose index is computed from
