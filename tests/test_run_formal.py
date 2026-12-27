@@ -34,7 +34,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, replace
-from itertools import zip_longest
+from itertools import chain, zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -16340,33 +16340,45 @@ def test_scripts_keep_dont_cares() -> None:
 
 
 def test_dont_care_classifies_every_command() -> None:
-    """Every form and option in SCRIPT_FORMS is classified and used on main."""
+    """Account for every classified command form and option."""
     formal = Path(__file__).resolve().parents[1] / FORMAL_DIR
-    sby_config.resolve_files(formal.glob("*.sby"))
+    scripts = sorted(formal.glob("*.sby"))
+    sby_config.resolve_files(scripts)
+    proof_commands = (
+        command
+        for script in scripts
+        for task in sby_config.resolved(script).values()
+        for expand in (False, True)
+        for command in task.parsed(formal, expand_opening=expand)
+    )
+    # The BF16 witness supplies a local-only setundef form to the inventory.
+    witness = formal / "investigations" / "bf16_retire_program.sby"
+    witness_commands = sby_config.parse_script_lines(
+        line
+        for line in sby_config.source(witness).sections["script"]
+        if re.match(r"[ \t]*setundef[ \t]", line)
+    )
     used_forms: set[str] = set()
     used_options: dict[str, set[str]] = {form.id: set() for form in SCRIPT_FORMS}
-    for sby_path in sorted(formal.glob("*.sby")):
-        for cfg in sby_config.resolved(sby_path).values():
-            for expand in (False, True):
-                for cmd in cfg.parsed(sby_path.parent, expand_opening=expand):
-                    form = cmd.form
-                    used_forms.add(form.id)
-                    opt_map = dict(form.opt_args)
-                    idx = 1
-                    while idx < len(cmd.args):
-                        tok = cmd.args[idx]
-                        if tok in form.flags or tok in form.required_flags:
-                            used_options[form.id].add(tok)
-                            idx += 1
-                        elif tok in opt_map:
-                            used_options[form.id].add(tok)
-                            idx += 1 + len(opt_map[tok])
-                        else:
-                            for prefix, _ in form.prefix_opts:
-                                if tok.startswith(prefix) and len(tok) > len(prefix):
-                                    used_options[form.id].add(prefix)
-                                    break
-                            idx += 1
+    for cmd in chain(proof_commands, witness_commands):
+        form = cmd.form
+        used_forms.add(form.id)
+        opt_map = dict(form.opt_args)
+        idx = 1
+        while idx < len(cmd.args):
+            tok = cmd.args[idx]
+            if tok in form.flags or tok in form.required_flags:
+                used_options[form.id].add(tok)
+                idx += 1
+            elif tok in opt_map:
+                used_options[form.id].add(tok)
+                idx += 1 + len(opt_map[tok])
+            else:
+                for prefix, _ in form.prefix_opts:
+                    if tok.startswith(prefix) and len(tok) > len(prefix):
+                        used_options[form.id].add(prefix)
+                        break
+                idx += 1
     unused = [form.id for form in SCRIPT_FORMS if form.id not in used_forms]
     assert not unused, unused
     for form in SCRIPT_FORMS:
@@ -20745,13 +20757,14 @@ def test_sby_file_headers_are_literal(tmp_path: Path, first: str, second: str) -
     assert "file " in dont_care_changes(path)[0][0]
 
 
-def test_sby_resolves_nondefault_tasks(tmp_path: Path) -> None:
+@pytest.mark.parametrize("command", ["setundef -zero", "setundef -undriven -zero"])
+def test_sby_resolves_nondefault_tasks(tmp_path: Path, command: str) -> None:
     """Check every declared task even when only one is a default."""
     path = tmp_path / "groups.sby"
     path.write_text(
         "[tasks]\na: group default\nb: group\n[options]\nmode bmc\ndepth 1\n"
         "[engines]\nsmtbmc boolector\n[script]\n"
-        "group: hierarchy -top top\na: script free_undefined.ys\nb: setundef -zero\n"
+        f"group: hierarchy -top top\na: script free_undefined.ys\nb: {command}\n"
         "[files]\nfree_undefined.ys\n"
     )
     formal = Path(__file__).resolve().parents[1] / FORMAL_DIR
@@ -20761,9 +20774,9 @@ def test_sby_resolves_nondefault_tasks(tmp_path: Path) -> None:
     assert list(sby_config.resolved(path)) == ["a", "b"]
     assert sby_config.resolved(path)["b"].commands(tmp_path) == [
         ["hierarchy", "-top", "top"],
-        ["setundef", "-zero"],
+        command.split(),
     ]
-    assert dont_care_changes(path)[0] == ["groups.sby b: setundef -zero"]
+    assert dont_care_changes(path)[0] == [f"groups.sby b: {command}"]
 
 
 def test_stage_proof_carries_nested_script_inputs(tmp_path: Path) -> None:

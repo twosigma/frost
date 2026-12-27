@@ -180,7 +180,10 @@ def test_sby_include_files(monkeypatch: pytest.MonkeyPatch) -> None:
     _assert_sby_includes(Path(__file__).resolve().parents[1] / "formal")
 
 
-def test_sby_include_files_rejects_missing_nested_header(tmp_path: Path) -> None:
+@pytest.mark.parametrize("after_read", ["", "checked: setundef -undriven -zero\n"])
+def test_sby_include_files_rejects_missing_nested_header(
+    tmp_path: Path, after_read: str
+) -> None:
     """A nested include needs a [files] entry even if it exists on disk."""
     investigations = tmp_path / "investigations"
     investigations.mkdir()
@@ -191,6 +194,7 @@ def test_sby_include_files_rejects_missing_nested_header(tmp_path: Path) -> None
         "plain: read -sv top.sv\n"
         "checked: verilog_defines -DENABLE_HEADER\n"
         "checked: read -formal -sv top.sv\n"
+        f"{after_read}"
         "[files]\ntop.sv\nmiddle.svh\n"
     )
     (tmp_path / "top.sv").write_text(

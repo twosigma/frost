@@ -2845,6 +2845,9 @@ the vector unit idle. `vec_pair_bf16` reaches a join with a packed dot and read-
 BF16 and non-BF16 FP operations in one program (via `bf_roll_take` at two lanes
 or BF16-qualified `roll_swap` at the default four lanes).
 
+The formal command inventory includes the `setundef` commands in the local
+BF16 retirement witness.
+
 `investigations/coherence_grant_line_history.sby` passes `-D GRANT_LINE_PROOF`
 when reading `coherence_store_buffer.sv`, matching `coherence_grant_line_history.sby`
 and the store-buffer ports connected by `coherence_l1d.sv` under that macro.
@@ -4833,7 +4836,8 @@ results free and asks only for a matching retirement.
    commands that read sources, scope, select, edit properties or manage
    designs. Plain `opt`, `opt` with `-fast`, `-full` or `-purge`,
    `opt -keepdc -mux_bool -fine`,
-   plain `memory_map`, `setundef -zero`, `abc`, `peepopt`,
+   plain `memory_map`, `setundef -zero` (including the form that fixes
+   undriven nets), `abc`, `peepopt`,
    `sim -clock ... -n 1 -w`, `chtype`, `techmap -max_iter 1 -map %<name>`,
    `sat`, `autoname t:$anyseq`, `autoname n:$*coherence_read_flags.sv*`,
    `equiv_simple` and `equiv_struct -icells` are in
