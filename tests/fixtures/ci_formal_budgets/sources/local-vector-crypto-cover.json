@@ -1,0 +1,5 @@
+{
+  "local-vector-crypto-cover": {
+    "description": "Local run of the 52 non-AES VLEN 512 bypass goals in the project image with one solver thread. CPU seconds include elaboration and witness replay. Memory is the cgroup peak in bytes."
+  }
+}

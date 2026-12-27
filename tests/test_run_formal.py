@@ -119,10 +119,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_int_red_equiv", "dut512_prove"): 600,
     ("vec_int_red_equiv", "v512_cover"): 600,
     ("vec_fp_lane_dead_ff_equiv", "engine512_cover"): 2760,
-    ("vec_crypto_bypass", "v512_bmc"): 2460,
+    ("vec_crypto_bypass", "v256_bmc"): 3120,
+    ("vec_crypto_bypass", "v512_bmc"): 6240,
     ("vec_crypto_bypass", "v128_cover"): 3240,
-    ("vec_crypto_bypass", "v256_cover"): 12720,
-    ("vec_crypto_bypass", "v512_cover"): 3600,
+    ("vec_crypto_bypass", "v256_cover"): 7260,
+    ("vec_crypto_bypass", "v512_cover"): 6300,
+    ("vec_crypto_bypass", "v512_aes_cover"): 14280,
     ("coherence_l1d_return", "prove"): 180,
     ("coherence_l1d_return", "prove_serial"): 180,
     ("coherence_l1d_return", "consumer_prove"): 180,
@@ -5588,6 +5590,7 @@ FORMAL_TARGETS = [
             "v512_bmc",
             "v512_cover",
         ),
+        local_tasks=("v256_waw_cover", "v512_aes_cover"),
     ),
     FormalTarget(
         "vec_f2i_multi_equiv.sby",
@@ -5668,7 +5671,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_aes_group_equiv.sby",
-        "AES substitution, schedule, column transforms and four-stage ownership for every round encoding.",
+        "AES substitution, schedule, column transforms and two-stage ownership for every round encoding.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -6432,6 +6435,7 @@ SBY_TASKS = [
     ("v128_cover", "v128 cover"),
     ("v256_bmc", "v256 bmc"),
     ("v256_waw_bmc", "v256 waw bmc"),
+    ("v256_waw_cover", "v256 waw cover"),
     ("v256_cover", "v256 cover"),
     (
         "successor_bmc",
@@ -10078,6 +10082,7 @@ SBY_TASKS = [
     ),
     ("v512_bmc", "Memory unit contexts and record at VLEN 512, 16 frames."),
     ("v512_cover", "Memory unit forwarding waits at VLEN 512, 40 frames."),
+    ("v512_aes_cover", "AES bypass reachability at VLEN 512, 100 frames."),
     (
         "route_v512_bmc",
         "Memory unit watched-byte load and forwarded-store routing at VLEN 512, 15 frames.",
@@ -31811,6 +31816,11 @@ def test_vector_memory_measured_allowances() -> None:
     connected |= {("vec_pair_bf16", f"pair_{order}_bmc") for order in ("first", "last")}
     # The source release proof reads them in the two tasks beside memory.
     connected |= {("vec_fp_release", f"memory_{mode}") for mode in ("bmc", "cover")}
+    # Both local crypto covers drive the bypass through vec_unit.
+    connected |= {
+        ("vec_crypto_bypass", "v256_waw_cover"),
+        ("vec_crypto_bypass", "v512_aes_cover"),
+    }
     # The two bounded checks with early retired loads run only when named.
     early = {
         ("vec_vmu_ctx", "early_bmc"),

@@ -942,8 +942,8 @@
     {
       "target": "vec_crypto_bypass",
       "task": "v256_cover",
-      "seconds": 5242.31,
-      "source": "local-vec-crypto-paired-cover"
+      "seconds": 2988.594,
+      "source": "local-vector-forwarding-cpu"
     },
     {
       "target": "vec_crypto_bypass",

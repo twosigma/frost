@@ -820,10 +820,10 @@ async def stream_bypass_hazards(dut: Any) -> None:
                 ]
             )
 
-    # 1b. AES stage-3/stage-4 early bypass across S=4,5 on vd/vs2/vs1,
+    # 1b. AES early bypass across S=2..5 on vd/vs2/vs1,
     # including 256b dual AES->AES (.vv, .vs on vd, vaeskf1, vaeskf2) and AES->GHASH/SHA-256.
-    for sep in (4, 5):
-        for p1_name in ("EM", "EF", "DM", "KF1", "KF2", "EM_VS", "Z_VS"):
+    for sep in (2, 3, 4, 5):
+        for p1_name in ("EM", "EF", "DM", "DF", "KF1", "KF2", "EM_VS", "Z_VS"):
             for p2_name, p2_vd, p2_vs2, p2_vs1 in (
                 ("EM", 16, 8, 0),  # port 2 (vd)
                 ("EM", 20, 16, 0),  # port 0 (vs2)
@@ -831,7 +831,7 @@ async def stream_bypass_hazards(dut: Any) -> None:
                 ("KF1", 20, 16, 0),  # vaeskf1 reading vs2=16
                 ("KF2", 16, 16, 0),  # vaeskf2 reading both vd and vs2
                 ("GHSH", 20, 16, 16),  # AES -> GHASH on vs2 and vs1
-                ("CL", 0, 16, 24),  # AES -> SHA-256 on vs2 (full 256b at S=4!)
+                ("CL", 0, 16, 24),  # AES -> SHA-256 on vs2 (full 256b at S=2)
             ):
                 await run_sequence(
                     [
@@ -851,6 +851,28 @@ async def stream_bypass_hazards(dut: Any) -> None:
                         ),
                     ]
                 )
+
+    # Repeated RAWs exercise the youngest tap alongside live older writes.
+    for op in ("EM", "EF", "DM", "DF", "Z_VS", "KF1", "KF2"):
+        for seed in (0, 1):
+            await run_sequence(
+                [
+                    (
+                        0 if j == 0 else 2,
+                        op,
+                        32,
+                        e32_vl,
+                        0,
+                        1,
+                        16 + (j & 1) if op == "KF2" else 16,
+                        17 - (j & 1) if op == "KF2" else 16 if op == "KF1" else 8,
+                        0,
+                        None,
+                        (j + seed + 1) if op.startswith("KF") else None,
+                    )
+                    for j in range(6)
+                ]
+            )
 
     # 1c. Dual-128b AES & SHA-256 chains (vl=4/8/12/16, vstart=4) and cross-op
     # 256b AES <-> 256b SHA-256 / 128b GHASH half-forwarding.
@@ -880,8 +902,8 @@ async def stream_bypass_hazards(dut: Any) -> None:
         )
         assert saw_sha, "missing round-state bypass on CL, CH, CL"
     for aes_vl in dual_vls:
-        min_s = max(4, (aes_vl + 7) // 8 if vlen >= 256 else aes_vl // 4)
-        for sep in range(min_s, min_s + 5):
+        min_s = max(2, (aes_vl + 7) // 8 if vlen >= 256 else aes_vl // 4)
+        for sep in range(min_s, max(min_s, 4) + 5):
             for aes_op in ("EM", "EF", "DM", "DF", "EM_VS", "Z_VS", "KF1", "KF2"):
                 p2_vd, p2_vs2 = (20, 16) if aes_op == "KF1" else (16, 8)
                 await run_sequence(
@@ -948,9 +970,9 @@ async def stream_bypass_hazards(dut: Any) -> None:
                             ),
                         ]
                     )
-        # Cross-op 256b AES -> 256b SHA-256 / 256b GHASH at S=4..8 for vl=4,8,12,16.
+        # Cross-op 256b AES -> 256b SHA-256 / 256b GHASH at S=2..8 for vl=4,8,12,16.
         for xvl in (4, 8, 12, 16):
-            for sep in (4, 5, 6, 7, 8):
+            for sep in range(2, 9):
                 for p2_name, p2_vd, p2_vs2, p2_vs1 in (
                     ("CL", 0, 16, 24),
                     ("CH", 0, 8, 16),
@@ -1009,13 +1031,20 @@ async def stream_bypass_hazards(dut: Any) -> None:
                         )
         # 3-op cross-op split-half forwarding:
         # P1={vsha2cl, vaesem, vghsh, vgmul}(vl=8) -> P2=vaeskf1(vl=4, WAW lo half only) ->
-        # P3={vsha2cl, vaesem, vghsh}(vl=8) at S=4 from P2 / S=6 from P1 (D=[0,2,6]).
+        # P3={vsha2cl, vaesem, vghsh}(vl=8) at D=[0,2,4] and D=[0,2,6].
         for p1_name in ("CL", "EM", "GHSH", "GMUL"):
             for p3_name, p3_vd, p3_vs2, p3_vs1 in (
                 ("CL", 0, 16, 24),
                 ("EM", 20, 16, 0),
                 ("GHSH", 20, 24, 16),
             ):
+                await run_sequence(
+                    [
+                        (0, p1_name, 32, 8, 0, 1, 16, 8, 24, None, None),
+                        (2, "KF1", 32, 4, 0, 1, 16, 12, 0, None, 1),
+                        (2, p3_name, 32, 8, 0, 1, p3_vd, p3_vs2, p3_vs1, None, None),
+                    ]
+                )
                 want_lo = (0, 0b10100) if p3_name in ("EM", "CL") else None
                 want_hi = (0, 0b00100) if p3_name in ("EM", "CL") else None
                 saw = await run_sequence(

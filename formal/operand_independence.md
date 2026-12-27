@@ -187,9 +187,10 @@ to whole minutes. The 128-bit cover limit also allows for a previous run
 of 576 CPU seconds. Induction uses four frames and the covers use 90.
 
 Times include elaboration and round up to whole seconds. The three integer
-covers and the VLEN 256 and 512 slide and group proofs use CPU seconds
-(user plus system) for the entire runner command. Other rows use elapsed
-seconds. The slide and group entries follow the CI budget records.
+covers, the crypto proofs and the VLEN 256 and 512 slide and group proofs
+use CPU seconds (user plus system) for the entire runner command. Other
+rows use elapsed seconds. The table follows the CI budget records for
+the crypto, slide and group tasks.
 
 Both the SBY timeout and the runner allowance exceed 2.2 times the recorded
 runtime for every task. The scalar proofs use PDR and the other proofs use
@@ -207,9 +208,9 @@ Covers are separate bounded reachability checks.
 | `zkt_products` | 3 | 3 |
 | `zkt_products` `*_cl2` | 1 | 1 |
 | `zvkt_lane` `lane` | 3 | 5 |
-| `zvkt_exec` `crypto128` | 9 | 57 |
-| `zvkt_exec` `crypto256` | 10 | 54 |
-| `zvkt_exec` `crypto512` | 12 | 64 |
+| `zvkt_exec` `crypto128` | 22 | 57 |
+| `zvkt_exec` `crypto256` | 29 | 54 |
+| `zvkt_exec` `crypto512` | 26 | 64 |
 | `zvkt_exec` `int128` | 69 | 571 |
 | `zvkt_exec` `int256` | 129 | 1133 |
 | `zvkt_exec` `int512` | 306 | 1731 |
@@ -275,8 +276,10 @@ captured operands, then completes the empty operation without a write.
 In each copy the proof also shows that exactly one of the AES, SHA-2, GHASH
 and carry-less units holds each launched slot, from the unit's input through
 core return and the separate write register. All four units launch from
-extraction and return at age three. Each non-split producer supports a
-four-cycle bypass. Age four realigns the result in `s4_align_q` and tracks
+extraction. AES returns at age one and forwards at distance two. The
+next two registers provide distance-three forwarding and align the result
+with GHASH, SHA-2 and carry-less multiply at age three. Each non-split
+producer supports a four-cycle bypass. Age four realigns the result in `s4_align_q` and tracks
 its owner with `aes_valid_q`, `sv_q`, `gv_q` and `cv4_q`. At VLEN 128,
 `split_align_q` holds the upper half of a split SHA-512 result.
 The proof checks the owner at each age so induction excludes returns
@@ -285,6 +288,9 @@ for empty slots.
 At VLEN 128, 256 and 512, streaming witnesses issue a legal producer first
 after reset and accept a legal same-width consumer on stream-ready.
 The witnesses exercise AES, GHASH, SHA-2 and carry-less multiply.
+`stream_bypass_aes_s2` requires the first AES return to reach a dependent
+read at distance two. The proof compares both early match histories
+and their validity across copies with independent operand data.
 `stream_bypass_ghash_s4` selects a differing GHASH or GMUL result for an
 AES or SHA-256 consumer. `stream_bypass_sha_s4` exercises a non-split SHA
 producer with differing first-source data and a SHA consumer.
