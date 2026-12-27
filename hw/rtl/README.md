@@ -443,7 +443,14 @@ alone. A halt requested across reset release saves the boot address in `dpc`.
 The module supports 64-bit GPR transfers, 32-bit GPR reads into `data0`
 that preserve `data1`, and an eight-word program buffer. The write-only
 `command` register reads as zero. The module retains the last command for
-autoexec. Access Register requires bit 23 to be zero. A set bit 23 or any
+autoexec. In `abstractauto`, bits 1:0 select the two data words and bits
+23:16 select the eight program words. Reading or writing a selected
+word through DMI repeats the command after that access. A program write
+becomes visible to the hart before the command executes. Hart stores
+do not trigger autoexec. The buffer supports AUIPC and control
+transfers to code both inside and outside the buffer.
+
+Access Register requires bit 23 to be zero. A set bit 23 or any
 unsupported command or option reports `cmderr` 2 even on a running hart.
 A supported command needs a halted, parked hart.
 

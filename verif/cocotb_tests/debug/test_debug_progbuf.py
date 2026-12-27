@@ -34,6 +34,7 @@ from cocotb_tests.debug.jtag_dtm import (
     DM_DATA0,
     DM_DATA1,
     DM_HARTINFO,
+    DM_PROGBUF0,
     DMSTATUS_IMPEBREAK,
     GPR_REGNO_BASE,
     INSN_C_EBREAK,
@@ -138,6 +139,33 @@ async def _trace_commands(dut: Any, runs: list[list[tuple[int, int]]]) -> None:
                 run.append(
                     (int(cpu.dbg_commit_2_pc.value), int(cpu.dbg_commit_2_value.value))
                 )
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_autoexec_program_word(dut: Any) -> None:
+    """Run the new instruction on a write, repeat on a read, stop on error."""
+    dm = await _halted_debugger(dut)
+    dtm = dm.dtm
+    await dm.write_gpr(5, 0)
+    await dm.exec_progbuf([addi(5, 5, 1), addi(5, 5, 0)])
+    await dtm.write(DM_ABSTRACTAUTO, 1 << 16)
+    # Word 1 changes without executing. Accesses to word 0 must now
+    # execute both new instructions exactly once each.
+    await dtm.write(DM_PROGBUF0 + 1, addi(5, 5, 2))
+    replacement = addi(5, 5, 5)
+    await dtm.write(DM_PROGBUF0, replacement)
+    assert await dm.wait_command() == 0
+    assert await dtm.read(DM_PROGBUF0) == replacement
+    assert await dm.wait_command() == 0
+
+    await dtm.write(DM_PROGBUF0, 0)  # Illegal compressed instruction.
+    assert await dm.wait_command() == CMDERR_EXCEPTION
+    await dtm.write(DM_PROGBUF0, addi(5, 5, 32))
+    assert await dm.wait_command() == CMDERR_EXCEPTION
+    await dtm.write(DM_ABSTRACTAUTO, 0)
+    await dm.clear_cmderr()
+    assert await dm.read_gpr(5) == 1 + 2 * (5 + 2)
 
 
 @cocotb.test()

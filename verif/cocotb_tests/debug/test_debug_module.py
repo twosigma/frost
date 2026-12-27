@@ -628,6 +628,70 @@ async def test_busy_error_at_completion(dut: Any, result: str, collision: str) -
     assert await _abstractcs(dut) == (0, 0)
 
 
+DM_ABSTRACTAUTO = 0x18
+DM_PROGBUF0 = 0x20
+
+
+@cocotb.test()
+async def test_abstractauto_enables(dut: Any) -> None:
+    """Only the two data and eight program words have autoexec enables."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    mask = 0x00FF_0003
+    assert await _request(dut, OP_READ, DM_ABSTRACTAUTO) == (STATUS_OK, 0)
+    await _request(dut, OP_WRITE, DM_ABSTRACTAUTO, 0xFFFF_FFFF)
+    assert await _request(dut, OP_READ, DM_ABSTRACTAUTO) == (STATUS_OK, mask)
+    await _prepare_go(dut, resume=False, command=COMMAND_POSTEXEC)
+    assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+    await _request(dut, OP_WRITE, DM_ABSTRACTAUTO, 0)
+    await _complete_go(dut, resume=False)
+    assert await _abstractcs(dut) == (0, 1)
+    assert await _request(dut, OP_READ, DM_ABSTRACTAUTO) == (STATUS_OK, mask)
+    await _request(dut, OP_WRITE, DM_DMCONTROL, 0)
+    await _request(dut, OP_WRITE, DM_DMCONTROL, 1)
+    assert await _request(dut, OP_READ, DM_ABSTRACTAUTO) == (STATUS_OK, 0)
+
+
+@cocotb.test()
+@cocotb.parametrize(index=range(8))
+async def test_program_buffer_autoexec(dut: Any, index: int) -> None:
+    """A DMI access reruns the command after the selected word is visible."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    await _prepare_go(dut, resume=False, command=COMMAND_POSTEXEC)
+    assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+    await _complete_go(dut, resume=False)
+    addr = DM_PROGBUF0 + index
+    word = 0x0010_0293 | (index << 21)  # addi x5, zero, 2*index+1
+    await _request(dut, OP_WRITE, DM_ABSTRACTAUTO, 1 << (16 + index))
+    await _request(dut, OP_READ, addr ^ 1)
+    assert await _abstractcs(dut) == (0, 0)
+    for op in (OP_WRITE, OP_READ):
+        await _go_edge(dut, i_slice_all_done=0, i_slice_req_ready=0)
+        status, data = await _request(dut, op, addr, word)
+        assert status == STATUS_OK
+        if op == OP_READ:
+            assert data == word
+        assert await _abstractcs(dut) == (1, 0)
+        # Three synthesized words precede the program buffer. A write
+        # must publish its new instruction in the same pass as the command.
+        dut.i_slice_req_ready.value = 1
+        for offset in range(3 + int(op == OP_WRITE)):
+            assert not dut.o_go.value and dut.o_slice_req_valid.value
+            if offset == 3:
+                assert (
+                    int(dut.o_slice_word_addr.value)
+                    == (DEBUG_ABSTRACT_ADDR >> 2) + 3 + index
+                )
+                assert int(dut.o_slice_data.value) == word
+            await FallingEdge(dut.i_clk)
+        assert not dut.o_slice_req_valid.value
+        assert (await _go_edge(dut, i_slice_all_done=1))[0] == 0
+        assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+        await _complete_go(dut, resume=False)
+        assert await _abstractcs(dut) == (0, 0)
+
+
 @cocotb.test()
 async def test_program_buffer_byte_lanes(dut: Any) -> None:
     """Only selected program-buffer bytes change and no mirror is reissued."""

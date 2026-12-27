@@ -3624,7 +3624,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="debug_target",
         description=(
-            "Abstract register transfers and autoexec, program-buffer breaks and "
+            "Abstract register transfers, data and program autoexec, program-buffer breaks and "
             "exceptions, Debug Mode WFI, virtual memory, and device ordering"
         ),
         verilator_extra_args=("../verif/cocotb_tests/debug_progbuf.vlt",),
@@ -8841,7 +8841,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "DMI reset, activation, resume acknowledgement, GO cancellation on reset and "
             "deactivation, first halt after publication and dirty-word priority, "
             "busy error priority, Access Register bit 23, slice stalls and "
-            "program-buffer store lanes"
+            "program-buffer autoexec and store lanes"
         ),
         verilator_extra_args=("--assert",),
     ),
