@@ -3358,6 +3358,11 @@ count. Each process gets at most 120 seconds or the remaining job allowance,
 whichever is smaller. A timeout fails the check and identifies the limit
 that expired.
 
+For a successful cocotb start, including the control with assertions withheld,
+the fresh simulator report must show `startup_smoke` as the sole executed
+case. A skipped or unrelated case cannot satisfy the check even if the log
+contains a pass marker.
+
 Each seed comes from `random.Random(f"{base}:startup:{index}")`, with a draw
 from 1 through 2**31 - 1. The base is `FROST_RANDOM_START_SEED`, or
 `frost-startup` when that variable is absent. CI preserves the job's base in
