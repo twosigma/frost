@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[pd_history_twin_bmc]": {
-    "seconds": 660.532,
-    "source": "local-scalar-regression-cpu",
+    "seconds": 905.127,
+    "source": "local-taken-pair",
     "memory_peak_bytes": 1944693556,
     "memory_source": "ci-51040281951",
     "observations": [
@@ -14,7 +14,12 @@
         "source": "ci-50453837634",
         "memory_peak_bytes": 1944693556,
         "memory_source": "ci-51040281951"
+      },
+      {
+        "seconds": 660.532,
+        "source": "local-scalar-regression-cpu"
       }
-    ]
+    ],
+    "process_group_peak_rss_bytes": 395759616
   }
 }

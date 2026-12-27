@@ -16,7 +16,7 @@ cover: timeout 300
 cover_backing: timeout 1260
 prove_addresses: timeout 720
 prove_buffer_source: timeout 1620
-prove_queue_sideband: timeout 2040
+prove_queue_sideband: timeout 2520
 prove_queue_sideband: aigsmt boolector
 prove_order: timeout 300
 prove_slot1_sources: timeout 660

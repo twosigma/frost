@@ -72,6 +72,14 @@ CSR dispatches, dispatch takes nothing more from the queue until the CSR has
 committed and any register result is written back, because a CSR's CDB broadcast
 carries only its write operand.
 
+The decoded queue also registers the branch pairing veto. ID computes it
+from the two packets for each outcome of the late stall decision. A stored
+bundle uses its own veto. Empty bypass uses the veto of the next ID
+registers, including on hold, reset and flush. Dispatch checks the result
+against the corresponding branch class, predicted direction, link write
+and slot-2 serializing fields. Resource checks and recovery stay in
+dispatch. The shadow contains 176 bits before the optional address index.
+
 The queue takes every bundle with a real instruction in either slot. It also
 reports any queued unpredicted JALR (`o_indirect_pending`), except reserved
 `0x8002`, to the control-flow serialization stall. Dispatch reads a register
@@ -98,7 +106,7 @@ shadow bits then carry slot 2's rs1 read index: `rs` for such a pair, otherwise
 the instruction's own rs1. The register files, both RAT lookups, the
 commit-bypass compares and dispatch's intra-bundle check read this index. The
 instruction words keep their original fields. The index bits sit at the end of
-each late-stall group (44, 89, 134, 178 and 179 of 180), so every other bit
+each late-stall group (44, 45, 90, 135 and 180 of 181), so every other bit
 keeps the stall copy it uses without them.
 
 The move and a steered LD read `rs` through different register-file read ports.

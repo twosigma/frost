@@ -36,6 +36,9 @@ module dispatch #(
     // Use packet2.is_real for slot-2 presence. The decoded queue must provide
     // i_valid_2 == i_valid && packet2.is_real; the default uses i_valid_2.
     parameter bit SLOT2_VALID_FROM_BUNDLE = 1'b0,
+    // The decoded queue supplies the registered branch pairing decision.
+    // Direct ID connections and standalone users compute it from the packets.
+    parameter bit REGISTERED_PAIR_BLOCK = 1'b0,
     // Use bypassed integer register-file reads directly for packet values.
     // i_int_rf_* must also feed the RAT value inputs. Packet masks handle x0
     // and source use. With the default 0, i_int_rf_* is unused.
@@ -77,6 +80,7 @@ module dispatch #(
     input logic                            i_slot2_is_vector = 1'b0,
     // Registered identity ADDI / dependent LD match, including exception and x0 vetoes.
     input logic                            i_copy_ld = 1'b0,
+    input logic                            i_branch_pair_block = 1'b0,
     // Bundle-valid candidate, not yet qualified by flush. Dispatch applies
     // i_flush (below) as the only recovery qualification.
     input logic                            i_valid,
@@ -844,13 +848,15 @@ module dispatch #(
   // IF and PD select the sequential instruction or the first target.
   // Slot 1 owns the only checkpoint. A jump may lead a pair only when
   // steered and linkless, so no link write needs checkpoint repair.
-  logic branch_pair_block;
-  assign branch_pair_block = is_branch_flag &&
+  logic branch_pair_block, packet_pair_block;
+  assign packet_pair_block = is_branch_flag &&
       (!riscv_pkg::PairBranchFallthrough ||
        ((is_jal_flag || is_jalr_flag) && (!predicted_taken || has_dest)) ||
        is_branch_flag_2 || i_from_id_to_ex_2.is_csr_instruction || i_from_id_to_ex_2.is_fence ||
        i_from_id_to_ex_2.is_fence_i || i_from_id_to_ex_2.is_amo_instruction ||
        i_from_id_to_ex_2.is_mret || i_from_id_to_ex_2.is_wfi);
+
+  assign branch_pair_block = REGISTERED_PAIR_BLOCK ? i_branch_pair_block : packet_pair_block;
 
   logic slot2_only_block;
 
@@ -2213,6 +2219,14 @@ module dispatch #(
               !(o_rob_alloc_req_2.is_jal || o_rob_alloc_req_2.is_jalr ||
                 o_rob_alloc_req_2.is_fence || o_rob_alloc_req_2.is_fence_i ||
                 o_rob_alloc_req_2.is_wfi || o_rob_alloc_req_2.is_mret));
+    end
+  end
+
+  // Compare the actual shadow with the original admission predicate. Include
+  // backpressure and the first valid bundle after a flush or an empty bypass.
+  always_ff @(posedge i_clk) begin
+    if (REGISTERED_PAIR_BLOCK && reset_seen_q && i_rst_n && i_valid) begin
+      p_registered_pair_block_exact : assert (i_branch_pair_block == packet_pair_block);
     end
   end
 

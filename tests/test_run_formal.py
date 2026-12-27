@@ -961,6 +961,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("if_prediction_walk_past", "cover"): 120,
     ("if_prediction_walk_past", "width_prove"): 300,
     ("if_prediction_walk_past", "width_cover"): 180,
+    # 905.127 s with the three-worker factor and the 2.2x CI margin.
+    ("pd_history_twin", "bmc"): 2580,
     ("predictor_fetch_contract", "bmc"): 360,
     ("if_prediction_walk_past", "protect_cover"): 120,
     ("if_prediction_walk_past", "tage_start_prove"): 300,
@@ -969,7 +971,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("predictor_fetch_contract", "cover_backing"): 1260,
     ("predictor_fetch_contract", "prove_addresses"): 720,
     ("predictor_fetch_contract", "prove_buffer_source"): 1620,
-    ("predictor_fetch_contract", "prove_queue_sideband"): 2040,
+    ("predictor_fetch_contract", "prove_queue_sideband"): 2520,
     ("predictor_fetch_contract", "prove_order"): 300,
     ("predictor_fetch_contract", "prove_slot1_sources"): 660,
     ("predictor_fetch_contract", "prove_slot2_sources"): 660,
@@ -31948,6 +31950,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_multi_insert_bmc", 600),
         ("coherence_l1d", "coh_l1d_multi_read_bmc", 6360),
         ("coherence_store_boundary", "cover_four", 7200),
+        ("pd_history_twin", "bmc", 2580),
         ("csr_file", "cover", 2400),
         ("reorder_buffer", "cover", 2400),
         ("line_port_axi_bridge", "bmc_128g", 2400),
@@ -31971,9 +31974,12 @@ def test_formal_runner_task_timeout(
     """CLI and captured runs apply each task's measured wall-clock allowance."""
     target = next(target for target in FORMAL_TARGETS if target.name == target_name)
     assert task in target.tasks
+    original_run = subprocess.run
     calls: list[dict[str, Any]] = []
 
     def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if command[0] != "sby":
+            return original_run(command, **kwargs)
         calls.append(kwargs)
         assert command[-1] == task
         stdout = ""

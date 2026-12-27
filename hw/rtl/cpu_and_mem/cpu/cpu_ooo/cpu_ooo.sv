@@ -1378,7 +1378,7 @@ module cpu_ooo #(
   logic dispatch_vec_restart_forbidden;
   logic [3:0] dispatch_slot1_rs_select;
   logic dispatch_slot2_is_vector;
-  logic dispatch_copy_ld;
+  logic dispatch_copy_ld, dispatch_branch_pair_block;
   // Vector arithmetic may dispatch: the vtype is known and, with the unit,
   // the queue head's registered arithmetic legality (vec_arith_illegal) is
   // ready
@@ -1658,7 +1658,7 @@ module cpu_ooo #(
       logic producer_vec_exc_next_go, producer_vec_exc_next_hold;
       logic queue_vec_exc;
       /* verilator lint_off UNUSEDSIGNAL */
-      logic queue_vec_exc_next, queue_copy_ld_next;
+      logic queue_vec_exc_next, queue_copy_ld_next, queue_branch_pair_block_next;
       /* verilator lint_on UNUSEDSIGNAL */
       assign producer_vec_exc = riscv_pkg::vector_restart_forbidden(decoded_packet, VECTOR, VLEN);
       assign producer_vec_exc_next = riscv_pkg::vector_restart_forbidden(
@@ -1955,8 +1955,25 @@ module cpu_ooo #(
           (decoded_packet_2.is_real && decoded_packet_2.is_jump_and_link_register &&
            !decoded_packet_2.is_illegal_instruction && !decoded_packet_2.btb_predicted_taken);
 
+      // This veto depends only on the two decoded packets. Precompute it
+      // separately for the held and advancing ID outputs, ahead of the
+      // late stall mux. The queue moves it with the corresponding bundle.
+      function automatic logic pair_block_of(input riscv_pkg::id_dispatch_ctrl_t first,
+                                            input riscv_pkg::id_dispatch_ctrl_t second);
+        logic has_dest;
+        has_dest = first.has_fp_dest ||
+                   (first.has_int_dest && first.instruction.dest_reg != 5'd0);
+        pair_block_of = first.is_branch_or_jump &&
+            (!riscv_pkg::PairBranchFallthrough ||
+             ((first.is_jump_and_link || first.is_jump_and_link_register) &&
+              (!first.btb_predicted_taken || has_dest)) ||
+             second.is_branch_or_jump || second.is_csr_instruction || second.is_fence ||
+             second.is_fence_i || second.is_amo_instruction || second.is_mret || second.is_wfi);
+      endfunction
+
+
       // Check the same complete buses that drive the split shadow select.
-      localparam int unsigned SliceWidth = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 3;
+      localparam int unsigned SliceWidth = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 4;
       localparam int unsigned ShadowWidth = SliceWidth + (MOV_LOAD_STEER ? 5 : 0);
       logic [SliceWidth-1:0] slice, slice_next, slice_next_go, slice_next_hold;
       logic [SliceWidth-1:0] slice_out, slice_out_next;
@@ -1964,39 +1981,44 @@ module cpu_ooo #(
       logic [ShadowWidth-1:0] shadow_out, shadow_out_next;
       logic [riscv_pkg::RegAddrWidth-1:0] queue_base2_next;
       assign slice = {
+        pair_block_of(producer_ctrl, producer_ctrl_2),
         copy_ld_q, producer_vec_exc, producer_s2_vec, producer_vlc, producer_ctrl_2, producer_ctrl
       };
       assign slice_next = {
+        pair_block_of(producer_ctrl_next, producer_ctrl_next_2),
         pipeline_ctrl.stall ? copy_ld_hold : copy_ld_go,
         producer_vec_exc_next, producer_s2_vec_next, producer_vlc_next,
         producer_ctrl_next_2, producer_ctrl_next
       };
       assign slice_next_go = {
+        pair_block_of(producer_ctrl_next_go, producer_ctrl_next_go_2),
         copy_ld_go, producer_vec_exc_next_go, producer_s2_vec_next_go,
         producer_vlc_next_go, producer_ctrl_next_go_2, producer_ctrl_next_go
       };
       assign slice_next_hold = {
+        pair_block_of(producer_ctrl_next_hold, producer_ctrl_next_hold_2),
         copy_ld_hold, producer_vec_exc_next_hold, producer_s2_vec_next_hold,
         producer_vlc_next_hold, producer_ctrl_next_hold_2, producer_ctrl_next_hold
       };
-      assign {dispatch_copy_ld, queue_vec_exc, queue_s2_vec, queue_vlc, queue_ctrl_2, queue_ctrl} =
-          slice_out;
-      assign {queue_copy_ld_next, queue_vec_exc_next, queue_s2_vec_next, queue_vlc_next,
-              queue_ctrl_next_2, queue_ctrl_next} = slice_out_next;
+      assign {dispatch_branch_pair_block, dispatch_copy_ld, queue_vec_exc, queue_s2_vec,
+              queue_vlc, queue_ctrl_2, queue_ctrl} = slice_out;
+      assign {queue_branch_pair_block_next, queue_copy_ld_next, queue_vec_exc_next,
+              queue_s2_vec_next, queue_vlc_next, queue_ctrl_next_2, queue_ctrl_next} =
+          slice_out_next;
       if (MOV_LOAD_STEER) begin : gen_base2_shadow
         // The queue splits its shadow evenly between the late stall copies.
-        // One index bit at the end of each quarter, and two at the end of the
-        // last, leaves every other bit on the copy it uses without them.
-        function automatic logic [179:0] with_base2(input logic [174:0] bits,
+        // Each quarter contains 44 original bits. Put two index bits in
+        // the first group and one in each other group to keep their selects.
+        function automatic logic [180:0] with_base2(input logic [175:0] bits,
                                                     input logic [4:0] base2);
           with_base2 = {
-            base2[4:3], bits[174:132], base2[2], bits[131:88], base2[1], bits[87:44], base2[0],
+            base2[4], bits[175:132], base2[3], bits[131:88], base2[2], bits[87:44], base2[1:0],
             bits[43:0]
           };
         endfunction
         initial begin
-          if (SliceWidth != 175 || riscv_pkg::FetchPaHoldCopies != 4)
-            $fatal(1, "cpu_ooo: MOV_LOAD_STEER places its index for a 175-bit slice and 4 copies");
+          if (SliceWidth != 176 || riscv_pkg::FetchPaHoldCopies != 4)
+            $fatal(1, "cpu_ooo: MOV_LOAD_STEER places its index for a 176-bit slice and 4 copies");
         end
         // As for copy_ld_hold, a stalled ID must supply zero in reset.
         wire [4:0] base2_hold = pipeline_ctrl.reset ? 5'd0 : base2_q;
@@ -2005,12 +2027,12 @@ module cpu_ooo #(
         assign shadow_next_go = with_base2(slice_next_go, base2_go);
         assign shadow_next_hold = with_base2(slice_next_hold, base2_hold);
         // The same layout, read back.
-        assign {dispatch_base2[4:3], slice_out[174:132], dispatch_base2[2], slice_out[131:88],
-                dispatch_base2[1], slice_out[87:44], dispatch_base2[0], slice_out[43:0]} =
+        assign {dispatch_base2[4], slice_out[175:132], dispatch_base2[3], slice_out[131:88],
+                dispatch_base2[2], slice_out[87:44], dispatch_base2[1:0], slice_out[43:0]} =
             shadow_out;
-        assign {queue_base2_next[4:3], slice_out_next[174:132], queue_base2_next[2],
-                slice_out_next[131:88], queue_base2_next[1], slice_out_next[87:44],
-                queue_base2_next[0], slice_out_next[43:0]} = shadow_out_next;
+        assign {queue_base2_next[4], slice_out_next[175:132], queue_base2_next[3],
+                slice_out_next[131:88], queue_base2_next[2], slice_out_next[87:44],
+                queue_base2_next[1:0], slice_out_next[43:0]} = shadow_out_next;
       end else begin : gen_no_base2_shadow
         assign shadow = slice;
         assign shadow_next = slice_next;
@@ -2315,6 +2337,7 @@ module cpu_ooo #(
       assign dispatch_slot1_rs_select = '0;
       assign dispatch_vec_restart_forbidden = '0;
       assign dispatch_copy_ld = copy_ld_q;
+      assign dispatch_branch_pair_block = 1'b0;
       assign dispatch_base2 = base2_q;
       assign from_id_to_ex = decoded_packet;
       assign from_id_to_ex_2 = decoded_packet_2;
@@ -3710,6 +3733,7 @@ module cpu_ooo #(
       .VLEN(VLEN),
       .VECTOR(VECTOR),
       .SLOT2_VALID_FROM_BUNDLE(DECODED_QUEUE_DEPTH > 0),
+      .REGISTERED_PAIR_BLOCK(DECODED_QUEUE_DEPTH > 0),
       .REGISTERED_QUEUE_CLASSES(VECTOR && DECODED_QUEUE_DEPTH > 0),
       .QUEUED_RESTART_CHECK(DECODED_QUEUE_DEPTH > 0),
       // The int_rf_dispatch_* reads below also feed the RAT's regfile-data
@@ -3725,6 +3749,7 @@ module cpu_ooo #(
       .i_vec_vstart_nonzero(vec_vstart_nonzero),
       .i_slot2_is_vector(dispatch_slot2_is_vector),
       .i_copy_ld(dispatch_copy_ld),
+      .i_branch_pair_block(dispatch_branch_pair_block),
       .i_clk,
       .i_rst_n(~rst_leaf[RstLeafDispatch]),
 
