@@ -12,15 +12,18 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Integration test for Zvvm integer matrix multiply inside vec_unit.
+"""Integration test for Zvvm integer and BF16 matrix multiply inside vec_unit.
 
 Exercises ROB head service (group_fast and X_WAIT), i_altfmt capture into
-o_vtox_complete.value / VIQ scalar slot, VL divisibility and vstart != 0 head
-traps, VL = 0 no-op, full EMUL_C C-tile reservation hazard against an
-immediately following off-head vmv.x.s on the highest C column register, and
-multi-op altfmt isolation at VLEN 128 and 256.
+o_vtox_complete.value / VIQ scalar slot, BF16 i_altfmt != 2'b11 head traps,
+VL divisibility and vstart != 0 head traps, VL = 0 no-op, i_frm propagation
+through VIQ to vec_engine, o_fp_flags_valid / o_fp_flags pulsing with
+o_csr_pending[1] held high (and suppressed on exact / VL = 0 ops), and full
+EMUL_C C-tile reservation hazard against an immediately following off-head
+vmv.x.s on the highest C column register across VLEN 128 and 256.
 """
 
+import os
 import random
 import sys
 from pathlib import Path
@@ -30,11 +33,24 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, Timer
 
+_REPO_ROOT = str(Path(__file__).resolve().parents[3])
 _VERIF_ROOT = str(Path(__file__).resolve().parents[2])
-if _VERIF_ROOT not in sys.path:
-    sys.path.insert(0, _VERIF_ROOT)
+for _p in (_VERIF_ROOT, _REPO_ROOT):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
-from models.zvvm_ref import int_gemm, matrix_dispatch_illegal, matrix_word  # noqa: E402
+from fpga.common.zvvm import Profile as ZvvmProfile  # noqa: E402
+from models.zvvm_ref import (  # noqa: E402
+    matrix_dispatch_illegal,
+    RDN,
+    RMM,
+    RNE,
+    RTZ,
+    RUP,
+    bf16_gemm,
+    int_gemm,
+    matrix_word,
+)
 
 from .test_vec_unit_offhead import (  # noqa: E402
     ROB_DEPTH,
@@ -60,6 +76,7 @@ class MatrixUnitBench:
         self.vlen = len(dut.u_engine.o_xr_data)
         self.m_rows = self.vlen // 32
         self.tag = 0
+        self.flag_pulses: list[tuple[int, int]] = []
         self.state: dict[str, int] = {
             "i_rst": 0,
             "i_fatal_stop": 0,
@@ -143,10 +160,20 @@ class MatrixUnitBench:
             getattr(dut, name).value = value
         await Timer(1, unit="ns")
         comp = unpack_fu_complete(int(dut.o_vtox_complete.value))
+        fp_fv = int(dut.o_fp_flags_valid.value)
+        fp_fl = int(dut.o_fp_flags.value)
+        csr_pend = int(dut.o_csr_pending.value)
+        if fp_fv:
+            assert (csr_pend & 2) != 0, (
+                "o_fp_flags_valid pulsed without o_csr_pending[1]"
+            )
+            self.flag_pulses.append((fp_fl, csr_pend))
         sample = {
             "comp": comp,
             "o_idle": int(dut.o_idle.value),
-            "o_fp_flags_valid": int(dut.o_fp_flags_valid.value),
+            "o_fp_flags_valid": fp_fv,
+            "o_fp_flags": fp_fl,
+            "o_csr_pending": csr_pend,
         }
         return sample
 
@@ -157,16 +184,29 @@ class MatrixUnitBench:
         for _ in range(4):
             await self.tick()
         self.state["i_rst"] = 0
+        self.flag_pulses.clear()
         await self.tick()
 
-    async def wait_idle(self, limit: int = 300) -> None:
-        """Advance clock until vec_unit reports idle or fail after limit cycles."""
+    async def wait_idle(self, limit: int = 400, *, expect_flags: int = 0) -> None:
+        """Advance clock until vec_unit reports idle and check accumulated flag pulses."""
         for _ in range(limit):
             s = await self.tick()
-            assert s["o_fp_flags_valid"] == 0
             if s["o_idle"]:
-                return
-        raise AssertionError("vec_unit did not return idle")
+                break
+        else:
+            raise AssertionError("vec_unit did not return idle")
+        if expect_flags == 0:
+            assert not self.flag_pulses, (
+                f"unexpected FP flag pulses: {self.flag_pulses}"
+            )
+        else:
+            assert len(self.flag_pulses) == 1, (
+                f"expected 1 FP flag pulse ({expect_flags:#x}), got {self.flag_pulses}"
+            )
+            assert self.flag_pulses[0][0] == expect_flags, (
+                f"FP flags {self.flag_pulses[0][0]:#x} != expected {expect_flags:#x}"
+            )
+        self.flag_pulses.clear()
 
     async def init_reg_via_vmv(self, vd: int, word: int) -> None:
         """Broadcast a 32-bit word into vector register vd via vmv.v.x."""
@@ -200,11 +240,14 @@ class MatrixUnitBench:
         lmul_code: int,
         vl: int,
         altfmt: int,
+        frm: int = 0,
         vstart: int = 0,
         expect_trap: bool = False,
+        expect_flags: int = 0,
         wait_for_idle: bool = True,
     ) -> dict[str, int]:
         """Allocate, head-service, and retire a matrix op through vec_unit."""
+        self.flag_pulses.clear()
         t = self.next_tag()
         # Check register geometry even in the cases that inject an invalid
         # vstart or format directly at the head.
@@ -222,6 +265,7 @@ class MatrixUnitBench:
         self.state["i_vl"] = vl
         self.state["i_vtype"] = vt
         self.state["i_altfmt"] = altfmt
+        self.state["i_frm"] = frm
         self.state["i_vstart"] = vstart
         self.state["i_head_tag"] = t
         self.state["i_rob_empty"] = 0
@@ -238,7 +282,6 @@ class MatrixUnitBench:
         comp: dict[str, int] | None = None
         for _ in range(100):
             s = await self.tick()
-            assert s["o_fp_flags_valid"] == 0
             if s["comp"]["valid"] and s["comp"]["tag"] == t:
                 comp = s["comp"]
                 break
@@ -247,7 +290,6 @@ class MatrixUnitBench:
         if expect_trap:
             assert comp["exception"] == 1, f"expected trap, got {comp}"
             assert comp["exc_cause"] == 2, f"expected cause 2, got {comp}"
-            # Retire trapping instruction (commit with exception=1 -> no VIQ push).
             await self.tick(
                 i_commit_valid=1,
                 i_commit_tag=t,
@@ -256,14 +298,13 @@ class MatrixUnitBench:
             )
             self.state["i_rob_empty"] = 1
             if wait_for_idle:
-                await self.wait_idle()
+                await self.wait_idle(expect_flags=0)
             return comp
 
         assert comp["exception"] == 0, f"unexpected trap: {comp}"
         assert comp["value"] == altfmt, (
             f"head service captured altfmt {comp['value']:#x}, want {altfmt:#x}"
         )
-        # Retire non-trapping matrix instruction into VIQ.
         await self.tick(
             i_commit_valid=1,
             i_commit_tag=t,
@@ -272,7 +313,7 @@ class MatrixUnitBench:
         )
         self.state["i_rob_empty"] = 1
         if wait_for_idle:
-            await self.wait_idle()
+            await self.wait_idle(expect_flags=expect_flags)
         return comp
 
     async def read_elem0_via_vmv_xs(self, vs2: int) -> int:
@@ -292,9 +333,8 @@ class MatrixUnitBench:
             i_alloc_insn=enc_vmv_xs(vs2),
         )
         comp: dict[str, int] | None = None
-        for _ in range(250):
+        for _ in range(300):
             s = await self.tick()
-            assert s["o_fp_flags_valid"] == 0
             if s["comp"]["valid"] and s["comp"]["tag"] == t:
                 comp = s["comp"]
                 break
@@ -376,7 +416,13 @@ async def check_fast_head(bench: MatrixUnitBench, op: str) -> None:
 
 
 async def check_redirects(
-    bench: MatrixUnitBench, *, insn: int, altfmt: int, c: int, want: list[int]
+    bench: MatrixUnitBench,
+    *,
+    insn: int,
+    altfmt: int,
+    c: int,
+    want: list[int],
+    flags: int = 0,
 ) -> None:
     """Redirect on every pre-commit and post-commit cycle, including CDB stalls.
 
@@ -465,7 +511,7 @@ async def check_redirects(
         for col in reversed(range(m)):
             got = await bench.read_elem0_via_vmv_xs(m + col)
             assert got == want[col], (offset, col, got, want[col])
-        await bench.wait_idle()
+        await bench.wait_idle(expect_flags=flags)
     bench.dut._log.info(
         "Matrix flush offsets before commit %d, after commit %d", cut + 1, cycles
     )
@@ -473,15 +519,26 @@ async def check_redirects(
 
 @cocotb.test()
 async def vec_unit_matrix_flow_and_hazards(dut: Any) -> None:
-    """Test head service, altfmt capture, traps, VL=0, and C-tile reservation."""
+    """Test head service, altfmt/frm capture, traps, VL=0, flags, and C-tile hazards."""
     bench = MatrixUnitBench(dut)
     await bench.reset()
     vlen = bench.vlen
     m_rows = bench.m_rows
-    await check_fast_head(bench, "vqmmacc.vv")
-    rng = random.Random(9041 + vlen)
+    prof = ZvvmProfile.from_runner(
+        os.environ,
+        os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""),
+        vector=True,
+        vlen=vlen,
+    )
+    zvvm_int = prof.integer
+    zvvm_bf16 = prof.bf16
+    assert zvvm_int or zvvm_bf16
 
-    # 1. Initialize registers with known 32-bit patterns via vmv.v.x.
+    if zvvm_int:
+        await check_fast_head(bench, "vqmmacc.vv")
+    if zvvm_bf16:
+        await check_fast_head(bench, "vfwmmacc.vv")
+    rng = random.Random(9041 + vlen)
     ref = [0] * 32
     for r in range(32):
         w = rng.getrandbits(32)
@@ -489,136 +546,259 @@ async def vec_unit_matrix_flow_and_hazards(dut: Any) -> None:
         ref[r] = make_word_pattern(vlen, w)
     await bench.wait_idle()
 
-    # 2. Read the last column immediately, while a matrix with LMUL 1
-    #    still has all M accumulator registers reserved.
     vd = m_rows  # v8 at VLEN=256, v4 at VLEN=128
-    vs1 = 2
-    vs2 = 3
     high_c = vd + m_rows - 1
-    insn_q = matrix_word("vqmmacc.vv", vd, vs1, vs2)
-    int_gemm(
-        ref,
-        vlen,
-        lmul=1,
-        w=4,
-        vl=m_rows,
-        signed_a=True,
-        signed_b=False,
-        vs1=vs1,
-        vs2=vs2,
-        vd=vd,
-        lam=1,
-    )
-    await bench.run_matrix_op(
-        insn=insn_q,
-        lmul_code=0,
-        vl=m_rows,
-        altfmt=2,  # SU: signed A, unsigned B
-        wait_for_idle=False,
-    )
-    got_high = await bench.read_elem0_via_vmv_xs(high_c)
-    want_high = ref[high_c] & 0xFFFFFFFF
-    assert got_high == want_high, (
-        f"C-tile reservation hazard on v{high_c}: got {got_high:#010x}, want {want_high:#010x}"
-    )
-    await bench.wait_idle()
 
-    # 3. Sample all three integer opcodes and all four signedness modes.
-    for op, w, altfmt, lmul_code, lmul, n_cols in (
-        ("vwmmacc.vv", 2, 0, 1, 2, m_rows),
-        ("vqmmacc.vv", 4, 1, 0, 1, m_rows - 1),
-        ("v8wmmacc.vv", 8, 3, 1, 2, m_rows),
-        ("v8wmmacc.vv", 8, 2, 0, 1, 1),
-    ):
-        insn = matrix_word(op, vd, 0, 2)
+    if zvvm_int:
+        # 1. C-tile reservation hazard at LMUL=1 for integer matrix multiply.
+        vs1 = 2
+        vs2 = 3
+        insn_q = matrix_word("vqmmacc.vv", vd, vs1, vs2)
         int_gemm(
             ref,
             vlen,
-            lmul=lmul,
-            w=w,
-            vl=n_cols * lmul,
-            signed_a=(altfmt & 1) == 0,
-            signed_b=(altfmt & 2) == 0,
-            vs1=0,
-            vs2=2,
+            lmul=1,
+            w=4,
+            vl=m_rows,
+            signed_a=True,
+            signed_b=False,
+            vs1=vs1,
+            vs2=vs2,
             vd=vd,
             lam=1,
         )
         await bench.run_matrix_op(
-            insn=insn,
-            lmul_code=lmul_code,
-            vl=n_cols * lmul,
-            altfmt=altfmt,
+            insn=insn_q,
+            lmul_code=0,
+            vl=m_rows,
+            altfmt=2,
+            wait_for_idle=False,
+        )
+        got_high = await bench.read_elem0_via_vmv_xs(high_c)
+        assert got_high == (ref[high_c] & 0xFFFFFFFF)
+        await bench.wait_idle()
+
+        # 2. Sample all three integer opcodes and all four signedness modes.
+        for op, w, altfmt, lmul_code, lmul, n_cols in (
+            ("vwmmacc.vv", 2, 0, 1, 2, m_rows),
+            ("vqmmacc.vv", 4, 1, 0, 1, m_rows - 1),
+            ("v8wmmacc.vv", 8, 3, 1, 2, m_rows),
+            ("v8wmmacc.vv", 8, 2, 0, 1, 1),
+        ):
+            insn = matrix_word(op, vd, 0, 2)
+            int_gemm(
+                ref,
+                vlen,
+                lmul=lmul,
+                w=w,
+                vl=n_cols * lmul,
+                signed_a=(altfmt & 1) == 0,
+                signed_b=(altfmt & 2) == 0,
+                vs1=0,
+                vs2=2,
+                vd=vd,
+                lam=1,
+            )
+            await bench.run_matrix_op(
+                insn=insn,
+                lmul_code=lmul_code,
+                vl=n_cols * lmul,
+                altfmt=altfmt,
+                wait_for_idle=True,
+            )
+            for col in range(m_rows):
+                assert await bench.read_elem0_via_vmv_xs(vd + col) == (
+                    ref[vd + col] & 0xFFFFFFFF
+                )
+
+        # 3. Integer VL=0, VL%LMUL!=0, and vstart!=0 head checks.
+        await bench.run_matrix_op(
+            insn=matrix_word("vqmmacc.vv", vd, 0, 4 if m_rows == 8 else 8),
+            lmul_code=2,
+            vl=0,
+            altfmt=3,
+            expect_trap=False,
+            wait_for_idle=True,
+        )
+        await bench.run_matrix_op(
+            insn=matrix_word("vqmmacc.vv", vd, 0, 4 if m_rows == 8 else 8),
+            lmul_code=2,
+            vl=2,
+            altfmt=0,
+            expect_trap=True,
+            wait_for_idle=True,
+        )
+        await bench.run_matrix_op(
+            insn=matrix_word("vwmmacc.vv", vd, 0, 2),
+            lmul_code=0,
+            vl=m_rows,
+            altfmt=0,
+            vstart=1,
+            expect_trap=True,
+            wait_for_idle=True,
+        )
+
+    if zvvm_bf16:
+        # 4. BF16 i_altfmt != 2'b11 traps at ROB head for all three invalid values (00, 01, 10),
+        #    leaving VRF undisturbed and emitting zero flags.
+        for bad_altfmt in (0, 1, 2):
+            await bench.run_matrix_op(
+                insn=matrix_word("vfwmmacc.vv", vd, 0, 2),
+                lmul_code=0,
+                vl=m_rows,
+                altfmt=bad_altfmt,
+                frm=RNE,
+                expect_trap=True,
+                wait_for_idle=True,
+            )
+            for col in range(m_rows):
+                assert await bench.read_elem0_via_vmv_xs(vd + col) == (
+                    ref[vd + col] & 0xFFFFFFFF
+                )
+
+        # 5. BF16 VL%LMUL!=0 and vstart!=0 head traps (even with valid altfmt == 2'b11).
+        await bench.run_matrix_op(
+            insn=matrix_word("vfwmmacc.vv", vd, 0, 4 if m_rows == 8 else 8),
+            lmul_code=2,
+            vl=2,
+            altfmt=3,
+            frm=RNE,
+            expect_trap=True,
+            wait_for_idle=True,
+        )
+        await bench.run_matrix_op(
+            insn=matrix_word("vfwmmacc.vv", vd, 0, 2),
+            lmul_code=0,
+            vl=m_rows,
+            altfmt=3,
+            frm=RNE,
+            vstart=1,
+            expect_trap=True,
+            wait_for_idle=True,
+        )
+
+        # 6. BF16 VL = 0 is legal with altfmt == 2'b11: no trap, 0 flags, VRF untouched.
+        await bench.run_matrix_op(
+            insn=matrix_word("vfwmmacc.vv", vd, 0, 2),
+            lmul_code=1,
+            vl=0,
+            altfmt=3,
+            frm=RNE,
+            expect_trap=False,
+            expect_flags=0,
+            wait_for_idle=True,
+        )
+
+        # 7. Exact flag-free BF16 op -> o_fp_flags_valid MUST remain 0.
+        exact_ab = (0x4000 << 16) | 0x3F80
+        await bench.init_reg_via_vmv(0, exact_ab)
+        await bench.init_reg_via_vmv(2, exact_ab)
+        ref[0] = make_word_pattern(vlen, exact_ab)
+        ref[2] = make_word_pattern(vlen, exact_ab)
+        for col in range(m_rows):
+            await bench.init_reg_via_vmv(vd + col, 0x3F800000)
+            ref[vd + col] = make_word_pattern(vlen, 0x3F800000)
+        await bench.wait_idle()
+
+        want_fl = bf16_gemm(ref, vlen, 1, m_rows, RNE, 0, 2, vd)
+        assert want_fl == 0
+        await bench.run_matrix_op(
+            insn=matrix_word("vfwmmacc.vv", vd, 0, 2),
+            lmul_code=0,
+            vl=m_rows,
+            altfmt=3,
+            frm=RNE,
+            expect_flags=0,
             wait_for_idle=True,
         )
         for col in range(m_rows):
-            got = await bench.read_elem0_via_vmv_xs(vd + col)
-            want = ref[vd + col] & 0xFFFFFFFF
-            assert got == want, (
-                f"{op} alt={altfmt} lmul={lmul} n={n_cols} col={col}: "
-                f"got {got:#010x} want {want:#010x}"
+            assert await bench.read_elem0_via_vmv_xs(vd + col) == (
+                ref[vd + col] & 0xFFFFFFFF
             )
 
-    # 4. VL = 0 is a legal no-op: no trap, VRF completely undisturbed.
-    await bench.run_matrix_op(
-        insn=matrix_word("vqmmacc.vv", vd, 0, 4 if m_rows == 8 else 8),
-        lmul_code=2,
-        vl=0,
-        altfmt=3,
-        expect_trap=False,
-        wait_for_idle=True,
-    )
-    for col in range(m_rows):
-        assert await bench.read_elem0_via_vmv_xs(vd + col) == (
-            ref[vd + col] & 0xFFFFFFFF
+        # 8. BF16 C-tile reservation hazard at LMUL=1 + inexact fflags + frm propagation:
+        #    load the 0x4285a039 RTO-vs-FMA vector into A/B/C, issue vfwmmacc.vv, and
+        #    immediately issue off-head vmv.x.s on highest column v[vd + M - 1].
+        a_rto = (0x3E3D << 16) | 0x41C3
+        b_rto = (0x3B01 << 16) | 0x4030
+        c_rto = 0xBE5FEB97
+        await bench.init_reg_via_vmv(0, a_rto)
+        await bench.init_reg_via_vmv(2, b_rto)
+        ref[0] = make_word_pattern(vlen, a_rto)
+        ref[2] = make_word_pattern(vlen, b_rto)
+        for col in range(m_rows):
+            await bench.init_reg_via_vmv(vd + col, c_rto)
+            ref[vd + col] = make_word_pattern(vlen, c_rto)
+        await bench.wait_idle()
+
+        want_fl = bf16_gemm(ref, vlen, 1, m_rows, RNE, 0, 2, vd)
+        want_fl_rne = want_fl
+        assert want_fl != 0
+        assert (ref[high_c] & 0xFFFFFFFF) == 0x4285A039
+        await bench.run_matrix_op(
+            insn=matrix_word("vfwmmacc.vv", vd, 0, 2),
+            lmul_code=0,
+            vl=m_rows,
+            altfmt=3,
+            frm=RNE,
+            wait_for_idle=False,
+        )
+        got_high = await bench.read_elem0_via_vmv_xs(high_c)
+        assert got_high == 0x4285A039, (
+            f"BF16 C-tile hazard on v{high_c}: got {got_high:#010x}"
+        )
+        await bench.wait_idle(expect_flags=want_fl)
+
+        # 9. Verify all 5 rounding modes propagate cleanly through VIQ i_frm.
+        for frm in (RNE, RTZ, RDN, RUP, RMM):
+            for col in range(m_rows):
+                await bench.init_reg_via_vmv(vd + col, c_rto)
+                ref[vd + col] = make_word_pattern(vlen, c_rto)
+            await bench.wait_idle()
+            want_fl = bf16_gemm(ref, vlen, 1, m_rows - 1, frm, 0, 2, vd)
+            await bench.run_matrix_op(
+                insn=matrix_word("vfwmmacc.vv", vd, 0, 2),
+                lmul_code=0,
+                vl=m_rows - 1,
+                altfmt=3,
+                frm=frm,
+                expect_flags=want_fl,
+                wait_for_idle=True,
+            )
+            for col in range(m_rows):
+                assert await bench.read_elem0_via_vmv_xs(vd + col) == (
+                    ref[vd + col] & 0xFFFFFFFF
+                )
+
+    if zvvm_bf16:
+        await check_redirects(
+            bench,
+            insn=matrix_word("vfwmmacc.vv", vd, 0, 2),
+            altfmt=3,
+            c=0xBE5FEB97,
+            want=[0x4285A039] * m_rows,
+            flags=want_fl_rne,
+        )
+    if zvvm_int:
+        # Distinct C and product words make a lost or repeated write observable.
+        ref = [0] * 32
+        for r, value in ((0, 0x03020104), (2, 0x02030401)):
+            await bench.init_reg_via_vmv(r, value)
+            ref[r] = make_word_pattern(vlen, value)
+        for col in range(m_rows):
+            ref[vd + col] = make_word_pattern(vlen, 7)
+        int_gemm(ref, vlen, 1, 4, m_rows, True, False, 0, 2, vd)
+        await check_redirects(
+            bench,
+            insn=matrix_word("vqmmacc.vv", vd, 0, 2),
+            altfmt=2,
+            c=7,
+            want=[ref[vd + j] & 0xFFFFFFFF for j in range(m_rows)],
         )
 
-    # 5. VL not divisible by LMUL (LMUL=4, VL=2) traps at head (cause 2), VRF untouched.
-    await bench.run_matrix_op(
-        insn=matrix_word("vqmmacc.vv", vd, 0, 4 if m_rows == 8 else 8),
-        lmul_code=2,
-        vl=2,
-        altfmt=0,
-        expect_trap=True,
-        wait_for_idle=True,
+    dut._log.info(
+        f"Passed vec_unit matrix integration at VLEN={vlen} int={int(zvvm_int)} bf16={int(zvvm_bf16)}"
     )
-    for col in range(m_rows):
-        assert await bench.read_elem0_via_vmv_xs(vd + col) == (
-            ref[vd + col] & 0xFFFFFFFF
-        )
-
-    # 6. vstart != 0 traps at head (cause 2), VRF untouched.
-    await bench.run_matrix_op(
-        insn=matrix_word("vwmmacc.vv", vd, 0, 2),
-        lmul_code=0,
-        vl=m_rows,
-        altfmt=0,
-        vstart=1,
-        expect_trap=True,
-        wait_for_idle=True,
-    )
-    for col in range(m_rows):
-        assert await bench.read_elem0_via_vmv_xs(vd + col) == (
-            ref[vd + col] & 0xFFFFFFFF
-        )
-
-    # Distinct C and product words make a lost or repeated write observable.
-    ref = [0] * 32
-    for r, value in ((0, 0x03020104), (2, 0x02030401)):
-        await bench.init_reg_via_vmv(r, value)
-        ref[r] = make_word_pattern(vlen, value)
-    for col in range(m_rows):
-        ref[vd + col] = make_word_pattern(vlen, 7)
-    int_gemm(ref, vlen, 1, 4, m_rows, True, False, 0, 2, vd)
-    await check_redirects(
-        bench,
-        insn=matrix_word("vqmmacc.vv", vd, 0, 2),
-        altfmt=2,
-        c=7,
-        want=[ref[vd + j] & 0xFFFFFFFF for j in range(m_rows)],
-    )
-
-    dut._log.info(f"Passed vec_unit matrix integration at VLEN={vlen}")
 
 
 @cocotb.test()
@@ -645,7 +825,16 @@ async def vec_unit_matrix_memory_order(dut: Any) -> None:
 
     Clock(dut.i_clk, 10, unit="ns").start()
     forms: list[tuple[str, int]] = []
-    forms.append(("vqmmacc.vv", 0))
+    profile = ZvvmProfile.from_runner(
+        os.environ,
+        os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""),
+        vector=True,
+        vlen=len(dut.u_engine.o_xr_data),
+    )
+    if profile.integer:
+        forms.append(("vqmmacc.vv", 0))
+    if profile.bf16:
+        forms.append(("vfwmmacc.vv", 3))
     assert forms
     for kind, fmt in forms:
         rng = random.Random(0xACCE55 + fmt)

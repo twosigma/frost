@@ -9585,3 +9585,12 @@ positions. CI checks the VLEN 128 executor schedule with independent C rows.
 The VLEN 256 partitions and covers are available by name.
 The unit tests hold the completion port and flush at each clock before
 and after retirement, then read every accumulator register.
+
+`vec_matrix_bf16_pair` checks the round-to-odd pair sum. The
+`vec_matrix_bf16_{exec,engine,unit}_v{128,256}` checks cover BF16 alone.
+Replace `bf16` with `dual` for both compute units and set
+`FROST_VECTOR_ZVVM_TILE=1` to include tile memory in the vector unit.
+`zvvm_bf16_equiv` proves the paired multiply and both lanes in the vector
+formal job. Run the same target explicitly for the accumulator and flag
+schedule, mixed integer and floating-point execution and covers.
+The `zvvm_decode_all` tasks exercise the three datapaths together.

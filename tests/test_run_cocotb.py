@@ -5464,6 +5464,133 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for vlen in (128, 256)
     },
+    "vec_matrix_bf16_pair": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_matrix_bf16",
+        hdl_toplevel_module="vec_matrix_bf16_pair",
+        description="Standalone Zvvm BF16 shared-B two-product RTO pair unit test; CLI-only",
+        verilator_extra_args=("--assert",),
+        extra_env=(("COCOTB_TEST_FILTER", "bf16_pair_exhaustive_corners_and_random$"),),
+        required_cases=("bf16_pair_exhaustive_corners_and_random",),
+        include_in_pytest=False,
+    ),
+    **{
+        f"vec_matrix_bf16_exec_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_matrix_bf16",
+            hdl_toplevel_module="vec_matrix_exec",
+            description=(
+                f"Standalone Zvvm BF16 matrix multiply sweep at VLEN {vlen}; CLI-only"
+            ),
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-GINT_EN=0",
+                "-GBF16_EN=1",
+            ),
+            extra_env=(
+                ("COCOTB_TEST_FILTER", "bf16_matrix_exec_sweep$"),
+                ("FROST_MATRIX_INT_EN", "0"),
+                ("FROST_MATRIX_BF16_EN", "1"),
+            ),
+            required_cases=("bf16_matrix_exec_sweep",),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256)
+    },
+    **{
+        f"vec_matrix_dual_exec_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_matrix_bf16",
+            hdl_toplevel_module="vec_matrix_exec",
+            description=(
+                f"Standalone Zvvm dual INT+BF16 matrix multiply sweep at VLEN {vlen}; CLI-only"
+            ),
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-GINT_EN=1",
+                "-GBF16_EN=1",
+            ),
+            extra_env=(
+                ("COCOTB_TEST_FILTER", "bf16_matrix_exec_sweep$"),
+                ("FROST_MATRIX_INT_EN", "1"),
+                ("FROST_MATRIX_BF16_EN", "1"),
+            ),
+            required_cases=("bf16_matrix_exec_sweep",),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256)
+    },
+    **{
+        f"vec_matrix_bf16_engine_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_matrix_engine",
+            hdl_toplevel_module="vec_engine",
+            description=(
+                f"Zvvm BF16 matrix multiply interleaved with ALU ops in vec_engine at VLEN {vlen}; CLI-only"
+            ),
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-DFROST_VECTOR_ZVVM_BF16=1",
+            ),
+            required_cases=("vec_engine_matrix_integration",),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256)
+    },
+    **{
+        f"vec_matrix_dual_engine_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_matrix_engine",
+            hdl_toplevel_module="vec_engine",
+            description=f"Zvvm dual INT+BF16 matrix multiply interleaved in vec_engine at VLEN {vlen}; CLI-only",
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-DFROST_VECTOR_ZVVM_INT=1",
+                "-DFROST_VECTOR_ZVVM_BF16=1",
+            ),
+            required_cases=("vec_engine_matrix_integration",),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256)
+    },
+    **{
+        f"vec_matrix_bf16_unit_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_matrix_unit",
+            hdl_toplevel_module="vec_unit",
+            description=(
+                f"Zvvm BF16 matrix head traps, frm/flags and C-tile reservation in vec_unit at VLEN {vlen}; CLI-only"
+            ),
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-DFROST_VECTOR_ZVVM_BF16=1",
+            ),
+            required_cases=(
+                "vec_unit_matrix_flow_and_hazards",
+                "vec_unit_matrix_memory_order",
+            ),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256)
+    },
+    **{
+        f"vec_matrix_dual_unit_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_matrix_unit",
+            hdl_toplevel_module="vec_unit",
+            description=f"Zvvm dual INT+BF16 matrix head service, traps, flags, hazards and memory ordering in vec_unit at VLEN {vlen}; CLI-only",
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-DFROST_VECTOR_ZVVM_INT=1",
+                "-DFROST_VECTOR_ZVVM_BF16=1",
+            ),
+            required_cases=(
+                "vec_unit_matrix_flow_and_hazards",
+                "vec_unit_matrix_memory_order",
+            ),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256)
+    },
     "vec_div_lane": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_div_lane",
         hdl_toplevel_module="vec_div_lane",
@@ -9406,6 +9533,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"-GVLEN={vlen}",
                 "-DFROST_VECTOR_ZVVM_TILE=1",
                 "-DFROST_VECTOR_ZVVM_INT=1",
+                "-DFROST_VECTOR_ZVVM_BF16=1",
                 "-GENABLE_COHERENCE=1",
                 "-GENABLE_CACHED_TIER=1",
                 "-GCACHE_NORMAL_MEMORY=1",

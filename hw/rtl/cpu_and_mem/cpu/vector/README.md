@@ -796,7 +796,7 @@ or `1` and defaults to `0`.
 | `FROST_VECTOR_ZVVM_STATE` | 0 | Enables the upper `vtype` fields (`lambda`, `bs`, `altfmt_A`, `altfmt_B`) without decoding matrix or tile instructions |
 | `FROST_VECTOR_ZVVM_TILE` | 0 | Tile load and store instructions (`Zvvmtls` and `Zvvmttls`) through the vector memory path |
 | `FROST_VECTOR_ZVVM_INT` | 0 | Enables integer matrix multiply-accumulate (`Zvvi16i32mm`, `Zvvi8i32mm`, `Zvvi4i32mm`: `vwmmacc.vv`, `vqmmacc.vv`, `v8wmmacc.vv`) on `vec_matrix_exec` |
-| `FROST_VECTOR_ZVVM_BF16` | 0 | BF16 matrix multiply-accumulate (`Zvvbf16fp32mm`); rejected at elaboration while unimplemented |
+| `FROST_VECTOR_ZVVM_BF16` | 0 | Enables BF16-to-FP32 matrix multiply-accumulate (`Zvvbf16fp32mm`: `vfwmmacc.vv`) on `vec_matrix_exec` and `vec_matrix_bf16_pair` |
 
 Elaboration of `cpu_ooo` fails if a switch is neither `0` nor `1`, if any
 switch is `1` with `VECTOR=0` or a `VLEN` other than `128` or `256`, or if a
@@ -874,7 +874,42 @@ finishes before a dependent context save.
 
 Each row pair has four DSP results. `vec_matrix_int_reduce` splits packed
 products and corrects borrows before forming the two 32-bit dot sums.
-The executor registers the pair sums and the dot sums separately. When `FROST_VECTOR_ZVVM_INT=0`,
+The executor registers the pair sums and the dot sums separately.
+
+### BF16 matrix multiply-accumulate
+
+When `FROST_VECTOR_ZVVM_BF16=1`
+(`riscv_pkg::ZvvmBf16Enabled`), unmasked (`vm = 1`) `vfwmmacc.vv`
+(`Zvvbf16fp32mm`, independent of `Zfbfmin`/`Zvfbfmin`/`Zvfbfwma`) decodes as
+`VARITH_M`, requires `mstatus.FS != Off`, `mstatus.VS != Off`, valid dynamic
+`frm`, and `altfmt_A == altfmt_B == 1` at the ROB head (otherwise raising an
+illegal-instruction exception), and executes under `(G=1, psm=0, RTO)`: each
+`LMUL` step `s = 0 .. LMUL - 1` computes `S, s_fl = rnd_RTO_FP32(a0 * b0 + a1 * b1)`
+in `vec_matrix_bf16_pair` (shared-B unsigned DSP pairing, 17 guard bits,
+zero-loses exponent swap, and separate alignment-loss tracking) followed by
+`C_next, a_fl = rnd_frm_FP32(C + S)` in `vec_ordered_add` (`EXP=8, FRAC=23`).
+
+The BF16 execution parameters are independent of block size (`bs`).
+
+| SEW | W | lambda | G | psm | rnd |
+| --- | --- | --- | --- | --- | --- |
+| 32 | 2 | 1 | 1 | 0 | rto |
+
+| BF16 corner case | `S` / `C` result | `fflags` |
+| --- | --- | --- |
+| Absolute value of the finite two-product sum `>= 2^128` (RTO overflow) | `±0x7F7FFFFF` (`±MAXF`) | `OF \| NX` |
+| Zero finite two-product sum (`a0*b0 + a1*b1 == 0`, including `-0 + -0`) | `S = +0.0` (`C = -0.0` preserved only under `RDN`) | `0` |
+| Subnormal `S` | Exact when `inexact == 0`; bit-0 jammed when `inexact == 1` | `0` if exact, `UF \| NX` if inexact |
+| `sNaN`, `0 * inf`, or `inf - inf` (including after `C` is already `NaN`) | Canonical `qNaN` (`0x7FC00000`); no early exit | `NV` |
+| Flag-free `vfwmmacc.vv` or `vl = 0` | `o_flags_valid` stays `0` (`mstatus.FS` untouched) | `0` |
+
+`vec_matrix_exec` processes BF16 at one half-column per cycle (`M/2` lanes,
+disjoint half-register byte enables `o_wbe`, C read at `t6`, `vec_ordered_add`
+`t8..t11`, write at `t12`, nonzero flag pulse at `t13`, `o_idle` at `t14`,
+`CBf16Interval = 7`). A pass takes at least seven issue slots. With two
+passes and one active column, slots 0 and 1 carry the first pass and
+slots 7 and 8 carry the next. All four `(FROST_VECTOR_ZVVM_INT, FROST_VECTOR_ZVVM_BF16)`
+combinations elaborate cleanly at `VLEN` 128 and 256; when both are `0`,
 `vec_matrix_exec` is not instantiated and all matrix encodings trap as illegal
 instructions.
 

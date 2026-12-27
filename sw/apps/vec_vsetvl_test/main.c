@@ -495,7 +495,9 @@ int main(void)
         CHECK_ZVVM_TRAP("vqmmacc.vv", 0xea410457u);
         CHECK_ZVVM_TRAP("v8wmmacc.vv", 0xee410457u);
 #endif
+#if !(defined(FROST_VECTOR_ZVVM_BF16) && FROST_VECTOR_ZVVM_BF16)
         CHECK_ZVVM_TRAP("vfwmmacc.vv", 0x56411457u);
+#endif
 #if !(defined(FROST_VECTOR_ZVVM_TILE) && FROST_VECTOR_ZVVM_TILE)
         CHECK_ZVVM_TRAP("vmtl.v", 0x12b57107u);
         CHECK_ZVVM_TRAP("vmts.v", 0x12b57127u);

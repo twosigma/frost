@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvvm_bf16_equiv_zvvm_bf16_lane_lo_prove]": {
+    "seconds": 154.37,
+    "source": "local-zvvm-bf16",
+    "memory_peak_bytes": 8553787392
+  }
+}

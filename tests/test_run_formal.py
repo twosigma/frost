@@ -6174,7 +6174,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zvvm_decode_equiv.sby",
-        "Zvvm 0.9.0 decode predicates, legality oracles, integer decode and vtype state",
+        "Zvvm 0.9.0 decode predicates, legality oracles, integer/BF16 decode and vtype state",
         tasks=(),
         local_tasks=(
             "zvvm_decode_off_prove",
@@ -6185,6 +6185,10 @@ FORMAL_TARGETS = [
             "zvvm_decode_tile_cover",
             "zvvm_decode_int_prove",
             "zvvm_decode_int_cover",
+            "zvvm_decode_bf16_prove",
+            "zvvm_decode_bf16_cover",
+            "zvvm_decode_all_prove",
+            "zvvm_decode_all_cover",
             "zvvm_state_v128_prove",
             "zvvm_state_v128_cover",
             "zvvm_state_v256_prove",
@@ -6227,6 +6231,34 @@ FORMAL_TARGETS = [
             "zvvm_int_exec_v256_p2_bmc",
             "zvvm_int_exec_v256_p3_bmc",
             "zvvm_int_exec_v256_cover",
+        ),
+    ),
+    FormalTarget(
+        "zvvm_bf16_equiv.sby",
+        "Zvvm 0.9.0 BF16 matrix multiply DSP packing, RTO pair arithmetic, sequencer and dual-mode equivalence",
+        tasks=(
+            "zvvm_bf16_dsp_prove",
+            "zvvm_bf16_lane_lo_prove",
+            "zvvm_bf16_lane_hi_prove",
+        ),
+        local_tasks=(
+            "zvvm_bf16_dsp_cover",
+            "zvvm_bf16_lane_lo_cover",
+            "zvvm_bf16_lane_hi_cover",
+            "zvvm_bf16_exec_v128_bmc",
+            "zvvm_bf16_exec_v128_cover",
+            "zvvm_bf16_exec_v256_m0_lm0_bmc",
+            "zvvm_bf16_exec_v256_m0_lm1_ab0_bmc",
+            "zvvm_bf16_exec_v256_m0_lm1_ab1_bmc",
+            "zvvm_bf16_exec_v256_m0_lm2_bmc",
+            "zvvm_bf16_exec_v256_m1_bmc",
+            "zvvm_bf16_exec_v256_m2_bmc",
+            "zvvm_bf16_exec_v256_m3_lm0_bmc",
+            "zvvm_bf16_exec_v256_m3_lm1_bmc",
+            "zvvm_bf16_exec_v256_m3_lm2_bmc",
+            "zvvm_bf16_exec_v256_cover",
+            "zvvm_bf16_dual_bmc",
+            "zvvm_bf16_dual_cover",
         ),
     ),
 ]
@@ -11790,6 +11822,13 @@ SBY_TASKS = [
         "Zvvm integer matrix decode, classifier and dispatch legality with INT=1",
     ),
     ("zvvm_decode_int_cover", "Zvvm integer matrix decode reachability with INT=1"),
+    (
+        "zvvm_decode_bf16_prove",
+        "Zvvm BF16 matrix decode, classifier and dispatch legality with BF16=1",
+    ),
+    ("zvvm_decode_bf16_cover", "Zvvm BF16 matrix decode reachability with BF16=1"),
+    ("zvvm_decode_all_prove", "Zvvm combined tile, integer and BF16 decode"),
+    ("zvvm_decode_all_cover", "Zvvm combined decode reachability"),
     ("zvvm_state_v128_prove", "Zvvm vtype state induction at VLEN 128"),
     ("zvvm_state_v128_cover", "Zvvm vtype state reachability at VLEN 128"),
     ("zvvm_state_v256_prove", "Zvvm vtype state induction at VLEN 256"),
@@ -11866,6 +11905,77 @@ SBY_TASKS = [
     (
         "zvvm_int_exec_v256_cover",
         "Zvvm integer matrix sequencer reachability at VLEN 256",
+    ),
+    (
+        "zvvm_bf16_dsp_prove",
+        "Zvvm BF16 shared-B unsigned 27x18 DSP packing and zero-borrow equivalence",
+    ),
+    ("zvvm_bf16_dsp_cover", "Zvvm BF16 DSP packing reachability"),
+    (
+        "zvvm_bf16_lane_lo_prove",
+        "Zvvm BF16 low-row post-DSP RTO two-product sum equivalence",
+    ),
+    ("zvvm_bf16_lane_lo_cover", "Zvvm BF16 low-row RTO reachability"),
+    (
+        "zvvm_bf16_lane_hi_prove",
+        "Zvvm BF16 high-row post-DSP RTO two-product sum equivalence",
+    ),
+    ("zvvm_bf16_lane_hi_cover", "Zvvm BF16 high-row RTO reachability"),
+    (
+        "zvvm_bf16_exec_v128_bmc",
+        "Zvvm BF16 matrix sequencer, VRF and fflags equivalence at VLEN 128",
+    ),
+    (
+        "zvvm_bf16_exec_v128_cover",
+        "Zvvm BF16 matrix sequencer reachability at VLEN 128",
+    ),
+    (
+        "zvvm_bf16_exec_v256_m0_lm0_bmc",
+        "Zvvm BF16 matrix sequencer and VRF equivalence at VLEN 256 (mode 0, LMUL=1)",
+    ),
+    (
+        "zvvm_bf16_exec_v256_m0_lm1_ab0_bmc",
+        "Zvvm BF16 matrix sequencer and VRF equivalence at VLEN 256 (mode 0, LMUL=2, distinct A/B)",
+    ),
+    (
+        "zvvm_bf16_exec_v256_m0_lm1_ab1_bmc",
+        "Zvvm BF16 matrix sequencer and VRF equivalence at VLEN 256 (mode 0, LMUL=2, aliased A/B)",
+    ),
+    (
+        "zvvm_bf16_exec_v256_m0_lm2_bmc",
+        "Zvvm BF16 matrix sequencer and VRF equivalence at VLEN 256 (mode 0, LMUL=4)",
+    ),
+    (
+        "zvvm_bf16_exec_v256_m1_bmc",
+        "Zvvm BF16 matrix rounding, RTO, overflow and subnormal equivalence at VLEN 256 (mode 1)",
+    ),
+    (
+        "zvvm_bf16_exec_v256_m2_bmc",
+        "Zvvm BF16 matrix NaN no-early-exit and late 0*inf equivalence at VLEN 256 (mode 2)",
+    ),
+    (
+        "zvvm_bf16_exec_v256_m3_lm0_bmc",
+        "Zvvm BF16 matrix tail sNaN isolation equivalence at VLEN 256 (mode 3, LMUL=1)",
+    ),
+    (
+        "zvvm_bf16_exec_v256_m3_lm1_bmc",
+        "Zvvm BF16 matrix tail sNaN isolation equivalence at VLEN 256 (mode 3, LMUL=2)",
+    ),
+    (
+        "zvvm_bf16_exec_v256_m3_lm2_bmc",
+        "Zvvm BF16 matrix tail sNaN isolation equivalence at VLEN 256 (mode 3, LMUL=4)",
+    ),
+    (
+        "zvvm_bf16_exec_v256_cover",
+        "Zvvm BF16 matrix sequencer reachability at VLEN 256",
+    ),
+    (
+        "zvvm_bf16_dual_bmc",
+        "Zvvm dual INT+BF16 matrix executor mutual-exclusion and flag-isolation BMC",
+    ),
+    (
+        "zvvm_bf16_dual_cover",
+        "Zvvm dual INT+BF16 matrix executor reachability",
     ),
 ]
 

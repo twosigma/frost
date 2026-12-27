@@ -42,6 +42,7 @@ $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_mask_bit.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_bf16_pair.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_int_reduce.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv
