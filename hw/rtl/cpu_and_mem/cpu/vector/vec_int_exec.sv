@@ -943,7 +943,6 @@ module vec_int_exec #(
   logic [VLEN-1:0] sl_s2_shifted;
   logic [Bytes-1:0] sl_s1_wbe_d, sl_s1_zero_d, sl_s1_ins_d;
   logic [Bytes-1:0] perm_mbytes, ga_sc_wbe, ga_elem_be, cp_elem_be;
-  logic [2:0] perm_mbytes_g;
   logic sl_ex_gt_roff, sl_ex_eq_roff, sl_ex_gt_dlim, sl_ex_eq_dlim;
 
   logic [MaskBits-1:0] perm_next_idx, ga_wb_idx;
@@ -1018,8 +1017,9 @@ module vec_int_exec #(
       default: sl_s2_shifted = sl_s1_q[56+:VLEN];
     endcase
 
-    perm_mbytes_g = (state == SLIDE_RUN) ? sl_ex_g_q : sl_g_q;
-    perm_mbytes   = reg_mask_bytes(mask0_q, perm_mbytes_g, sew_q);
+    // The mask group is registered for both operations. A slide supplies
+    // its EX group. Scalar gather steps the same register at writeback.
+    perm_mbytes   = reg_mask_bytes(mask0_q, sl_ex_g_q, sew_q);
 
     sl_ex_gt_roff = sl_ex_g_q > sl_reg_off_q;
     sl_ex_eq_roff = sl_ex_g_q == sl_reg_off_q;
@@ -1041,8 +1041,8 @@ module vec_int_exec #(
       sl_s1_ins_d[b] = sl_1_q && (sl_up_q ?
           ((sl_ex_g_q == 3'd0) && (bv < elem_bytes)) :
           ((sl_ex_g_q == sl_last_g_q) && (bv >= sl_vlm1_blo_q) && (bv <= sl_vlm1_bhi_q)));
-      ga_sc_wbe[b] = ((sl_g_q != sl_first_g_q) || (bv >= sl_vstart_blo_q)) &&
-          ((sl_g_q != sl_last_g_q) || (bv <= sl_vlm1_bhi_q)) &&
+      ga_sc_wbe[b] = ((sl_ex_g_q != sl_first_g_q) || (bv >= sl_vstart_blo_q)) &&
+          ((sl_ex_g_q != sl_last_g_q) || (bv <= sl_vlm1_bhi_q)) &&
           (insn_q[25] || perm_mbytes[b]);
     end
 
@@ -1086,7 +1086,7 @@ module vec_int_exec #(
         ((state == COMP_RUN) && cp_ex_v_q && (cp_full || cp_last));
     perm_waddr_d = (state == SLIDE_RUN) ? (vd + {2'b00, sl_s1_g_q}) :
         (state == COMP_RUN) ? (vd + 5'(cp_out_dbyte >> ByteBits)) :
-        ga_sc_q ? (vd + {2'b00, sl_g_q}) : (vd + 5'(ga_wb_dbyte >> ByteBits));
+        ga_sc_q ? (vd + {2'b00, sl_ex_g_q}) : (vd + 5'(ga_wb_dbyte >> ByteBits));
     perm_wbe_d = (state == SLIDE_RUN) ? sl_s1_wbe_q :
         (state == COMP_RUN) ? cp_next_be :
         ga_sc_q ? ga_sc_wbe : ga_elem_be;
@@ -1964,7 +1964,7 @@ module vec_int_exec #(
                 ga_sc_phase_q <= ga_sc_phase_q + 2'd1;
               end else begin
                 we_q <= |ga_sc_wbe;
-                if (sl_g_q == sl_last_g_q) ga_done_q <= 1'b1;
+                if (sl_ex_g_q == sl_last_g_q) ga_done_q <= 1'b1;
               end
             end else begin
               if (ga_iss_q && (perm_idx_q == vl_m1[MaskBits-1:0])) ga_iss_q <= 1'b0;
@@ -2194,7 +2194,7 @@ module vec_int_exec #(
           perm_idx_q <= vstart_q[MaskBits-1:0];
           sl_first_g_q <= first_g_raw[2:0];
           sl_last_g_q <= last_g_raw[2:0];
-          sl_g_q <= first_g_raw[2:0];
+          sl_ex_g_q <= first_g_raw[2:0];
           sl_vstart_blo_q <= sl_vstart_blo_d;
           sl_vlm1_bhi_q <= sl_vlm1_bhi_d;
           if (gather_scalar) begin
@@ -2248,7 +2248,7 @@ module vec_int_exec #(
             end else if (ga_sc_phase_q == 2'd2) begin
               a_q <= ga_sc_valid_q ? ga_src_elem : 64'd0;
             end else if (ga_sc_phase_q == 2'd3) begin
-              if (sl_g_q != sl_last_g_q) sl_g_q <= sl_g_q + 3'd1;
+              if (sl_ex_g_q != sl_last_g_q) sl_ex_g_q <= sl_ex_g_q + 3'd1;
             end
           end else begin
             if (ga_iss_q) begin

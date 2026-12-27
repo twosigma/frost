@@ -2823,23 +2823,23 @@ always_comb begin
             if (dut.ga_sc_phase_q == 2'd0) begin
               assert (!dut.ga_done_q && !perm_v0_cap_q && !perm_vs2_cap_q &&
                       !dut.we_q && !perm_exp_we_q &&
-                      perm_exp_sl_g_q == perm_first_g_q && dut.sl_g_q == perm_exp_sl_g_q &&
+                      perm_exp_sl_g_q == perm_first_g_q && dut.sl_ex_g_q == perm_exp_sl_g_q &&
                       dut.raddr_q[3] == 5'd0 &&
                       dut.raddr_q[0] == perm_vs2_q +
                           5'((perm_scalar_q[IntMaskBits-1:0] << perm_sew_q) >> IntByteBits));
             end else if (dut.ga_sc_phase_q == 2'd1) begin
               assert (int_age_q == 2'd2 && !dut.ga_done_q && !perm_v0_cap_q && !perm_vs2_cap_q &&
                       !dut.we_q && !perm_exp_we_q &&
-                      perm_exp_sl_g_q == perm_first_g_q && dut.sl_g_q == perm_exp_sl_g_q &&
+                      perm_exp_sl_g_q == perm_first_g_q && dut.sl_ex_g_q == perm_exp_sl_g_q &&
                       dut.raddr_q[3] == 5'd0);
             end else if (dut.ga_sc_phase_q == 2'd2) begin
               assert (int_age_q == 2'd2 && !dut.ga_done_q && perm_v0_cap_q && !perm_vs2_cap_q &&
                       !dut.we_q && !perm_exp_we_q && dut.mask0_q == perm_snap_v0_q &&
-                      perm_exp_sl_g_q == perm_first_g_q && dut.sl_g_q == perm_exp_sl_g_q);
+                      perm_exp_sl_g_q == perm_first_g_q && dut.sl_ex_g_q == perm_exp_sl_g_q);
             end else begin
               assert (int_age_q == 2'd2 && perm_v0_cap_q && perm_vs2_cap_q &&
                       dut.mask0_q == perm_snap_v0_q && dut.a_q == perm_ga_sc_val_q &&
-                      dut.sl_g_q == perm_exp_sl_g_q);
+                      dut.sl_ex_g_q == perm_exp_sl_g_q);
               if (dut.ga_done_q) assert (perm_exp_sl_g_q == perm_last_g_q);
             end
           end else begin
