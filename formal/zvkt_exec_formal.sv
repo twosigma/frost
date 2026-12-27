@@ -536,7 +536,7 @@ module zvkt_exec_formal #(
             if (gen_copy[0].gen_int.dut.ga_sc_q) begin
               assert (gen_copy[0].gen_int.dut.sl_first_g_q == gen_copy[1].gen_int.dut.sl_first_g_q);
               assert (gen_copy[0].gen_int.dut.sl_last_g_q == gen_copy[1].gen_int.dut.sl_last_g_q);
-              assert (gen_copy[0].gen_int.dut.sl_g_q == gen_copy[1].gen_int.dut.sl_g_q);
+              assert (gen_copy[0].gen_int.dut.sl_ex_g_q == gen_copy[1].gen_int.dut.sl_ex_g_q);
               assert (gen_copy[0].gen_int.dut.sl_vstart_blo_q ==
                       gen_copy[1].gen_int.dut.sl_vstart_blo_q);
               assert (gen_copy[0].gen_int.dut.sl_vlm1_bhi_q ==

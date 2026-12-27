@@ -589,7 +589,13 @@ indexed element once and broadcast one full `VLEN`-bit register per cycle;
 vector gathers (`vrgather.vv`, `vrgatherei16.vv`) pipeline index extraction
 with source gather reads at one element per cycle (using a snapshotted single
 `vs2` register at `LMUL <= 1`), with constant operand-independent latency across
-slides and gathers. `vcompress.vm` captures `vs1` once and scans one `vs2`
+slides and gathers. A slide delivers its destination group to the mask
+lookup in the extract stage. A scalar gather initializes the same group
+register before the first write and steps it at each nonfinal write slot,
+including a fully masked slot. Both operations use the registered index
+directly to select mask bytes.
+
+`vcompress.vm` captures `vs1` once and scans one `vs2`
 element per cycle into a `VLEN`-bit staging buffer, flushing each full or final
 partial destination register with exact non-zero byte enables.
 The VRF output register holds the incoming word while the executor holds
