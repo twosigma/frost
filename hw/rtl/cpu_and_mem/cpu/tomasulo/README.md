@@ -233,6 +233,9 @@ faults and SC results.
 | `FP_RS`    | 6     | Every F, D, Zfh, and Zfa compute instruction: FADD/FSUB, FMUL, FMA (3-source), FDIV, FSQRT, FMIN/FMAX, FMINM/FMAXM, FEQ/FLT/FLE, FLEQ/FLTQ, FCVT\*, FCVTMOD.W.D, FROUND/FROUNDNX, FLI, FMV.{X.H,H.X,X.W,W.X,X.D,D.X}, FCLASS, FSGNJ\*, and the scalar operand of `VARITH_F` |
 | (none)     | n/a   | JAL, WFI, MRET, SRET, DRET, FENCE, `sfence.w.inval`, `sfence.inval.ir`, and with `VECTOR=1` `VTOX`, `VTOF`, `VARITH_C`, `VARITH_M`, `VLOAD`, and `VSTORE`: ROB (and VMT for `VLOAD`/`VSTORE`) only, no reservation-station entry |
 
+FENCE.TSO and reserved FENCE modes use the ordinary FENCE store drain.
+FENCE and FENCE.I ignore rd and rs1. FENCE.I also ignores its immediate.
+
 Dispatch checks MEM_RS capacity for both FENCE and FENCE.I. The wrapper
 omits the MEM_RS allocation for plain FENCE, including `sfence.w.inval` and
 `sfence.inval.ir` which decode to FENCE. FENCE.I still takes a row. Neither

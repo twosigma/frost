@@ -409,6 +409,69 @@ async def test_exhaustive_valid_vectors_and_kill(dut: Any) -> None:
     dut_if.set_kill(False)
 
 
+@cocotb.test()
+async def test_registered_lane_value_sources(dut: Any) -> None:
+    """Check the inputs to the wrapper's registered restore on every grant pair."""
+    port, model = await setup(dut)
+    lanes = (
+        (
+            dut.o_lane0_select_alu_live,
+            dut.o_lane0_select_alu2_live,
+            dut.o_lane0_tree_fallback_value,
+        ),
+        (
+            dut.o_lane1_select_alu_live,
+            dut.o_lane1_select_alu2_live,
+            dut.o_lane1_tree_fallback_value,
+        ),
+    )
+    # Each ALU can be absent, held or live. The driver puts the complement
+    # on the unused value input so a wrong selection cannot pass by accident.
+    cases = 0
+    for mask in range(1 << NUM_FUS):
+        requests = [
+            FuComplete(
+                valid=bool(mask & (1 << fu)),
+                tag=(31 - fu) & MASK_TAG,
+                value=0x8000_0100_0100_0000 * (fu + 1) & MASK64 | mask,
+            )
+            for fu in range(NUM_FUS)
+        ]
+        for live in (set(), {FU_ALU}, {FU_ALU2}, {FU_ALU, FU_ALU2}):
+            if any(not requests[fu].valid for fu in live):
+                continue
+            first, second, grants = drive_and_check(port, model, requests, live)
+            raw = sum(1 << fu for fu, won in enumerate(grants) if won)
+            for kill in (False, True):
+                port.set_kill(kill)
+                await Timer(1, unit="ns")
+                cases += 1
+                assert port.read_grant_raw() == raw
+                assert port.read_grant() == ([False] * NUM_FUS if kill else grants)
+                for expected, (alu, alu2, fallback) in zip(
+                    (first, second), lanes, strict=True
+                ):
+                    if not expected.valid:
+                        continue
+                    # The value controls travel with the raw winner even
+                    # when a flush suppresses the visible grant.
+                    fu = expected.fu_type
+                    select = (bool(alu.value), bool(alu2.value))
+                    assert select == (
+                        fu == FU_ALU and fu in live,
+                        fu == FU_ALU2 and fu in live,
+                    ), (mask, live, kill, fu)
+                    if not any(select):
+                        assert int(fallback.value) == expected.value, (
+                            mask,
+                            live,
+                            kill,
+                            fu,
+                        )
+    assert cases == 2 * 3**2 * 2**6
+    port.set_kill(False)
+
+
 # ============================================================================
 # Effective ALU2 packet on lane 0, lane 1, and ungranted
 # ============================================================================
