@@ -28,17 +28,8 @@ The diagram shows the X3 configuration; click it for the full-size version.
   that is coherent with the data caches, and a Linux driver. It supports
   scatter-gather transmit, checksum offload, TCP segmentation, configurable
   receive buffering, 802.3x flow control, and packet and error counters.
-- Continuous testing on pushes to `main` and when the `run-ci` label is added
-  to a pull request targeting `main`. CI runs the RISC-V architecture tests
-  and random riscv-torture programs against Spike, plus the riscv-tests suites.
-  TestRIG compares FROST with the Sail RISC-V model one instruction at a time.
-  Scalar CI generates fresh random sequences and replays saved traces. Vector
-  CI runs fixed-seed and directed TestRIG traces and generated
-  `riscv-vector-tests` programs at VLEN 128, 256, and 512, plus vector bring-up
-  programs on Spike and RTL.
-  Formal proofs, unit benches for the hardware blocks, and whole
-  programs from BRAM and DDR run alongside, and CI merges simulation coverage,
-  including cover points for microarchitectural corner cases, into one report.
+- Continuous testing of architecture, simulation, formal, and synthesis.
+  See the [test guide](tests/README.md#ci-integration) for the job selection.
 - A reusable CPU: `cpu_top` packages the core, its MMUs, and the caches as one
   single-clock module with an AXI4 memory master. In the SoC, the NIC and the
   DMA test engine attach over AXI4: their DMA bursts enter the coherent data
@@ -182,7 +173,7 @@ compares BRAM and DDR `hello_world` and BRAM CoreMark with live, unseeded
 cocotb runs. It checks the staged images, measured cycle totals, CoreMark ticks
 and every Run 1 CPU UART write before the TX FIFO. Each run must also meet
 its workload's completion and validation checks.
-Run `./scripts/frost.py run python3 -m tests.test_native_sim --all` for the
+Run `./scripts/frost.py run python3 tests/test_native_sim.py --all` for the
 full comparison, which adds DDR CoreMark and BRAM `hello_world` checkpoint
 replay.
 
@@ -215,9 +206,9 @@ then a table of what the core did in each program, counted over the ray
 tracer's rendering and CoreMark's timed loop. Both
 programs check their own results. A computer too slow to draw the full picture
 in about six minutes gets the small one and says so (`--full` keeps the full
-one). `--quick` runs the small picture; `--raw` and `--app`
-print the unfiltered UART output of `hello_world` and CoreMark;
-`--help` lists the rest.
+one). `--quick` runs the small picture. `--raw` prints the UART output of
+both `hello_world` and CoreMark. Use `--app hello_world` or `--app coremark`
+to select one. `--help` lists the options.
 
 The demo recognizes the `TERM` families `xterm`, `screen`, `tmux`, `rxvt`,
 `vt100` and later, `linux`, `alacritty`, `kitty`, `foot`, `wezterm`, `ghostty`,
@@ -451,10 +442,11 @@ none of the strings.
   separate path. Normal FP-to-FP widening takes three cycles, and normal-range
   narrowing takes four.
 - Branch prediction with a 256-entry BTB, a 1024-entry two-way backing BTB
-  whose jump, call and return predictions redirect fetch from predecode, a
-  bimodal and a tagged global direction-history predictor with an alternate
-  selector and a 64-entry two-way loop predictor, a tagged path-history
-  indirect target predictor, and a 16-entry return stack. A
+  whose jump, call and return predictions redirect fetch from predecode.
+  A strong early history match can steer a conditional BTB hit. Predecode
+  also uses a bimodal and a tagged global direction-history predictor with
+  an alternate selector, a 64-entry two-way loop predictor, a tagged
+  path-history indirect target predictor, and a 16-entry return stack. A
   mispredicted conditional branch or JALR redirects fetch and
   restores the rename tables the cycle after it resolves. A mispredicted JAL
   can recover early once the recovery path is free, without waiting for older
@@ -544,58 +536,15 @@ The lint hooks in `check` can modify files, so review the diff afterwards.
 Use `./scripts/frost.py lint` for lint alone, or add `--fail-fast` to `check`
 to stop at the first failing phase.
 
-CI runs on pushes to `main`. A pull request starts no CI by itself: adding the
-`run-ci` label runs the CI workflow on it, and `run-asic` runs the OpenROAD
-flow's synthesis and floorplanning. The full run covers the RISC-V
-architecture tests and riscv-torture programs against Spike reference
-results, the riscv-tests suites, generated vector programs at three
-vector lengths, TestRIG's comparison of each instruction with the Sail
-RISC-V model, unit benches for the CPU and SoC
-blocks, full programs from on-chip BRAM and from cached DDR, formal proofs,
-strict SystemVerilog elaboration and synthesis checks, the Ethernet MAC/PCS
-benches, the VS Code extension and serial bridge tests, and QEMU boots of
-the Linux images. CI merges coverage from selected simulations, including
-cover points, into one report.
-On `main`, a completed, non-cancelled CI run triggers the separate OpenROAD
-ASIC workflow. An active ASIC run continues through later pushes to `main`
-and can share the runner pool with CI for a later commit.
-The [test guide](tests/README.md#ci-integration) has the details and the commands
-for each suite.
-A separate [frontend equivalence workflow](.github/workflows/yosys-equivalence.yml)
-compares the native Yosys and slang netlists for changed synthesis modules
-and their parameter variants. It runs on `main` after `CI` finishes, follows
-the `run-ci` label on pull requests, and checks the complete generic, PA-width,
-Xilinx, ASIC and vector inventories weekly and on manual dispatch. The
-automatic planner usually uses up to 128 shards with up to four workers each.
-It can expand to 256 shards when the estimated work needs more job headroom.
-Ordinary runs share one execution queue capped at six runners; the separate
-weekly queue has two, bounding total frontend usage at eight runners even when
-main, pull requests and weekly work overlap. Each run retains its image through
-the workflow lifetime and removes it after its consumers finish. Changes to
-the Dockerfile, synthesis manifests, reader commands, shared inputs or
-comparison workflows trigger all five views. A verified diff with no
-relevant changes creates no shards. See the
-[comparison guide](tests/README.md#automatic-frontend-equivalence) for its proof
-model and resource limits.
-
-In the CI workflow's **Run workflow** menu, enable `toggle_coverage` to build
-the shared image, build or restore the shared Verilator models, run the
-Cocotb coverage shards with toggles and produce the Coverage Report. The
-input defaults to off and takes precedence over the vector and proof inputs.
-The whole-SoC coverage shards
-allow 40 minutes for startup sweeps within their job limits. The two full
-OpenSBI smoke boots collect line and branch coverage in regular CI only.
-Collecting toggles makes simulations take several times as long and produces
-much larger coverage artifacts. The manual run's job limits allow for the
-extra simulation and artifact handling time. See the
-[coverage guide](tests/README.md#coverage).
-
-Every started main push checks a vector program for each instruction form.
-Pull requests labeled `run-ci` check a slice plus fixed crypto cases at
-each width. Regular manual runs check a slice. The complete campaign runs
-weekly. A manual vector run can replay a slice, run the complete campaign
-or compare directed averaging subtraction cases against Spike. See the
-[test guide](tests/README.md#generated-vector-programs-in-ci).
+CI runs on pushes to `main`. A pull request starts no CI run by itself.
+Adding `run-ci` to a pull request targeting `main` runs CI. The `run-asic`
+label runs OpenROAD synthesis and floorplanning. The
+[CI test matrix](tests/README.md#ci-integration)
+covers the workflows, selection, and commands. See
+[frontend equivalence](tests/README.md#automatic-frontend-equivalence),
+[coverage](tests/README.md#coverage), and
+[generated vector programs](tests/README.md#generated-vector-programs-in-ci)
+for the corresponding manual runs.
 
 ### Building Software
 
