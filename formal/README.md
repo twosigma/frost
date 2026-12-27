@@ -2813,6 +2813,15 @@ For example, from the repository root, run
 ./scripts/frost.py run bash -c 'cd formal && sby -f -d /tmp/restore investigations/core_restore_wfi.sby core_restore_wfi_cover'
 ```
 
+Both `core_restore_wfi` tasks use 64 frames with the same CPU model and
+a single initial reset assumption. The model keeps 17 WFI assertions,
+four retirement checks, three WFI input contracts checked as assertions
+and four restore checks across the two commit lanes and register banks.
+Its 27 covers include a saved wake, the successor held during a drain
+and interrupt arrival around atomic admission. The script checks each
+assertion group before sending the model to the solver. Passing those
+checks establishes the model contents only.
+
 `fv040_untied_bmc` reproduces the store ACK mismatch at step 4 when
 `ZERO_LINE=0` and `i_write_zero` is unconstrained. The scalar tasks follow
 the parent configuration and tie that input low. The disabled buffer
