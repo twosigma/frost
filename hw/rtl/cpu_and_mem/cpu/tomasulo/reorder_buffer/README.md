@@ -434,7 +434,10 @@ tags, destinations, results, FP flags and branch outcomes across both slots.
 
 The `reorder_buffer` cocotb bench covers allocation, completion, branch
 resolution, two-wide commit, serialization (including translation CSRs),
-allocation-time faults, flushes, and tag reuse. Random traffic checks both
+allocation-time faults, flushes, and tag reuse. At the tag wrap it checks
+a load page fault on either lane beside a successful head, the trap
+payload until it is taken or reset, wrong-path cancellation after a
+redirect and both registered commit packets. Random traffic checks both
 retirement slots against the model in order, including PCs and results,
 and compares the live entries and pointers after a partial flush.
 The `reorder_buffer` formal

@@ -64,6 +64,7 @@ def test_linux_uses_milliseconds_and_checks_the_full_report(seed: str) -> None:
         good.replace("1320.000000", "1350.000000"),
         good.replace("10.000000", "11.000000"),
         good.replace("0x" + measurement.crcs[2], "0xdead"),
+        re.sub(r"(?m)^\[0\]crclist[^\n]*\n", "", good),
         good.replace("Correct operation validated.", ""),
         good + "ERROR!\n",
         good + good,
@@ -489,6 +490,8 @@ def test_matrix_runs_once_in_order(
     assert result.board == board and len(result.measurements) == 26
     assert result.commit == "f" * 40
     output = capsys.readouterr().out
+    assert f"CoreMark checkout is at FROST revision {result.commit}." in output
+    assert f"The measured reference uses {_reference(board).commit}." in output
     assert result.table() in output
     assert result.table(summary=True) in output
     assert "riscv64-linux-musl" in result.measurements[-1].compiler
@@ -573,7 +576,9 @@ def test_published_coremark_measurements() -> None:
     scores = {(m.variant, m.dataset): m.coremark_per_mhz for m in record.measurements}
     assert len(scores) == 26
     for path, expected in coremark_docs.documents(record, REPO_ROOT).items():
-        assert path.read_text() == expected
+        published = path.read_text()
+        assert published == expected
+        assert f"`{record.commit[:12]}`" in published
     best, best_linux = (
         max(scores[v, "performance"] for v in cm.VARIANTS if v.startswith(places))
         for places in (("bram-", "sv39-", "linux-"), "linux-")
