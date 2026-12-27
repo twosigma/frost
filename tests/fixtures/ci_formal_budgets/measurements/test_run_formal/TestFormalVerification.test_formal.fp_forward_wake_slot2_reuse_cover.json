@@ -1,9 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_reuse_cover]": {
-    "seconds": 267.211,
-    "source": "local-scalar-regression-cpu",
-    "memory_peak_bytes": 7598149223,
-    "memory_source": "ci-50307577876",
+    "seconds": 296.925,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 4002766848,
     "observations": [
       {
         "seconds": 85.94,
@@ -21,6 +20,12 @@
         "seconds": 102.0,
         "peak_bytes": 1188872192,
         "source": "local-eight-record-peak-refresh"
+      },
+      {
+        "seconds": 267.211,
+        "source": "local-scalar-regression-cpu",
+        "memory_peak_bytes": 7598149223,
+        "memory_source": "ci-50307577876"
       }
     ]
   }

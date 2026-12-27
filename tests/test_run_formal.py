@@ -1432,12 +1432,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fp_forward_wake", "delivery_bmc"): 9300,
     ("fp_forward_wake", "service_cover"): 2640,
     ("fp_forward_wake", "slot2_bmc"): 1800,
-    ("fp_forward_wake", "slot2_cover"): 960,
+    ("fp_forward_wake", "slot2_cover"): 1020,
     ("fp_forward_wake", "slot2_prefix_cover"): 660,
     ("fp_forward_wake", "slot2_program_bmc"): 2220,
     ("fp_forward_wake", "slot2_program_cover"): 1440,
     ("fp_forward_wake", "slot2_reuse_bmc"): 1620,
-    ("fp_forward_wake", "slot2_reuse_cover"): 660,
+    ("fp_forward_wake", "slot2_reuse_cover"): 720,
     ("coherent_hart_cache_production", "bmc_bits0"): 1620,
     ("coherent_hart_cache_production", "bmc_bits1"): 1800,
     ("coherent_hart_cache_production", "bmc_bits2"): 1680,
@@ -4755,6 +4755,12 @@ FORMAL_TARGETS = [
         "fp_engine_half.sby",
         "Half-precision comparisons, min/max, sign injection, FCLASS and integer sources in fp_engine against the binary16 definitions",
         tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "fp_forward_live.sby",
+        "Track FIFO write data to the registered FP broadcast and check its live "
+        "ALU partner at the seventeenth opportunity for both fast and FMA offers",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "fp_forward_wake.sby",
@@ -14628,6 +14634,24 @@ def test_tage_history_owner_assertions_match_rtl() -> None:
     # simulation block's reset_seen_q. All data comes from the instance.
     expected = checks(rtl).replace("reset_seen_q&&!i_rst", "started&&!rst")
     assert checks(harness).replace("dut.", "") == expected
+
+
+def test_live_service_inputs() -> None:
+    """Only the witness selects the full-FIFO launch and service sequence."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / "fp_forward_live.sby")
+    proof, reach = source.task("prove"), source.task("cover")
+    bounded = sby_config.source(
+        directory / "investigations" / "fp_forward_service_live.sby"
+    )
+    original = bounded.task("service_live_bmc")
+    assert proof.options["mode"] == "prove" and reach.options["depth"] == "48"
+    assert proof.files == original.files == reach.files
+    assert proof.commands(directory) == original.commands(directory)
+    assert "-DFP_SERVICE_SEQUENCE" not in proof.commands(directory)[0]
+    replay = reach.commands(directory)
+    replay[0].remove("-DFP_SERVICE_SEQUENCE")
+    assert replay == bounded.task("service_live_cover").commands(directory)
 
 
 def test_scan_witness_geometry() -> None:

@@ -14,18 +14,12 @@
  *    limitations under the License.
  */
 
-// Compositional unbounded proof of p_forward_service across the real
-// fp_shim (16-entry result FIFO), fu_cdb_adapter (ALLOW_GRANT_REFILL=0),
-// cdb_arbiter (slot 6 priority behind slots 1, 3, 0, 7, 2), and registered
-// two-lane CDB output stage. Tracks an arbitrary surviving forward offer by
-// physical position through arbitrary stalls and flushes. Because
-// u_fp_shim.i_pipe_accepted is !adapter_pending and fifo_pop drains flushed
-// heads without waiting on i_pipe_accepted, services_q + ahead_q +
-// adapter_pending <= 16 holds inductively while queued, making 17 the exact
-// tight worst-case hardware maximum on registered broadcast (tomasulo_wrapper's
-// ServiceLimit = 2 * (Depth + 1) + 2 = 36 has 2x headroom above it). Proves both
-// the tight bound (services_q <= 17) and services_q < 36 unboundedly, with
-// covers witnessing the exact tight maximum services_q == 17.
+// Track a surviving fast or FMA offer through the result FIFO, a one-entry
+// adapter without grant refill, arbitration at slot 6, and registered CDBs.
+// At either tail a surviving offer goes directly into the FIFO. While queued,
+// services_q + ahead_q + adapter_pending <= 16. A held word needs at most
+// one more opportunity. The witnesses reach 17 on each path. These are
+// service opportunities in this model, not a bound on elapsed cycles.
 module fp_forward_service_formal (
     input logic clk
 );
@@ -37,9 +31,15 @@ module fp_forward_service_formal (
   localparam int ServiceLimit = 2 * (Depth + 1) + 2;
   typedef logic [TagWidth-1:0] tag_t;
 
+`ifdef FP_SERVICE_SEQUENCE
+  logic launch, launch_fast, choose, full, raw_partial;
+  tag_t issue_tag, boundary, head;
+  riscv_pkg::fu_complete_t in0, in1, in2, in3, in4, in5, in6, in7;
+`else
   (* anyseq *) logic launch, launch_fast, choose, full, raw_partial;
   (* anyseq *) tag_t issue_tag, boundary, head;
   (* anyseq *) riscv_pkg::fu_complete_t in0, in1, in2, in3, in4, in5, in6, in7;
+`endif
 
   wire  partial = raw_partial && !full;
 
@@ -171,6 +171,53 @@ module fp_forward_service_formal (
   logic [$clog2(Depth):0] ahead_q;
   logic [$clog2(ServiceLimit+1)-1:0] services_q;
 
+`ifdef FP_SERVICE_SEQUENCE
+  // Select one homogeneous stream at reset. Both pipelines can fill
+  // the adapter and FIFO without a collision or any skid entries.
+  (* anyseq *)logic use_fast;
+  logic fast_q;
+  always_ff @(posedge clk) if (!rst_n) fast_q <= use_fast;
+
+  // Fill the adapter and all sixteen FIFO positions. Give the arbiter
+  // sixteen consecutive opportunities, then make it hold the last FP word
+  // for one cycle. Supply a distinct live ALU result on the final service.
+  logic [5:0] cycle = '0;
+  always_ff @(posedge clk) cycle <= cycle + 1'b1;
+  always_comb begin
+    full = 1'b0;
+    raw_partial = 1'b0;
+    boundary = '0;
+    head = '0;
+    launch = rst_n && cycle <= Depth + 1;
+    launch_fast = fast_q;
+    issue_tag = tag_t'(cycle);
+    choose = wake_tag == tag_t'(Depth + 1);
+    in0 = '0;
+    in1 = '0;
+    in2 = '0;
+    in3 = '0;
+    in4 = '0;
+    in5 = '0;
+    in6 = '0;
+    in7 = '0;
+    in1.tag = tag_t'(Depth + 2);
+    in3.tag = tag_t'(Depth + 3);
+    in1.valid = rst_n && !held_q && !(queued_q && services_q < Depth);
+    in3.valid = in1.valid;
+    in0.valid = held_q;
+    in0.value = 64'h0123_4567_89ab_cdef;
+  end
+`endif
+
+`ifdef LIVE_SERVICE
+  // Sample the selected FIFO input before the RAM write. Retain the word
+  // through any wait in the FIFO or adapter, independent of the read mux.
+  logic [riscv_pkg::FLEN-1:0] word_q;
+  always_ff @(posedge clk) begin
+    if (tail_q) word_q <= u_fp_shim.g_pipe.fifo_wr_data[riscv_pkg::FLEN-1:0];
+  end
+`endif
+
   wire active = tail_q || queued_q || held_q || bcast_q;
   wire pick = choose && wake && !killed(wake_tag) && !active;
   wire bus0 = cdb_bus_valid_q && (cdb_bus_q.fu_type == riscv_pkg::FU_FP_DIV) &&
@@ -234,6 +281,25 @@ module fp_forward_service_formal (
     if (rst_n) begin
 
 `ifdef LIVE_SERVICE
+      if (queued_q)
+        p_fifo_word :
+        assert (u_fp_shim.g_pipe.u_fifo_payload.ram[slot_q][riscv_pkg::FLEN-1:0] == word_q);
+      if (held_q) p_held_word : assert (u_fp_pipe_adapter.held_result.value == word_q);
+      if (bcast_q)
+        p_bcast_word :
+        assert ((bus0 && cdb_bus_q.value == word_q) || (bus1 && cdb_bus_2_q.value == word_q));
+      c_fma_pair :
+      cover (bcast_q && !tail_fast_q && !killed(
+          tag_q
+      ) && services_q == Depth + 1 && $past(
+          held_q && service && in0.valid && in0.tag != tag_q && in0.value != adapter_to_arb.value
+      ));
+      c_fast_pair :
+      cover (bcast_q && tail_fast_q && !killed(
+          tag_q
+      ) && services_q == Depth + 1 && $past(
+          held_q && service && in0.valid && in0.tag != tag_q && in0.value != adapter_to_arb.value
+      ));
       c_live_last :
       cover (held_q && !killed(
           tag_q
@@ -243,7 +309,7 @@ module fp_forward_service_formal (
         p_final_grant : assert (pipe_grant);
       if (bcast_q && services_q == 17 && $past(held_q && service && in0.valid))
         p_final_words :
-        assert (bus1 && cdb_bus_2_q.value == $past(
+        assert (bus1 && cdb_bus_2_q.value == word_q && cdb_bus_2_q.value == $past(
             adapter_to_arb.value
         ) && cdb_bus_valid_q && cdb_bus_q.tag == $past(
             in0.tag
