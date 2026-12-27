@@ -948,11 +948,12 @@ module vec_int_exec #(
   logic [MaskBits-1:0] perm_next_idx, ga_wb_idx;
   logic [MaskBits+2:0] ga_wb_dbyte, cp_out_dbyte;
   logic [63:0] ga_ex_val, ga_src_elem, cp_src_elem;
-  logic [VLEN-1:0] ga_src_vec, ga_rep_word, cp_rep_word, sl_rep_word, perm_wdata_d;
-  logic [ByteBits-1:0] ga_src_byte_d, ga_wb_byte;
+  logic [63:0] ga_short_word, ga_long_word, ga_word;
+  logic [VLEN-1:0] ga_rep_word, cp_rep_word, sl_rep_word, perm_wdata_d;
+  logic [ByteBits-1:0] ga_src_byte_d;
   logic [4:0] ga_src_reg_d, perm_waddr_d;
   logic [Bytes-1:0] perm_wbe_d;
-  logic ga_src_valid_d, ga_wb_v, ga_wb_valid, ga_wb_act, ga_wb_last;
+  logic ga_src_valid_d, ga_wb_v, ga_wb_act, ga_wb_last;
 
   logic cp_m1, cp_sel, cp_full, cp_last;
   logic [Bytes-1:0] cp_next_be;
@@ -1054,8 +1055,6 @@ module vec_int_exec #(
 
     ga_wb_v = ga_single_q ? ga_g3_v_q : ga_g5_v_q;
     ga_wb_idx = ga_single_q ? ga_g3_idx_q : ga_g5_idx_q;
-    ga_wb_byte = ga_single_q ? ga_g3_byte_q : ga_g5_byte_q;
-    ga_wb_valid = ga_single_q ? ga_g3_valid_q : ga_g5_valid_q;
     ga_wb_act = insn_q[25] || mask0_q[ga_wb_idx];
     ga_wb_dbyte = (MaskBits + 3)'(ga_wb_idx) << sew_q;
     ga_wb_last = ga_single_q ? (!ga_iss_q && !ga_r1_v_q && !ga_ex_v_q) :
@@ -1067,10 +1066,17 @@ module vec_int_exec #(
 
     // Each operation formats its source independently. The state selects
     // complete bytes after lane selection, element extraction and replication.
-    ga_src_vec = (!ga_sc_q && ga_single_q) ? regs_q[0] : i_rdata[0];
-    ga_src_elem = extract_elem64(ga_src_vec, ga_sc_q ? ga_sc_byte_q : ga_wb_byte, sew_q);
+    // Scalar gather always captures port zero. G3 uses the saved
+    // register and G5 uses the later port read. Select the completed
+    // broadcast so neither mode bit gates the source or its index.
+    ga_src_elem = extract_elem64(i_rdata[0], ga_sc_byte_q, sew_q);
     cp_src_elem = extract_elem64(i_rdata[0], ByteBits'(perm_ex_idx_q << sew_q), sew_q);
-    ga_rep_word = {Lanes{replicate64(ga_sc_q ? a_q : ga_wb_valid ? ga_src_elem : 64'd0, sew_q)}};
+    ga_short_word = replicate64(extract_elem64(regs_q[0], ga_g3_byte_q, sew_q), sew_q);
+    ga_long_word = replicate64(extract_elem64(i_rdata[0], ga_g5_byte_q, sew_q), sew_q);
+    ga_word = ({64{ga_sc_q}} & replicate64(a_q, sew_q)) |
+        ({64{!ga_sc_q && ga_single_q && ga_g3_valid_q}} & ga_short_word) |
+        ({64{!ga_sc_q && !ga_single_q && ga_g5_valid_q}} & ga_long_word);
+    ga_rep_word = {Lanes{ga_word}};
     cp_rep_word = {Lanes{replicate64(cp_src_elem, sew_q)}};
     sl_rep_word = {Lanes{replicate64(scalar_q, sew_q)}};
 
