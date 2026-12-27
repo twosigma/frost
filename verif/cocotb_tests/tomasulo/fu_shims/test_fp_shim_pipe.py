@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check the FP issue tracker, forward wake and always-accepted result FIFO."""
+"""Check the FP issue tracker, forward wake and result FIFO under backpressure."""
 
 from typing import Any
 
@@ -31,6 +31,7 @@ from .test_fp_shim import (
     DP_3_0,
     DP_7_0,
     FLAG_NV,
+    FLAG_NX,
     FORMAT_OPERATIONS,
     RM_RNE,
     SP_1_0,
@@ -553,3 +554,100 @@ async def test_fast_pipe_forward_wake_and_collisions(dut: Any) -> None:
     iface.clear_flush()
     assert int(pipe.fast_trk_valid.value) == 0
     assert not int(dut.o_pipe_active.value)
+
+
+@cocotb.test()
+async def test_stalled_mixed_results(dut: Any) -> None:
+    """Fill every credit, then reset or drain across a wrapped recovery."""
+    dut.i_pipe_accepted.value = 0
+    iface = await setup(dut)
+    div = rne_reference("FDIV_D", DP_7_0, DP_3_0, 0)
+
+    def check_head(expected: tuple[int, int, int] | None) -> None:
+        head = unpack_fu_complete(int(dut.o_pipe_complete.value))
+        assert head["valid"] == (expected is not None), (head, expected)
+        if expected is not None:
+            assert not head["exception"]
+            assert (head["tag"], head["value"], head["fp_flags"]) == expected, (
+                head,
+                expected,
+            )
+
+    # First reset with both fast stages occupied and five skid entries,
+    # then with all 16 results in RAM. Restart the divide on the next edge.
+    # At the partial flush, the first nine entries have reached the FIFO.
+    # Cut before or inside the skid, with the branch at tag 31 or 3.
+    for reset_at, keep in ((16, 16), (24, 16), (0, 8), (0, 12), (0, 16)):
+        dut.i_pipe_accepted.value = 0
+        await issue(iface, 22, "FDIV_D", DP_7_0, DP_3_0)
+        stream = []
+        for cycle in range(25):
+            iface.clear_issue()
+            if cycle < 16:
+                assert not dut.o_pipe_busy.value
+                tag = (23 + cycle + int(cycle >= keep)) % 32
+                if cycle < 5:
+                    # Positive halfway sums with even low bit. Only rounding
+                    # up and nearest with ties to max magnitude increment.
+                    a = 0x3C00 + 2 * cycle
+                    drive(iface, tag, "FADD_H", box16(a), box16(0x1000), rm=cycle)
+                    stream.append((tag, box16(a + int(cycle in (3, 4))), FLAG_NX))
+                else:
+                    # The low word is an sNaN. Breaking the box makes the
+                    # operand a quiet NaN instead. The numeric operand wins.
+                    b = nan_box_f32(cycle)
+                    a = nan_box_f32(0x7F80_0001) ^ ((cycle & 1) << 32)
+                    drive(iface, tag, "FMIN_S", a, b)
+                    stream.append((tag, b, 0 if cycle & 1 else FLAG_NV))
+            if cycle == 16 and keep < 16:
+                iface.drive_partial_flush((23 + keep) % 32, 22)
+            await iface.step()
+            iface.clear_partial_flush()
+            check_head(stream[0] if cycle >= 7 else None)
+            if cycle == 15:
+                assert int(dut.g_pipe.fast_skid_count.value) == 5
+            if cycle >= 15 and keep == 16:
+                assert dut.o_pipe_busy.value
+            result = iface.read_fu_complete()
+            assert result["valid"] == (cycle == 17), (cycle, result)
+            if result["valid"]:
+                assert (result["tag"], result["value"], result["fp_flags"]) == (
+                    22,
+                    *div,
+                )
+            if cycle + 1 == reset_at:
+                iface.clear_issue()
+                dut.i_rst_n.value = 0
+                await iface.step()
+                dut.i_rst_n.value = 1
+                break
+
+        if not reset_at:
+            # Release one credit, reuse the first killed tag while its old
+            # payload may still be queued, then alternate stalls and accepts.
+            expected = stream[:keep]
+            replay = stream[keep][0] if keep < 16 else 7
+            for cycle in range(48):
+                accept = cycle % 3 != 1
+                dut.i_pipe_accepted.value = accept
+                if cycle == 1:
+                    assert not dut.o_pipe_busy.value
+                    drive(iface, replay, "FMV_W_X", 0x8000_0001)
+                    expected.append((replay, nan_box_f32(0x8000_0001), 0))
+                else:
+                    iface.clear_issue()
+                head = unpack_fu_complete(int(dut.o_pipe_complete.value))
+                if head["valid"] or len(expected) > 1:
+                    assert expected, head
+                    check_head(expected[0])
+                    if accept:
+                        expected.pop(0)
+                await iface.step()
+                if not accept and head["valid"]:
+                    check_head(expected[0])
+                assert not iface.read_fu_complete()["valid"]
+            assert not expected, (keep, expected)
+        check_head(None)
+        assert not dut.o_pipe_active.value and not dut.o_pipe_busy.value
+        assert not dut.o_fwd_wake_valid.value
+        assert not iface.read_busy() and not iface.read_fu_complete()["valid"]
