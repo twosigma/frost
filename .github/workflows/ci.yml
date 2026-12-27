@@ -3969,7 +3969,7 @@ jobs:
             --workdir /workspace \
             frost-dev:latest \
             python3 tests/ci_fast_python.py --workers 4 -- \
-            pytest tests \
+            pytest tests fpga/ooc/tests \
               -m "not cocotb and not synthesis and not formal and not slow" -v
 
   test-axi-four-state:
