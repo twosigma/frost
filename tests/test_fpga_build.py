@@ -10063,8 +10063,11 @@ def test_step_timeout_signal_kills_launcher_group_and_exits_nonzero(
         ("many_internal_tck", False, "two BSCANE2 INTERNAL_TCK pins"),
         ("zero_req_sync1", False, "one toggle flop and one sync1/D pin"),
         ("many_ack_sync1", False, "one toggle flop and one sync1/D pin"),
-        ("zero_cancel_sync1", False, "one cancel source and one sync1/D pin"),
-        ("many_cancel_ack_sync1", False, "one cancel source and one sync1/D pin"),
+        *(
+            (f"{count}_{name}", False, "one cancel source and one sync1/D pin")
+            for name in ("cancel_q", "cancel_sync1", "cancel_sync2", "cancel_ack_sync1")
+            for count in ("zero", "many")
+        ),
         ("missing_req_payload", False, "2 req_op_q, 7 req_addr_q, and 32 req_data_q"),
         ("extra_req_payload", False, "2 req_op_q, 7 req_addr_q, and 32 req_data_q"),
         ("missing_resp_payload", False, "32 resp_data_q cells"),
@@ -10163,14 +10166,13 @@ if {$case_name eq "many_ack_sync1"} {
     add_flop "dup/u_dtm/ack_sync1_reg" ""
 }
 
-add_flop "$dtm/cancel_q_reg" ""
-if {$case_name ne "zero_cancel_sync1"} {
-    add_flop "$dtm/cancel_sync1_reg" cpu_clk
-}
-add_flop "$dtm/cancel_sync2_reg" cpu_clk
-add_flop "$dtm/cancel_ack_sync1_reg" ""
-if {$case_name eq "many_cancel_ack_sync1"} {
-    add_flop "dup/u_dtm/cancel_ack_sync1_reg" ""
+foreach {name clock} {cancel_q {} cancel_sync1 cpu_clk cancel_sync2 cpu_clk cancel_ack_sync1 {}} {
+    if {$case_name ne "zero_$name"} {
+        add_flop "$dtm/${name}_reg" $clock
+    }
+    if {$case_name eq "many_$name"} {
+        add_flop "dup/u_dtm/${name}_reg" $clock
+    }
 }
 
 for {set i 0} {$i < 2} {incr i} { add_flop "$dtm/req_op_q_reg\[$i\]" "" }
