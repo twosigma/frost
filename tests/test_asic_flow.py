@@ -620,8 +620,8 @@ def test_run_logged_leaves_no_command_behind_when_interrupted(tmp_path: Path) ->
         state = Path(f"/proc/{grandchild}/stat")
         try:
             process_state = state.read_text()
-        except FileNotFoundError:
-            break  # Reaping can remove the record at any point in the check.
+        except (FileNotFoundError, ProcessLookupError):
+            break  # Reaping can remove the record before or after it is opened.
         if process_state.split(") ")[1].startswith("Z"):
             break
         time.sleep(0.05)
