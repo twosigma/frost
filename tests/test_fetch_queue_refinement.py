@@ -32,31 +32,46 @@ import check_fetch_queue_refinement as refinement  # type: ignore[import-not-fou
 import check_fetch_queue_transition as transition  # type: ignore[import-not-found]  # noqa: E402
 
 
+@pytest.mark.parametrize("stale", ["gold", "gate"])
+@pytest.mark.parametrize("parcel,meta", [(93, 712), (94, 698)])
 def test_transition_uses_instantiated_queue_widths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stale: str, parcel: int, meta: int
 ) -> None:
-    """Reject a stale metadata width even when both standalone queues agree."""
+    """Reject either standalone queue if its layout differs from the IF instance."""
 
-    def queue(meta: int) -> dict[str, Any]:
+    def queue(width: int, metadata: int) -> dict[str, Any]:
         return {
             "ports": {
-                "i_push_parcels": {"bits": list(range(4 * 94))},
-                "i_push_meta": {"bits": list(range(meta))},
+                "i_push_parcels": {"bits": list(range(4 * width))},
+                "i_push_meta": {"bits": list(range(metadata))},
             }
         }
 
+    instance = queue(94, 712)
+
     def run(work: Path, name: str, cmds: list[str], *_: Any) -> tuple[int, str]:
         assert "-GPARCEL_WIDTH=94 -GMETA_WIDTH=712 " in cmds[0]
-        model = {"modules": {"fetch_parcel_queue": queue(698)}}
-        (work / "gold.json").write_text(json.dumps(model))
+        kind = name.removeprefix("elaborate_")
+        assert kind in {"gold", "gate"}
+        result = queue(parcel, meta) if kind == stale else instance
+        model = {"modules": {"fetch_parcel_queue": result}}
+        (work / f"{kind}.json").write_text(json.dumps(model))
         return 0, ""
 
     reference = tmp_path / "reference.sv"
     reference.write_text("// synthetic queue")
     monkeypatch.setattr(transition, "ROOT", tmp_path)
-    monkeypatch.setattr(transition, "elaborate", lambda *a, **k: queue(712))
+    monkeypatch.setattr(transition, "QUEUE", reference.name)
+    monkeypatch.setattr(transition, "elaborate", lambda *a, **k: instance)
     monkeypatch.setattr(transition, "run_yosys", run)
-    with pytest.raises(ValueError, match="gold queue widths .* differ from requested"):
+    monkeypatch.setattr(
+        transition,
+        "flop_bits",
+        lambda _: pytest.fail("stale layout reached state matching"),
+    )
+    with pytest.raises(
+        ValueError, match=rf"{stale} queue widths .* differ from requested"
+    ):
         transition.prove(reference, "width", 4, 4, True, False)
 
 
@@ -342,8 +357,17 @@ def test_reference_queue_widths(prefix: str) -> None:
             }
         }
 
-    current = module(94, 698)
-    refinement.check_queue_widths([current, current], prefix)
-    for stale in (module(93, 698), module(94, 670)):
+    for meta in (698, 712):
+        current = module(94, meta)
+        refinement.check_queue_widths([current, current], prefix)
+    current = module(94, 712)
+    for stale in (module(93, 712), module(94, 698)):
+        for pair in ([stale, current], [current, stale]):
+            with pytest.raises(ValueError, match="queue input widths"):
+                refinement.check_queue_widths(pair, prefix)
+
+    # Equality alone cannot establish that both copies use the four-parcel
+    # layout the relation decodes or that there is any predictor metadata.
+    for invalid in (module(93, 712), module(94, 0)):
         with pytest.raises(ValueError, match="queue input widths"):
-            refinement.check_queue_widths([stale, current], prefix)
+            refinement.check_queue_widths([invalid, invalid], prefix)
