@@ -8654,7 +8654,7 @@ benches used one full coverage run each (with `ex_comb_synthesizer_cold_return`
 keeping the margin of a slower earlier run); and the two `SLOT2_BIMODAL=1`
 benches recorded the larger resident peak of their two runs:
 
-| Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
+| Bench | Standard (s) | Full coverage (s) | Peak memory (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `x3_wave1_combo` | 176.51 | — | 5.61 | 2,302 | 10.5 |
 | `cpu_top_debug_vector` | 212.86 | — | 9.16 | 469 | 10.0 |
@@ -8684,6 +8684,9 @@ table below preserves that historical local measurement (recorded against
 and should not be read as a fresh measurement of later test-source revisions
 without re-running the coverage benches. The peak is the largest sum of
 resident memory over the processes of the coverage run.
+
+`test_doc_reference_audit.py` resolves each unit coverage measurement
+reference and checks that its named cases belong to the declared unit shard.
 
 | Bench | Standard (s) | Full coverage (s) | Peak resident (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
