@@ -75,7 +75,8 @@ int uart_getchar_nonblocking(void);
  * The newline character is not included in the buffer.
  * Buffer is null-terminated unless maxlen is 0.
  * Echoes characters back to UART as they are typed.
- * Supports backspace for editing; other control characters are ignored.
+ * Backspace and DEL erase the last byte. Other control bytes below 0x20
+ * are ignored. Bytes 0x80 through 0xff are stored and echoed unchanged.
  * Parameters:
  *   buf - destination buffer
  *   maxlen - maximum number of characters to read (including null terminator)
