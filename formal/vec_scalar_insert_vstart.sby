@@ -15,6 +15,7 @@ insert_int_bmc: depth 34
 insert_int_cover: mode cover
 insert_int_cover: depth 34
 timeout 2400
+insert_int_bmc: aigsmt boolector
 
 [engines]
 insert_fp_bmc: btor btormc

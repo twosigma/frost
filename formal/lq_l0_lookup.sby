@@ -16,6 +16,7 @@ lookup512_xilinx_prove d512 xilinx
 mode prove
 depth 1
 timeout 90
+aigsmt boolector
 
 [engines]
 abc pdr

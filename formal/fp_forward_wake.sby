@@ -82,6 +82,7 @@ slot2_reuse_cover: mode cover
 slot2_reuse_cover: vcd_sim on
 slot2_reuse_cover: depth 20
 slot2_reuse_cover: timeout 660
+abc_frames: aigsmt boolector
 
 [engines]
 abc_frames: abc bmc3 -c

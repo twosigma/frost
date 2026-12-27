@@ -2775,6 +2775,10 @@ with a parallel 64-bit read selector. The 64-bit path accepts the same
 requests through a 74-bit payload and checks its choice against the L1D.
 The endpoint and array interfaces support up to 56 physical address bits.
 
+The bounded and inductive ABC tasks that specify `aigsmt boolector` use
+the image's Boolector to reconstruct failing witnesses and identify the
+assertion. The option takes effect only after an ABC failure.
+
 Two local bounded-safety configurations use `abc bmc3 -g` with
 `aigsmt boolector` and pass without changing assertions, assumptions,
 covers, or frame depths:

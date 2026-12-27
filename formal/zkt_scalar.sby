@@ -21,6 +21,7 @@ timeout 120
 mul_prove: timeout 180
 mul_full_prove: timeout 180
 mul_cover: timeout 180
+prove: aigsmt boolector
 
 [engines]
 prove: abc pdr
