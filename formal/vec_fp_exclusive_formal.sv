@@ -65,6 +65,8 @@ module vec_fp_exclusive_formal (
     input logic [5:0] fp_op,
     input logic [2:0] lane_kind,
     input logic iter_flight,
+    input logic [1:0] owned,
+    active,
     input logic launch
 );
   `include "vec_stream_form.svh"
@@ -146,7 +148,9 @@ module vec_fp_exclusive_formal (
         p_iter_alone :
         assert (!fp_idle && !pair_fp_q && !dot_pair_q &&
             !(pop_grp || pop_int_exec || pop_crypto_exec || join_fp));
+        p_iter_disjoint : assert (!(active & owned));
         c_iter_overlap : cover (!i_rst);
+        c_iter_disjoint : cover (!i_rst && (|owned) && (|active));
       end
       c_int : cover (push && push_class == ClassInt);
       c_roll : cover (!fp_idle && roll_q);
@@ -186,6 +190,8 @@ bind vec_unit vec_fp_exclusive_formal exclusive (
     .fp_state(u_engine.u_fp_exec.state),
     .fp_op(u_engine.u_fp_exec.f6),
     .lane_kind(u_engine.u_fp_exec.lane_kind_q),
+    .owned(u_engine.u_fp_exec.iter_owned_q),
+    .active(u_engine.u_fp_exec.stream_active_q[1:0]),
     .iter_flight(u_engine.u_fp_exec.iter_flight_q),
     .launch(u_engine.u_fp_exec.stream_launch)
 );

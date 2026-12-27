@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_caller_caller256_lanes4_prove]": {
+    "seconds": 52.176,
+    "source": "local-vec-fp-ownership",
+    "memory_peak_bytes": 298680320,
+    "memory_source": "local-vec-fp-ownership"
+  }
+}

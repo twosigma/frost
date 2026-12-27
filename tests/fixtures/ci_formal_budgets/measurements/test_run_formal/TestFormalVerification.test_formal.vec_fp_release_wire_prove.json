@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_release_wire_prove]": {
-    "seconds": 2.74,
-    "source": "local-vec-fp-sum-release",
-    "memory_peak_bytes": 91381760
+    "seconds": 13.268,
+    "source": "local-vec-fp-ownership",
+    "memory_peak_bytes": 303398912,
+    "memory_source": "local-vec-fp-ownership",
+    "observations": [
+      {
+        "seconds": 2.74,
+        "source": "local-vec-fp-sum-release",
+        "memory_peak_bytes": 91381760
+      }
+    ]
   }
 }

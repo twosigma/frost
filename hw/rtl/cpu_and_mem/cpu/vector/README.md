@@ -421,16 +421,21 @@ separate radix-4 divide and square-root subtractors. Special cases take three
 unit clocks. Power-of-two divisors and power-of-four radicands take seven.
 An exact remainder can end iteration early if no radicand bits remain.
 FP16, FP32 and FP64 take at most 13, 20 and 34 unit clocks respectively,
-plus two lane clocks. Once both full lanes predict that their dividers
-will be idle, the next beat of the same instruction can enter, even if
-the older result is crossing the lane output register. This gives launch
-intervals of 14, 21 and 35 clocks for full iterations with operands ready.
-The oldest tag owns any saved data and flags until the last active lane
-returns. Two tags can coexist for one clock. A mask cannot bypass a busy
-divider, and a different instruction must wait for the owner to drain.
-When neighboring pairs use different dividers, the wait can nearly double
-the cost of a masked divide or square root compared with allowing each
-pair to start as soon as its own divider is free.
+plus two lane clocks. With operands ready, each divider can start a full
+iteration every 14, 21 or 35 clocks. Beats of the same instruction with
+disjoint active masks can start on consecutive clocks.
+
+Each full lane has one saved result and one set of flags. A short younger
+beat can finish first and wait in its own lane. The oldest tag retires
+when all its answers are saved or arriving. Only its active lanes supply
+flags and release saved slots. A second tag can retire on the next clock
+without another result pulse. The scheduler tracks the reserved lanes and
+the oldest reservation separately. It releases one mask per clock in order
+as soon as all its dividers predict idle. This allows an entry to overlap
+the previous answer crossing the lane output register. Three tags can
+coexist for that clock, including the retiring head. A new instruction
+still waits for the owner to drain.
+
 The standalone lane accepts an already-wide operand on either input.
 In the executor, B
 requires conversion on a widening FMA and A can already be wide. A

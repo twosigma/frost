@@ -24,12 +24,12 @@ the first pair. An instruction may start fewer elements at a register
 boundary or when a mask, restart or short vector leaves positions inactive.
 Only active elements contribute flags or result bytes.
 
-Both dividers must be free before the next pair of elements can start,
-even when a mask selects just one lane. The executor saves early results
-and flags for the oldest beat until all its active lanes return. The
-next beat of the same instruction can enter while the last result crosses
-the lane output register. The two destination tags then overlap for one
-clock. Empty beats need no tag.
+For divide and square root, a masked beat can use one full lane while the
+other lane works on an older beat of the same instruction. Each lane saves
+one early result and its flags, even if a younger beat finishes first.
+The oldest tag retires when saved and arriving answers cover its active
+lanes. Only these lanes contribute flags and release their saved slots.
+Empty beats need no tag.
 
 The executor reads register snapshots and packs returning elements onto
 the existing write port. The lane count does not add register file ports

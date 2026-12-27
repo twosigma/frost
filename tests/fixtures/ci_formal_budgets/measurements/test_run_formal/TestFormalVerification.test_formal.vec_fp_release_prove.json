@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_release_prove]": {
-    "seconds": 2.87,
-    "source": "local-vec-fp-sum-release",
-    "memory_peak_bytes": 90177536
+    "seconds": 14.489,
+    "source": "local-vec-fp-ownership",
+    "memory_peak_bytes": 303366144,
+    "memory_source": "local-vec-fp-ownership",
+    "observations": [
+      {
+        "seconds": 2.87,
+        "source": "local-vec-fp-sum-release",
+        "memory_peak_bytes": 90177536
+      }
+    ]
   }
 }

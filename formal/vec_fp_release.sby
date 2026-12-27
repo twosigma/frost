@@ -31,7 +31,7 @@ memory_bmc: aigsmt boolector
 memory_cover: mode cover
 memory_cover: depth 28
 standard: timeout 300
-bmc: timeout 420
+bmc: timeout 600
 two256_prove: timeout 60
 two256_cover: timeout 180
 two512_prove: timeout 60

@@ -15,8 +15,8 @@ ring_mode: mode cover
 ring_mode: depth 100
 ring_cover: skip 76
 ring_cover_reg: skip 85
-prove_mode: timeout 420
-cover_mode: timeout 120
+prove_mode: timeout 600
+cover_mode: timeout 240
 ring_mode: timeout 300
 
 [engines]
@@ -33,8 +33,8 @@ hierarchy -top vec_fp_stream_formal
 script free_undefined.ys
 prep -top vec_fp_stream_formal -flatten
 select -assert-count 1 t:$check r:FLAVOR=assert %i
-prove_mode: select -assert-count 16 t:$check r:FLAVOR=cover %i
-cover_mode: select -assert-count 16 t:$check r:FLAVOR=cover %i
+prove_mode: select -assert-count 20 t:$check r:FLAVOR=cover %i
+cover_mode: select -assert-count 20 t:$check r:FLAVOR=cover %i
 ring_mode: select -assert-count 1 t:$check r:FLAVOR=cover %i
 # Covers do not check assertions; drop them and map the FIFO memories to
 # registers to keep each unrolled step small.

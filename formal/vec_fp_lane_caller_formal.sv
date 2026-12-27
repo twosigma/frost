@@ -128,8 +128,64 @@ module vec_fp_lane #(
   end
 endmodule
 
+// Reduced lanes have only the fixed FMA and miscellaneous calendars.
+// Check the premises of their lane proof, including no iterative launches.
+module vec_fp_fma_lite_lane #(
+    // The executor routes wide reductions separately. Standalone callers
+    // may supply an already-wide operand on either side.
+    parameter bit EXECUTOR_ONLY = 1'b0
+) (
+    input logic i_clk,
+    i_rst,
+    i_valid,
+    input logic [2:0] i_kind,
+    input logic [3:0] i_op,
+    input logic [1:0] i_aw,
+    i_bw,
+    i_dw,
+    input logic [2:0] i_rm,
+    input logic i_neg_prod,
+    i_neg_add,
+    input logic [63:0] i_a,
+    i_b,
+    i_c,
+    output logic o_ready,
+    o_ready_next,
+    o_valid,
+    output logic [4:0] o_latency,
+    output logic [63:0] o_result,
+    output logic [4:0] o_flags
+);
+  `include "vec_fp_lane_protocol.svh"
+  logic [10:0] due;
+  logic [1:0] wide;
+  wire direct = i_kind == 0 && i_aw == i_dw && i_bw == i_dw;
+  assign o_latency = i_kind <= 1 ? lane_cycles(i_kind, i_aw, i_bw, i_dw) : 0;
+  assign o_ready = !(direct && wide[1]);
+  assign o_ready_next = !(direct && wide[0]);
+  assign o_valid = due[0];
+  (* anyseq *) logic [68:0] payload;
+  assign {o_flags, o_result} = payload;
+  always @(posedge i_clk) begin
+    if (i_rst) begin
+      due  <= 0;
+      wide <= 0;
+    end else begin
+      if (wide[0]) assert (due[10]);
+      if (wide[1]) assert (due[9]);
+      wide <= {wide[0], i_valid && i_kind == 0 && !direct};
+      due  <= (due >> 1) | (i_valid ? 11'd1 << (o_latency - 1) : 0);
+      if (i_valid) begin
+        assert (i_kind <= 1 && lane_shape(EXECUTOR_ONLY, i_kind, i_aw, i_bw, i_dw));
+        assert (o_ready && o_latency != 0 && (due >> o_latency) == 0);
+      end
+    end
+  end
+endmodule
+
 module vec_fp_lane_caller_formal #(
     parameter int VLEN = 256,
+    parameter int LANES = 2,
     parameter bit REG_DATA = 1,
     parameter bit COVER_MODE = 0
 ) (
@@ -161,7 +217,7 @@ vec_fp_exec #(
       .VRF_REG_DATA(REG_DATA),
       .PREDECODED_OVERLAP(REG_DATA),
       .REGISTERED_HAZARD(REG_DATA),
-      .LANES(2),
+      .LANES(LANES),
       .SUM_UNIT(0)
   ) dut (
       .i_clk,
@@ -217,6 +273,7 @@ vec_fp_exec #(
   // One unmasked e16 request reaches both lanes. Four elements force
   // a second divide beat. A single-element add instead selects the
   // widening successor, with its first launch opportunity held back.
+  // A masked divide can run four disjoint or repeated singleton beats.
   logic [5:0] cycle = 0;
   logic example;
   if (COVER_MODE) begin : g_examples
@@ -226,8 +283,8 @@ vec_fp_exec #(
       assume (i_rst == (cycle == 0) && !i_prepare);
       assume (i_valid == (cycle == 1 || (cycle == 6 && example)));
       if (i_valid) begin
-        assume (i_vstart == 0 && i_sew == 1 && !lmul && i_insn[25]);
-        assume (i_vl == (i_insn == 32'h02881c57 || cycle == 6 ? 1 : 4));
+        assume (i_vstart == 0 && i_sew == 1 && !lmul && (i_insn[25] || i_insn[31:26] == 6'h20));
+        assume (i_vl == (i_insn == 32'h02881c57 || cycle == 6 ? 1 : i_insn[25] ? 4 : 8));
         if (cycle == 6) assume (i_insn == 32'h4aa61d57);
       end
     end
@@ -242,12 +299,42 @@ vec_fp_exec #(
   wire ctx = dut.context_q;
   wire exclusive = owners[ctx] && !`CTX.overlap_q[ctx];
   wire [5:0] tags = dut.tag_count_q;
-  wire [10:0] beats = `L0.due | `L1.due;
+  wire [10:0] lite2, lite3;
+  if (LANES == 4) begin : g_lite
+    assign lite2 = dut.g_lite_lane[2].u_lane.due;
+    assign lite3 = dut.g_lite_lane[3].u_lane.due;
+    always @(posedge i_clk)
+      if (seen && st > 1 && st != 17) begin
+        if (!dut.ordered_sum_q) assert (dut.op_uses_4lanes_q == (dut.lane_kind_q <= 1));
+        if (st == 15 && dut.lane_kind_q > 1) assert (!dut.stream_active_q[3:2]);
+      end
+  end else begin : g_full
+    assign lite2 = 0;
+    assign lite3 = 0;
+  end
+  wire [10:0] beats = `L0.due | `L1.due | lite2 | lite3;
   wire [1:0] busy = {`L1.busy, `L0.busy};
   wire [1:0] entry = {`L1.iter_entry, `L0.iter_entry};
   wire [1:0] finishing = {`L1.div_v, `L0.div_v};
   wire [1:0] outputs = {`L1.div_out, `L0.div_out};
-  wire iter = |busy || |outputs;
+  // Reconstruct the reservations from the tags and physical controllers.
+  // Remove a fully answered head. At most two disjoint beats remain.
+  // Of those, the first can already be on its way out of the dividers.
+  wire [1:0] saved = dut.iter_done_q;
+  wire [1:0] answers = outputs | saved;
+  wire iter = |busy || |answers;
+  wire [LANES-1:0] mask0 = dut.tag_active_q[dut.tag_head_q];
+  wire [1:0] m0 = mask0[1:0];
+  wire [LANES-1:0] mask1 = tags >= 2 ? dut.tag_active_q[dut.tag_head_next] : '0;
+  wire [LANES-1:0] mask2 = tags >= 3 ? dut.tag_active_q[dut.tag_head_next+5'd1] : '0;
+  wire [1:0] m1 = mask1[1:0];
+  wire [1:0] m2 = mask2[1:0];
+  wire complete = (m0 & ~answers) == 0;
+  wire [1:0] retiring = complete ? m0 : '0;
+  wire [1:0] first = complete ? m1 : m0;
+  wire [1:0] second = complete ? m2 : m1;
+  wire first_waits = |(first & busy & ~finishing);
+  wire [1:0] reserved = (first_waits ? first : 2'b00) | second;
   wire mm = dut.redminmax_q;
   wire cmp = dut.cmp_q;
   wire serial = st != 0 && !dut.stream_q && !dut.broadcast_q;
@@ -265,7 +352,7 @@ vec_fp_exec #(
         latest = 5'(j + 1);
         count  = count + 1'b1;
       end
-      mm_count = mm_count + 6'(`L0.due[j]) + 6'(`L1.due[j]);
+      mm_count = mm_count + 6'(`L0.due[j]) + 6'(`L1.due[j]) + 6'(lite2[j]) + 6'(lite3[j]);
     end
   end
   // Each owner's outstanding writes are its prefix/suffix of the tag
@@ -355,7 +442,7 @@ vec_fp_exec #(
       end
       if (serial) begin
         assert (exclusive && !dut.stream_we_q && !dut.broadcast_pending_q);
-        assert (!tags && !iter && !`L1.due && !dut.return_remaining_q);
+        assert (!tags && !iter && !`L1.due && !lite2 && !lite3 && !dut.return_remaining_q);
         if (st == 11 && !dut.ordered_sum_q)
           assert ($onehot(beats));
           else assert (!beats);
@@ -381,35 +468,36 @@ vec_fp_exec #(
           assert (dut.mm_prod_done_q == (st == 0));
           if (!dut.mm_active_q) assert (!beats);
         end
-      // A lane can be computing, returning or saved. Different remaining
-      // iteration counts within a pair do not imply separate tags.
       assert (dut.iter_flight_q == iter);
-      if (!iter) assert (!dut.iter_done_q);
+      if (!iter) assert (!(saved | dut.iter_owned_q | dut.iter_front_q));
       if (iter) begin
-        assert (!beats && !dut.return_remaining_q && tags != 0);
+        assert (!beats && !dut.return_remaining_q && tags != 0 && tags <= 3);
         assert (exclusive && (st == 0 || st inside {4, 5, 6, 7, 8, 15}));
-        if (st != 0) assert (dut.stream_q && dut.lane_kind_q == 2);
-        assert (dut.head_active_q == dut.tag_active_q[dut.tag_head_q]);
+        assert (dut.head_active_q == mask0 && |m0);
+        assert (((mask0 | mask1 | mask2) >> 2) == 0);
         assert (dut.head_dw_q == dut.tag_dw_q[dut.tag_head_q]);
-        if (st != 0) assert (dut.head_dw_q == dut.dw);
-        if (dut.iter_ready_q) assert (tags == 1 && (&dut.lane_ready_q));
-        assert (!(outputs & dut.iter_done_q));
-        if (tags == 1) begin
-          assert (dut.head_active_q == (busy | outputs | dut.iter_done_q));
-          assert (!(busy & (outputs | dut.iter_done_q)));
-          assert (dut.stream_result == (!busy && (|outputs)));
-        end else begin
-          // The younger tag has just entered. Every older lane is
-          // already saved or in its output register on this clock.
-          assert (tags == 2 && (|entry) && busy == entry);
-          assert (dut.head_active_q == (outputs | dut.iter_done_q));
-          assert (dut.tag_active_q[dut.tag_head_next] == entry);
-          assert (dut.tag_dw_q[dut.tag_head_next] == dut.head_dw_q);
-          assert (dut.stream_result && !dut.stream_launch);
+        if (tags >= 2) assert ((|m1) && dut.tag_dw_q[dut.tag_head_next] == dut.head_dw_q);
+        if (tags >= 3)
+          assert (complete && (|m2) && dut.tag_dw_q[dut.tag_head_next+5'd1] == dut.head_dw_q);
+        assert (!(outputs & saved));
+        assert (dut.stream_result == complete);
+        assert (!(first & second));
+        assert ((answers & ~(m0 | m1 | m2)) == 0);
+        // The outgoing answer and the next instruction to a physical
+        // lane may coincide only in the output and entry registers.
+        assert ((busy & answers) == (entry & retiring));
+        assert ((busy | (answers & ~retiring)) == (first | second));
+        if (|entry) assert (entry == (tags == 3 ? m2 : tags == 2 ? m1 : m0));
+        if (st != 0) begin
+          assert (dut.stream_q && dut.lane_kind_q == 2 && dut.head_dw_q == dut.dw);
+          assert (dut.iter_ready_q && dut.iter_owned_q == reserved);
+          assert (dut.iter_front_q == (first_waits ? first : second));
+          assert (dut.lane_ready_q[1:0] == (~busy | finishing));
         end
         if (dut.stream_launch) begin
           assert (dut.head_context_q == ctx && dut.head_dw_q == dut.dw);
-          assert (busy == finishing && (&dut.lane_ready_q));
+          assert (!(dut.stream_active_q[1:0] & reserved));
+          assert (!(dut.stream_active_q[1:0] & busy & ~finishing));
         end
         if (&busy) assert (`L0.width == `L1.width);
         if (st != 0) begin
@@ -429,6 +517,11 @@ vec_fp_exec #(
              dut.return_remaining_q == 4 && beats[3]);
       c_split_overlap :
       cover (!i_rst && iter && tags == 2 && (|dut.iter_done_q) && dut.stream_result && (|entry));
+      c_younger_saved : cover (!i_rst && iter && !complete && (|second) && (|(second & saved)));
+      c_saved_pop : cover (!i_rst && iter && complete && !outputs && (|saved));
+      c_three_tags : cover (!i_rst && iter && tags == 3 && dut.stream_launch);
+      c_disjoint :
+      cover (!i_rst && iter && dut.stream_launch && (|busy) && !(busy & dut.stream_active_q[1:0]));
     end
   `undef CTX
   `undef L0

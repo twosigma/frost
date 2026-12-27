@@ -1,9 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_stream_prove_reg]": {
-    "seconds": 163.233,
-    "source": "local-vec-fp-reuse",
-    "memory_peak_bytes": 299520000,
-    "memory_source": "local-vec-fp-reuse",
+    "seconds": 173.711,
+    "source": "local-vec-fp-ownership",
+    "memory_peak_bytes": 299778048,
+    "memory_source": "local-vec-fp-ownership",
     "observations": [
       {
         "seconds": 46.02,
@@ -14,6 +14,12 @@
       {
         "seconds": 41.723,
         "source": "local-vector-fp"
+      },
+      {
+        "seconds": 163.233,
+        "source": "local-vec-fp-reuse",
+        "memory_peak_bytes": 299520000,
+        "memory_source": "local-vec-fp-reuse"
       }
     ]
   }
