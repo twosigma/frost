@@ -25,24 +25,21 @@
 
 uint64_t parse_timestamp(const char *timestamp_string)
 {
-    /* Expected format: "YYYYMMDD-HH:MM:SS.mmm", so at least 21 characters. A
-     * shorter string would be over-read below. */
-    int length = 0;
+    /* Check the entire millisecond field before reading fixed offsets. */
     const char *ptr = timestamp_string;
     const char *format = "YYYYMMDD-HH:MM:SS.mmm";
-    while (length < 21 && *ptr) {
-        if (format[length] == '-' || format[length] == ':' || format[length] == '.') {
-            if (*ptr != format[length])
+    while (*format) {
+        if (*format == '-' || *format == ':' || *format == '.') {
+            if (*ptr != *format)
                 return 0;
         } else if (*ptr < '0' || *ptr > '9') {
             return 0;
         }
-        length++;
+        format++;
         ptr++;
     }
-    if (length < 21) {
-        return 0; /* too short */
-    }
+    if (*ptr)
+        return 0; /* trailing characters */
 
     /* Extract date components (YYYYMMDD format) */
     int year = (timestamp_string[0] - '0') * 1000 + (timestamp_string[1] - '0') * 100 +

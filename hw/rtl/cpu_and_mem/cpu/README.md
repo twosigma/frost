@@ -919,6 +919,11 @@ optional instruction-memory metadata banks used by component tests.
 
 ### Operation encoding
 
+FROST traps on the reserved SLLIW, SRLIW and SRAIW encodings with `imm[5]` set.
+
+Compressed HINTs execute as their base instruction expansions. In particular,
+`C.NTL` expands to `ADD x0, x0, rs2` and leaves a live LR reservation intact.
+
 `id_stage/instr_decoder.sv` maps each instruction to an eight-bit
 `riscv_pkg::instr_op_e` value, while `id_stage/instr_operand_classifier.sv`
 extracts its reservation station, register-operand flags and serialization
@@ -1354,6 +1359,9 @@ transport. Inside the CPU the work is divided like this:
 | `control/trap_unit.sv` | Treats Debug Mode as a third trap target: halt requests and step completion (ahead of all interrupts), the debug module's `go` redirect, `ebreak` routing by `dcsr.ebreakm/s/u`, and re-parking without CSR side effects on any exception in Debug Mode. Masks M and S interrupts in Debug Mode and while a step is armed |
 | ROB | Runs `dret` through the MRET path, and raises illegal-instruction for `dret` or a debug CSR outside Debug Mode |
 | `cpu_ooo.sv` | The single-step engine, and the status the debug module reads (`o_debug_mode`, `o_dbg_parked`, `o_dbg_cmd_err`). BRAM stores reach the debug module from the memory side, where they are accepted |
+
+When `EBREAK` or `C.EBREAK` traps to M or S mode, FROST records the
+instruction PC in both `xepc` and `xtval`.
 
 Reset seeds the interrupt resume PC with `i_boot_addr`. A halt request
 at reset release therefore saves the boot address in `dpc` before the
