@@ -1997,8 +1997,11 @@ patch and sibling-store checks with `FROST_CPU_PERIOD_PS=7000`.
 `debug_progbuf` checks abstract register transfers, both autoexec data
 halves, autoexec after replacing and reading a program word, explicit
 and implicit breaks, precise exceptions, and Debug Mode
-CSR access. It checks that WFI retires without a pending interrupt and
-checks interrupt masking and MPRV translation with a timer interrupt
+CSR access. After a 32-bit GPR read, the program sets, clears and swaps
+bits in the 64-bit `ddata` CSR. The test checks each old value and reads
+both words through DMI before another transfer can overwrite them.
+It checks that WFI retires without a pending interrupt and checks
+interrupt masking and MPRV translation with a timer interrupt
 pending. It also checks BRAM and DDR byte lanes through resume and fences
 across stalled FIFO responses.
 `debug_progbuf_btb_test` trains the BTB with taken branches and checks that
