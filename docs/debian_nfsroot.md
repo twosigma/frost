@@ -368,6 +368,12 @@ version differs, is missing, or is unreadable.
 boot, and the tests. Raise it for a divided-clock bitstream, or for a first
 build that must download the Buildroot toolchain or the kernel.
 
+On a loopback carrier timeout, `frost_nettest` prints the
+[link registers](../linux/frost-net10g/README.md#diagnosing-carrier-loss)
+and receive counters. Allow another 30 seconds for it to report a late
+carrier before it restores the interface and reports failure. This
+observation interval does not extend the five-second pass deadline.
+
 To diagnose an intermittent `frost_nettest` failure, set
 `FROST_HW_NETTEST_REPEAT=<n>` (1 to 20) to run the test n times in one boot.
 Each repetition restores the MTU and flags, enables IPv6, and checks the
@@ -427,7 +433,8 @@ POSIX port and the Linux cross compiler. The static programs
 `frost_coremark_o3_rvc` use the same scalar ELF checks and atomic
 installation in `/usr/local/bin` as the stress program. The profiled build needs a GCC version compatible
 with the app's branch profiles. Use the pinned musl compiler for static
-builds. The ELF checks reject even unused vector routines in the C library.
+builds. The build checks the upstream source manifest. The ELF checks reject
+even unused vector routines in the C library.
 The record includes the GCC target triple so builds with different C
 libraries can be identified.
 

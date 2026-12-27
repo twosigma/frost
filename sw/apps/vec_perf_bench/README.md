@@ -111,6 +111,10 @@ CI supplies the PR base or push predecessor through `FROST_VEC_PERF_BASE`;
 local checks default to `origin/main`. Missing history fails. Run
 `./scripts/frost.py run python3 tests/vector_perf.py check-list --base-ref origin/main`
 to check the ratchet, or `check-log --vlen 128 <log>` to check saved UART output.
+For both this benchmark and the shape benchmark, save the program output
+through its single final `<<PASS>>` line. A final line ending is optional.
+A failure marker, a nonzero failure count in the firmware summary or any
+further output invalidates the capture.
 
 All widths run in the regular Vector programs, scalar comparisons job, once
 on its BRAM matrix axis with the program forced into cached DDR. The DDR
