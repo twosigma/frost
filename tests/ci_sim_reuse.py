@@ -872,12 +872,11 @@ def git(root: Path, *arguments: str) -> str:
 
 
 def _joined_path_literal(node: ast.BinOp) -> str | None:
-    """Heuristically join chained ``expr / 'a' / 'b'`` string literals.
+    """Collect static parts of chained pathlib paths for dependency matching.
 
-    Returns None unless at least two string-literal segments are joined. This
-    heuristic does not resolve variables, f-strings, split assignments,
-    interior ``..`` segments, or ``Path('a/b') / 'c'``, and stripping a leading
-    slash on a right operand can over-include.
+    At least two string operands must be known. The leftmost path can be a
+    literal Path constructor or a computed base. Variables, f-strings, split
+    assignments and interior ``..`` still need a tracked literal reference.
     """
     parts: list[str] = []
     current: ast.AST = node
@@ -885,16 +884,27 @@ def _joined_path_literal(node: ast.BinOp) -> str | None:
         if isinstance(current.right, ast.Constant) and isinstance(
             current.right.value, str
         ):
-            parts.append(current.right.value.strip("/"))
+            parts.append(current.right.value)
             current = current.left
         else:
             return None
     if isinstance(current, ast.Constant) and isinstance(current.value, str):
-        parts.append(current.value.strip("/"))
+        parts.append(current.value)
+    elif (
+        isinstance(current, ast.Call)
+        and not current.keywords
+        and ast.unparse(current.func) in ("Path", "pathlib.Path")
+    ):
+        base = [
+            arg.value
+            for arg in current.args
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+        ]
+        if len(base) == len(current.args):
+            parts.extend(reversed(base))
     if len(parts) < 2:
         return None
-    parts.reverse()
-    return "/".join(part for part in parts if part)
+    return PurePosixPath(*reversed(parts)).as_posix()
 
 
 class Checkout:
