@@ -1156,6 +1156,39 @@ def test_loader_dso_rejection_fixtures(
 
 
 @pytest.mark.parametrize(
+    ("old", "new", "field"),
+    (
+        ("21000-23000", "unmapped-23000", "addresses"),
+        ("21000-23000", "23000-21000", "addresses"),
+        ("r-xp", "rx--", "permissions"),
+        ("00000000", "0x00000000", "offset"),
+        ("00:01", "0t:01", "device"),
+        (" 1 ", " -1 ", "inode"),
+    ),
+)
+def test_loader_maps_rejects_malformed_fields(old: str, new: str, field: str) -> None:
+    """Malformed map evidence cannot qualify an otherwise executable path."""
+    import rva23_qemu as qemu
+
+    line = "21000-23000 r-xp 00000000 00:01 1 /rva23/bin"
+    assert old in line
+    with pytest.raises(AssertionError, match=f"malformed maps {field}"):
+        qemu._parse_proc_maps(line.replace(old, new, 1))
+
+
+def test_loader_maps_preserves_space_in_file_names() -> None:
+    """Parse file, anonymous and named kernel maps with ordinary Linux fields."""
+    import rva23_qemu as qemu
+
+    maps = (
+        "1000-2000 r--s 00001000 02:03 123 /rva23/mapped file.so\n"
+        "2000-3000 rw-p 00000000 00:00 0\n"
+        "3000-4000 r-xp 00000000 00:00 0 [vdso]\n"
+    )
+    assert qemu._parse_proc_maps(maps) == [("r--s", "/rva23/mapped file.so")]
+
+
+@pytest.mark.parametrize(
     "mutation,match",
     [
         ("swapped-root-loader", "private root file identity"),
@@ -1164,6 +1197,7 @@ def test_loader_dso_rejection_fixtures(
         ("swapped-live-exe-digest", "working control exe digest"),
         ("negative-reached-main", "negative loader control reached main"),
         ("mismatched-check-pid", "loader check identity"),
+        ("invalid-maps-address", "malformed maps addresses"),
     ],
 )
 def test_loader_record_binds_private_root_and_live_maps(
@@ -1193,6 +1227,10 @@ def test_loader_record_binds_private_root_and_live_maps(
         record["checks"][4]["obs"] = record["checks"][0]["obs"]
     elif mutation == "mismatched-check-pid":
         record["checks"][0]["pid"] = 999
+    elif mutation == "invalid-maps-address":
+        obs = record["checks"][0]["obs"]
+        maps = bytes.fromhex(obs["maps"]).decode()
+        obs["maps"] = maps.replace("21000-23000", "23000-21000", 1).encode().hex()
     with pytest.raises(AssertionError, match=match):
         qemu.verify_loader_record(record, data, audit)
 

@@ -555,15 +555,22 @@ def _decode_loader_message(message: Any) -> str:
 
 
 def _parse_proc_maps(maps: str) -> list[tuple[str, str]]:
-    """Return (perms, pathname) for every absolute file-backed /proc/<pid>/maps row."""
+    """Validate the map rows and return permissions and paths for file mappings."""
     entries: list[tuple[str, str]] = []
     for line in maps.splitlines():
         if not line:
             continue
         parts = line.split(None, 5)
         assert len(parts) >= 5, "malformed maps line"
+        addresses, perms, offset, device, inode = parts[:5]
+        span = re.fullmatch(r"([0-9a-f]+)-([0-9a-f]+)", addresses)
+        assert span and int(span[1], 16) < int(span[2], 16), "malformed maps addresses"
+        assert re.fullmatch(r"[r-][w-][x-][ps]", perms), "malformed maps permissions"
+        assert re.fullmatch(r"[0-9a-f]+", offset), "malformed maps offset"
+        assert re.fullmatch(r"[0-9a-f]+:[0-9a-f]+", device), "malformed maps device"
+        assert re.fullmatch(r"[0-9]+", inode), "malformed maps inode"
         if len(parts) == 6 and parts[5].startswith("/"):
-            entries.append((parts[1], parts[5]))
+            entries.append((perms, parts[5]))
     return entries
 
 
