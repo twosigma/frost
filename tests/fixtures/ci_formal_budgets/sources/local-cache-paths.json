@@ -1,0 +1,5 @@
+{
+  "local-cache-paths": {
+    "description": "Individual pinned-image runs with YOSYS_MAX_THREADS=1. Seconds are user plus system CPU time including the formal runner and child processes. The peak is cgroup memory.peak in bytes for each fresh container."
+  }
+}

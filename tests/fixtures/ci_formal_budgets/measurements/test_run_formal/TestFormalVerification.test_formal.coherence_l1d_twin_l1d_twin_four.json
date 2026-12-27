@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_twin_l1d_twin_four]": {
+    "seconds": 497.506,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 3617366016,
+    "observations": [
+      {
+        "seconds": 538.749,
+        "source": "local-cache-paths",
+        "memory_peak_bytes": 2402713600
+      }
+    ]
+  }
+}

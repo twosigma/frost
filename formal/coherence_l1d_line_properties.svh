@@ -430,6 +430,29 @@ always_ff @(posedge i_clk) begin
                             image_q == grant_q.data && state_q == coherence_pkg::Shared);
   end
 end
+`ifdef GRANT_LINE_SEQUENCE
+`include "coherence_history_inputs.svh"
+`endif
+
+`ifdef GRANT_LINE_INDUCTION
+// The endpoint number and image must survive intervening stalls. Prove
+// these intermediate states together with the actual handoff to the array.
+wire pf_phase39 = phase_q == Lookup || phase_q == LookupWait ||
+    phase_q == Freeze || phase_q == Update;
+always_ff @(posedge i_clk) begin
+  if (!i_rst && active) begin
+    p39_zero : assert (!ld_prefetch_q[0]);
+    if (operation_q == GrantOp && grant_prefetch_q && pf_phase39) begin
+      p39_endpoint : assert (grant_ep_q != '0);
+      if (!selected_grant_store && (phase_q == Freeze || (phase_q == Update && !update_ready)))
+        p39_buffered :
+        assert (update_addr_q == grant_q.addr && update_mask_q == '1 &&
+                image_q == grant_q.data && state_q == coherence_pkg::Shared);
+    end
+  end
+end
+`endif
+
 for (genvar e39 = 1; e39 < MISSES; e39++) begin : g_g39_hold
   always_ff @(posedge i_clk)
     if (!i_rst && active && f_past_valid && $past(!i_rst && active && blocked39[e39]))

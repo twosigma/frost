@@ -1,0 +1,70 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 5
+cover: mode cover
+cover: depth 36
+timeout 1500
+
+[engines]
+prove: smtbmc boolector -- --noincr -t 0:5:5
+cover: smtbmc boolector
+
+[script]
+read -sv cache_perf_pkg.sv coherence_pkg.sv
+read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
+read -formal -sv coherence_request_endpoint.sv
+read -sv coherence_read_stream.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv
+prove: read -formal -sv -D WRITE_OVERLAP_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+cover: read -formal -sv -D WRITE_OVERLAP_PROOF -D WRITE_OVERLAP_TRACE coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+chparam -set CACHE_BYTES 256 -set WAYS 4 -set TAG_BITS 5 -set MISSES 8 -set STORE_RECORDS 8 -set HOME_LINE_BYTES 64 -set GRANT_LAUNCH 1 -set WRITE_OVERLAP 1 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d
+hierarchy -check -top coherence_l1d
+script free_undefined.ys
+prep -top coherence_l1d -flatten
+# An arbitrary induction state can mark an endpoint idle and granted
+# simultaneously. Prove phase exclusion with the original handoff checks.
+chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_tail_* %d c:*p_phase_onehot %d
+select -assert-count 15 t:$check r:FLAVOR=assert %i c:p_tail_* %i
+select -assert-count 8 t:$check r:FLAVOR=assert %i c:*p_phase_onehot %i
+select -assert-count 23 t:$check r:FLAVOR=assert %i
+# Before optimization, each endpoint contributes the same initial reset
+# condition as the parent. The remaining assumptions are the parent inputs.
+prove: select -assert-count 8 c:*coherence_request_endpoint.sv* t:$check %i r:FLAVOR=assume %i
+prove: select -assert-count 47 t:$check r:FLAVOR=assume %i
+prove: chformal -cover -remove
+cover: chformal -assert -remove
+cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_tail_* %d
+cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
+delete -output coherence_l1d/w:*
+setattr -unset keep
+opt_clean -purge
+memory_map -keepdc
+opt -keepdc
+opt_clean
+check -assert
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+free_undefined.ys

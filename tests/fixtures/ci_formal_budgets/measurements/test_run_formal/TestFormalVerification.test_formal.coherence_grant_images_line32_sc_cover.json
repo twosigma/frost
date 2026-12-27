@@ -1,0 +1,19 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_images_line32_sc_cover]": {
+    "seconds": 120.057,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 1645801472,
+    "observations": [
+      {
+        "seconds": 80.2,
+        "source": "local-cache-paths",
+        "memory_peak_bytes": 520962048
+      },
+      {
+        "seconds": 96.453,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 2019676160
+      }
+    ]
+  }
+}

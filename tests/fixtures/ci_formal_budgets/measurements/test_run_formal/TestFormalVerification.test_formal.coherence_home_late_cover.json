@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_late_cover]": {
+    "seconds": 49.132,
+    "source": "local-cache-paths",
+    "memory_peak_bytes": 394858496
+  }
+}
