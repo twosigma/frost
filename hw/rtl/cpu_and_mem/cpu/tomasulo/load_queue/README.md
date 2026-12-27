@@ -78,6 +78,26 @@ accesses check the whole sector. Misaligned accesses wait for all records
 because they can cross a sector boundary. Holder zero covers the entire
 atomic sector and retains the conservative hold on ownership changes.
 
+A matching holder always stops a memory read, including a read during
+the probe. It need not stop an aligned ordinary cached load from taking
+a local result. In the core, nonzero checked L0 strobes on a store push
+identify a plain cached write by this hart. One bit records whether every
+push since the holders were empty qualifies, including combines. A zero
+block, its second push, an atomic or an unclassified write disables this
+exception until all records drain. A coherent cut still blocks local
+results. The exception also excludes admission, active locks, line and
+block invalidations and the second invalidation port.
+
+For a qualifying load, the staged SQ check keeps running. Phase 2 can
+forward only after every older address is known and the newest overlapping
+store supplies all requested bytes. The SQ still wins over the buffer.
+A partial match blocks the L0 as well. A hit needs the usual proof that
+no older store overlaps and the L0 masks both a writing store and its
+deferred update. A local result reports the usual coherence observation.
+A miss keeps the load pending and can launch as soon as the hold ends.
+A speculative read that meets the hold at its verdict is discarded even
+if the load completes locally.
+
 A response returns the entire dword. A load that passes a same-sector store
 can therefore receive stale bytes outside its result. The launch sets the
 slot's invalidation bit for any matching buffered store, same-edge store
@@ -195,8 +215,9 @@ and selects the alignment bit at the winning update index. The chosen
 payload and its alignment bit enter the staging register together.
 The capture helper combines staging validity with issue and forwarding
 eligibility in each prepared outcome, with fault eligibility kept separate. An older pending
-AMO contributes to both capture and clear. Sector blocking permits capture
-and vetoes memory or forwarding release. Fault release requires both cut
+AMO contributes to both capture and clear. A parked load permits replacement
+and vetoes release. The local exception above vetoes memory release but
+allows release on a complete forward or permitted hit. Fault release requires both cut
 and sector permission. Cached-AMO protection qualifies memory and forwarding
 release inside each unheld outcome. Address faults, sector blocking and
 older-AMO capture permission are independent of that protection. Issue,
@@ -445,8 +466,8 @@ also blocks probe launches on a block invalidation from `cbo.zero`,
 operations need no hold of their own: an AMO older than the load keeps it
 from launching (`older_amo_write_pending`); an SC, store or Zicbom operation
 in the SQ that overlaps the load's dword or block makes the verdict drop the
-read. After handoff to the L1D, a store holds its written words
-and an SC keeps the port busy until its write completes. A store
+read. After handoff to the L1D, a store blocks reads from memory
+for its written words and an SC keeps the port busy until its write completes. A store
 never spans two sectors, since a misaligned access runs on the
 misaligned-access engine while nothing younger is in flight.
 
@@ -929,8 +950,9 @@ recreating the reservation.
 The local cut hold blocks L0 hits, forwarding and memory-read launch during
 capture. Returned-load observations remain replayable after their LQ rows
 are released. Eight registered L1D holds name the pending store records,
-or a selected atomic while the store records are empty. A matching load is
-parked until a holder changes. Other rows remain eligible for issue.
+or a selected atomic while the store records are empty. Matching loads
+that cannot try a local result are parked until a holder changes. Other
+rows remain eligible for issue.
 
 ## DMA coherence
 

@@ -1764,6 +1764,7 @@ module load_queue #(
 
   logic [DEPTH-1:0] coherent_parked_q;
   logic coherent_local_hold, coherent_sector_hold, coherent_holder_changed;
+  logic coherent_park_hold;
   logic coherent_address_fault;
   logic coherent_staged_misaligned;
   logic coherent_staged_at_head;
@@ -1788,7 +1789,7 @@ module load_queue #(
       if (!i_rst_n || i_flush_all || coherent_holder_changed) coherent_parked_q <= '0;
       else begin
         coherent_parked_q <= coherent_parked_q & lq_valid & ~dep_replaced_oh;
-        if (sq_check_pending && coherent_sector_hold) coherent_parked_q[sq_check_idx] <= 1'b1;
+        if (sq_check_pending && coherent_park_hold) coherent_parked_q[sq_check_idx] <= 1'b1;
       end
     end
   end
@@ -2115,7 +2116,7 @@ module load_queue #(
   // not overlap the LR, so without the wait it could write after the LR's
   // response, and its write-launch snoop would cancel the reservation.
   (* keep = "true" *) logic sector_hold_lo, sector_hold_hi;
-  assign coherent_local_hold = i_coherent_cut_hold || sector_hold_lo || sector_hold_hi;
+  assign coherent_local_hold = i_coherent_cut_hold || coherent_park_hold;
   // Address faults complete without arming atomic ownership.
   logic sq_check_fault_eligible;
   assign sq_check_fault_eligible = sq_check_entry_valid &&
@@ -2134,8 +2135,7 @@ module load_queue #(
   //   L1: per-holder even/odd word selects (LUT6), sector hits (LUT5), and
   //       word-enable/class/misaligned terms (LUT3-LUT5)
   //   L2: per-holder filtered block signal, 1 LUT6 per holder
-  //   L3: two 4-holder group ORs (LUT6 + LUT5) feeding coherent_local_hold and
-  //       the launch gates directly.
+  //   L3: two 4-holder group ORs feeding the launch gates directly.
   (* keep = "true" *) wire sector_only;
   assign sector_only = sq_check_is_lr_q || sq_check_is_amo_q || sq_check_is_mmio_q;
   (* keep = "true" *) wire word_lo_en;
@@ -2537,6 +2537,40 @@ module load_queue #(
       riscv_pkg::data_fault_kind_e'(sq_check_fault_kind_q) != riscv_pkg::DFAULT_NONE ||
       !sq_check_pma_ok ||
       (i_trap_misaligned_accesses && coherent_staged_misaligned);
+  // Only this hart pushes these records. The checked L0 strobes identify
+  // a plain cached write on the push edge. A zero (including its twin),
+  // atomic or unclassified push disables the shortcut until the set empties.
+  // A combine is a push too. No slot age, pointer or byte data is needed.
+  if (CACHED_TIER_EN && CACHE_NORMAL_MEMORY && STORE_STRB_PMA_CHECKED) begin : gen_local_store
+    if (riscv_pkg::MemDataBits != 64 || riscv_pkg::MemStrbBits != 8)
+      $error("Recheck local store coverage for wider memory operands");
+    logic ordinary_q;
+    wire plain_push = i_cache_invalidate_valid && !i_cache_invalidate_block &&
+        |i_cache_store_strb && !i_coherent_cut_hold;
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n || i_coherent_atomic_live) ordinary_q <= 1'b0;
+      else if (i_coherent_store_push)
+        ordinary_q <= plain_push && (ordinary_q || !(|i_coherent_block_valid));
+      else if (!(|i_coherent_block_valid)) ordinary_q <= 1'b0;
+    end
+
+    // Keep probing. Only phase 2 may consume a complete forward or
+    // unmasked L0 hit. The unmodified sector hold still vetoes every read.
+    wire local_ok = ordinary_q && !i_coherent_atomic_live && sq_check_is_cached_region &&
+        !coherent_staged_misaligned && !sector_only && !coherent_address_fault &&
+        !i_coh_admit_pulse && !(|i_coh_block_valid) && !i_coh_inval_valid &&
+        !l0_inval2_valid && !(i_cache_invalidate_valid && i_cache_invalidate_block);
+    assign coherent_park_hold = coherent_sector_hold && !local_ok;
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    always @(posedge i_clk) if (sim_reset_seen_q && i_rst_n && sq_check_entry_valid &&
+        coherent_sector_hold && !coherent_local_hold)
+      p_store_qualified : assert (ordinary_q);
+`endif
+`endif
+  end else begin : gen_park_all
+    assign coherent_park_hold = coherent_sector_hold;
+  end
   assign coherent_staged_at_head = sq_check_rob_tag_q == i_rob_head_tag;
   assign o_coherent_arm_valid = sq_check_entry_valid && sq_check_is_amo_q &&
       sq_check_is_cached_region && sq_check_rob_tag_q == i_rob_head_tag && i_sq_committed_empty &&
@@ -2728,7 +2762,7 @@ module load_queue #(
   assign sq_check_will_clear = sq_check_pending &&
       (!sq_check_entry_valid || cache_hit_fast_path || sq_do_forward ||
        launch_mem_issue || probe_settle || misalign_bypass_fire || older_amo_write_pending ||
-       (coherent_sector_hold));
+       coherent_park_hold);
 
   // Stored MMIO at ROB head is eligible in both scans; head priority wins.
   // The router enforces committed-store drain before device acceptance.
@@ -2835,16 +2869,17 @@ module load_queue #(
         .i_all_older_known(i_sq_all_older_addrs_known),
         .i_forward_match(i_sq_forward.match),
         .i_can_forward(i_sq_forward.can_forward),
-        // A load that launched during its probe needs no port to settle.
-        .i_mem_busy(i_mem_bus_busy && !probe_launched_q),
+        // A probe read can settle without a port unless a holder killed
+        // it. Under a store, only a forward or permitted hit releases.
+        .i_mem_busy(i_mem_bus_busy && (!probe_launched_q || coherent_sector_hold)),
         .i_l0_allowed(i_l0_hit_allowed),
-        .i_cached_hold(cached_launch_hold_q && !probe_launched_q),
+        .i_cached_hold((cached_launch_hold_q && !probe_launched_q) || coherent_sector_hold),
         .i_flush_all,
         .i_flush_en,
         .i_address_fault(coherent_address_fault),
         .i_protected(coherent_release_protected),
         .i_cut_hold(i_coherent_cut_hold),
-        .i_sector_hold(coherent_sector_hold),
+        .i_sector_hold(coherent_park_hold),
         .i_older_amo(older_amo_write_pending),
         .i_cdb_available(cdb_stage_slot_available),
         .i_issue_cdb_fire(issue_cdb_fire),
@@ -2972,8 +3007,8 @@ module load_queue #(
   // ===========================================================================
   // Memory Issue Logic (combinational)
   // ===========================================================================
-  // A staged load may read memory (or hit the L0) once phase 2 of its SQ
-  // check proves no older store can overlap, either at capture or with every address
+  // For either a read or an L0 hit, phase 2 of the SQ check must prove
+  // no older store can overlap, either at capture or with every address
   // known and no match. If an older store overlaps, the load waits
   // and probes again, unless sq_do_forward lets it take its data from the
   // newest overlapping store (which requires that store to cover the whole
@@ -3401,22 +3436,47 @@ module load_queue #(
 `endif
 `endif
 
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  always @(posedge i_clk) if (sim_reset_seen_q && i_rst_n && coherent_sector_hold) begin
+    p_store_no_read : assert (!o_mem_read_en && !probe_keep && !launch_mem_issue);
+    if (cache_hit_fast_path || sq_do_forward) begin
+      p_store_local_class : assert (sq_check_phase2 && !i_coherent_cut_hold &&
+          !i_coherent_atomic_live && !i_coh_admit_pulse && !(|i_coh_block_valid) &&
+          !i_coh_inval_valid && !l0_inval2_valid && !coherent_address_fault &&
+          !(i_cache_invalidate_valid && i_cache_invalidate_block) &&
+          !sq_check_is_lr_q && !sq_check_is_amo_q && !sq_check_is_mmio_q &&
+          is_cached_addr(sq_check_addr_q) &&
+          !is_load_misaligned(sq_check_size_q, sq_check_addr_q));
+      p_store_local_source : assert (sq_do_forward ?
+          (!cache_hit_fast_path && i_sq_all_older_addrs_known && i_sq_forward.match &&
+           i_sq_forward.can_forward) :
+          (cache_lookup_hit && !l0_lookup_busy && (sq_no_older_store ||
+           (i_sq_all_older_addrs_known && !i_sq_forward.match))));
+    end
+  end
+`endif
+`endif
+
   // Use an L0 hit after SQ disambiguation for ordinary loads. The wrapper may
   // permit an unrelated hit during a buffered Normal store or older Normal read.
   // An older same-dword store blocks it if it holds a byte the load reads, or while
   // it writes the L0. AMOs, precise writes and pending Device handoffs block it too.
   assign sq_check_cacheable = CACHE_UNCACHED_DATA || sq_check_is_cached_region ||
       (CACHE_NORMAL_MEMORY && coherent_staged_normal);
+  // The non-head issue choice already requires an ordinary load, for
+  // which neither a head match nor atomic protection changes permission.
   wire cache_hit_eligible = ENABLE_L0_FAST_PATH && sq_check_cacheable &&
-      !i_flush_all && !i_flush_en && !l0_lookup_busy && sq_can_issue &&
-      !sq_check_is_mmio_q && !sq_check_is_lr_q && !sq_check_is_amo_q;
+      !i_flush_all && !i_flush_en && !l0_lookup_busy && coherent_issue_choice[0] &&
+      !coherent_local_hold;
   assign cache_hit_fast_path = cache_hit_eligible && cache_lookup_hit;
 
   assign stage_mem_issue_addr = sq_check_addr_q;
 
   // A load that launched during its probe does not launch again.
-  assign stage_mem_issue = !i_flush_en && !i_flush_all && sq_can_issue && !cache_hit_fast_path &&
-      !probe_launched_q;
+  // Only local completion can use the relaxed permission above.
+  assign stage_mem_issue = !i_flush_en && !i_flush_all && coherent_issue_ok &&
+      !i_coherent_cut_hold && !coherent_sector_hold && !cache_hit_fast_path && !probe_launched_q;
   assign stage_mem_issue_size = sq_check_size_q;
 
   // The legacy fixed-latency BRAM profile permits a launch each cycle without
@@ -3565,7 +3625,8 @@ module load_queue #(
       !older_amo_write_pending;
   assign probe_verdict_settle = probe_verdict_pre_hold &&
       !i_coherent_cut_hold && !sector_hold_lo && !sector_hold_hi;
-  assign probe_settle = probe_launched_q && sq_can_issue && !i_flush_en && !i_flush_all;
+  assign probe_settle = probe_launched_q && coherent_issue_ok && !i_coherent_cut_hold &&
+      !coherent_sector_hold && !i_flush_en && !i_flush_all;
   assign probe_keep = probe_verdict_settle &&
       !(ENABLE_L0_FAST_PATH && !l0_lookup_busy && cache_lookup_hit) && !probe_resp_now;
   assign probe_unissue = probe_launched_q && !probe_keep;
@@ -7471,7 +7532,7 @@ module load_queue #(
   logic [ReorderBufferTagWidth-1:0] f_probe_blocked_tag_q;
   always @(posedge i_clk) begin
     if (!i_rst_n || i_flush_all || i_flush_en) f_probe_blocked_q <= 1'b0;
-    else if (probe_unissue && !probe_settle && !sq_do_forward) begin
+    else if (probe_unissue && !probe_settle && !sq_do_forward && !cache_hit_fast_path) begin
       f_probe_blocked_q <= 1'b1;
       f_probe_blocked_tag_q <= sq_check_rob_tag_q;
     end
@@ -7536,8 +7597,8 @@ module load_queue #(
     // covers require probe_zero_hold itself to be what stops the launch.
     wire f_launch_but_zero_hold = probe_launch_ok && sq_check_pending &&
         !sq_check_phase2 && !sq_check_no_older_store_q && !i_sq_empty &&
-        !coherent_local_hold && !i_flush_en && !i_flush_all && !drop_mem_response_pending &&
-        !older_amo_write_pending && !cached_launch_hold_q &&
+        !i_coherent_cut_hold && !coherent_sector_hold && !i_flush_en && !i_flush_all &&
+        !drop_mem_response_pending && !older_amo_write_pending && !cached_launch_hold_q &&
         !coh_launch_hold_q && !i_mem_bus_busy && !(cache_lookup_hit && launch_hit_blocks);
     wire f_block_inval = i_cache_invalidate_valid && i_cache_invalidate_block;
 
@@ -8270,9 +8331,8 @@ module load_queue #(
   logic [1:0] f_coherent_past = '0;
   always_ff @(posedge i_clk) begin
     f_coherent_past <= {f_coherent_past[0], 1'b1};
-    if (coherent_local_hold) begin
-      assert (!mem_read_en && !cache_hit_fast_path && !sq_do_forward);
-    end
+    assert ((!coherent_sector_hold || !mem_read_en) &&
+            (!coherent_local_hold || !(mem_read_en || cache_hit_fast_path || sq_do_forward)));
     if (i_coherent_cut_hold && resp_from_slot && cs_valid[resp_slot] &&
         i_coherent_cut_addr[XLEN-1:CohLineLsb] == cs_addr[resp_slot][XLEN-1:CohLineLsb]) begin
       assert (!cache_fill_if_slot);
