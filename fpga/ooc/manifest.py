@@ -358,9 +358,18 @@ def local(root, name):
     return path
 
 
-def bare(text):
-    """Strip comments without joining adjacent tokens."""
-    return re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+def bare(text, *, mask_strings=False):
+    """Replace comments with whitespace and optionally mask quoted strings."""
+
+    def replace(found):
+        lexeme = found[0]
+        if found.lastgroup == "comment":
+            return "\n" if "\n" in lexeme else " "
+        if mask_strings and found.lastgroup == "string":
+            return " "
+        return lexeme
+
+    return LEXEME.sub(replace, text)
 
 
 def headers(files):
@@ -377,7 +386,7 @@ def headers(files):
 
 def return_stack_depth(package):
     """Read the depth that sizes the return-stack fields in pipeline packets."""
-    depth = re.findall(r"\bRasDepth\s*=\s*(\d+)\s*;", bare(package))
+    depth = re.findall(r"\bRasDepth\s*=\s*(\d+)\s*;", bare(package, mask_strings=True))
     require(depth in (["8"], ["16"]), "return stack depth")
     return int(depth[0])
 
@@ -455,6 +464,11 @@ def normalized_case(case, staged):
             "case lacks has_deep_ras but stages a 16-entry return stack",
         )
         capabilities = {**capabilities, "has_deep_ras": False}
+    elif "has_deep_ras" in capabilities:
+        deep_ras = return_stack_depth(local(staged, NARROW[0]).read_text()) == 16
+        require(
+            capabilities["has_deep_ras"] is deep_ras, "return stack depth capability"
+        )
     shape = case.get("shape")
     if isinstance(shape, dict) and shape.get("ddr") == 31:
         alias = has_ddr31_alias(local(staged, NARROW[0]).read_text())

@@ -161,6 +161,9 @@ experiments, selected recovery and subsequent landing deltas distinct.
   only when the case requests it, so earlier stages stay valid.
 * `interfaces.lock` binds normalized declarations, packages, includes,
   list order and the templates. Use `headers` to inspect a new receiver.
+  Normalization treats comments as whitespace and preserves comment markers
+  inside quoted strings. The staged package supplies the return-stack depth
+  used to validate the plan's packed port widths.
   Review new declarations, ties, fields and changed consumers before
   accepting a separate `--lock`. Never update the lock from a failed run.
   h1 reads five files, h2–6, h8 and h9 expand `cpu_top.f`, and h7 expands
