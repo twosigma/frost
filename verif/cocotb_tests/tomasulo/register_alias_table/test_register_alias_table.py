@@ -1562,6 +1562,8 @@ async def test_nested_restore_across_full_rob(dut: Any, link: int) -> None:
         writers = {dest: tag for tag, dest in live if dest}
         for file, reg, drive, read in (
             ("x", 1, port.set_int_src1, port.read_int_src1),
+            ("x", 4, port.set_int_src1, port.read_int_src1),
+            ("x", 5, port.set_int_src2, port.read_int_src2),
             ("x", 7, port.set_int_src2, port.read_int_src2),
             ("x", 9, port.set_int_src1_2, port.read_int_src1_2),
             ("x", 12, port.set_int_src2_2, port.read_int_src2_2),
@@ -1611,7 +1613,7 @@ async def test_nested_restore_across_full_rob(dut: Any, link: int) -> None:
     port.clear_commit()
     drive_rob()
     for _ in range(10):
-        await pair("", "")
+        await pair("x4", "x5")
     port.drive_rename(0, 12, 27)
     await port.step()
     port.clear_rename()
@@ -1625,6 +1627,14 @@ async def test_nested_restore_across_full_rob(dut: Any, link: int) -> None:
     await recover(1, 3)
     await pair("x1", "x9")  # reuse the first discarded tags
     await pair("f0", "x7")
+
+    # Refill all the way to 27 a second time. Its epoch now matches
+    # the outer snapshot again, so only program order can reject this
+    # younger x12 as a stale producer of x7.
+    for _ in range(9):
+        await pair("x4", "x5")
+    await pair("x4", "x12")
+    assert len(live) == 32 and live[-1][0] == 27 and epochs & (1 << 27)
     await check_map()
     await recover(0, 0)
     assert port.checkpoint_alloc_id == 0

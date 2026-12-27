@@ -884,6 +884,70 @@ async def test_pair_reads_before_writes_and_retries(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_pair_forwards_only_within_register_file(dut: Any) -> None:
+    """Slot 2 waits for slot 1 only on a register of slot 1's own file."""
+    port = await _setup(dut)
+    # x9 and f9 each have an older pending producer. Slot 1 writes one of
+    # them and slot 2 reads both numbers 9, so only the family decides.
+    old_x9, old_f9 = 26, 20
+    port.drive_rob_alloc_resp(alloc_tag=31)
+    port.drive_rob_alloc_resp_2(alloc_tag=0)
+    port.drive_int_src1_2(1, old_x9, 0)
+    dut.i_int_src2_2.value = pack_rat_lookup(1, old_x9, 0)
+    dut.i_fp_src2_2.value = pack_rat_lookup(1, old_f9, 0)
+    for slot1_fp in (True, False):
+        if slot1_fp:
+            # FADD.S f9 then ADD x10, x9, x9: both reads keep x9's producer.
+            port.drive_instruction(
+                rs1_addr=1,
+                rs2_addr=2,
+                instruction_operation=FADD_S,
+                instruction=_make_instr(
+                    dest_reg=9, opcode=OPC_OP_FP, source_reg_1=1, source_reg_2=2
+                ),
+            )
+            port.drive_instruction_2(
+                rs1_addr=9,
+                rs2_addr=9,
+                instruction_operation=ADD,
+                instruction=_make_instr(dest_reg=10, source_reg_1=9, source_reg_2=9),
+            )
+            expected = {1: old_x9, 2: old_x9}
+        else:
+            # ADD x9 then FSD f9, 0(x9): the base waits for slot 1, the data
+            # keeps f9's producer.
+            port.drive_instruction(
+                rs1_addr=1,
+                rs2_addr=2,
+                instruction_operation=ADD,
+                instruction=_make_instr(dest_reg=9, source_reg_1=1, source_reg_2=2),
+            )
+            port.drive_instruction_2(
+                rs1_addr=9,
+                rs2_addr=9,
+                instruction_operation=STORE_FP,
+                is_fp_store=1,
+                instruction=_make_instr(
+                    opcode=OPC_STORE_FP, funct3=0b011, source_reg_1=9, source_reg_2=9
+                ),
+            )
+            expected = {1: 31, 2: old_f9}
+        await port.step()
+        assert not port.stall
+        assert port.rat_alloc_valid and port.rat_alloc_dest_reg == 9
+        assert port.rat_alloc_dest_rf == int(slot1_fp)
+        packet = (
+            port.read_int_rs_dispatch_2() if slot1_fp else port.read_mem_rs_dispatch_2()
+        )
+        assert packet["valid"] and packet["rob_tag"] == 0, (slot1_fp, packet)
+        for n, channel in ((1, dut.o_bypass_tag_4), (2, dut.o_bypass_tag_5)):
+            assert not packet[f"src{n}_ready"], (slot1_fp, n, packet)
+            assert packet[f"src{n}_tag"] == expected[n], (slot1_fp, n, packet)
+            assert int(channel.value) == expected[n], (slot1_fp, n)
+        assert dut.o_bypass_valid_4.value and dut.o_bypass_valid_5.value
+
+
+@cocotb.test()
 async def test_copy_ld_pre_rename_base(dut: Any) -> None:
     """The LD overwrites the copy source. Both slots read its old mapping."""
     dut_if = await _setup(dut)
