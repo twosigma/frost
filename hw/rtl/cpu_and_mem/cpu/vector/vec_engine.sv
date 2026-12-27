@@ -91,6 +91,7 @@ module vec_engine #(
     input  logic             i_fp_prepare = 1'b0,
     input  logic             i_fp_overlap = 1'b0,
     input  logic             i_crypto_valid = 1'b0,
+    input  logic             i_mx_valid = 1'b0,
     // i_fp_join marks an i_fp_valid that shares the ports. i_pair_fp stays
     // high from the next clock until that instruction has drained.
     input  logic             i_fp_join = 1'b0,
@@ -198,10 +199,12 @@ module vec_engine #(
   logic fp_rd_sel, fp_wr_sel, fp_rd_grant, fp_wr_grant, fp_rd_req_next;
   logic pmu_integer, pmu_iter, pmu_refill;
   logic aux_idle, aux_we;
-  logic [3:0][4:0] aux_raddr, int_raddr;
-  logic [4:0] aux_waddr, int_waddr;
-  logic [VLEN-1:0] aux_wdata, int_wdata;
-  logic [Bytes-1:0] aux_wbe, int_wbe;
+  logic int_exec_idle, int_exec_we;
+  logic int_exec_stream_ready, int_exec_final_read, int_exec_finishing, int_exec_rd_slot_next;
+  logic [3:0][4:0] aux_raddr, int_exec_raddr, int_raddr;
+  logic [4:0] aux_waddr, int_exec_waddr, int_waddr;
+  logic [VLEN-1:0] aux_wdata, int_exec_wdata, int_wdata;
+  logic [Bytes-1:0] aux_wbe, int_exec_wbe, int_wbe;
   logic int_we, d_extra, aux_rd_slot_next;
   assign d_extra = riscv_pkg::vector_int_exec_ok(i_insn);
   vec_int_exec #(
@@ -220,24 +223,25 @@ module vec_engine #(
       .i_vxrm(i_vxrm),
       .i_pair_yield(Pair && i_pair_fp && fp_rd_req_next),
       .i_pair_grant(Pair && i_pair_fp && fp_rd_grant),
-      .o_stream_ready(o_int_stream_ready),
-      .o_final_read(o_int_final_read),
-      .o_finishing(o_int_finishing),
-      .o_rd_slot_next(aux_rd_slot_next),
+      .o_stream_ready(int_exec_stream_ready),
+      .o_final_read(int_exec_final_read),
+      .o_finishing(int_exec_finishing),
+      .o_rd_slot_next(int_exec_rd_slot_next),
       .o_pmu_integer(pmu_integer),
       .o_pmu_mul(o_pmu_beats[2]),
       .o_pmu_dot(o_pmu_beats[3]),
       .o_pmu_iter(pmu_iter),
-      .o_idle(aux_idle),
+      .o_idle(int_exec_idle),
       .o_sat(o_sat),
-      .o_raddr(aux_raddr),
+      .o_raddr(int_exec_raddr),
       .i_rdata(rf_rdata_q),
-      .o_we(aux_we),
-      .o_waddr(aux_waddr),
-      .o_wdata(aux_wdata),
-      .o_wbe(aux_wbe)
+      .o_we(int_exec_we),
+      .o_waddr(int_exec_waddr),
+      .o_wdata(int_exec_wdata),
+      .o_wbe(int_exec_wbe)
   );
-  logic fp_idle, fp_we, d_fp, fp_ready;
+  logic fp_idle, fp_we, d_fp, fp_ready, fp_flags_valid;
+  logic [4:0] fp_flags;
   logic [31:0] fp_wr_mask, fp_rw_mask;
   logic [3:0][4:0] fp_raddr;
   logic [4:0] fp_waddr;
@@ -281,8 +285,8 @@ module vec_engine #(
       .o_pmu_refill(pmu_refill),
       .o_pmu_conflict(o_pmu_fp_conflict),
       .o_idle(fp_idle),
-      .o_flags_valid(o_flags_valid),
-      .o_flags(o_flags),
+      .o_flags_valid(fp_flags_valid),
+      .o_flags(fp_flags),
       .o_raddr(fp_raddr),
       .i_selected_addr(rf_raddr[3:0]),
       .i_selected_fp(fp_read_selected),
@@ -297,7 +301,7 @@ module vec_engine #(
       .o_wdata(fp_wdata),
       .o_wbe(fp_wbe)
   );
-  logic crypto_idle, crypto_we, d_crypto;
+  logic crypto_idle, crypto_we, d_crypto, crypto_stream_ready, crypto_final_read;
   logic [3:0][4:0] crypto_raddr;
   logic [4:0] crypto_waddr;
   logic [VLEN-1:0] crypto_wdata;
@@ -317,8 +321,8 @@ module vec_engine #(
       .i_scalar(i_rs1),
       .o_pmu_crypto(o_pmu_beats[5]),
       .o_idle(crypto_idle),
-      .o_stream_ready(o_crypto_stream_ready),
-      .o_final_read(o_crypto_final_read),
+      .o_stream_ready(crypto_stream_ready),
+      .o_final_read(crypto_final_read),
       .o_raddr(crypto_raddr),
       .i_rdata(rf_rdata_q),
       .o_we(crypto_we),
@@ -326,6 +330,83 @@ module vec_engine #(
       .o_wdata(crypto_wdata),
       .o_wbe(crypto_wbe)
   );
+  logic mx_idle, mx_busy_q, mx_we, mx_flags_valid, d_mx;
+  logic [3:0][4:0] mx_raddr;
+  logic [4:0] mx_waddr;
+  logic [VLEN-1:0] mx_wdata;
+  logic [Bytes-1:0] mx_wbe;
+  logic [4:0] mx_flags;
+  if (riscv_pkg::ZvvmComputeEnabled) begin : gen_mx_exec
+    assign d_mx = riscv_pkg::vector_matrix_ok(
+        i_insn, riscv_pkg::ZvvmIntEnabled, riscv_pkg::ZvvmBf16Enabled
+    );
+    vec_matrix_exec #(
+        .VLEN   (VLEN),
+        .INT_EN (riscv_pkg::ZvvmIntEnabled),
+        .BF16_EN(riscv_pkg::ZvvmBf16Enabled)
+    ) u_matrix_exec (
+        .i_clk        (i_clk),
+        .i_rst        (i_rst),
+        .i_valid      (SPLIT_ISSUE ? i_mx_valid : (i_valid && o_idle && d_mx)),
+        .i_insn       (i_insn),
+        .i_lmul       (i_vlmul),
+        .i_vl         (i_vl),
+        .i_altfmt     (i_rs1[1:0]),
+        .i_frm        (i_frm),
+        .o_idle       (mx_idle),
+        .o_raddr      (mx_raddr),
+        .i_rdata      (rf_rdata_q),
+        .o_we         (mx_we),
+        .o_waddr      (mx_waddr),
+        .o_wdata      (mx_wdata),
+        .o_wbe        (mx_wbe),
+        .o_flags_valid(mx_flags_valid),
+        .o_flags      (mx_flags)
+    );
+    assign mx_busy_q = !mx_idle;
+    assign aux_idle = int_exec_idle && mx_idle;
+    assign aux_raddr = mx_busy_q ? mx_raddr : int_exec_raddr;
+    assign aux_we = mx_busy_q ? mx_we : int_exec_we;
+    assign aux_waddr = mx_busy_q ? mx_waddr : int_exec_waddr;
+    assign aux_wdata = mx_busy_q ? mx_wdata : int_exec_wdata;
+    assign aux_wbe = mx_busy_q ? mx_wbe : int_exec_wbe;
+    assign aux_rd_slot_next = mx_busy_q ? 1'b0 : int_exec_rd_slot_next;
+    assign o_int_stream_ready = !mx_busy_q && int_exec_stream_ready;
+    assign o_int_final_read = !mx_busy_q && int_exec_final_read;
+    assign o_int_finishing = !mx_busy_q && int_exec_finishing;
+    assign o_crypto_stream_ready = !mx_busy_q && crypto_stream_ready;
+    assign o_crypto_final_read = !mx_busy_q && crypto_final_read;
+    assign o_flags_valid = fp_flags_valid || mx_flags_valid;
+    assign o_flags = mx_flags_valid ? mx_flags : fp_flags;
+  end else begin : gen_no_mx_exec
+    assign d_mx = 1'b0;
+    assign mx_idle = 1'b1;
+    assign mx_busy_q = 1'b0;
+    assign mx_raddr = '0;
+    assign mx_we = 1'b0;
+    assign mx_waddr = 5'd0;
+    assign mx_wdata = '0;
+    assign mx_wbe = '0;
+    assign mx_flags_valid = 1'b0;
+    assign mx_flags = 5'd0;
+    assign aux_idle = int_exec_idle;
+    assign aux_raddr = int_exec_raddr;
+    assign aux_we = int_exec_we;
+    assign aux_waddr = int_exec_waddr;
+    assign aux_wdata = int_exec_wdata;
+    assign aux_wbe = int_exec_wbe;
+    assign aux_rd_slot_next = int_exec_rd_slot_next;
+    assign o_int_stream_ready = int_exec_stream_ready;
+    assign o_int_final_read = int_exec_final_read;
+    assign o_int_finishing = int_exec_finishing;
+    assign o_crypto_stream_ready = crypto_stream_ready;
+    assign o_crypto_final_read = crypto_final_read;
+    assign o_flags_valid = fp_flags_valid;
+    assign o_flags = fp_flags;
+    logic unused_mx;
+    assign unused_mx = &{1'b0, i_mx_valid, d_mx, mx_idle, mx_busy_q, mx_raddr, mx_we, mx_waddr,
+                         mx_wdata, mx_wbe, mx_flags_valid, mx_flags};
+  end
   if (Pair) begin : gen_pair_ports
     // One flop owns read ports 0..3 for a sharing FP instruction. Once
     // i_pair_fp is active, i_pair_yield suppresses aux_rd_slot_next when FP
@@ -709,7 +790,7 @@ module vec_engine #(
   assign o_grp_ready = aux_idle && fp_idle && crypto_idle && !cmp_in_flight &&
       (!seq_has_body || (seq_on_last_q && !source_raw_hazard));
   assign seq_accept = SPLIT_ISSUE ? i_valid :
-      (i_valid && o_grp_ready && !d_extra && !d_fp && !d_crypto);
+      (i_valid && o_grp_ready && !d_extra && !d_fp && !d_crypto && !d_mx);
 
   // --------------------------------------------------------------------------
   // Stage E0 -> vec_int_lane instances -> Stage W
@@ -1029,6 +1110,24 @@ module vec_engine #(
             !fp_idle,
             !crypto_idle
         );
+      assert (!(!int_exec_idle && !mx_idle))
+      else $error("vec_engine: integer and matrix executors busy at once");
+      if (riscv_pkg::ZvvmComputeEnabled) begin
+        if (mx_busy_q) begin
+          p_mx_ports :
+          assert (o_group_empty && fp_idle && crypto_idle && !i_pair_fp &&
+                               rf_raddr[3:0] == mx_raddr && rf_we[0] == mx_we);
+          p_mx_exclusive :
+          assert (!(o_int_stream_ready || o_int_final_read || o_int_finishing ||
+                                     o_crypto_stream_ready || o_crypto_final_read));
+        end
+        if (mx_we) begin
+          p_mx_result :
+          assert (mx_busy_q && rf_we[0] &&
+              {rf_waddr[0], rf_wbe[0], rf_wdata[0]} === {mx_waddr, mx_wbe, mx_wdata});
+        end
+        p_mx_flags_owner : assert (!(mx_flags_valid && fp_flags_valid));
+      end
       assert (w_valid_q == lane_ovalid[0])
       else $error("vec_engine: stage W valid %0b != lane o_valid %0b", w_valid_q, lane_ovalid[0]);
       assert (!(mwr_pending_q && w_valid_q))

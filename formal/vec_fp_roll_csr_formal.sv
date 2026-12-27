@@ -16,7 +16,9 @@
 
 // Bind to the CPU so that the raw registered commit, vector unit, CSR
 // address, scalar reports and trap/step controls share the same history.
-module vec_fp_roll_csr_formal (
+module vec_fp_roll_csr_formal #(
+    parameter int unsigned ClassW = 3
+) (
     input logic clk,
     rst,
     raw_valid,
@@ -48,15 +50,18 @@ module vec_fp_roll_csr_formal (
     input logic [2:0] head,
     tail,
     input logic [7:0] valid,
-    input logic [2:0] classes[8],
+    input logic [ClassW-1:0] classes[8],
     input logic [1:0] effects[8],
     input logic pressure,
     active,
     active_flag,
     other_live,
     fp_live,
-    input logic staged_fp,
-    raw_fp,
+    input logic [141:0] entries[8],
+    input logic [16+ClassW:0] staged_meta,
+    raw_meta,
+    head_meta,
+    input logic [ClassW-1:0] alloc_class,
     input logic [31:0] staged_insn,
     raw_insn,
     input logic head_valid,
@@ -67,7 +72,6 @@ module vec_fp_roll_csr_formal (
     allocating_arith,
     stored_arith,
     head_uses_queue,
-    head_fp,
     input logic [31:0] head_insn,
     input logic [11:0] head_addr,
     input logic waiting,
@@ -81,12 +85,17 @@ module vec_fp_roll_csr_formal (
   function automatic logic marks_fp(input logic [31:0] insn);
     return insn[6:0] == riscv_pkg::OPC_OP_V && insn[13:12] == 1;
   endfunction
+  // Class bit 1 selects the ordinary FP executor. The optional fourth
+  // class bit selects both matrix executors, only funct3=001 writes flags.
+  function automatic logic fp_writer(input logic [ClassW-1:0] kind, input logic [31:0] insn);
+    return kind[1] || (ClassW == 4 && kind[ClassW-1] && insn[14:12] == 3'b001);
+  endfunction
   logic ring_ok;
   always_comb begin
     ring_ok = count <= 8 && tail == head + 3'(count);
     for (int k = 0; k < 8; k++) begin
       ring_ok &= valid[k] == ({1'b0, (3'(k) - head)} < count);
-      if (valid[k] && classes[k][1]) ring_ok &= effects[k][1];
+      if (valid[k] && fp_writer(classes[k], entries[k][141-:32])) ring_ok &= effects[k][1];
     end
   end
   wire [4:0] occupied = {1'b0, count} + 5'(staged);
@@ -94,11 +103,20 @@ module vec_fp_roll_csr_formal (
   wire owners = (!other_live || active) && (!(fp_live || fp_report) || (active && active_flag));
   // The first head cycle precedes the registered metadata write.
   wire head_class = allocating ? allocating_arith : stored_arith;
-  wire head_marked = !head_arith || !head_fp || marks_fp(head_insn);
+  wire [ClassW-1:0] head_exec = allocating ? alloc_class : head_meta[7+:ClassW];
+  wire head_marked = !head_arith || !fp_writer(head_exec, head_insn) || marks_fp(head_insn);
   wire head_ok = !head_valid || head_fault || (head_arith == head_class &&
       head_arith == head_uses_queue && !(head_arith && head_csr) && head_marked);
-  wire raw_ok = !commit_arith || (!csr_commit && (!raw_fp || marks_fp(raw_insn)));
-  wire staged_ok = !staged || !staged_fp || marks_fp(staged_insn);
+  wire raw_ok = !commit_arith || (!csr_commit && (!fp_writer(
+      raw_meta[7+:ClassW], raw_insn
+  ) || marks_fp(
+      raw_insn
+  )));
+  wire staged_ok = !staged || !fp_writer(
+      staged_meta[7+:ClassW], staged_insn
+  ) || marks_fp(
+      staged_insn
+  );
   wire metadata = head_ok && raw_ok && staged_ok;
   wire serial_ok = (serial == riscv_pkg::SERIAL_IDLE || serial == riscv_pkg::SERIAL_TRAP_WAIT ||
       serial == riscv_pkg::SERIAL_CSR_EXEC) &&
@@ -162,7 +180,9 @@ module vec_fp_roll_csr_formal (
   end
 endmodule
 
-bind cpu_ooo vec_fp_roll_csr_formal fp_status (
+bind cpu_ooo vec_fp_roll_csr_formal #(
+    .ClassW(riscv_pkg::ZvvmComputeEnabled ? 4 : 3)
+) fp_status (
     .clk(i_clk),
     .rst(rst_self),
     .raw_valid(rob_commit.valid),
@@ -200,11 +220,15 @@ bind cpu_ooo vec_fp_roll_csr_formal fp_status (
     .active(gen_vector_unit.u_vec_unit.non_grp_busy_q),
     .active_flag(gen_vector_unit.u_vec_unit.active_csr_q[1]),
     .other_live(gen_vector_unit.u_vec_unit.u_engine.clients.live),
-    .fp_live(gen_vector_unit.u_vec_unit.u_engine.u_fp_exec.context_busy),
-    // Both 20-bit metadata records pack {crypto, fp, extra} at [9:7].
-    // The 142-bit staged queue record starts with the 32-bit instruction.
-    .staged_fp(gen_vector_unit.u_vec_unit.cpush_meta_q[8]),
-    .raw_fp(gen_vector_unit.u_vec_unit.rob_meta_q[rob_commit.tag][8]),
+    // A joined FP instruction also owns the active CSR entry. A dot may
+    // issue alongside it and retain that entry even after its last read.
+    .fp_live(gen_vector_unit.u_vec_unit.pair_fp_q ||
+        gen_vector_unit.u_vec_unit.u_engine.u_fp_exec.context_busy ||
+        gen_vector_unit.u_vec_unit.u_engine.clients.mx_fp_live),
+    .entries(gen_vector_unit.u_vec_unit.viq_q),
+    // Seven register footprint bits below the class in each metadata record.
+    .staged_meta(gen_vector_unit.u_vec_unit.cpush_meta_q),
+    .raw_meta(gen_vector_unit.u_vec_unit.rob_meta_q[rob_commit.tag]),
     .staged_insn(gen_vector_unit.u_vec_unit.cpush_entry_q[141-:32]),
     .raw_insn(gen_vector_unit.u_vec_unit.insn_q[rob_commit.tag]),
     .head_valid(source.valid_q),
@@ -215,8 +239,8 @@ bind cpu_ooo vec_fp_roll_csr_formal fp_status (
     .allocating_arith(gen_vector_unit.u_vec_unit.alloc_q_is_varith),
     .stored_arith(gen_vector_unit.u_vec_unit.is_varith_q[head_tag]),
     .head_uses_queue(gen_vector_unit.u_vec_unit.head_uses_viq_q[head_tag]),
-    .head_fp(gen_vector_unit.u_vec_unit.alloc_q_valid ? gen_vector_unit.u_vec_unit.alloc_class[1] :
-        gen_vector_unit.u_vec_unit.rob_meta_q[head_tag][8]),
+    .alloc_class(gen_vector_unit.u_vec_unit.alloc_class),
+    .head_meta(gen_vector_unit.u_vec_unit.rob_meta_q[head_tag]),
     .head_insn(gen_vector_unit.u_vec_unit.insn_q[head_tag]),
     .head_addr(rob_trap_insn[31:20]),
     .waiting(csr_vec_wait_q),
@@ -296,6 +320,9 @@ module vec_fp_roll_clients (
     rst,
     issue_int,
     issue_crypto,
+    issue_mx,
+    mx_is_fp,
+    idle_mx,
     idle_int,
     idle_crypto,
     ready_int,
@@ -303,8 +330,13 @@ module vec_fp_roll_clients (
     ready_crypto
 );
   logic int_live, crypto_live;
-  wire live = int_live || crypto_live;
+  // The matrix executor is concrete. Track its selected format until
+  // idle, including the final cycle when a BF16 report may still fire.
+  logic mx_fp_q;
+  wire  mx_fp_live = !idle_mx && mx_fp_q;
+  wire  live = int_live || crypto_live || !idle_mx;
   always_ff @(posedge clk) begin
+    if (issue_mx) mx_fp_q <= mx_is_fp;
     int_live <= !rst && (issue_int || (int_live && !idle_int));
     crypto_live <= !rst && (issue_crypto || (crypto_live && !idle_crypto));
     if (!rst) begin
@@ -319,7 +351,10 @@ bind vec_engine vec_fp_roll_clients clients (
     .rst(i_rst),
     .issue_int(i_int_valid),
     .issue_crypto(i_crypto_valid),
-    .idle_int(aux_idle),
+    .issue_mx(i_mx_valid),
+    .mx_is_fp(i_insn[14:12] == 3'b001),
+    .idle_mx(mx_idle),
+    .idle_int(int_exec_idle),
     .idle_crypto(crypto_idle),
     .ready_int(o_int_stream_ready),
     .finish_int(o_int_finishing),

@@ -795,7 +795,7 @@ or `1` and defaults to `0`.
 | --- | --- | --- |
 | `FROST_VECTOR_ZVVM_STATE` | 0 | Enables the upper `vtype` fields (`lambda`, `bs`, `altfmt_A`, `altfmt_B`) without decoding matrix or tile instructions |
 | `FROST_VECTOR_ZVVM_TILE` | 0 | Tile load and store instructions (`Zvvmtls` and `Zvvmttls`) through the vector memory path |
-| `FROST_VECTOR_ZVVM_INT` | 0 | Integer matrix multiply-accumulate (`Zvvi16i32mm`, `Zvvi8i32mm`, `Zvvi4i32mm`); rejected at elaboration while unimplemented |
+| `FROST_VECTOR_ZVVM_INT` | 0 | Enables integer matrix multiply-accumulate (`Zvvi16i32mm`, `Zvvi8i32mm`, `Zvvi4i32mm`: `vwmmacc.vv`, `vqmmacc.vv`, `v8wmmacc.vv`) on `vec_matrix_exec` |
 | `FROST_VECTOR_ZVVM_BF16` | 0 | BF16 matrix multiply-accumulate (`Zvvbf16fp32mm`); rejected at elaboration while unimplemented |
 
 Elaboration of `cpu_ooo` fails if a switch is neither `0` nor `1`, if any
@@ -847,6 +847,36 @@ non-empty tile.
   masked-off bytes remain undisturbed. Stride-8 span and sector shortcuts are
   disabled for tiles. When `FROST_VECTOR_ZVVM_TILE=0`, all tile registers and
   their `always_ff` are omitted via `gen_zvvm_tile`.
+
+### Integer matrix multiply-accumulate
+
+When `FROST_VECTOR_ZVVM_INT=1` (`riscv_pkg::ZvvmIntEnabled`), unmasked
+(`vm = 1`) integer matrix multiply-accumulate instructions (`vwmmacc.vv`,
+`vqmmacc.vv`, `v8wmmacc.vv`) decode as `VARITH_M`, check `vtype`, alignment,
+overlap, and `vstart == 0` at dispatch, check `vl % LMUL == 0` and capture
+`o_vec_altfmt` at the ROB head (sole completion owner, no scalar reservation
+station), and execute after retirement in `vec_matrix_exec` using existing VRF
+read ports `0..2` (`vs2` B, `vs1` A, `vd + j` C) and write port `0`. All four
+signedness combinations (`altfmt_A`, `altfmt_B` in `{0, 1}` for
+signed/unsigned) are supported across `LMUL` 1, 2, 4, and 8 at `VLEN` 128
+(`M = 4`) and 256 (`M = 8`). Tail columns `j >= vl / LMUL` remain undisturbed,
+and `vl = 0` consumes no operands and writes no VRF bytes. The synchronous
+read ports still sample their default addresses in the empty state.
+
+At issue the matrix operation waits for all older execution owners to drain,
+including a paired dot and FP instruction. The arithmetic queue reserves both
+input groups and all `VLEN / 32` accumulators, even at LMUL 1. These masks
+block conflicting early loads, store gathers and scalar reads until the last
+write. The matrix executor owns the auxiliary ports exclusively and never
+accepts a streaming successor. An interrupt or debug entry discards
+unretired operations. Retired work keeps its original configuration and
+finishes before a dependent context save.
+
+Each row pair has four DSP results. `vec_matrix_int_reduce` splits packed
+products and corrects borrows before forming the two 32-bit dot sums.
+The executor registers the pair sums and the dot sums separately. When `FROST_VECTOR_ZVVM_INT=0`,
+`vec_matrix_exec` is not instantiated and all matrix encodings trap as illegal
+instructions.
 
 ## Packed byte dot products
 

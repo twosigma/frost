@@ -31,23 +31,29 @@
 //     p_class shows that every recorded class names at most one executor.
 //   - Commit leaves room in the queue for every arrival. vec_fp_roll_csr checks
 //     the count.
-module vec_fp_exclusive_formal (
+module vec_fp_exclusive_formal #(
+    parameter int unsigned ClassW = 3
+) (
     input logic i_clk,
     input logic i_rst,
-    input logic [2:0] alloc_class,
+    input logic [ClassW-1:0] alloc_class,
     input logic push,
-    input logic [2:0] push_class,
+    input logic [ClassW-1:0] push_class,
     input logic [2:0] head_q,
     input logic [2:0] tail_q,
     input logic [3:0] count_q,
     input logic [141:0] viq_q[8],
-    input logic [2:0] viq_class_q[8],
+    input logic [ClassW-1:0] viq_class_q[8],
     input logic [10:0] viq_stream_q[8],
     input logic [4:0] viq_pair_q[8],
     input logic stream_clear_q,
     input logic pop_grp,
     input logic pop_int_exec,
     input logic pop_crypto_exec,
+    input logic pop_mx_exec,
+    input logic int_idle,
+    input logic mx_idle,
+    input logic dot_owned_q,
     input logic join_fp,
     input logic group_empty,
     input logic aux_idle,
@@ -85,7 +91,7 @@ module vec_fp_exclusive_formal (
     logic [4:0] vd;
   } stream_t;
   typedef struct packed {logic dot, cvt, fma, scale, grp;} pair_class_t;
-  localparam logic [2:0] ClassGroup = 3'b000, ClassInt = 3'b001, ClassFp = 3'b010;
+  localparam logic [ClassW-1:0] ClassGroup = 0, ClassInt = 1, ClassFp = 2;
 
   // Every queued instruction belongs to one executor. Its sharing marks agree
   // with that executor, and its stream mark agrees with the instruction.
@@ -119,12 +125,12 @@ module vec_fp_exclusive_formal (
   logic past = 1'b0, int_quiet_q;
   always_ff @(posedge i_clk) begin
     past <= 1'b1;
-    int_quiet_q <= i_rst || (aux_idle && !pop_int_exec);
+    int_quiet_q <= i_rst || (int_idle && !pop_int_exec);
   end
   always_comb begin
     if (!past) assume (i_rst);
-    if (past) assume (!int_quiet_q || aux_idle);
-    assume (!(int_finishing || int_stream_ready) || !aux_idle);
+    if (past) assume (!int_quiet_q || int_idle);
+    assume (!(int_finishing || int_stream_ready) || !int_idle);
     assume (!push || $onehot0(push_class));
     assume (!(push && count_q == 8));
     p_class : assert ($onehot0(alloc_class));
@@ -133,12 +139,17 @@ module vec_fp_exclusive_formal (
       p_stream_clear : assert (!stream_clear_q || (count_q != 0 && head_stream.valid));
       p_int_handoff :
       assert (!pop_int_exec || aux_idle || int_finishing || (int_stream_ready && form[head_q]));
+      // A stale dot owner could admit join_fp while the matrix unit
+      // holds port 0. Track this even before an FP issue.
+      p_matrix_owner : assert (mx_idle || (!dot_owned_q && !join_fp));
       if (!fp_idle) begin
         p_same_view : assert (pair_fp_q == dot_pair_q);
         p_exclusive : assert (!(pair_fp_q && roll_q));
-        p_alone_beside_dot : assert (pair_fp_q || (aux_idle && crypto_idle && group_empty));
-        p_no_crypto : assert (crypto_idle);
-        p_roll_alone : assert (!roll_q || !(pop_grp || pop_int_exec || pop_crypto_exec || join_fp));
+        p_alone_beside_dot :
+        assert (mx_idle && (pair_fp_q || (aux_idle && crypto_idle && group_empty)));
+        p_peers_idle : assert (crypto_idle && mx_idle && !pop_mx_exec);
+        p_roll_alone :
+        assert (!roll_q || !(pop_grp || pop_int_exec || pop_crypto_exec || pop_mx_exec || join_fp));
       end
       p_roll_unpaired : assert (!((roll_q || roll_retry_q) && dot_pair_q));
       if (dot_pair_q && fp_state != 0) begin
@@ -148,7 +159,7 @@ module vec_fp_exclusive_formal (
       if (iter_flight && launch && lane_kind == 2) begin
         p_iter_alone :
         assert (!fp_idle && !pair_fp_q && !dot_pair_q &&
-            !(pop_grp || pop_int_exec || pop_crypto_exec || join_fp));
+            !(pop_grp || pop_int_exec || pop_crypto_exec || pop_mx_exec || join_fp));
         p_iter_disjoint : assert (!(active & owned));
         c_iter_overlap : cover (!i_rst);
         c_iter_disjoint : cover (!i_rst && (|owned) && (|active));
@@ -161,7 +172,9 @@ module vec_fp_exclusive_formal (
   end
 endmodule
 
-bind vec_unit vec_fp_exclusive_formal exclusive (
+bind vec_unit vec_fp_exclusive_formal #(
+    .ClassW(ClassW)
+) exclusive (
     .i_clk,
     .i_rst,
     .alloc_class,
@@ -178,6 +191,10 @@ bind vec_unit vec_fp_exclusive_formal exclusive (
     .pop_grp,
     .pop_int_exec,
     .pop_crypto_exec,
+    .pop_mx_exec,
+    .int_idle(u_engine.int_exec_idle),
+    .mx_idle(u_engine.mx_idle),
+    .dot_owned_q,
     .join_fp,
     .group_empty,
     .aux_idle,

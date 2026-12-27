@@ -102,6 +102,15 @@ LOCAL_GROUPS = {
             for width in (128, 256)
         ),
     ],
+    "Zvvm integer execution and explicit disabled configurations": [
+        "vec_matrix_exec_off_v256",
+        "vec_matrix_engine_off_v256",
+        *(
+            f"vec_matrix_{bench}_v{width}"
+            for bench in ("exec", "engine", "unit")
+            for width in (128, 256)
+        ),
+    ],
     "Cross-tier fetch variants need separate cold builds and fault qualification": [
         "cpu_top_fetch_dirty_span",
         "platform_fetch_tier_span",

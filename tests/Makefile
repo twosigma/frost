@@ -175,6 +175,9 @@ COMPILE_ARGS := \
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),vec_div_lane)
 VERILOG_SOURCES := $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv
+else ifeq ($(TOPLEVEL),vec_matrix_exec)
+VERILOG_SOURCES := $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_int_reduce.sv \
+VERILOG_SOURCES := $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv
 else ifeq ($(TOPLEVEL),vec_fixed_lane)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv \

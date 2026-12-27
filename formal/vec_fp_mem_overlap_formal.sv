@@ -52,7 +52,8 @@
 // a finished context is then its write mask in every property above, and a
 // cover reaches a load that replaces a released source beside a pending result.
 module vec_fp_mem_overlap_formal #(
-    localparam int unsigned SegW = 1 + riscv_pkg::VmtPpnBits + 14
+    parameter  int unsigned ClassW = 3,
+    localparam int unsigned SegW   = 1 + riscv_pkg::VmtPpnBits + 14
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -76,7 +77,7 @@ module vec_fp_mem_overlap_formal #(
     input logic [1:0] cpush_wlog2_q,
     input logic [4:0] push_vs2,
     input logic [4:0] push_vs1,
-    input logic [2:0] push_class,
+    input logic [ClassW-1:0] push_class,
     input logic push_rd_v0,
     input logic [1:0] push_vs2_log2,
     input logic [1:0] push_vs1_log2,
@@ -271,7 +272,7 @@ module vec_fp_mem_overlap_formal #(
 
     // FP instructions arrive through the staged VIQ push boundary over v8..v11.
     if (cpush_valid_q) begin
-      assume (push_class == 3'b010);
+      assume (push_class == ClassW'(2));
       assume (staged_insn[6:0] == 7'h57);
       assume (staged_insn[14:12] == 3'd1 || staged_insn[14:12] == 3'd5);
       assume (cpush_vd_q >= 5'd8 && cpush_vd_q <= 5'd11 && cpush_wlog2_q == 2'd0);
@@ -551,7 +552,9 @@ module vec_fp_mem_overlap_formal #(
   end
 endmodule
 
-bind vec_unit vec_fp_mem_overlap_formal fp_mem_overlap_properties (
+bind vec_unit vec_fp_mem_overlap_formal #(
+    .ClassW(ClassW)
+) fp_mem_overlap_properties (
     .staged_insn(cpush_entry_q[EntryW-1-:32]),
     .tail_is_store(vmem_tail_q.is_store),
     .tail_mask(vmem_tail_q.mask),

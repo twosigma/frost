@@ -144,7 +144,7 @@ admission. The wrapper discards that packet before station allocation
 because the ROB serializer handles the entire operation.
 
 JAL, WFI, MRET, SRET, DRET, and (with `VECTOR=1`) `VTOX`, `VTOF`,
-`VARITH_C`, `VLOAD`, and `VSTORE` have no station (`rs_type == RS_NONE`) and
+`VARITH_C`, `VARITH_M`, `VLOAD`, and `VSTORE` have no station (`rs_type == RS_NONE`) and
 allocate a ROB entry (plus a VMT entry for `VLOAD` and `VSTORE`). JAL is done at allocation, since its link
 address and target are known then. WFI and the xRETs are also done at
 allocation and wait at the ROB head in the serializing FSM (see "Serializing

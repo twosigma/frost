@@ -174,7 +174,7 @@ The FP engine and divider complete on the `FP_ADD` slot; the vector-config unit
 (`vsetvli`, `vsetivli`, `vsetvl`, with the vector unit present) on the `FP_MUL`
 slot; and, with the vector unit, off-head vector-to-scalar completions
 (`vmv.x.s`, `vfmv.f.s`, `vcpop.m`, `vfirst.m`) and head-executed
-`VARITH_C`, `VLOAD`, and `VSTORE` completions on the `FP_DIV` slot, through its
+`VARITH_C`, `VARITH_M`, `VLOAD`, and `VSTORE` completions on the `FP_DIV` slot, through its
 test input, which `cpu_ooo` drives from the vector unit. The FP pipeline also
 completes on `FP_DIV`, whenever that input presents nothing. A completion that loses waits in its
 [`fu_cdb_adapter`](fu_cdb_adapter/README.md) and competes again the next
@@ -231,7 +231,7 @@ faults and SC results.
 | `MUL_RS`   | 4     | MUL/MULW/MULH\*/CLMUL/CLMULH/CLMULR/DIV\*/REM\*, and with `VECTOR=1` `vsetvli`, `vsetivli`, and `vsetvl` |
 | `MEM_RS`   | 8     | All loads and stores (INT and FP), AMO\*, LR.W, LR.D, SC.W, SC.D, FENCE.I, SFENCE.VMA, `cbo.zero`, `cbo.clean`, `cbo.flush`, `cbo.inval`, and `sinval.vma` |
 | `FP_RS`    | 6     | Every F, D, Zfh, and Zfa compute instruction: FADD/FSUB, FMUL, FMA (3-source), FDIV, FSQRT, FMIN/FMAX, FMINM/FMAXM, FEQ/FLT/FLE, FLEQ/FLTQ, FCVT\*, FCVTMOD.W.D, FROUND/FROUNDNX, FLI, FMV.{X.H,H.X,X.W,W.X,X.D,D.X}, FCLASS, FSGNJ\*, and the scalar operand of `VARITH_F` |
-| (none)     | n/a   | JAL, WFI, MRET, SRET, DRET, FENCE, `sfence.w.inval`, `sfence.inval.ir`, and with `VECTOR=1` `VTOX`, `VTOF`, `VARITH_C`, `VLOAD`, and `VSTORE`: ROB (and VMT for `VLOAD`/`VSTORE`) only, no reservation-station entry |
+| (none)     | n/a   | JAL, WFI, MRET, SRET, DRET, FENCE, `sfence.w.inval`, `sfence.inval.ir`, and with `VECTOR=1` `VTOX`, `VTOF`, `VARITH_C`, `VARITH_M`, `VLOAD`, and `VSTORE`: ROB (and VMT for `VLOAD`/`VSTORE`) only, no reservation-station entry |
 
 FENCE.TSO and reserved FENCE modes use the ordinary FENCE store drain.
 FENCE and FENCE.I ignore rd and rs1. FENCE.I also ignores its immediate.

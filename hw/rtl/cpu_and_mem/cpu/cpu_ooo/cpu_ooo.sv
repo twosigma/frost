@@ -1387,9 +1387,7 @@ module cpu_ooo #(
   logic vec_vcfg_in_flight;
   logic [15:0] csr_vec_vl, csr_vec_vstart;
   logic [8:0] csr_vec_vtype;
-  /* verilator lint_off UNUSEDSIGNAL */
   logic [1:0] csr_vec_altfmt;
-  /* verilator lint_on UNUSEDSIGNAL */
   logic vec_varith_commit;
   logic vec_vstore_commit;
   logic vec_vmem_fault_vstart_valid;
@@ -7457,7 +7455,9 @@ module cpu_ooo #(
         ((from_id_to_ex.instruction_operation == riscv_pkg::VARITH) ||
          (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_X) ||
          (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_F) ||
-         (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_C));
+         (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_C) ||
+         (riscv_pkg::ZvvmComputeEnabled &&
+          (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_M)));
     assign vec_alloc_is_vtox = vec_eff_valid &&
         ((from_id_to_ex.instruction_operation == riscv_pkg::VTOX) ||
          (from_id_to_ex.instruction_operation == riscv_pkg::VTOF));
@@ -7543,6 +7543,7 @@ module cpu_ooo #(
         .i_vcfg_commit_valid(vcfg_commit.valid),
         .i_vl(csr_vec_vl),
         .i_vtype(csr_vec_vtype),
+        .i_altfmt(csr_vec_altfmt),
         .i_vstart(csr_vec_vstart),
         .i_vxrm(csr_vec_vxrm),
         .o_vxsat_set(vec_vxsat_set),
@@ -7729,6 +7730,8 @@ module cpu_ooo #(
                           (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_X) ||
                           (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_F) ||
                           (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_C) ||
+                          (riscv_pkg::ZvvmComputeEnabled &&
+                           (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_M)) ||
                           (from_id_to_ex.instruction_operation == riscv_pkg::VTOF))) begin
           p_vec_arith_alloc_ready : assert (vec_arith_ready && vec_tracker_valid);
           p_vec_arith_legality_registered :
@@ -7924,7 +7927,8 @@ module cpu_ooo #(
     assign vec_vtox_commit = 1'b0;
     assign vec_vtox_complete = '0;
     logic unused_no_vec;
-    assign unused_no_vec = &{1'b0, vec_walk_req_ready, vec_walk_resp_valid, vec_lc_req_ready};
+    assign unused_no_vec = &{1'b0, vec_walk_req_ready, vec_walk_resp_valid, vec_lc_req_ready,
+                             csr_vec_altfmt};
   end
 `ifndef SYNTHESIS
   // Completion ownership is checked from physical state, without a timeout or
@@ -7937,7 +7941,7 @@ module cpu_ooo #(
 
   typedef logic [riscv_pkg::ReorderBufferDepth-1:0] completion_owner_mask_t;
   completion_owner_mask_t completion_owner_rs, completion_owner_fu;
-  completion_owner_mask_t completion_owner_mem, completion_owner_vec;
+  completion_owner_mask_t completion_owner_mem, completion_owner_vec, completion_owner_mx;
   completion_owner_mask_t completion_owner_edge, completion_owner_flush;
   completion_owner_mask_t completion_owner_step_drain;
   completion_owner_mask_t completion_owner_all, completion_owner_missing;
@@ -8082,8 +8086,11 @@ module cpu_ooo #(
         completion_owner_vec[gen_vector_unit.u_vec_unit.vtox_tag_q] = 1'b1;
       completion_owner_vec |= completion_packet_owner(vec_vtox_complete);
     end
+    assign completion_owner_mx = riscv_pkg::ZvvmComputeEnabled ?
+        gen_vector_unit.u_vec_unit.head_mx_q : '0;
   end else begin : gen_completion_owner_no_vector
     assign completion_owner_vec = '0;
+    assign completion_owner_mx = '0;
   end
 
   always_comb begin
@@ -8123,6 +8130,11 @@ module cpu_ooo #(
         else
           $error("cpu_ooo: completion owner missing tag=%0d head=%0d head_pc=%016x exception=%0b",
                  t, head_tag, rob_trap_pc, u_tomasulo.u_rob.rob_exception[t]);
+        if (completion_owner_mx[t] && u_tomasulo.u_rob.rob_valid[t] &&
+            !u_tomasulo.u_rob.rob_done[t]) begin
+          p_mx_sole_owner : assert (completion_owner_vec[t] && !completion_owner_rs[t])
+          else $error("cpu_ooo: matrix op tag=%0d has non-exclusive completion ownership", t);
+        end
       end
     end
   end

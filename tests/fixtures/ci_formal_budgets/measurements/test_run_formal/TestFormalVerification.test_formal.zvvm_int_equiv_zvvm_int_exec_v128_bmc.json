@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvvm_int_equiv_zvvm_int_exec_v128_bmc]": {
+    "seconds": 246.01,
+    "source": "local-zvvm-int",
+    "memory_peak_bytes": 10401771520
+  }
+}

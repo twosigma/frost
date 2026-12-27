@@ -20,12 +20,14 @@
 // finishes and flags. The engine is ready exactly when that context store is
 // ready, and stays non-idle through its registered flag pulse. Other engine
 // and memory outputs are free. Numerical arithmetic is checked separately.
-module vec_csr_pending_formal (
+module vec_csr_pending_formal #(
+    parameter int unsigned ClassW = 3
+) (
     input logic i_clk,
     i_rst,
     input logic cpush_valid_q,
     input logic [31:0] staged_insn,
-    input logic [2:0] push_class,
+    input logic [ClassW-1:0] push_class,
     input logic varith_commit_only,
     input logic push,
     pop,
@@ -38,7 +40,7 @@ module vec_csr_pending_formal (
     input logic [1:0] viq_csr_q[8],
     input logic [141:0] viq_q[8],
     input logic viq_fp_overlap_q[8],
-    input logic [2:0] viq_class_q[8],
+    input logic [ClassW-1:0] viq_class_q[8],
     input logic [31:0] viq_rw_mask_q[8],
     viq_wr_mask_q[8],
     input logic [31:0] e_rw_mask,
@@ -164,7 +166,7 @@ module vec_csr_pending_formal (
   always_comb begin
     a_input_boundary : assume (!varith_commit_only);
     if (cpush_valid_q) begin
-      a_fp_class : assume (push_class == 3'b010);
+      a_fp_class : assume (push_class == ClassW'(2));
       a_fp_opcode : assume (staged_insn[6:0] == 7'h57);
       a_fp_form : assume (staged_insn[14:12] == 1 || staged_insn[14:12] == 5);
     end
@@ -242,7 +244,7 @@ module vec_csr_pending_formal (
       if (past_valid && !i_rst)
         p_queue_shape : assert (viq_valid_q[q] == ({1'b0, (3'(q) - head_q)} < count_q));
       if (past_valid && !i_rst && viq_valid_q[q]) begin
-        p_queued_class : assert (viq_csr_q[q] == 2'b10 && viq_class_q[q] == 3'b010);
+        p_queued_class : assert (viq_csr_q[q] == 2'b10 && viq_class_q[q] == ClassW'(2));
         p_queued_overlap :
         assert (viq_fp_overlap_q[q] == (vec_pkg::vector_fp_overlap(
             insn
@@ -263,7 +265,9 @@ module vec_csr_pending_formal (
   end
 endmodule
 
-bind vec_unit vec_csr_pending_formal csr_properties (
+bind vec_unit vec_csr_pending_formal #(
+    .ClassW(ClassW)
+) csr_properties (
     .staged_insn(cpush_entry_q[EntryW-1-:32]),
     .younger_probe(is_younger(
         csr_properties.decode_insn[0+:TagW],

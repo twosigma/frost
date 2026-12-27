@@ -1186,7 +1186,8 @@ package riscv_pkg;
     // Zbkx (crossbar permutations): each element of rs2 selects an element of
     // rs1, and an index past the end of rs1 gives zero.
     XPERM4,                     // Permute nibbles
-    XPERM8                      // Permute bytes
+    XPERM8,                     // Permute bytes
+    VARITH_M                    // Zvvm matrix multiply-accumulate
   } instr_op_e;
 
   // Instruction bit 26, the high bit of a scalar FP instruction's fmt field
@@ -2776,10 +2777,11 @@ package riscv_pkg;
   // Common vtype state exists when any matrix switch is enabled.
   localparam bit ZvvmState = VectorZvvmState || VectorZvvmTile || VectorZvvmInt || VectorZvvmBf16;
   // Implemented datapath mask: bit 0 tile, bit 1 integer multiply, bit 2 BF16 multiply.
-  localparam logic [2:0] ZvvmLanded = 3'b001;
+  localparam logic [2:0] ZvvmLanded = 3'b011;
   localparam bit ZvvmTileEnabled = VectorZvvmTile && ZvvmLanded[0];
   localparam bit ZvvmIntEnabled = VectorZvvmInt && ZvvmLanded[1];
   localparam bit ZvvmBf16Enabled = VectorZvvmBf16 && ZvvmLanded[2];
+  localparam bit ZvvmComputeEnabled = ZvvmIntEnabled || ZvvmBf16Enabled;
 
   // Supported Zvvm lambda code for each legal SEW: 4, 2, 1, 1 -> codes 3, 2, 1, 1.
   function automatic logic [2:0] zvvm_lambda_code(input logic [2:0] vsew);
@@ -2884,7 +2886,9 @@ package riscv_pkg;
     arithmetic = (d.instruction_operation == riscv_pkg::VARITH) ||
         (d.instruction_operation == riscv_pkg::VARITH_X) ||
         (vector_enabled && ((d.instruction_operation == riscv_pkg::VARITH_F) ||
-                            (d.instruction_operation == riscv_pkg::VARITH_C)));
+                            (d.instruction_operation == riscv_pkg::VARITH_C) ||
+                            (ZvvmComputeEnabled &&
+                             (d.instruction_operation == riscv_pkg::VARITH_M))));
     extract_int = d.instruction_operation == riscv_pkg::VTOX;
     extract_fp = vector_enabled && (d.instruction_operation == riscv_pkg::VTOF);
     restart_forbidden =
@@ -4234,7 +4238,9 @@ package riscv_pkg;
           !(sb == 0 || sb == 1 || sb == 3 || sb == 7) ||
           ((da & (nd - 1)) != 0) || ((sa & (nd - 1)) != 0);
     end
-    if (insn[6:0] == 7'h77 || vector_crypto_ok(insn))
+    if (ZvvmComputeEnabled && vector_matrix_ok(insn, ZvvmIntEnabled, ZvvmBf16Enabled))
+      vector_arith_illegal = vector_matrix_illegal(vt, insn, vlen, 1'b0);
+    else if (insn[6:0] == 7'h77 || vector_crypto_ok(insn))
       vector_arith_illegal = vector_crypto_illegal(vt, insn, vlen, vl, vstart);
     else if (vector_fp_ok(insn))
       vector_arith_illegal = vector_fp_illegal(
@@ -4324,10 +4330,11 @@ package riscv_pkg;
 
       // Instructions that don't need RS (dispatch directly to Reorder Buffer).
       // SRET and DRET ride the MRET machinery.
-      // VARITH_C, VLOAD and VSTORE complete from the vector unit at the ROB
-      // head; VTOX and VTOF complete in its off-head path. VARITH_F captures
-      // its scalar operand through FP_RS (above).
+      // VARITH_C, VARITH_M, VLOAD and VSTORE complete from the vector unit at
+      // the ROB head; VTOX and VTOF complete in its off-head path. VARITH_F
+      // captures its scalar operand through FP_RS (above).
       JAL, WFI, MRET, SRET, DRET, VTOX, VTOF, VARITH_C, VLOAD, VSTORE: get_rs_type = RS_NONE;
+      VARITH_M: get_rs_type = ZvvmComputeEnabled ? RS_NONE : RS_INT;
 
       default: get_rs_type = RS_INT;  // Default fallback
     endcase
@@ -4484,6 +4491,7 @@ package riscv_pkg;
         FLI_S, FLI_D, FLI_H, ILLEGAL, FETCH_FAULT, FETCH_PAGE_FAULT, VSETIVLI,
         VARITH, VARITH_F, VARITH_C, VTOX, VTOF, VLOAD, VSTORE:
         uses_int_rs1 = 1'b0;
+        VARITH_M: uses_int_rs1 = !ZvvmComputeEnabled;
         default: uses_int_rs1 = 1'b1;
       endcase
     end

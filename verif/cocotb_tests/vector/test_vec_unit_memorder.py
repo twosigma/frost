@@ -71,7 +71,7 @@ for _p in (_REPO_ROOT, _VERIF_ROOT):
         sys.path.insert(0, _p)
 
 from fpga.common.zvvm import Profile as ZvvmProfile  # noqa: E402
-from models.zvvm_ref import TileWalk, tile_word  # noqa: E402
+from models.zvvm_ref import TileWalk, int_gemm, matrix_word, tile_word  # noqa: E402
 
 BASE = 0x8000_4000
 _LIBM = ctypes.CDLL("libm.so.6")
@@ -156,6 +156,7 @@ CRYPTO = {
     "vsha2ch": ("CH", 0x2E, None),
     "vsha2ms": ("MS", 0x2D, None),
 }
+MATRICES = ("vqmmacc.vv",)
 MASKED = {
     "vredsum": (0, 2),
     "vwredsum": (0x31, 0),
@@ -178,6 +179,8 @@ class Op:
 
     def insn(self) -> int:
         """Return the instruction word."""
+        if self.kind in MATRICES:
+            return matrix_word(self.kind, self.vd, self.vs1, self.vs2)
         if self.kind in CRYPTO:
             _, f6, fixed = CRYPTO[self.kind]
             field = self.vs1 if fixed is None else fixed
@@ -298,6 +301,19 @@ class Reference:
                 data = self.regs[op.vd + g].to_bytes(nbytes, "little")
                 for b in range(nbytes):
                     self.mem[base + b] = data[b]
+        elif op.kind == "vqmmacc.vv":
+            int_gemm(
+                self.regs,
+                self.vlen,
+                self.lmul,
+                4,
+                self.lmul * self.vlen // 32,
+                True,
+                True,
+                op.vs1,
+                op.vs2,
+                op.vd,
+            )
         elif op.kind in CRYPTO:
             model = Model(self.vlen)
             model.regs = self.regs
@@ -773,7 +789,10 @@ class Harness:
                     next_tag = (next_tag + 1) % ROB_DEPTH
                     next_op += 1
             if rob:
-                b.set_state(i_rob_empty=0, i_head_tag=rob[0]["tag"])
+                # Do not expose stale head metadata when the matrix tag is
+                # reused in an empty ROB. Allocation writes it on this edge.
+                first = rob[0]["alloc"] == self.cycle and rob[0]["op"].kind in MATRICES
+                b.set_state(i_rob_empty=int(first), i_head_tag=rob[0]["tag"])
                 head_op = rob[0]["op"]
                 b.set_state(i_rf_read_data=head_op.addr)
             else:
@@ -803,7 +822,9 @@ class Harness:
                 tag = rob[0]["tag"]
                 gen = rob[0]["generation"]
                 assert s["comp"]["exception"] == 0 and tag not in cdb_at
-                if rob[0]["op"].kind in CRYPTO:
+                if rob[0]["op"].kind in MATRICES:
+                    assert s["comp"]["value"] == rob[0]["op"].scalar
+                elif rob[0]["op"].kind in CRYPTO:
                     assert s["comp"]["value"] == rob[0]["op"].insn()
                 else:
                     assert gen in self.plans
@@ -817,10 +838,17 @@ class Harness:
                     )
                 cdb_at[tag] = self.cycle
             # The registered commit bus follows raw retirement by one cycle.
-            # Memory and group crypto require a head completion first.
+            # Memory, crypto and matrix operations need a head completion first.
             if rob:
                 head = rob[0]
-                if head["op"].kind in ("vle", "vleff", "vlse", "vse", *CRYPTO):
+                if head["op"].kind in (
+                    "vle",
+                    "vleff",
+                    "vlse",
+                    "vse",
+                    *CRYPTO,
+                    *MATRICES,
+                ):
                     ok = (
                         head["tag"] in cdb_at
                         and self.cycle - cdb_at[head["tag"]] >= 1

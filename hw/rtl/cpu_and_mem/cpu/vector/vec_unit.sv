@@ -83,9 +83,10 @@ module vec_unit #(
     input  logic                                                 i_commit_exception,
     input  logic                    [                      63:0] i_commit_value,
     input  logic                                                 i_vcfg_commit_valid,
-    // Architectural vl, vtype ({vill, vtype[7:0]}) and vstart
+    // Architectural vl, vtype ({vill, vtype[7:0]}), Zvvm input formats and vstart
     input  logic                    [                      15:0] i_vl,
     input  logic                    [                       8:0] i_vtype,
+    input  logic                    [                       1:0] i_altfmt = 2'b00,
     input  logic                    [                      15:0] i_vstart,
     input  logic                    [                       1:0] i_vxrm,
     output logic                                                 o_vxsat_set,
@@ -187,6 +188,7 @@ module vec_unit #(
   localparam int unsigned Depth = 8;
   localparam int unsigned VlenBytes = VLEN / 8;
   localparam int unsigned ByteBits = $clog2(VlenBytes);
+  localparam int unsigned ClassW = riscv_pkg::ZvvmComputeEnabled ? 4 : 3;
 
   function automatic logic [31:0] vec_grp_mask(input logic [4:0] base, input logic [3:0] cnt);
     logic [31:0] m;
@@ -216,9 +218,10 @@ module vec_unit #(
   // Pre-decoded register-span (2-bit log2 aligned group size) and issue-class
   // metadata for a dispatched vector arithmetic instruction under its tracked
   // vtype:
-  //   {is_crypto, is_fp_exec, is_extra, rd_v0,
-  //    has_vs2, vs2_log2[1:0], has_vs1, vs1_log2[1:0], wr_log2[1:0]}
-  function automatic logic [11:0] vec_arith_meta(input logic [31:0] insn, input logic [8:0] vtype);
+  //   {[is_mx (MSB when ZvvmComputeEnabled),] is_crypto, is_fp_exec, is_extra,
+  //    rd_v0, has_vs2, vs2_log2[1:0], has_vs1, vs1_log2[1:0], wr_log2[1:0]}
+  function automatic logic [8+ClassW:0] vec_arith_meta(input logic [31:0] insn,
+                                                       input logic [8:0] vtype);
     logic [6:0] opc;
     logic [5:0] f6;
     logic [2:0] f3, lmul;
@@ -227,7 +230,8 @@ module vec_unit #(
     logic vm, is_opve, is_iv, is_mv, is_fp, is_whole, is_widen, is_awide, is_ei16;
     logic is_ext, is_scalar_key;
     logic is_int_red, is_fp_red, is_mask_dest, is_smove, no_vs2, has_vs1, rd_v0;
-    logic is_extra, is_fp_exec, is_crypto;
+    logic is_extra, is_fp_exec, is_crypto, is_mx;
+    logic [ClassW-1:0] meta_class;
     logic [1:0] p0, p1, p16, pext, pwhole;
     logic [1:0] wr_log2, vs2_log2, vs1_log2;
     opc  = insn[6:0];
@@ -296,6 +300,8 @@ module vec_unit #(
     is_extra = riscv_pkg::vector_int_exec_ok(insn);
     is_fp_exec = riscv_pkg::vector_fp_ok(insn) && !(f3 == 3'd1 && f6 == 6'h10);
     is_crypto = riscv_pkg::vector_crypto_ok(insn);
+    is_mx =
+        riscv_pkg::vector_matrix_ok(insn, riscv_pkg::ZvvmIntEnabled, riscv_pkg::ZvvmBf16Enabled);
     rd_v0 = !is_opve && !vm;
 
     if (is_whole) wr_log2 = pwhole;
@@ -313,9 +319,22 @@ module vec_unit #(
     else if (is_int_red || is_fp_red) vs1_log2 = 2'd0;
     else vs1_log2 = p0;
 
-    vec_arith_meta = {
-      is_crypto, is_fp_exec, is_extra, rd_v0, !no_vs2, vs2_log2, has_vs1, vs1_log2, wr_log2
-    };
+    if (riscv_pkg::ZvvmComputeEnabled && is_mx) begin
+      wr_log2    = (VLEN == 128) ? 2'd2 : 2'd3;
+      vs2_log2   = p0;
+      vs1_log2   = p0;
+      rd_v0      = 1'b0;
+      no_vs2     = 1'b0;
+      has_vs1    = 1'b1;
+      is_extra   = 1'b0;
+      is_fp_exec = 1'b0;
+      is_crypto  = 1'b0;
+    end
+
+    meta_class = '0;
+    meta_class[2:0] = {is_crypto, is_fp_exec, is_extra};
+    if (riscv_pkg::ZvvmComputeEnabled) meta_class[ClassW-1] = is_mx;
+    vec_arith_meta = {meta_class, rd_v0, !no_vs2, vs2_log2, has_vs1, vs1_log2, wr_log2};
   endfunction
 
   localparam int unsigned RobDepth = riscv_pkg::ReorderBufferDepth;
@@ -336,9 +355,10 @@ module vec_unit #(
   logic [4:0] rob_vd_q[RobDepth];
   logic [1:0] rob_wlog2_q[RobDepth];
   // Packed commit-time VIQ metadata per ROB tag (single read port at i_commit_tag):
-  //   {vs2[4:0], vs1[4:0], class[2:0], rd_v0, has_vs2, vs2_log2[1:0], has_vs1, vs1_log2[1:0]}
-  logic [19:0] rob_meta_q[RobDepth];
-  logic [RobDepth-1:0] is_varith_q, head_xs_q, is_vmem_q;
+  //   {vs2[4:0], vs1[4:0], class[ClassW-1:0], rd_v0, has_vs2, vs2_log2[1:0],
+  //    has_vs1, vs1_log2[1:0]}
+  logic [16+ClassW:0] rob_meta_q[RobDepth];
+  logic [RobDepth-1:0] is_varith_q, head_xs_q, head_mx_q, is_vmem_q;
   logic [RobDepth-1:0] vtox_retire_q, ov_pend_q;
   logic [RobDepth-1:0] rob_vwrite_q, rob_vload_q, rob_wr_v0_q, rob_vl_chg_q;
   logic vtox_done, ov_done, ov_accept;
@@ -385,8 +405,8 @@ module vec_unit #(
     if (i_alloc_2) alloc_q_2_tag <= i_alloc_tag_2;
   end
 
-  logic [11:0] alloc_meta;
-  logic [ 2:0] alloc_class;
+  logic [8+ClassW:0] alloc_meta;
+  logic [ClassW-1:0] alloc_class;
   logic alloc_rd_v0, alloc_has_vs2, alloc_has_vs1, alloc_wr_v0;
   logic [1:0] alloc_vs2_log2, alloc_vs1_log2, alloc_wlog2;
   logic alloc_q_live;
@@ -425,6 +445,27 @@ module vec_unit #(
     end
   end
 
+  logic alloc_is_mx;
+  assign alloc_is_mx = riscv_pkg::ZvvmComputeEnabled && i_alloc_is_varith &&
+      riscv_pkg::vector_matrix_ok(
+      i_alloc_insn, riscv_pkg::ZvvmIntEnabled, riscv_pkg::ZvvmBf16Enabled
+  );
+  if (riscv_pkg::ZvvmComputeEnabled) begin : gen_head_mx
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        head_mx_q <= '0;
+      end else begin
+        if (vtox_done) head_mx_q[vtox_tag_q] <= 1'b0;
+        if (i_alloc) head_mx_q[i_alloc_tag] <= alloc_is_mx;
+        if (i_alloc_2) head_mx_q[i_alloc_tag_2] <= 1'b0;
+      end
+    end
+  end else begin : gen_no_head_mx
+    assign head_mx_q = '0;
+    logic unused_altfmt;
+    assign unused_altfmt = &{1'b0, i_altfmt, alloc_is_mx};
+  end
+
   // Direct head-visible per-ROB-tag tables (unchanged from allocation cycle).
   always_ff @(posedge i_clk) begin
     if (i_alloc) begin
@@ -441,7 +482,7 @@ module vec_unit #(
       if (vhead_cdb_done_q) is_vmem_q[vhead_cdb_done_tag_q] <= 1'b0;
       if (i_alloc) begin
         head_xs_q[i_alloc_tag] <= i_alloc_is_vfscalar ||
-            (i_alloc_is_varith && (i_alloc_insn[6:0] == riscv_pkg::OPC_OP_VE));
+            (i_alloc_is_varith && (i_alloc_insn[6:0] == riscv_pkg::OPC_OP_VE)) || alloc_is_mx;
         is_vmem_q[i_alloc_tag] <= i_alloc_is_vmem;
       end
       if (i_alloc_2) begin
@@ -723,7 +764,7 @@ module vec_unit #(
   // and register masks for pipelined issue and engine-vs-VMU overlap.
   localparam int unsigned EntryW = 32 + 64 + 16 + 9 + 16 + 2 + 3;
   logic [EntryW-1:0] viq_q[Depth];
-  logic [2:0] viq_class_q[Depth];
+  logic [ClassW-1:0] viq_class_q[Depth];
   logic [31:0] viq_rw_mask_q[Depth], viq_wr_mask_q[Depth];
   logic [Depth-1:0] viq_valid_q;
   logic [$clog2(Depth)-1:0] head_q, tail_q;
@@ -772,16 +813,17 @@ module vec_unit #(
   logic [8:0] e_vtype;
   logic [1:0] e_vxrm;
   logic [2:0] e_frm;
-  logic [2:0] e_class;
-  logic e_is_extra, e_is_fp, e_is_crypto, e_is_grp_alu;
+  logic [ClassW-1:0] e_class;
+  logic e_is_extra, e_is_fp, e_is_crypto, e_is_mx, e_is_grp_alu;
   logic [31:0] e_rw_mask, e_wr_mask;
   logic [31:0] head_rw_mask_q, head_wr_mask_q, head_src_mask_q;
   logic [$clog2(Depth)-1:0] following_head;
   assign following_head = head_q + 1'b1;
   assign {e_insn, e_scalar, e_vl, e_vtype, e_vstart, e_vxrm, e_frm} = viq_q[head_q];
   assign e_class = viq_class_q[head_q];
-  assign {e_is_crypto, e_is_fp, e_is_extra} = e_class;
-  assign e_is_grp_alu = (e_class == 3'b000);
+  assign {e_is_crypto, e_is_fp, e_is_extra} = e_class[2:0];
+  assign e_is_mx = riscv_pkg::ZvvmComputeEnabled ? e_class[ClassW-1] : 1'b0;
+  assign e_is_grp_alu = (e_class == '0);
   assign e_rw_mask = head_rw_mask_q;
   assign e_wr_mask = head_wr_mask_q;
 
@@ -795,7 +837,7 @@ module vec_unit #(
   logic [EntryW-1:0] cpush_entry_q;
   logic [4:0] cpush_vd_q;
   logic [1:0] cpush_wlog2_q;
-  logic [19:0] cpush_meta_q;
+  logic [16+ClassW:0] cpush_meta_q;
 
   always_ff @(posedge i_clk) begin
     if (i_rst) cpush_valid_q <= 1'b0;
@@ -822,7 +864,7 @@ module vec_unit #(
   end
 
   logic [4:0] push_vs2, push_vs1;
-  logic [2:0] push_class;
+  logic [ClassW-1:0] push_class;
   logic push_rd_v0, push_has_vs2, push_has_vs1;
   logic [1:0] push_vs2_log2, push_vs1_log2;
   logic [31:0] push_wr_mask, push_rd_mask;
@@ -835,7 +877,8 @@ module vec_unit #(
       push_vs1, push_vs1_log2
   ) : 32'd0) | {31'd0, push_rd_v0};
 
-  logic pop_grp, pop_non_grp_base, pop_int_exec, pop_fp_exec, pop_crypto_exec, pop_non_grp;
+  logic pop_grp, pop_non_grp_base, pop_int_exec, pop_fp_exec, pop_crypto_exec, pop_mx_exec;
+  logic pop_non_grp;
   localparam int unsigned MulDrain = 10;
 
   // Predecode a possible stream successor at VIQ insertion. Explicit
@@ -888,15 +931,15 @@ module vec_unit #(
     eligible = Pair && insn[6:0] == riscv_pkg::OPC_OP_V && insn[25] && !vtype[8] && start == 0 &&
         !riscv_pkg::vector_bf16(insn);
     full32 = vtype[5:0] == 6'b010_010 && vl == 32;
-    push_pair.dot = eligible && push_class == 3'b001 && full32 && f3 == 6 &&
+    push_pair.dot = eligible && push_class == ClassW'(3'b001) && full32 && f3 == 6 &&
         (f6 == 6'h2c || f6 == 6'h2e) && push_stream.valid && push_stream.mul &&
         push_stream.late_z_mac && !push_stream.wide;
-    push_pair.cvt = eligible && push_class == 3'b010 && full32 && f3 == 1 && f6 == 6'h12 &&
+    push_pair.cvt = eligible && push_class == ClassW'(3'b010) && full32 && f3 == 1 && f6 == 6'h12 &&
         insn[19:15] == 5'd3;
-    push_pair.fma = eligible && push_class == 3'b010 && full32 && f3 == 1 && f6 == 6'h2c;
-    push_pair.scale = eligible && push_class == 3'b010 && vtype[5:0] == 6'b001_001 && vl == 32 &&
-        f3 == 5 && f6 == 6'h38;
-    push_pair.grp = eligible && push_class == 3'b000 &&
+    push_pair.fma = eligible && push_class == ClassW'(3'b010) && full32 && f3 == 1 && f6 == 6'h2c;
+    push_pair.scale = eligible && push_class == ClassW'(3'b010) && vtype[5:0] == 6'b001_001 &&
+        vl == 32 && f3 == 5 && f6 == 6'h38;
+    push_pair.grp = eligible && push_class == ClassW'(3'b000) &&
         ((vtype[5:0] == 6'b000_010 && vl == 128 && f3 == 3 && (f6 == 6'h09 || f6 == 6'h29)) ||
          (full32 && f3 == 4 && f6 == 6'h17 && insn[24:20] == 0));
   end
@@ -1129,12 +1172,12 @@ module vec_unit #(
         allow_join_q <= 1'b0;
         allow_peer_q <= 1'b0;
       end else begin
-        if (pop_int_exec || pop_crypto_exec) aux_res_valid_q <= 1'b1;
+        if (pop_int_exec || pop_crypto_exec || pop_mx_exec) aux_res_valid_q <= 1'b1;
         else if (aux_idle && crypto_idle) aux_res_valid_q <= 1'b0;
         if (pop_int_exec)
           dot_owned_q <= head_pair.dot &&
               (dot_owned_q || (aux_idle && crypto_idle && tail_wr == '0));
-        else if (pop_crypto_exec || aux_idle) dot_owned_q <= 1'b0;
+        else if (pop_crypto_exec || pop_mx_exec || aux_idle) dot_owned_q <= 1'b0;
         pair_fp_q <= join_fp || (pair_fp_q && !fp_idle);
         // A pop invalidates both verdicts, including when an arriving
         // instruction replaces the last entry.
@@ -1203,7 +1246,9 @@ module vec_unit #(
   assign pop_fp_exec = solo_fp_pop || join_fp;
   assign pop_crypto_exec = pop_non_grp_base && e_is_crypto && !pair_fp_q &&
       (eng_idle || (eng_crypto_stream_ready && crypto_clear_q));
-  assign pop_non_grp = pop_int_exec || pop_fp_exec || pop_crypto_exec;
+  assign pop_mx_exec = riscv_pkg::ZvvmComputeEnabled && pop_non_grp_base && e_is_mx &&
+      !pair_fp_q && eng_idle;
+  assign pop_non_grp = pop_int_exec || pop_fp_exec || pop_crypto_exec || pop_mx_exec;
   assign pop = pop_grp || pop_non_grp;
   // Select the next head's masks before the final read hazard resolves.
   // The issue decision gates the register enable only. An insertion into
@@ -1240,7 +1285,7 @@ module vec_unit #(
     end
     // With port sharing an FP issue leaves the integer reservations alone.
     // The contexts in the FP executor reserve its own registers.
-    if (pop_int_exec || pop_crypto_exec || (!Pair && pop_fp_exec)) begin
+    if (pop_int_exec || pop_crypto_exec || pop_mx_exec || (!Pair && pop_fp_exec)) begin
       non_grp_wr_mask_q <= pop_fp_exec ? 32'd0 : e_wr_mask;
       non_grp_rw_mask_q <= pop_fp_exec ? 32'd0 : e_rw_mask;
     end else if (crypto_read_done) begin
@@ -1295,7 +1340,8 @@ module vec_unit #(
   // Register reservations of retired vector arithmetic that has left the
   // queue. The engine exports the group pipeline's pending writes and reads
   // and the live FP context masks. The MAC owner retains its sources
-  // until replacement or idle. Integer streams keep their writes in
+  // until replacement or idle. A matrix operation retains all of A, B
+  // and C until idle. Integer streams keep their writes in
   // non_grp_wr_mask_q until replacement or idle; streamable crypto moves
   // its destination ownership into tail_wr_q[2..9] (or tail_wr_q[0..9] for
   // VLEN=128 split SHA-512) on the last VRF read.
@@ -1353,6 +1399,7 @@ module vec_unit #(
       .i_fp_prepare         (fp_prepare),
       .i_fp_overlap         (viq_fp_overlap_q[head_q]),
       .i_crypto_valid       (pop_crypto_exec),
+      .i_mx_valid           (pop_mx_exec),
       .i_fp_join            (join_fp),
       .i_pair_fp            (pair_fp_q),
       .o_aux_idle           (aux_idle),
@@ -1452,7 +1499,7 @@ module vec_unit #(
   // A dispatch fault owns no VIQ slot. Keep its original drain before
   // completing the precise exception, even with a full issue queue.
   assign group_head = head_uses_viq_q[i_head_tag] &&
-      insn_q[i_head_tag][6:0] == riscv_pkg::OPC_OP_VE;
+      ((insn_q[i_head_tag][6:0] == riscv_pkg::OPC_OP_VE) || head_mx_q[i_head_tag]);
   assign vtox_backend_ready = (vec_backend_idle_q || group_head) &&
       !o_vmem_head_shield && !i_csr_wb_pending;
   assign xs_start = !i_rob_empty && head_xs_q[i_head_tag] && i_head_safe && vtox_backend_ready;
@@ -1502,16 +1549,21 @@ module vec_unit #(
         if (xs_start) begin
           fp_read_q <= insn_q[i_head_tag][14:12] == 3'b101;
           xs <= group_fast ? X_OUT : X_WAIT;
-          if (group_fast) group_bounds_fault_q <= |i_vl[1:0];
+          if (group_fast) begin
+            group_bounds_fault_q <= head_mx_q[i_head_tag] ? riscv_pkg::matrix_head_illegal(
+                insn_q[i_head_tag], i_vl[2:0], i_vtype[1:0], 1'b0, i_altfmt) : |i_vl[1:0];
+          end
         end
         X_WAIT: begin
           if (xwait_q == 2'd1) begin
-            group_bounds_fault_q <= riscv_pkg::vector_partial_group(
+            group_bounds_fault_q <= head_mx_q[vtox_tag_q] ? riscv_pkg::matrix_head_illegal(
+                xi, i_vl[2:0], i_vtype[1:0], |i_vstart, i_altfmt
+            ) : riscv_pkg::vector_partial_group(
                 xi[6:0], i_vl[1:0], i_vstart[1:0]
             );
             if (vtox_backend_ready && !i_rob_empty && i_head_tag == vtox_tag_q && i_head_safe) begin
-              // Element groups need only the architectural bounds at the head.
-              xs <= (xi[6:0] == riscv_pkg::OPC_OP_VE) ? X_OUT : X_FP_RD;
+              // Element groups and matrix ops need only architectural state at the head.
+              xs <= ((xi[6:0] == riscv_pkg::OPC_OP_VE) || head_mx_q[vtox_tag_q]) ? X_OUT : X_FP_RD;
             end else begin
               xs        <= X_IDLE;
               fp_read_q <= 1'b0;
@@ -1537,11 +1589,12 @@ module vec_unit #(
         vtox_tag_q     <= i_head_tag;
         fp_read_addr_q <= insn_q[i_head_tag][19:15];
         xwait_q        <= '0;
-        if (group_fast) xres_q <= 64'(insn_q[i_head_tag]);
+        if (group_fast)
+          xres_q <= head_mx_q[i_head_tag] ? {62'b0, i_altfmt} : 64'(insn_q[i_head_tag]);
       end
       X_WAIT: begin
         xwait_q <= xwait_q + 2'd1;
-        if (xwait_q == 2'd1) xres_q <= 64'(xi);
+        if (xwait_q == 2'd1) xres_q <= head_mx_q[vtox_tag_q] ? {62'b0, i_altfmt} : 64'(xi);
       end
       X_FP_RD: xres_q <= i_fp_read_data;
       default: ;
@@ -2333,7 +2386,7 @@ module vec_unit #(
          crypto_next.valid && !crypto_clear_q) ||
         (e_is_fp && pmu_fp_conflict && (!pair_fp_q || peer_hit != '0));
     pmu_port_q <= issued_non_grp_q || (e_is_grp_alu && pmu_cmp) ||
-        (|(pmu_busy & ~{e_class, e_is_grp_alu}));
+        (|(pmu_busy & ~{e_is_crypto, e_is_fp, e_is_extra, e_is_grp_alu}));
     pmu_denied_q <= |({vmu_xr_req, vhead_vrf_read_req, ov_port4_req} & ~port4_grant);
 
     pmu_sample_q[0] <= !vec_backend_idle || pmu_head_active ||
@@ -2384,16 +2437,43 @@ module vec_unit #(
   // engine trusts that second sample to be whole element groups.
   logic x_group_sampled_q;
   logic [15:0] x_group_vl_q, x_group_vstart_q;
+  logic [1:0] x_group_altfmt_q;
   always @(posedge i_clk) begin
     if (i_rst) x_group_sampled_q <= 1'b0;
     else if (xs == X_IDLE && xs_start && group_fast) begin
       x_group_sampled_q <= 1'b1;
       x_group_vl_q <= i_vl;
       x_group_vstart_q <= '0;
-    end else if (xs == X_WAIT && xwait_q == 2'd1 && xi[6:0] == riscv_pkg::OPC_OP_VE) begin
+      x_group_altfmt_q <= i_altfmt;
+    end else if (xs == X_WAIT && xwait_q == 2'd1 &&
+                 ((xi[6:0] == riscv_pkg::OPC_OP_VE) || head_mx_q[vtox_tag_q])) begin
       x_group_sampled_q <= 1'b1;
       x_group_vl_q <= i_vl;
       x_group_vstart_q <= i_vstart;
+      x_group_altfmt_q <= i_altfmt;
+    end
+  end
+  // Build the matrix footprints independently of the dispatch and VIQ
+  // metadata. The destination holds old C as well as the final result.
+  if (riscv_pkg::ZvvmComputeEnabled) begin : gen_mx_reservation_check
+    logic [31:0] c_mask_q, ab_mask_q;
+    always @(posedge i_clk) begin
+      if (x_reset_seen_q && !i_rst && pop_mx_exec) begin
+        logic [31:0] group_mask, c_mask, ab_mask;
+        group_mask = (32'd1 << (1 << e_vtype[1:0])) - 1;
+        c_mask = ((32'd1 << (VLEN / 32)) - 1) << e_insn[11:7];
+        ab_mask = (group_mask << e_insn[19:15]) | (group_mask << e_insn[24:20]);
+        p_mx_exclusive_issue : assert (eng_idle && !pair_fp_q && !join_fp);
+        p_mx_footprint : assert (e_wr_mask == c_mask && e_rw_mask == (ab_mask | c_mask));
+        c_mask_q  <= c_mask;
+        ab_mask_q <= ab_mask;
+      end
+      if (x_reset_seen_q && !i_rst && u_engine.mx_busy_q) begin
+        p_mx_keep_c : assert ((arith_res_wr & c_mask_q) == c_mask_q);
+        p_mx_keep_ab : assert ((arith_res_rd & ab_mask_q) == ab_mask_q);
+        p_mx_no_join : assert (!pair_fp_q && !dot_owned_q && !pop);
+        p_mx_write_reserved : assert (!u_engine.mx_we || c_mask_q[u_engine.mx_waddr]);
+      end
     end
   end
   // The registers of live loads that are older than the queue head, and of
@@ -2435,6 +2515,27 @@ module vec_unit #(
               i_vstart,
               x_group_vl_q,
               x_group_vstart_q
+          );
+      end
+      if (varith_commit_only && riscv_pkg::ZvvmComputeEnabled && riscv_pkg::vector_matrix_ok(
+              insn_q[i_commit_tag], riscv_pkg::ZvvmIntEnabled, riscv_pkg::ZvvmBf16Enabled
+          )) begin
+        assert (!riscv_pkg::matrix_head_illegal(
+            insn_q[i_commit_tag], i_vl[2:0], i_vtype[1:0], |i_vstart, i_altfmt
+        ))
+        else
+          $error(
+              "vec_unit: matrix op queued with illegal head state vl %0d, vstart %0d, altfmt %0b",
+              i_vl,
+              i_vstart,
+              i_altfmt
+          );
+        assert (x_group_sampled_q && i_vl == x_group_vl_q && i_vstart == x_group_vstart_q &&
+                i_altfmt == x_group_altfmt_q && i_commit_value == {62'b0, x_group_altfmt_q})
+        else
+          $error(
+              "vec_unit: matrix op state drifted between head check and commit (tag %0d)",
+              i_commit_tag
           );
       end
       assert (!(push && (count_q == ($clog2(Depth) + 1)'(Depth))))
@@ -2496,10 +2597,10 @@ module vec_unit #(
       assert (count_q == 0 || (head_src_mask_q == viq_src_mask_q[head_q]))
       else $error("vec_unit: registered head source mask disagreed with viq_src_mask_q[head_q]");
       assert (!u_engine.aux_we || arith_res_wr[u_engine.aux_waddr])
-      else $error("vec_unit: unreserved integer write");
+      else $error("vec_unit: unreserved auxiliary write");
       assert (!(stream_read_done && !active_stream_q.mul && |tail_wr_q[0]))
       else $error("vec_unit: product and reduction scheduled for the same write edge");
-      assert ($onehot0({pop_grp, pop_int_exec, pop_fp_exec, pop_crypto_exec}))
+      assert ($onehot0({pop_grp, pop_int_exec, pop_fp_exec, pop_crypto_exec, pop_mx_exec}))
       else $error("vec_unit: multiple engine issue pulses active at once");
       assert (pair_fp_q || u_engine.fp_idle ||
               (pop == pop_fp_exec && (load_head_masks && head_from_push) == fp_head_from_push))
@@ -2513,6 +2614,7 @@ module vec_unit #(
             backend_wr_mask_q
         );
       if (xs == X_OUT && xi[6:0] == riscv_pkg::OPC_OP_VE) assert (xres_q == 64'(xi));
+      if (xs == X_OUT && head_mx_q[vtox_tag_q]) assert (xres_q == {62'b0, x_group_altfmt_q});
       assert (!(vhead_complete.valid && vtox_only_complete.valid));
       // Distinct owners may finish together; no completion can be dropped.
       assert (!(zero_vmt_done_valid && vmu_vmt_done_valid) ||
@@ -2565,7 +2667,8 @@ module vec_unit #(
       if (x_reset_seen_q && !i_rst) begin
         if (pair_fp_q) begin
           p_pair_no_fp_issue :
-          assert (!pop_fp_exec && !fp_prepare && !fp_head_from_push && !pop_crypto_exec);
+          assert (!pop_fp_exec && !fp_prepare && !fp_head_from_push && !pop_crypto_exec &&
+                  !pop_mx_exec);
           p_pair_query :
           assert (u_engine.i_fp_rw_mask == pair_rw_q && u_engine.i_fp_wr_mask == pair_wr_q);
           p_pair_peer :

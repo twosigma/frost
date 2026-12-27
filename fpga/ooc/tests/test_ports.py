@@ -65,7 +65,7 @@ def test_primary_shells(receiver):
             overrides += len(inst["parameters"])
             instances += 1
     assert (ports, instances) == (
-        1133
+        1134
         + 4 * int(f.has_keys)
         + int(f.has_vector_events)
         + 3 * int(f.has_uncached_pbmt),

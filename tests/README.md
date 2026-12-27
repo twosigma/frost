@@ -9570,3 +9570,18 @@ straight-line program with a separate software interrupt and debug halt in
 each observed operation state. Both handlers switch vector configuration
 and restore the interrupted state. The checks compare the resume PC,
 memory results and vector CSRs with an uninterrupted execution.
+
+`vec_matrix_exec_v128` and `vec_matrix_exec_v256` check int4, int8 and
+int16 against the integer reference. The corresponding `vec_matrix_engine`
+and `vec_matrix_unit` configurations cover shared register ports, head
+legality, format capture and dependencies on the last accumulator register.
+The memory ordering case compares loads and stores around matrix issue
+with an in-order register and memory model. It also checks that a disjoint
+load can write its result while the matrix unit owns its operands.
+The `_off_v256` executor and engine checks exercise disabled configurations.
+`zvvm_int_equiv` proves the arithmetic lanes and the two stages of the
+production `vec_matrix_int_reduce` with independent products in all four
+positions. CI checks the VLEN 128 executor schedule with independent C rows.
+The VLEN 256 partitions and covers are available by name.
+The unit tests hold the completion port and flush at each clock before
+and after retirement, then read every accumulator register.

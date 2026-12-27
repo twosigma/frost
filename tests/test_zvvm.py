@@ -238,7 +238,7 @@ def test_complete_option_acceptance_oracle() -> None:
 
 def test_profile_and_vtype_conversion() -> None:
     """Validate Profile rules, defaults, non-publication, and vtype helpers."""
-    assert LANDED_MASK == 0b001
+    assert LANDED_MASK == 0b011
     for switch in SWITCHES:
         for bad in ("", "true", "-1", "2", "01"):
             with pytest.raises(ValueError):
@@ -252,22 +252,32 @@ def test_profile_and_vtype_conversion() -> None:
     assert default.expected_vtype(0x10) == 0x10
     assert default.expected_vtype(0x10, vill=True) == VILL
 
-    # VLEN 512 builds cleanly with all switches 0, and rejects STATE=1 or TILE=1.
+    # VLEN 512 builds cleanly with all switches 0, and rejects any enabled extension.
     p512 = Profile(vlen=512)
     assert not p512.has_state
-    for kw in ({"state": True}, {"tile": True}):
+    for kw in ({"state": True}, {"tile": True}, {"integer": True}):
         with pytest.raises(ValueError, match="VLEN 128 or 256"):
             Profile(vlen=512, **kw)
         with pytest.raises(ValueError, match="VECTOR=1"):
             Profile(vector=False, vlen=256, **kw)
 
-    # Unimplemented matrix-multiply datapaths are rejected when LANDED_MASK is 0b001.
-    for kw, msg in (
-        ({"integer": True}, "integer matrix multiply datapath"),
-        ({"bf16": True}, "BF16 matrix multiply datapath"),
-    ):
+    for kw, msg in (({"bf16": True}, "BF16 matrix multiply datapath"),):
         with pytest.raises(ValueError, match=msg):
             Profile(**kw)
+    assert not elaboration_oracle(
+        vlen=256, vector=1, landed_mask=0b000, zvvm_int=1
+    ).accepted
+    for vlen in (128, 256):
+        int_prof = Profile.from_env({"FROST_VECTOR_ZVVM_INT": "1"}, vlen=vlen)
+        assert int_prof.has_state and int_prof.integer
+        assert not int_prof.tile and not int_prof.bf16
+        assert int_prof.enabled == ("zvvi16i32mm", "zvvi8i32mm", "zvvi4i32mm")
+        assert int_prof.published == ()
+        assert int_prof.decoded_forms == INT_FORMS
+    with pytest.raises(ValueError, match="VLEN 128 or 256"):
+        Profile(integer=True, vlen=512)
+    with pytest.raises(ValueError, match="VECTOR=1"):
+        Profile(integer=True, vector=False, vlen=256)
 
     # State-only and tile-enabled profiles are accepted at VLEN 128 and 256.
     for vlen in (128, 256):
@@ -841,7 +851,6 @@ def test_zvvm_runner_rejects_conflicting_and_illegal_overrides(
         monkeypatch.delenv("FROST_VECTOR_ZVVM_TILE", raising=False)
 
         for switch, msg in (
-            ("FROST_VECTOR_ZVVM_INT", "integer matrix multiply datapath"),
             ("FROST_VECTOR_ZVVM_BF16", "BF16 matrix multiply datapath"),
         ):
             monkeypatch.setenv(switch, "1")
@@ -1034,6 +1043,8 @@ def _zvvm_elaboration_results(
         (["-GVECTOR=1", "-GVLEN=256", "-DFROST_VECTOR_ZVVM_STATE=1"], True, ""),
         (["-GVECTOR=1", "-GVLEN=128", "-DFROST_VECTOR_ZVVM_TILE=1"], True, ""),
         (["-GVECTOR=1", "-GVLEN=256", "-DFROST_VECTOR_ZVVM_TILE=1"], True, ""),
+        (["-GVECTOR=1", "-GVLEN=128", "-DFROST_VECTOR_ZVVM_INT=1"], True, ""),
+        (["-GVECTOR=1", "-GVLEN=256", "-DFROST_VECTOR_ZVVM_INT=1"], True, ""),
         (
             ["-GVECTOR=0", "-GVLEN=256", "-DFROST_VECTOR_ZVVM_TILE=1"],
             False,
@@ -1043,11 +1054,6 @@ def _zvvm_elaboration_results(
             ["-GVECTOR=1", "-GVLEN=512", "-DFROST_VECTOR_ZVVM_TILE=1"],
             False,
             "requires VLEN 128 or 256",
-        ),
-        (
-            ["-GVECTOR=1", "-GVLEN=256", "-DFROST_VECTOR_ZVVM_INT=1"],
-            False,
-            "integer matrix multiply datapath",
         ),
         (
             ["-GVECTOR=1", "-GVLEN=256", "-DFROST_VECTOR_ZVVM_BF16=1"],
@@ -1060,7 +1066,17 @@ def _zvvm_elaboration_results(
             "requires VECTOR=1",
         ),
         (
+            ["-GVECTOR=0", "-GVLEN=256", "-DFROST_VECTOR_ZVVM_INT=1"],
+            False,
+            "requires VECTOR=1",
+        ),
+        (
             ["-GVECTOR=1", "-GVLEN=512", "-DFROST_VECTOR_ZVVM_STATE=1"],
+            False,
+            "requires VLEN 128 or 256",
+        ),
+        (
+            ["-GVECTOR=1", "-GVLEN=512", "-DFROST_VECTOR_ZVVM_INT=1"],
             False,
             "requires VLEN 128 or 256",
         ),
@@ -1077,7 +1093,7 @@ def test_cpu_ooo_zvvm_elaboration_guards(
     expect_ok: bool,
     match_text: str,
 ) -> None:
-    """Verify cpu_ooo accepts legal Zvvm configurations and stops with $fatal on illegal ones."""
+    """Verify cpu_ooo accepts legal Zvvm configurations and rejects invalid ones at elaboration."""
     returncode, output = _zvvm_elaboration_results[tuple(flags)]
     if expect_ok:
         assert returncode == 0, output[-4000:]

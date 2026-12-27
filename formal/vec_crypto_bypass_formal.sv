@@ -612,7 +612,8 @@ module vec_crypto_bypass_formal #(
     always @(posedge clk) begin
       aligned <= rst ? 0 : {aligned[2:0], token[2]};
       if (!rst) begin
-        assert (!viq.pop_grp && !viq.pop_int_exec && !viq.pop_fp_exec && !viq.fp_candidate);
+        assert (!viq.pop_grp && !viq.pop_int_exec && !viq.pop_fp_exec && !viq.pop_mx_exec &&
+            !viq.fp_candidate);
         assert (!viq.vmu_cmd_valid && !viq.vmem_desc_valid_q && !viq.xw_en);
         assert (viq.is_vmem_q == '0);
       end

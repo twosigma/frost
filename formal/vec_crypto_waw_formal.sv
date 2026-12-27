@@ -535,7 +535,8 @@ module vec_crypto_waw_formal #(
       al_op[0] <= op_pipe[2];
       for (int i = 1; i < 4; i++) al_op[i] <= al_op[i-1];
       if (!rst) begin
-        assert (!viq.pop_grp && !viq.pop_int_exec && !viq.pop_fp_exec && !viq.fp_candidate);
+        assert (!viq.pop_grp && !viq.pop_int_exec && !viq.pop_fp_exec && !viq.pop_mx_exec &&
+            !viq.fp_candidate);
         assert (!viq.vmu_cmd_valid && !viq.vmem_desc_valid_q && !viq.xw_en);
         assert (viq.is_vmem_q == '0);
       end

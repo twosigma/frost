@@ -5383,6 +5383,87 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for vlen in (128, 256)
     },
+    **{
+        f"vec_matrix_exec_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_matrix_int",
+            hdl_toplevel_module="vec_matrix_exec",
+            description=(
+                f"Standalone Zvvm integer matrix multiply sweep at VLEN {vlen}; CLI-only"
+            ),
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-GINT_EN=1",
+                "-GBF16_EN=0",
+            ),
+            required_cases=("integer_matrix_sweep",),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256)
+    },
+    "vec_matrix_exec_off_v256": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_matrix_int",
+        hdl_toplevel_module="vec_matrix_exec",
+        description="Standalone vec_matrix_exec disabled stub check at VLEN 256; CLI-only",
+        verilator_extra_args=(
+            "--assert",
+            "-GVLEN=256",
+            "-GINT_EN=0",
+            "-GBF16_EN=0",
+        ),
+        extra_env=(("FROST_MATRIX_INT_EN", "0"),),
+        required_cases=("integer_matrix_sweep",),
+        include_in_pytest=False,
+    ),
+    **{
+        f"vec_matrix_engine_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_matrix_engine",
+            hdl_toplevel_module="vec_engine",
+            description=(
+                f"Zvvm integer matrix multiply interleaved with ALU and mul in vec_engine at VLEN {vlen}; CLI-only"
+            ),
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-DFROST_VECTOR_ZVVM_INT=1",
+            ),
+            required_cases=("vec_engine_matrix_integration",),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256)
+    },
+    "vec_matrix_engine_off_v256": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_matrix_engine",
+        hdl_toplevel_module="vec_engine",
+        description="Zvvm integer matrix off-mode trap and baseline ALU check in vec_engine at VLEN 256; CLI-only",
+        verilator_extra_args=(
+            "--assert",
+            "-GVLEN=256",
+            "-DFROST_VECTOR_ZVVM_INT=0",
+        ),
+        required_cases=("vec_engine_matrix_integration",),
+        include_in_pytest=False,
+    ),
+    **{
+        f"vec_matrix_unit_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_matrix_unit",
+            hdl_toplevel_module="vec_unit",
+            description=(
+                f"Zvvm integer matrix head service, traps, altfmt capture and C-tile reservation and memory ordering in vec_unit at VLEN {vlen}; CLI-only"
+            ),
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-DFROST_VECTOR_ZVVM_INT=1",
+            ),
+            required_cases=(
+                "vec_unit_matrix_flow_and_hazards",
+                "vec_unit_matrix_memory_order",
+            ),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256)
+    },
     "vec_div_lane": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_div_lane",
         hdl_toplevel_module="vec_div_lane",
@@ -9324,6 +9405,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "-GVECTOR=1",
                 f"-GVLEN={vlen}",
                 "-DFROST_VECTOR_ZVVM_TILE=1",
+                "-DFROST_VECTOR_ZVVM_INT=1",
                 "-GENABLE_COHERENCE=1",
                 "-GENABLE_CACHED_TIER=1",
                 "-GCACHE_NORMAL_MEMORY=1",

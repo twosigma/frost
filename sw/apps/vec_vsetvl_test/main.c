@@ -490,9 +490,11 @@ int main(void)
         check(label " epc", g_epc, pc);                                                            \
         check(label " tval", g_tval, (unsigned long) (word));                                      \
     } while (0)
+#if !(defined(FROST_VECTOR_ZVVM_INT) && FROST_VECTOR_ZVVM_INT)
         CHECK_ZVVM_TRAP("vwmmacc.vv", 0xe6410457u);
         CHECK_ZVVM_TRAP("vqmmacc.vv", 0xea410457u);
         CHECK_ZVVM_TRAP("v8wmmacc.vv", 0xee410457u);
+#endif
         CHECK_ZVVM_TRAP("vfwmmacc.vv", 0x56411457u);
 #if !(defined(FROST_VECTOR_ZVVM_TILE) && FROST_VECTOR_ZVVM_TILE)
         CHECK_ZVVM_TRAP("vmtl.v", 0x12b57107u);
