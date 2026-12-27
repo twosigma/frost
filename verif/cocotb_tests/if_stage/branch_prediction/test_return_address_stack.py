@@ -401,3 +401,83 @@ async def test_restore_then_push_also_writes_back_the_top(dut: Any) -> None:
     _assert_state(dut, tos=2, count=2, top=0xB004)
     await _pop(dut)
     _assert_state(dut, tos=1, count=1, top=0xA004)
+
+
+@cocotb.test()
+async def test_restore_at_every_full_stack_position(dut: Any) -> None:
+    """Cross pending and replay operations, checking every surviving link."""
+    await _setup_test(dut)
+    operations = ("idle", "push", "pop", "swap")
+    pending_link = 0xFFFF_FFFF_8000_0042
+    replay_link = 0x1_0000_0084
+
+    def step(links: list[int], tos: int, op: str, link: int) -> tuple[list[int], int]:
+        # Oldest first. The pointer is needed only for the checkpoint interface.
+        if op == "push":
+            return (links + [link])[-RAS_DEPTH:], tos + 1
+        if links and op == "pop":
+            return links[:-1], tos - 1
+        if links and op == "swap":
+            return links[:-1] + [link], tos
+        return links, tos
+
+    def check(links: list[int], tos: int) -> None:
+        _assert_state(dut, tos=tos, count=len(links), top=links[-1] if links else None)
+
+    # Empty, one entry and a saturated stack at each pointer, including the
+    # two writes across the last-to-first boundary on a replayed push.
+    for pushes in (0, 1, *range(RAS_DEPTH, 2 * RAS_DEPTH)):
+        for pending in operations:
+            for replay in operations:
+                dut.i_rst.value = 1
+                await _advance_cycle(dut)
+                dut.i_rst.value = 0
+                check([], 0)
+                history = [0x8000_0002 + 0x1002 * n for n in range(pushes)]
+                for address in history:
+                    await _push(dut, address)
+                links = history[-RAS_DEPTH:]
+                check(links, pushes)
+
+                # Only the saved top is recoverable. Damage it while leaving
+                # every older entry intact, even when the stack is full.
+                wrong = 0x2000_0006
+                await _swap(dut, wrong)
+                speculative, tos = step(links, pushes, "swap", wrong)
+                check(speculative, tos)
+                dut.i_push.value = pending in ("push", "swap")
+                dut.i_pop.value = pending in ("pop", "swap")
+                dut.i_push_address.value = pending_link
+                dut.i_misprediction.value = 1
+                dut.i_restore_tos.value = pushes % RAS_DEPTH
+                dut.i_restore_valid_count.value = len(links)
+                dut.i_restore_top.value = links[-1] if links else 0
+                dut.i_push_after_restore.value = replay in ("push", "swap")
+                dut.i_pop_after_restore.value = replay in ("pop", "swap")
+                dut.i_push_address_after_restore.value = replay_link
+                await _settle()
+                check(*step(speculative, tos, pending, pending_link))
+                await _advance_cycle(dut)
+                _clear_inputs(dut)
+                await _settle()
+
+                # Recovery suppresses the pending write. A stray push into a
+                # full stack can be invisible until the very last pop.
+                links, tos = step(links, pushes, replay, replay_link)
+                check(links, tos)
+                while links:
+                    await _pop(dut)
+                    links, tos = step(links, tos, "pop", 0)
+                    check(links, tos)
+
+    for n in range(RAS_DEPTH):
+        await _push(dut, 0x3002 + 4 * n)
+    dut.i_rst.value = 1
+    dut.i_pop.value = 1
+    await _advance_cycle(dut)
+    _clear_inputs(dut)
+    dut.i_rst.value = 0
+    await _settle()
+    check([], 0)
+    await _push(dut, replay_link)
+    check([replay_link], 1)

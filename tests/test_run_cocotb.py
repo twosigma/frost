@@ -10800,7 +10800,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "return_address_stack": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.branch_prediction.test_return_address_stack",
         hdl_toplevel_module="return_address_stack",
-        description="Return-stack prediction, checkpoints, and recovery",
+        description="Return-stack prediction, checkpoints and replay at every full-stack pointer",
     ),
     "backing_btb": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.branch_prediction.test_backing_btb",

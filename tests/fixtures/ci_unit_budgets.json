@@ -448,7 +448,7 @@
     "reorder_buffer_sfence": 51,
     "reservation_station": 37,
     "reservation_station_fp": 25,
-    "return_address_stack": 17,
+    "return_address_stack": 19,
     "rob_link_value_ram": 26,
     "rob_link_value_ram_onehot": 17,
     "rs_age_branch_b2b": 26,
@@ -3350,6 +3350,22 @@
         "vec_unit_memorder_v128": 11077222400,
         "vec_unit_memorder_v256": 11077222400,
         "vec_unit_memorder_v512": 11077222400
+      }
+    },
+    {
+      "base_commit": "964743eeba09483a72021303e6c8941fe0eb16a0",
+      "description": "Clean Clang build with four compiler jobs, one simulation thread, random start 270129 and full toggle coverage. The allowance adds the simulated recovery test duration to the hosted measurement.",
+      "measured_seconds": {
+        "return_address_stack": 36.83
+      },
+      "container_memory_peak_bytes": {
+        "return_address_stack": 411090944
+      },
+      "measured_peak_rss_bytes": {
+        "return_address_stack": 667168768
+      },
+      "additional_simulation_seconds": {
+        "return_address_stack": 1.64
       }
     }
   ],
