@@ -121,10 +121,16 @@ static void measure(const struct row_case *job, const uint8_t *w, const char *ti
     }
     VT_EQ(vt_trap_count, 0, "unexpected trap");
     VT_TRUE(hpm[9] > 0, "elapsed cycles");
-    /* Each short dot or widening multiply fits in one product beat.
+    /* Each rows4/rows8 dot or widening multiply fits in one product beat.
      * A 32-row panel takes four beats per dot on four multiply lanes. */
     int wide = job->fn == wide4 || job->fn == wide8;
-    unsigned beats = wide ? k : (r == ROWS ? k : k / 4);
+    unsigned beats = wide || r == ROWS ? k : k / 4;
+    if (job->fn == fold4 || job->fn == fold8) {
+        /* One beat per block and row. Each of the two Q4 dots needs
+         * a final half-filled beat when the block count is odd. */
+        unsigned blocks = k / 32;
+        beats = r * (blocks + (job->fn == fold4 && blocks % 2));
+    }
     VT_EQ(hpm[3], beats, "multiply beats");
     VT_EQ(hpm[4], wide ? 0 : beats, "dot beats");
 }

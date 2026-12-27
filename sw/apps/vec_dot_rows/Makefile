@@ -13,7 +13,7 @@
 #    limitations under the License.
 
 SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c wide.c build/fixtures.c
-EXTRA_ASM_SRC := rows.S ../vec_dot_macs/panels.S ../vec_dot4_q4_bench/q4_kernels.S
+EXTRA_ASM_SRC := rows.S fold.S ../vec_dot_macs/panels.S ../vec_dot4_q4_bench/q4_kernels.S
 INCLUDE_DIR := ../vec_common ../vec_dot4_q4_bench ../vec_dot_macs
 FROST_MARCH_EXTENSIONS := imafdcv_zicsr_zicntr_zifencei_zfhmin_zvfh_zvl256b
 UNROLL_LOOPS :=
