@@ -518,9 +518,10 @@ payload reports cycle, instruction, time, and IPC deltas for its own workload.
 headers from snapshot.debian.org and checks their sizes and SHA-256 sums.
 Transient transfer errors, including a response that ends before all bytes
 arrive, allow two retries after 20 and 110 seconds.
-On both fresh extraction and cache reuse, it checks that all 19 options in
+On both fresh extraction and cache reuse, it checks that all 20 options in
 `REQUIRED_KERNEL_CONFIG` are built in (`=y`). They cover APLIC and IMSIC
-interrupts, RISC-V ISA and SBI PMU support, the serial console, syscon reset,
+interrupts, RISC-V ISA and SBI PMU support, the 8250 driver and its console,
+device-tree serial port discovery, syscon reset,
 networking, debugfs and the [`/dev/mem` restrictions](#memory-map). A failure
 lists every missing, disabled or modular option.
 The pinned release is `7.3.4+deb13-riscv64`
