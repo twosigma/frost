@@ -1306,7 +1306,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Odd-halfword slot-1 fast-BTB predictions, +4 odd-target handoffs, "
             "line/page-end spanning calls with a faulting second page, overlapping encodings, "
-            "opposite compressed branches in one word and indirect calls across Sv39 regions"
+            "opposite compressed branches in one word and cross-region Sv39 calls "
+            "with separate arithmetic and conditional target selection"
         ),
     ),
     "ifread_test": CocotbRunConfig(
@@ -4963,8 +4964,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Odd-halfword slot-1 fast-BTB predictions, spanning page faults, "
-            "overlapping encodings, opposite compressed branches and cross-region Sv39 calls with "
-            "randomized fetch latency"
+            "overlapping encodings, opposite compressed branches and cross-region Sv39 calls "
+            "with arithmetic and conditional target selection under randomized fetch latency"
         ),
         verilator_extra_args=("-GFETCH_VALID_FUZZ=1",),
     ),
