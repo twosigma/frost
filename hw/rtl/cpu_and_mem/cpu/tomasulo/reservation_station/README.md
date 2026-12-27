@@ -593,7 +593,9 @@ station does:
   allocation order and partial-flush preservation. The `rs_age_branch_b2b`
   cocotb bench exercises the same four behaviors and port-1 back-to-back wakeup
   (both lanes, both sources, and variable/immediate shifts) on the 16-entry
-  INT_RS configuration.
+  INT_RS configuration. With all 16 rows full it forwards to a branch and a
+  shift, holds the shift, and then cuts, resets or drains while CDB results
+  arrive for the older rows.
 - `rs_b2b_wakeup` (formal) builds INT_RS with back-to-back wakeup and the two
   ALU shims that compute its forwarded results, with four entries for the
   bounded checks (`bmc`, `bmc_age_p1`) and eight for the covers (`cover`,
