@@ -1,0 +1,5 @@
+{
+  "local-vector-int-cover-cpu": {
+    "description": "Full test_run_formal.py CPU time (user and system, rounded up to milliseconds) in frost with single-threaded solvers. Includes setup, model construction, solving and witness processing. Memory retains the dedicated cgroup measurements from local-vector-cpu."
+  }
+}

@@ -1,10 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_int256_cover]": {
-    "seconds": 995.15,
-    "source": "local-vector-cpu",
+    "seconds": 1132.723,
+    "source": "local-vector-int-cover-cpu",
     "memory_peak_bytes": 2884780032,
     "memory_source": "local-vector-cpu",
     "observations": [
+      {
+        "seconds": 995.15,
+        "source": "local-vector-cpu",
+        "memory_peak_bytes": 2884780032,
+        "memory_source": "local-vector-cpu"
+      },
       {
         "seconds": 405,
         "source": "recorded-local",

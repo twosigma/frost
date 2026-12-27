@@ -28,8 +28,8 @@ int256_prove: timeout 360
 int512_prove: timeout 780
 cover: timeout 600
 int128_cover: timeout 1440
-int256_cover: timeout 2460
-int512_cover: timeout 4140
+int256_cover: timeout 2760
+int512_cover: timeout 4200
 slide128_prove: timeout 240
 slide256_prove: timeout 600
 slide512_prove: timeout 660
