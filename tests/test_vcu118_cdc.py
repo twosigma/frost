@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check the linked VCU118 constraints on the 1G PCS readiness crossing."""
+"""Check VCU118 readiness constraints and complete Gray-bus coverage."""
 
 from pathlib import Path
 import re
@@ -167,3 +167,146 @@ proc getenv_default {name default} {return $default}
         "report_timing_summary -file work/post_synth_timing.rpt",
         "write_checkpoint -force work/post_synth.dcp",
     ]
+
+
+def _skew_crossings() -> list[str]:
+    events = {
+        "nic_mac": (0, 1, 2, 3, 4, 5, 8, 9, 10, 15),
+        "nic_1g_mac": (0, 1, 2, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20),
+    }
+    return [
+        f"{mac}/u_cdc/g_events[{event}].u_count/sync_gray"
+        for mac, indices in events.items()
+        for event in indices
+    ] + [
+        f"{mac}/u_cdc/u_{fifo}_fifo/sync_{pointer}ptr"
+        for mac in events
+        for fifo in ("tx", "rx", "tx_csum")
+        for pointer in ("r", "w")
+    ]
+
+
+def _skew_entry(
+    idx: int,
+    crossing: str,
+    sources: str,
+    sinks: str,
+    endpoints: int | None = 3,
+    selector_form: str = "flat",
+) -> str:
+    """Format one report entry for a modeled three-bit Gray bus."""
+    drivers = [f"{crossing}/gray_reg[{bit}]" for bit in sources]
+    stages = [f"{crossing}/stage_q_reg[0][{bit}]" for bit in sinks]
+    if selector_form == "nested":
+        pins = f'[get_pins -hierarchical -filter {{NAME =~ "*{crossing}/stage_q_reg[0]*/D"}}]'
+        from_selector = (
+            "[get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} "
+            f"-of_objects [get_nets -of_objects {pins}]]]"
+        )
+        to_selector = f"[get_cells -of_objects {pins}]"
+    elif selector_form == "list":
+        driver_list = " ".join(f"{{{cell}}}" for cell in drivers)
+        stage_list = " ".join(f"{{{cell}}}" for cell in stages)
+        from_selector = f"[get_cells [list {driver_list}]]"
+        to_selector = f"[get_cells [list {stage_list}]]"
+    else:
+        from_selector = f"[get_cells {{{' '.join(drivers)}}}]"
+        to_selector = f"[get_cells {{{' '.join(stages)}}}]"
+    count = "" if endpoints is None else f"Endpoints: {endpoints}\n"
+    report_status = "S" + "lack (MET)"
+    return (
+        f"Id: {idx}\n"
+        f"set_bus_skew -from {from_selector} -to {to_selector} 3.000\n"
+        f"{count}{report_status} : 0.100ns\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "fault, expected",
+    [
+        ("", ""),
+        ("missing_driver", "no skew constraint on"),
+        ("missing_destination", "no skew constraint on"),
+        ("short_count", "2 of 3 endpoints"),
+        ("split_bus", "of 3 endpoints"),
+        ("missing_count", "Missing bus-skew coverage"),
+        ("missing_fifo", "nic_1g_mac/u_cdc/u_tx_csum_fifo/sync_wptr"),
+        ("complete_after_partial", ""),
+        ("list_selectors", ""),
+        ("list_missing_destination", "no skew constraint on"),
+        ("nested_selectors", ""),
+    ],
+)
+def test_vcu118_skew_coverage(tmp_path: Path, fault: str, expected: str) -> None:
+    """Require one constraint containing the whole bus and all its drivers."""
+    crossings = _skew_crossings()
+    first, last = crossings[0], crossings[-1]
+    sample = {
+        "missing_driver": ("01", "012", 3),
+        "missing_destination": ("012", "01", 3),
+        "short_count": ("012", "012", 2),
+        "split_bus": ("01", "01", 2),
+        "missing_count": ("012", "012", None),
+        "complete_after_partial": ("01", "01", 2),
+    }.get(fault.removeprefix("list_"), ("012", "012", 3))
+    selector_form = {
+        "list_selectors": "list",
+        "list_missing_destination": "list",
+        "nested_selectors": "nested",
+    }.get(fault, "flat")
+    report = tmp_path / "skew.rpt"
+    entries = [_skew_entry(1, first, *sample, selector_form=selector_form)]
+    entries.extend(
+        _skew_entry(idx, crossing, "012", "012", selector_form=selector_form)
+        for idx, crossing in enumerate(crossings[1:], 2)
+        if fault != "missing_fifo" or crossing != last
+    )
+    if fault == "split_bus":
+        entries.append(_skew_entry(len(crossings) + 1, first, "2", "2", 1))
+    if fault == "complete_after_partial":
+        entries.append(_skew_entry(len(crossings) + 1, first, "012", "012"))
+    report.write_text("".join(entries))
+    harness = tmp_path / "skew.tcl"
+    harness.write_text(
+        "source fpga/build/timing_checks.tcl\n"
+        "set crossings {"
+        + " ".join(crossings)
+        + "}\n"
+        + r"""
+proc get_pins {args} {
+    set result {}
+    if {[lindex $args 0] eq "-leaf"} {
+        foreach net [lindex $args end] {
+            lappend result [regsub {stage_q_reg\[0\](\[[0-9]+\])/D$} $net {gray_reg\1/Q}]
+        }
+        return $result
+    }
+    foreach crossing $::crossings {
+        if {[string first "*$crossing/stage_q_reg" [lindex $args end]] < 0} {continue}
+        foreach bit {0 1 2} {
+            lappend result [format {%s/stage_q_reg[0][%d]/D} $crossing $bit]
+        }
+    }
+    return $result
+}
+proc get_nets {opt pins} {return $pins}
+proc get_cells {args} {
+    if {[lindex $args 0] ne "-of_objects"} {return [lindex $args 0]}
+    return [lmap pin [lindex $args 1] {file dirname $pin}]
+}
+require_skew_coverage vcu118 [lindex $argv 0]
+"""
+    )
+    result = subprocess.run(
+        ["tclsh", str(harness), str(report)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if expected:
+        assert result.returncode != 0, result.stdout
+        assert expected in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr

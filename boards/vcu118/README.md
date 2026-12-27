@@ -198,6 +198,12 @@ those synchronizer pins; legacy `-from $pcs_clk` selectors over `u_clk_ok_sync`
 and `u_phy_status_sync[0][1]` in `constr/vcu118.xdc` remain preserved until
 post-implementation endpoint review confirms safe narrowing.
 
+The final timing check reads each MAC's Gray event and FIFO pointer buses
+from the bus-skew report and resolves its cell selectors against the linked
+design, including literal lists and nested pin and net queries. It warns
+when a required bus lacks a constraint that includes all first-stage cells
+and their drivers together.
+
 ## Memory and reset
 
 The board has two physical 80-bit DDR4 interfaces. This target uses one
