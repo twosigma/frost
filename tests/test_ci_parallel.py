@@ -34,6 +34,7 @@ import pytest
 
 import ci_parallel
 import ci_parallel_worker
+import ci_reuse
 
 
 PEER_CLAIM_BARRIER = """\
@@ -186,6 +187,41 @@ def test_case(idx: int) -> None:
         for idx in range(6)
     }
     assert (rc != 0) == (fail_idx >= 0)
+
+
+def test_formal_queue_records_its_own_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Record the live selection and discard it after collection errors."""
+    reuse = tmp_path / "reuse"
+    monkeypatch.setenv("FROST_REUSE_DIR", str(reuse))
+    monkeypatch.setenv("FROST_REUSE_TOOLS_ID", "image-for-formal-selection-test")
+    suite = tmp_path / "test_formal_collection.py"
+    suite.write_text("def test_selected(): pass\ndef test_excluded(): assert False\n")
+    report = tmp_path / "report.json"
+    args = [
+        "formal",
+        "--record-selection",
+        "test_selected",
+        "--report-json",
+        str(report),
+        "--",
+        "pytest",
+        "--rootdir",
+        str(tmp_path),
+        str(suite),
+        "-k",
+        "test_selected",
+    ]
+    assert ci_parallel.main(args) == 0
+    path = reuse / ci_reuse.RECORD_NAME
+    record = json.loads(path.read_text())
+    nodes = [task["nodeid"] for task in json.loads(report.read_text())["tasks"]]
+    assert nodes == [f"{suite.name}::test_selected"] == record["nodes"]
+    assert record["roster"] == ci_reuse.roster_digest(nodes)
+    suite.write_text("raise RuntimeError('cannot collect')\n")
+    assert ci_parallel.main(args) != 0
+    assert not path.exists()
 
 
 def test_parallel_commands_runner_isolates_workdirs_and_propagates_status(
