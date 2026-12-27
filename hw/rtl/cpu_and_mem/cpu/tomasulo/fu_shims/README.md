@@ -354,7 +354,10 @@ and same-cycle flush contract with the arbiter.
 
 The `fp_shim` cocotb bench exercises the engine alone. `fp_shim_pipe` enables
 the arithmetic pipeline and checks ROB tags, forward wake, values and FIFO
-completion against the issue history.
+completion against the issue history. It stalls acceptance across all 16
+credits with a divide in flight, checks mixed half and single results and
+flags across a partial flush and tag reuse, and resets with five skid
+entries (the maximum reachable) or a full result FIFO.
 
 The `fp_shim` formal target replaces the engine with a model of arbitrary
 latency and result. The `fp_shim_pipe` proof checks that the tracker matches a ghost
