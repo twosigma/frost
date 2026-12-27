@@ -919,12 +919,13 @@ module dispatch #(
 
   // Resource admission is independent of slot-1 validity. Validity qualifies
   // each destination's completed resource decision.
-  assign dispatch_resources_ready =
-      !i_hold &&
-      !i_rob_full &&
-      !(need_lq && i_lq_full) &&
-      !(need_sq && i_sq_full) &&
+  // Group hold, ROB and checkpoint checks so both queue requests can
+  // enter the last LUT of the slot-1 resource check directly.
+  (* keep = "true" *) logic slot1_control_ready;
+  assign slot1_control_ready = !i_hold && !i_rob_full &&
       !(need_checkpoint && !i_checkpoint_available);
+  assign dispatch_resources_ready = slot1_control_ready && !(need_lq && i_lq_full) &&
+      !(need_sq && i_sq_full);
   assign dispatch_common_ready = dispatch_valid && dispatch_resources_ready;
   assign slot1_can_fire = dispatch_common_ready && !rs_full;
   // Slot 2 requires an eligible pair, slot 1 to fire,
@@ -933,12 +934,14 @@ module dispatch #(
   // A producer already done does not block slot 2: repair channels 4 and 5
   // wake its sources the cycle after dispatch, as channels 1-3 do for slot 1.
 
-  assign slot2_resources_ok = !branch_pair_block &&
-      !i_rob_full_for_2 &&
-      !rs_full_for_slot2 &&
-      !(need_lq_2 && lq_full_for_slot2) &&
-      !(need_sq_2 && sq_full_for_slot2) &&
-      !(need_checkpoint_2 && !i_checkpoint_available);
+  // Each queue checks the space left after slot 1. Keep these checks
+  // independent of slot-2 presence and the registered pairing veto.
+  (* keep = "true" *) logic slot2_lq_block, slot2_sq_block, slot2_checkpoint_block;
+  assign slot2_lq_block = need_lq_2 && lq_full_for_slot2;
+  assign slot2_sq_block = need_sq_2 && sq_full_for_slot2;
+  assign slot2_checkpoint_block = need_checkpoint_2 && !i_checkpoint_available;
+  assign slot2_resources_ok = !branch_pair_block && !i_rob_full_for_2 && !rs_full_for_slot2 &&
+      !slot2_lq_block && !slot2_sq_block && !slot2_checkpoint_block;
   logic slot2_present_for_admission;
   assign slot2_present_for_admission = SLOT2_VALID_FROM_BUNDLE ?
       (i_from_id_to_ex_2.is_real && !slot2_fp_compute_serialized && !slot2_vector_serialized) :
@@ -948,7 +951,7 @@ module dispatch #(
   // admission through two LUTs rather than two RS muxes and serial gates.
   (* keep = "true" *) logic [5:0] slot2_rs_needs;
   (* keep = "true" *) logic [1:0] slot2_rs_blocks;
-  logic slot2_other_block;
+  (* keep = "true" *) logic slot2_other_block;
   assign slot2_rs_needs[0] = slot2_present_for_admission &&
       rs_type_2 == riscv_pkg::RS_INT && slot1_rs_select[0];
   assign slot2_rs_needs[1] = slot2_present_for_admission &&
@@ -965,9 +968,11 @@ module dispatch #(
       (slot2_rs_needs[1] && i_int_rs_full) || (slot2_rs_needs[2] && i_mul_rs_full_for_2);
   assign slot2_rs_blocks[1] = (slot2_rs_needs[3] && i_mul_rs_full) ||
       (slot2_rs_needs[4] && i_mem_rs_full_for_2) || (slot2_rs_needs[5] && i_mem_rs_full);
+  // The three capacity checks, slot presence, pairing veto and ROB
+  // status fit one LUT6. Check the stations in parallel.
   assign slot2_other_block = slot2_present_for_admission &&
-      (branch_pair_block || i_rob_full_for_2 || (need_lq_2 && lq_full_for_slot2) ||
-       (need_sq_2 && sq_full_for_slot2) || (need_checkpoint_2 && !i_checkpoint_available));
+      (branch_pair_block || i_rob_full_for_2 || slot2_lq_block || slot2_sq_block ||
+       slot2_checkpoint_block);
   assign slot2_bundle_ok = !(|slot2_rs_blocks) && !slot2_other_block;
   assign bundle_resources_ready = dispatch_resources_ready && !rs_full && slot2_bundle_ok;
   assign slot2_can_fire = dispatch_valid && bundle_resources_ready && slot2_present_for_admission;

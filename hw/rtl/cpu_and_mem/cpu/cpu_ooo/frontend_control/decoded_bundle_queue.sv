@@ -61,7 +61,8 @@ module decoded_bundle_queue #(
   logic [WIDTH-1:0] packet_q[DEPTH];
   // Mirror packet_q[head_q] while nonempty, for timing. Load on pop or empty;
   // the load data is independent of pop.
-  localparam int unsigned MirrorGroupBits = 128;
+  // Limit each local pop-or-empty enable to 64 packet bits.
+  localparam int unsigned MirrorGroupBits = 64;
   localparam int unsigned MirrorGroups = (WIDTH + MirrorGroupBits - 1) / MirrorGroupBits;
   logic [WIDTH-1:0] head_packet_q;
   logic [WIDTH-1:0] head_packet_load_data;

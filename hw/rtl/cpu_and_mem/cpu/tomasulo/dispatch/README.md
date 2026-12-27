@@ -65,6 +65,10 @@ slot-2 candidate directly, which is safe because a checkpoint save implies
 the fire.
 
 Resource checks form separate bundle, station and checkpoint decisions.
+Slot 1 checks the hold, ROB and checkpoint conditions in parallel with
+its queue requests. Slot 2 checks the LQ, SQ and checkpoint separately,
+then combines those results with its presence, pairing veto and ROB
+status. Its station checks run in parallel with these capacity checks.
 Slot-1 validity qualifies each completed decision and every allocation valid
 output.
 
