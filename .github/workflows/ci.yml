@@ -2731,51 +2731,6 @@ jobs:
             timeout_minutes: 360
             pytest_filter: >-
               test_formal[coherence_l1d_coh_l1d_multi_grant_ep1_bmc]
-          - shard: Scheduling and commit 1
-            memory_index: 26
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[cdb_
-              or test_formal[dispatch_admission_
-              or test_formal[dispatch_exception_
-              or test_formal[dispatch_station_bypass_copies_prove]
-              or test_formal[early_backend_
-              or test_formal[flush_
-              or test_formal[fu_
-              or test_formal[issue_
-              or test_formal[mem_wakeup_merge_bmc]
-              or test_formal[rat_
-              or test_formal[register_
-              or test_formal[reorder_buffer_cover]
-              or test_formal[reservation_
-              or test_formal[rob_alloc_
-              or test_formal[rob_bypass_control_bmc]
-              or test_formal[rob_control_next_bmc]
-              or test_formal[rob_empty_
-              or test_formal[rob_link_
-              or test_formal[rob_occupancy_
-              or test_formal[rob_replay_history_f071_local_cover]
-              or test_formal[rob_retire_ready_prove]
-              or test_formal[rob_retire_stall_bmc]
-              or test_formal[rob_serializer_
-              or test_formal[rob_start_cofactor_prove]
-              or test_formal[rob_wfi_
-              or test_formal[rob_wrap_
-              or test_formal[rs_age_
-              or test_formal[rs_alloc_
-              or test_formal[rs_b2b_
-              or test_formal[rs_dispatch_
-              or test_formal[rs_divide_
-              or test_formal[rs_fold_delivery_rs_fold_delivery_cover]
-              or test_formal[rs_indexed_
-              or test_formal[rs_int_
-              or test_formal[rs_issue2_selector_bmc]
-              or test_formal[rs_issue_
-              or test_formal[rs_lq_
-              or test_formal[rs_mem_
-              or test_formal[tomasulo_wrapper_cover_b2b_reopen]
           - shard: Coherence L1D serial 5
             memory_index: 38
             workers: 2
@@ -2896,6 +2851,18 @@ jobs:
               or test_formal[coherent_hart_cache_coh_hart_maint_four_free_bmc]
               or test_formal[coherence_home_late_
               or test_formal[vec_crypto_bypass_v512_cover]
+          - shard: Coherence system serial 9
+            memory_index: 58
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[coherence_store_boundary_bmc_four_control]
+              or test_formal[coherence_store_boundary_bmc_intervening_other_value_w0a1b]
+              or test_formal[coherent_local_atomic_sc_bmc]
+              or test_formal[vec_unit_prepare_admit_shape_prove]
+              or test_formal[vec_unit_prepare_store_walk_cover]
+              or test_formal[vec_head_mmu_uncached_cover]
           - shard: Vector and floating-point 5
             memory_index: 78
             workers: 2
@@ -3005,6 +2972,52 @@ jobs:
               or test_formal[rvc_predecode_bmc]
               or test_formal[tage_
               or test_predictor_mutations
+          - shard: Scheduling and commit 1
+            memory_index: 26
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[cdb_
+              or test_formal[dispatch_admission_
+              or test_formal[dispatch_exception_
+              or test_formal[dispatch_station_bypass_copies_prove]
+              or test_formal[early_backend_
+              or test_formal[flush_
+              or test_formal[fu_
+              or test_formal[issue_
+              or test_formal[mem_wakeup_merge_bmc]
+              or test_formal[rat_
+              or test_formal[register_
+              or test_formal[reorder_buffer_cover]
+              or test_formal[reservation_
+              or test_formal[rob_alloc_
+              or test_formal[rob_bypass_control_bmc]
+              or test_formal[rob_control_next_bmc]
+              or test_formal[rob_empty_
+              or test_formal[rob_link_
+              or test_formal[rob_occupancy_
+              or test_formal[rob_retire_ready_prove]
+              or test_formal[rob_retire_stall_bmc]
+              or test_formal[rob_serializer_
+              or test_formal[rob_start_cofactor_prove]
+              or test_formal[rob_wfi_
+              or test_formal[rob_wrap_
+              or test_formal[rs_alloc_
+              or test_formal[rs_dispatch_
+              or test_formal[rs_divide_
+              or test_formal[rs_fold_delivery_rs_fold_delivery_cover]
+              or test_formal[rs_indexed_
+              or test_formal[rs_int_
+              or test_formal[rs_issue2_selector_bmc]
+              or test_formal[rs_issue_
+              or test_formal[rs_lq_
+              or test_formal[rs_mem_
+              or test_formal[tomasulo_wrapper_cover_b2b_reopen]
+              or test_formal[rob_replay_history_f071_local_
+              or test_formal[tomasulo_pullback_
+              or test_formal[tomasulo_translation_
+              or test_formal[tomasulo_write_route_
           - shard: Vector and floating-point 1
             memory_index: 29
             workers: 2
@@ -3302,16 +3315,6 @@ jobs:
               or test_formal[coherence_l1d_link_s1_mirror_prove]
               or test_formal[coherence_l1d_link_s1_ordinary_cover]
               or test_formal[coherence_l1d_link_s1_other_cover]
-          - shard: Coherence system serial 9
-            memory_index: 58
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[coherence_store_boundary_bmc_four_control]
-              or test_formal[coherence_store_boundary_bmc_intervening_other_value_w0a1b]
-              or test_formal[coherent_local_atomic_sc_bmc]
-              or test_formal[vec_head_mmu_uncached_cover]
           - shard: Coherence L1D 10
             memory_index: 9
             workers: 2
@@ -3567,6 +3570,7 @@ jobs:
               test_formal[coherence_sc_wa_sc_wa_general_bmc]
               or test_formal[coherence_store_boundary_bmc_amo_other_fatal]
               or test_formal[coherence_store_boundary_bmc_load_same]
+              or test_formal[coherence_drain_
               or test_formal[coherence_grant_images_
               or test_formal[vec_vmu_route_256_
           - shard: Payload twin and retire
@@ -3578,14 +3582,14 @@ jobs:
               test_formal[rob_retire_successor_
               or test_formal[rs_payload_twin_bmc_commit_2]
               or test_formal[csr_file_bmc_perf_off]
-              or test_formal[vec_unit_prepare_store_walk_cover]
               or test_formal[fetch_owner_
               or test_formal[vec_head_mmu_reuse_evict_cover]
               or test_formal[imem_predecode_twin_imem_predecode_live]
               or test_formal[vec_head_admission_
-              or test_formal[vec_unit_prepare_admit_shape_prove]
               or test_formal[load_queue_prove_pre_match]
               or test_formal[wfi_commit_guard_cover]
+              or test_formal[rs_b2b_
+              or test_formal[rs_age_
           - shard: Coherence L1D serial 14
             memory_index: 47
             workers: 2

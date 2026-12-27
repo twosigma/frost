@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_translation_cover]": {
+    "seconds": 33.015,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 1993138176,
+    "observations": [
+      {
+        "seconds": 30.124,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 1998557184
+      }
+    ]
+  }
+}

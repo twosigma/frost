@@ -1,13 +1,20 @@
 [tasks]
+f071_local_bmc bmc
 f071_local_cover cover
 
 [options]
-# Check local safety invariants and one-cycle interface contracts. Depth 12
-# limits runtime but does not reach a full buffer with pointer wraparound.
+# The replay sequence fits within the local ROB bound. Depth 12 limits
+# runtime but does not reach a full buffer with pointer wraparound.
+# The longer cover includes the stalled-link histories in both bus orders.
+bmc: mode bmc
+bmc: depth 12
+bmc: aigsmt boolector
+bmc: timeout 600
 cover: mode cover
 cover: depth 30
 
 [engines]
+bmc: abc bmc3 -g
 cover: smtbmc boolector
 
 [script]
@@ -25,6 +32,25 @@ select -assert-count 17 t:$check r:FLAVOR=cover %i
 
 cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_f71_* %d
 cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+
+# reorder_buffer:bmc checks the underlying 45 assertions at depth 12.
+# Keep the replay checks and every source assumption. Flatten the RAM
+# drivers into the parent before removing unobserved top-level outputs.
+bmc:
+chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_f71_* %d
+select -assert-count 3 t:$check r:FLAVOR=assert %i
+chformal -cover -remove
+flatten
+delete -output reorder_buffer/w:*
+check -assert
+setattr -unset keep
+opt_clean -purge
+memory_map -keepdc
+opt -keepdc
+techmap
+opt -fast -keepdc
+setundef -undriven -anyseq
+--
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

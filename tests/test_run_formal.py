@@ -99,6 +99,8 @@ L1D_JOINT_TASKS = tuple(
     for kind in ("prove", "bmc", "cover")
 )
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("coherence_drain", "prove"): 1200,
+    ("coherence_drain", "cover"): 1200,
     ("vec_vmu_route_256", "bmc"): 1980,
     ("vec_vmu_route_256", "cover"): 1500,
     ("vec_fp_memory_256", "bmc"): 1500,
@@ -2012,9 +2014,31 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "coherence_drain.sby",
+        "Store address, mask and data across the connected L1D push and deferred L0 write",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "tomasulo_pullback.sby",
+        "Block both memory dispatch lanes on a partial flush and while rebuilding the SQ tail",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "tomasulo_translation.sby",
+        "Address, fault cause, trap value and update routing at the wrapper DMMU ports",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "tomasulo_write_route.sby",
+        "Complete store packets and acknowledgments across the fence-driven "
+        "transition from buffered to direct writes",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "rob_replay_history.sby",
-        "ROB replay, stalled link delivery and reallocation with both CDB permutations",
-        tasks=("f071_local_cover",),
+        "Check the replay cause and clean tag reuse, with separate witnesses "
+        "for stalled link delivery in both CDB orders",
+        tasks=("f071_local_bmc", "f071_local_cover"),
     ),
     FormalTarget(
         "vec_unit_csr_memory.sby",
@@ -7230,6 +7254,10 @@ SBY_TASKS = [
     (
         "coh_home_fill_result_cover",
         "Concurrent engine and memory-fill results in the composed home",
+    ),
+    (
+        "f071_local_bmc",
+        "Replay cause, flush and clean reallocation at the same ROB tag",
     ),
     (
         "f071_local_cover",
@@ -15849,8 +15877,8 @@ def test_store_walk_bindings_preserve_the_original_checks() -> None:
 #     that drives a memory write enable, constant x included, become one bit,
 #     as do repeated constant-x select bits of a $bmux or $demux.
 #   proc_rom (proc unless -norom, prep): a case of constants becomes a ROM.
-#     After memory_collect (in prep) or memory_map -keepdc, each x word, such
-#     as an x default, holds one value for the whole trace. Yosys's global-clock
+#     After memory_collect (alone or in prep) or memory_map -keepdc, each x word,
+#     such as an x default, holds one value for the trace. Yosys's global-clock
 #     memory_map -formal implies -keepdc. FROST scripts accept only the
 #     -keepdc form and pinned plain memory_map.
 #   proc_dlatch (proc, prep): in a latch's fan-in, all-x cases are dropped and
@@ -22197,6 +22225,23 @@ def test_coherence_sc_wa_overlap_wrapper_guard_allows_starred_comments() -> None
     text = path.read_text(encoding="ascii")
     comments = "// (* not an attribute *)\n/* (* nor this *) */\nendmodule"
     _check_sc_wa_overlap_cover_wrapper_port_only(text.replace("endmodule", comments))
+
+
+def test_connected_memory_collection() -> None:
+    """Collect complete memories after opening undefined values and before pruning."""
+    assert dont_care_safe(["memory_collect"])
+    assert not dont_care_safe(["memory_collect", "-nomap"])
+    assert not dont_care_safe(["memory_collect", "t:$memwr"])
+    formal = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    for target in ("tomasulo_pullback", "coherence_drain"):
+        configs = sby_config.resolved(formal / f"{target}.sby")
+        for mode in ("prove", "cover"):
+            commands = configs[mode].parsed(formal, expand_opening=False)
+            script = [" ".join(c.args) for c in commands]
+            assert script.count("memory_collect") == 1
+            collect = script.index("memory_collect")
+            assert script.index("script free_undefined.ys") < collect
+            assert script[collect + 1] == "opt_clean -purge"
 
 
 def test_coherence_l1d_filter_overlap_memory_passes() -> None:

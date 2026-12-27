@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_replay_history_f071_local_bmc]": {
+    "seconds": 105.121,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 4820635648
+  }
+}

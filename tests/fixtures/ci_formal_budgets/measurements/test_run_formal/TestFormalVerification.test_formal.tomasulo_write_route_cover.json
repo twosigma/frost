@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_write_route_cover]": {
+    "seconds": 9.846,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 2045345792,
+    "observations": [
+      {
+        "seconds": 10.695,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 1382162432
+      }
+    ]
+  }
+}
