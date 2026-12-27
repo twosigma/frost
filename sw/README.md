@@ -767,7 +767,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `pde_return_hazard/` | A return value computed from `s1` just before the epilogue restores `s1` (Linux `pde_subdir_find` shape) |
 | `perf_off_test/` | With profiling disabled, `misa.X` is clear and all `mperf*` CSRs read zero. `mperfsel` and `mperfctl` ignore writes. Writes to `mperfcount`, `mperfdata` and `mperfdatah` trap with the exact cause, PC and instruction bits. `cycle` and `instret` keep counting. |
 | `ssstateen_test/` | Smstateen/Ssstateen reset and WARL masks, M/S/U access with all CSR write forms, independent state gates, AIA selectors, absent H/high halves and denied-access side effects |
-| `imsic_csr_test/` | Smaia and Ssaia select legality, indirect registers, write-intent claims, virtual pending aliases, major-interrupt priority and per-access S/U privilege checks |
+| `imsic_csr_test/` | Smaia and Ssaia select legality, indirect registers, write-intent claims, virtual pending aliases, SEIP read-modify-write with a live interrupt, major-interrupt priority and per-access S/U privilege checks |
 | `imsic_msi_test/` | MSI stores in both byte orders, repeated claims with a refreshed lower identity, ignored access sizes, translated accesses, delivery masks, thresholds, WFI and trap claims |
 | `imsic_aplic_coexist_test/` | UART and DMA direct delivery at reset and supervisor direct delivery alongside machine MSIs, locked MSI destinations and APLIC forwarding |
 | `imsic_collision_test/` | Burst of APLIC MSIs overlapping IMSIC claims and pending-bit clears, checking identity coalescing |

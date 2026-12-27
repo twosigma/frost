@@ -3724,7 +3724,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="imsic_csr_test",
         nic_mac_clocks=False,
         extra_env=(("COCOTB_MAX_CYCLES", "1500000"),),
-        description="AIA CSR legality, indirect registers, claims, aliases and exact topi priority",
+        description="AIA CSR legality, indirect registers, claims, SEIP updates, aliases and topi priority",
     ),
     "imsic_msi_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",

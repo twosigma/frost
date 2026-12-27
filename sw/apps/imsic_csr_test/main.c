@@ -230,6 +230,22 @@ int main(void)
     csr_clear(0x309, 0x200ul);
     check("mvip excludes external line", csr_read(0x309), 0x22);
     check("mip includes external line", csr_read(mip) & 0x200, 0x200);
+
+    /* Keep the IMSIC line high. rd sees it, but an update to SSIP must
+     * leave the software SEIP bit in mvip alone. */
+    unsigned long old;
+    __asm__ volatile("csrrc %0, mip, %1" : "=r"(old) : "r"(2ul) : "memory");
+    check("CSRRC reads external SEIP", old & 0x222, 0x222);
+    check("CSRRC clears SSIP only", csr_read(0x309), 0x20);
+    __asm__ volatile("csrrs %0, mip, %1" : "=r"(old) : "r"(2ul) : "memory");
+    check("CSRRS reads external SEIP", old & 0x222, 0x220);
+    check("CSRRS sets SSIP only", csr_read(0x309), 0x22);
+    csr_set(mip, 0x200ul);
+    csr_clear(mip, 2ul);
+    check("CSRRC preserves software SEIP", csr_read(0x309), 0x220);
+    check("CSRRW returns pending bits", csr_swap(mip, 0x22ul) & 0x222, 0x220);
+    check("CSRRW clears software SEIP", csr_read(0x309), 0x22);
+    check("external SEIP remains pending", csr_read(mip) & 0x222, 0x222);
     csr_set(0x30a, 1ul << 63);
     check("mvip STCE masks STIP", csr_read(0x309), 2);
     csr_write(0x309, 0ul);

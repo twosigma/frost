@@ -388,7 +388,8 @@ configuration, with both decodes registered.
 
 The CPU programs `imsic_csr_test`, `imsic_msi_test` and
 `imsic_aplic_coexist_test` run in the interrupt CI group. They cover CSR
-legality and major-interrupt priority, both store byte orders and ignored
+legality, SEIP read-modify-write with delivery active, major-interrupt
+priority, both store byte orders and ignored
 sizes, translated MSI stores, WFI wakeup, trap claims, thresholds, delivery
 selection, UART/DMA direct delivery and APLIC MSI forwarding. The OpenSBI
 smoke test checks that firmware selects its `aia-imsic` IPI device.
