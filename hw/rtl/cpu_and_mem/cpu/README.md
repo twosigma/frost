@@ -2118,6 +2118,7 @@ registered commit, memory instructions at the head, `vcpop.m` and `vfirst.m`
 off the head once the load retires, and `vsetvli x0, x0` at its commit); a
 vector arithmetic instruction right behind the load reads it on the next edge,
 with no cycle to spare.
+FROST preserves `vl` when a fault-only-first load completes without a fault.
 
 The X3 configuration and the opt-in VCU118 `--vector` build use `VECTOR=1`,
 `VLEN=256` and `VECTOR_ADVERTISE=1`, so `misa.V` reads one. Their device trees
