@@ -3497,6 +3497,80 @@ async def test_queued_transfer_pair_and_target_ownership(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_trapping_target_does_not_restore_returned_link(dut: Any) -> None:
+    """A trap on the second instruction must leave the outer return on top."""
+    outer = BASE_PC
+    inner = BASE_PC + 0x120
+    epilogue = BASE_PC + 0x250
+    resume = BASE_PC + 0x368
+    faulting_load = 0x0000_3283  # ld t0, 0(x0)
+    mem = _SimpleFetchMem(
+        {
+            outer: CALL_RA_INSTR,
+            inner: CALL_RA_INSTR,
+            inner + 4: faulting_load,
+            epilogue: _word(lo=COMPRESSED_NOP, hi=COMPRESSED_ADDIW),
+            epilogue + 4: RETURN_RA_INSTR,
+            resume: RETURN_RA_INSTR,
+        }
+    )
+    await _reset_dut(dut, boot_addr=outer, enable_bp=True)
+    for pc, target in ((outer, inner), (inner, epilogue)):
+        await _train_btb(dut, pc=pc, target=target, call=True, jump=True)
+    for pc in (epilogue + 4, resume):
+        await _train_btb(dut, pc=pc, target=FENCE_TARGET, ret=True, jump=True)
+    await _redirect_fence(dut, outer)
+    await _launch_and_present(dut, mem)
+    for pc in (inner, epilogue, inner + 4):
+        assert int(dut.o_pc.value) == pc
+        mem.capture_request(dut)
+        await _step(dut)
+        mem.present(dut, valid=1)
+        await _settle()
+
+    _check_fetch_slots(
+        dut, (epilogue + 4, RETURN_RA_INSTR), (epilogue + 8, faulting_load)
+    )
+    first = _read_packet(dut)
+    second = _read_packet(dut, slot2=True)
+    assert first["btb_predicted_target"] == inner + 4
+    assert first["ras_checkpoint_valid_count"] == 2
+    assert first["ras_checkpoint_top"] == inner + 4
+    assert second["ras_checkpoint_valid_count"] == 1
+    assert second["ras_checkpoint_top"] == outer + 4
+    await _step(dut)
+
+    # Model the committed return followed by a fault on the load at ROB
+    # head. Restore the target's saved checkpoint through the flush port.
+    _drive_from_ex(
+        dut,
+        {
+            "ras_misprediction": 1,
+            "ras_restore_tos": second["ras_checkpoint_tos"],
+            "ras_restore_valid_count": second["ras_checkpoint_valid_count"],
+            "ras_restore_top": second["ras_checkpoint_top"],
+        },
+    )
+    _drive_pipeline_ctrl(dut, {"flush": 1})
+    dut.i_flush_all.value = 1
+    _drive_trap_ctrl(dut, {"trap_taken": 1, "trap_target": TRAP_TARGET})
+    await _step(dut)
+    assert int(dut.o_pc.value) == TRAP_TARGET
+    _drive_from_ex(dut, {})
+    _drive_trap_ctrl(dut, {"mret_taken": 1, "trap_target": resume})
+    await _step(dut)
+    dut.i_flush_all.value = 0
+    _drive_trap_ctrl(dut, {})
+    _drive_pipeline_ctrl(dut, {})
+    await _settle()
+    assert int(dut.o_pc.value) == resume
+    assert _ras_state(dut) == (1, 1, outer + 4)
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == outer + 4
+    assert _read_packet(dut)["btb_predicted_target"] == outer + 4
+
+
+@cocotb.test()
 async def test_branch_pair_cross_window_history(dut: Any) -> None:
     """A branch at +6 owns history even if its partner uses the next window."""
     await _reset_dut(dut, boot_addr=BASE_PC, enable_bp=True)

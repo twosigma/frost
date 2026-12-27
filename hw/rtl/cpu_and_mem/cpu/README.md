@@ -770,7 +770,9 @@ a move at the start of a predicted target for a possible dependent load in
 the next pair. This filter recognizes C.MV in either halfword and ADDI
 rd, rs, 0 or ADD rd, x0, rs at word alignment.
 
-The transfer keeps its own window's lookup history. The IF slot-2 PC
+The transfer keeps its own window's lookup history. The target carries
+its own window's return stack checkpoint. If a return retires and the
+target traps, recovery preserves the pop and restores the caller's link. The IF slot-2 PC
 always feeds a sequential position to the speculative branch adders.
 On a taken pair PD loads the architectural slot-2 PC from the full
 prediction in slot 1. A tagged reversal in either direction or a taken
