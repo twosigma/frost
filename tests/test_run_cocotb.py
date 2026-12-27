@@ -6134,7 +6134,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
-            "mid-run interrupts, uncached runs (all forms, "
+            "mid-run interrupts, segment device prechecks and replay, uncached runs (all forms, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
             "(walks against a table model, superpage frames, canonicality, invalidation races), "
             "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
@@ -6148,7 +6148,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
-            "mid-run interrupts, uncached runs (all forms, "
+            "mid-run interrupts, segment device prechecks and replay, uncached runs (all forms, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
             "(walks against a table model, superpage frames, canonicality, invalidation races), "
             "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
@@ -6162,7 +6162,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
-            "mid-run interrupts, uncached runs (all forms, "
+            "mid-run interrupts, segment device prechecks and replay, uncached runs (all forms, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
             "(walks against a table model, superpage frames, canonicality, invalidation races), "
             "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
@@ -8697,8 +8697,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_hang_triage",
         hdl_toplevel_module="hang_triage",
         description=(
-            "Hang snapshots start on console silence without colliding with CPU output "
-            "and stop on the edge that raises reset"
+            "Complete hang reports across UART stalls, repeat timing, CPU output "
+            "priority and immediate reset"
         ),
         verilator_extra_args=("-GQUIET_CYCLES=40", "-GREEMIT_CYCLES=100"),
     ),
@@ -8795,9 +8795,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.lib.test_dc_fifo",
         hdl_toplevel_module="dc_fifo",
         description=(
-            "UART transmit FIFO bursts, pointer wrap, full drain, reset and status across two clocks"
+            "UART transmit FIFO bursts, pointer wrap, full drain, reset, "
+            "write-side clear and status across two clocks"
         ),
-        verilator_extra_args=("-GDEPTH=128", "-GALMOST_FULL_MARGIN=64"),
+        verilator_extra_args=(
+            "-GDEPTH=128",
+            "-GALMOST_FULL_MARGIN=64",
+            "-GCLEAR_FROM_WRITE=1",
+        ),
     ),
     **{
         name: CocotbRunConfig(
@@ -8813,7 +8818,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "uart_rx_backpressure": CocotbRunConfig(
         python_test_module="cocotb_tests.test_uart_rx_backpressure",
         hdl_toplevel_module="uart_rx",
-        description="UART RX phase and baud offsets, framing, backpressure, break duration, clear and recovery",
+        description=(
+            "UART RX phase and baud offsets, framing, backpressure, break duration, "
+            "clear and ready at frame publication, and reset recovery"
+        ),
         unit_shard="g",
         verilator_extra_args=("-GCLK_FREQ_HZ=1843200",),
     ),
@@ -9727,7 +9735,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GUSE_BEHAVIORAL_DDR=0",
             "-GENABLE_1G_ETH=1",
         ),
-        description="VCU118 NIC, SPI flash and executable SRAM peripherals",
+        description=(
+            "VCU118 NICs, SPI flash, executable SRAM and all five SoC interrupt "
+            "sources in delegated direct and MSI modes"
+        ),
     ),
     "soc_axil": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_soc_axil",
@@ -10165,7 +10176,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.test_x3_frost_reset",
             hdl_toplevel_module="x3_frost",
             description=f"X3 divider {div} clock restart, repeated UI reset, stalled AXI, "
-            "BRAM loader writes, calibration and ECC polling",
+            "BRAM loader writes, interrupted fabric release, calibration and ECC polling",
             verilator_extra_args=(
                 "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
                 "--assert",
@@ -10180,7 +10191,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vcu118_frost",
         description=(
             "VCU118 split writes at reset, ECC rescrub, calibration bounce at the release threshold "
-            "and core and JTAG release with running or stopped clocks"
+            "and core and JTAG release with running or stopped clocks, plus all four LEDs"
         ),
         verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=31", "--assert"),
     ),
