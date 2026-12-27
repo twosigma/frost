@@ -7106,3 +7106,103 @@ async def test_f0_ghr_override_invalidate_scrub_and_jump_protection(
     await _settle()
     await _step(dut)
     assert int(dut.o_pc.value) == BRANCH_TARGET
+
+
+@cocotb.test()
+async def test_live_reset_drops_stalled_windows_and_partial_instructions(
+    dut: Any,
+) -> None:
+    """Replace buffered code with a different stream at an odd halfword."""
+    old = _SimpleFetchMem(
+        {
+            BASE_PC: _word(lo=COMPRESSED_NOP, hi=ADD_INSTR_A & 0xFFFF),
+            BASE_PC + 4: _word(lo=ADD_INSTR_A >> 16, hi=ADD_INSTR_B & 0xFFFF),
+            BASE_PC + 8: _word(lo=ADD_INSTR_B >> 16, hi=COMPRESSED_ADDIW),
+        }
+    )
+    await _reset_dut(dut)
+    await _launch_empty_fetch(dut, BASE_PC)
+    old.pending_pc = BASE_PC
+    old.present(dut)
+    await _settle()
+    _check_fetch_slots(dut, (BASE_PC, COMPRESSED_NOP), (BASE_PC + 2, ADD_INSTR_A))
+    old.capture_request(dut)
+    await _step(dut)
+    assert int(dut.q_count_eq1.value)  # first half of ADD_INSTR_B
+
+    # Reset with the missing half in flight. Restart at the same PC and
+    # hold PD until the queue tells fetch to stop.
+    old.present(dut)
+    _drive_pipeline_ctrl(dut, {"reset": 1})
+    await _step(dut)
+    assert not int(dut.f1_carry_hi_q.value)
+    _drive_pipeline_ctrl(dut, {})
+    await _launch_empty_fetch(dut, BASE_PC)
+    old.pending_pc = BASE_PC
+    _drive_pipeline_ctrl(dut, {"stall": 1})
+    for _ in range(8):
+        old.present(dut)
+        await _settle()
+        _check_fetch_slots(dut, (BASE_PC, COMPRESSED_NOP), (BASE_PC + 2, ADD_INSTR_A))
+        if int(dut.f0_launch.value):
+            old.capture_request(dut)
+        await _step(dut)
+        if int(dut.q_stop_fetch.value):
+            break
+    assert int(dut.q_stop_fetch.value)
+
+    # A second single-edge reset at the stop threshold changes the boot
+    # address. Neither the head nor any later metadata may survive it.
+    boot = BRANCH_TARGET + 2
+    dut.i_boot_addr.value = boot
+    _drive_pipeline_ctrl(dut, {"reset": 1, "stall": 1})
+    await _step(dut)
+    _drive_pipeline_ctrl(dut, {})
+    await _launch_empty_fetch(dut, boot)
+    assert not int(dut.q_stop_fetch.value)
+
+    # Both native ADDIs have upper halves that alone would be C.JR or
+    # C.JALR. The 14-byte stride puts each transition at every line offset.
+    tile = [COMPRESSED_NOP, COMPRESSED_ADDIW, 0x8082_0413, 0x9082_0493, COMPRESSED_NOP]
+    stream = tile * 32
+    image = bytearray(boot % 4)
+    expected = []
+    for instr in stream + [NOP_INSTR]:
+        expected.append(((boot & ~3) + len(image), instr))
+        image.extend(instr.to_bytes(4 if instr & 3 == 3 else 2, "little"))
+    mem = _SimpleFetchMem(
+        {
+            (boot & ~3) + i: int.from_bytes(image[i : i + 4], "little")
+            for i in range(0, len(image), 4)
+        }
+    )
+    mem.pending_pc = boot
+    index = 0
+    pairs = set()
+    expanded = {COMPRESSED_NOP: NOP_INSTR, COMPRESSED_ADDIW: COMPRESSED_ADDIW_EXPANDED}
+    for cycle in range(500):
+        stall = cycle % 11 in (3, 4, 5)
+        _drive_pipeline_ctrl(dut, {"stall": stall})
+        mem.present(dut, valid=int(cycle % 7 != 2))
+        await _settle()
+        first, second = _read_packet(dut), _read_packet(dut, slot2=True)
+        count = int(not first["sel_nop"]) + int(not second["sel_nop"])
+        _check_fetch_slots(dut, *expected[index : index + count])
+        for slot, packet in enumerate((first, second)[:count]):
+            pc, raw = expected[index + slot]
+            assert packet["bp_dir_idx"] == pc >> 1 & 1023
+            # Slot 1 expands its compressed instruction in PD. IF already
+            # supplies the expanded second instruction beside its parcel.
+            if slot == 1:
+                assert packet["effective_instr"] == expanded.get(raw, raw)
+        if int(dut.f0_launch.value):
+            mem.capture_request(dut)
+        if not stall:
+            index += count
+            if count == 2:
+                pairs.add((first["sel_compressed"], second["sel_compressed"]))
+        await _step(dut)
+        if index >= len(stream):
+            break
+    assert index >= len(stream), index
+    assert len(pairs) == 4, pairs

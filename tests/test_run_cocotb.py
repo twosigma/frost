@@ -10903,7 +10903,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="if_stage",
         description=(
             "Instruction-fetch integration with protected entries and certified predicted windows, "
-            "short sequential windows, queued direction bits, conditional branch pairs, "
+            "live reset during a span and a queue stall, mixed widths, short sequential windows, "
+            "queued direction bits, conditional branch pairs, "
             "tagged lookups of every start, history overrides and loop training, "
             "boundary faults, RAS recovery, and "
             "backing BTB clears and Debug Mode masks, with TAGE_HALFWORD_KEY=0 and "
