@@ -305,6 +305,13 @@ outputs. The simulation checks the one-hot winner against a selector
 that ranks the two classes separately using live readiness. The local proof
 uses split inputs for its independent port 1 reference.
 
+Port 0 prepares separate low and high half-word selects for CDB and
+back-to-back forwarding. Port 1 does the same for back-to-back forwarding,
+with the low select also feeding the shift amount. Each pair has identical
+logic. During synthesis, `KEEP` preserves the mux boundary and `MAX_FANOUT`
+requests 32 loads per driver. Leaving off `DONT_TOUCH` allows implementation
+to remove a buffer between copies. Simulation checks each pair on issue.
+
 In legacy lowest-index mode (`AGE_BRANCH_SCHED=0`),
 [`rs_issue2_selector.sv`](rs_issue2_selector.sv) computes port 1's pick with a
 balanced tree, and `coherent_rs_issue2_selector` computes it with prefix
