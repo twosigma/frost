@@ -8483,8 +8483,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_hang_triage",
         hdl_toplevel_module="hang_triage",
         description=(
-            "Hang snapshots start on console silence without colliding with CPU output "
-            "and stop on the edge that raises reset"
+            "Complete hang reports across UART stalls, repeat timing, CPU output "
+            "priority and immediate reset"
         ),
         verilator_extra_args=("-GQUIET_CYCLES=40", "-GREEMIT_CYCLES=100"),
     ),
