@@ -17,9 +17,9 @@
 # INCR bursts. Each burst is limited by burst_words, the AXI4 maximum of
 # 256 beats and the next 4 KiB boundary.
 #
-# Addresses are region-relative: zero maps to CPU address 0x8000_0000, the
-# 1 GiB cached-region base. Call hold_image_load (file_to_bram.tcl) first. The
-# reset it starts clears the caches, so no stale line hides the new DDR data.
+# Addresses are region-relative: zero maps to CPU address 0x8000_0000.
+# Call hold_image_load (file_to_bram.tcl) first. Its reset clears the caches
+# so no stale line hides the new DDR data.
 # An FPGA image with the command word keeps the CPU in reset however long the
 # DDR load takes. An older image with only a release timer can release it onto
 # the parked jump during the transfer, which writes no BRAM to restart the
@@ -50,6 +50,20 @@ proc file2ddr {firmware_filename {axi_interface_name hw_axi_2} {burst_words 256}
     }
 
     set expected_words [count_ddr_words $firmware_filename]
+    # The JTAG memory segment ends where the controller registers begin
+    # (fpga/build/*_ddr_bd.tcl). Only the VCU118 maps a second GiB. Check
+    # the device for a larger image even if the caller omitted the board.
+    set capacity [expr {0x40000000 / 4}]
+    if {$expected_words > $capacity} {
+        set devices [get_hw_devices]
+        if {[llength $devices] == 1 &&
+            [string match xcvu9p* [get_property PART [lindex $devices 0]]]} {
+            set capacity [expr {0x80000000 / 4}]
+        }
+        if {$expected_words > $capacity} {
+            error "DDR image exceeds $capacity words: $expected_words in $firmware_filename"
+        }
+    }
     set file_descriptor [open $firmware_filename r]
 
     # Read one burst of words at a time: indexing word by word into a list of
@@ -81,6 +95,10 @@ proc file2ddr {firmware_filename {axi_interface_name hw_axi_2} {burst_words 256}
             }
             set beats [llength $chunk]
             if {$beats == 0} { break }
+            # Refuse growth between passes before scheduling an out-of-range write.
+            if {$total_words + $beats > $expected_words} {
+                error "DDR image word count mismatch: more than $expected_words words in $firmware_filename"
+            }
 
             # hw_axi puts beat zero in the least-significant word.
             set data ""
