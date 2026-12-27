@@ -18,6 +18,7 @@
 // edge. The arithmetic contracts in vec_fp_stream_formal supply arbitrary
 // inputs here. No assumption about their progress is needed for this cut.
 module vec_fp_cut_formal #(
+    parameter int unsigned LANES = 4,
     parameter bit REPLAY = 0
 ) (
     input logic clk,
@@ -47,6 +48,7 @@ module vec_fp_cut_formal #(
   logic [255:0] wdata;
   vec_fp_exec #(
       .VLEN(256),
+      .LANES(LANES),
       .VRF_REG_DATA(1),
       .REGISTERED_HAZARD(1)
   ) dut (
@@ -104,7 +106,20 @@ module vec_fp_cut_formal #(
       (&(dut.lane_ready_q | ~dut.stream_active_q)) && dut.tag_count_q < 32 && dut.order_ok_q &&
       (dut.lane_kind_q == 2 ? slot && !((oldest | newer) & dut.stream_active_q[1:0]) :
                              !dut.iter_flight_q);
-  wire capture = (dut.state == 3 && dut.first_snapshot_q) ||
+  // Recompute the BF16 load from the saved owner, group and age.
+  // One eight-element group starts every four two-lane steps.
+  logic bf_take;
+  if (LANES == 2 && riscv_pkg::VectorBf16Rolling && riscv_pkg::VectorZvfbfmin) begin : g_bf
+    wire [15:0] next_base = {dut.beat_idx[15:3], 3'b000} + 16'd8;
+    assign bf_take = dut.bf_roll_q && dut.stream_step && dut.beat_idx[2:0] == 4 &&
+        next_base < dut.limit_q && !dut.drop_token && dut.g_bf_roll.age_q[2] &&
+        dut.g_bf_roll.bf_owner_q == dut.context_q &&
+        dut.g_bf_roll.bf_group_q == next_base[5:3];
+    always @(posedge clk) c_bf_capture : cover (past && !rst && bf_take);
+  end else begin : g_no_bf
+    assign bf_take = 1'b0;
+  end
+  wire capture = bf_take || (dut.state == 3 && dut.first_snapshot_q) ||
       dut.state == 7 || (dut.state == 0 && dut.prepare_forward_q);
   // Independent recurrence for the original registered reader. In the
   // disabled configuration no new predicate can move its boundary date.
@@ -163,6 +178,10 @@ module vec_fp_cut_formal #(
       assert (dut.due_q == {3{dut.roll_due}} && dut.slice_due_q == {24{dut.roll_due}} &&
               (!dut.roll_q || dut.slice_word_q == {24{dut.expected_word_q}}) &&
               dut.slice_load == {24{capture || dut.roll_swap}});
+      // A two-lane group has at least two beats, even for FP64.
+      // Four lanes can finish a group in one beat.
+      if (LANES == 2 && vec_pkg::FpRolling)
+        p_two_lane_pairs : assert (!(dut.roll_q || dut.roll_retry_q) || dut.last_pair_q != 3'd0);
       p_idle_phase : assert (dut.idle_port_q == (dut.state == 0));
       p_broadcast_phase : assert (dut.bc_port_q == (dut.state == 17));
       p_serial_phase : assert (dut.serial_we_q == serial);

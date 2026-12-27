@@ -5,6 +5,14 @@ cover rolling cover_mode rolling_any
 original_prove original prove_mode original_any
 original_bmc original bmc_mode
 original_cover original cover_mode original_any
+lanes2_prove two_rolling prove_mode two_rolling_any
+lanes2_bmc two_rolling bmc_mode two_bmc
+lanes2_cover two_rolling cover_mode two_rolling_any
+lanes2_original_prove original prove_mode two_original_any
+lanes2_original_bmc original bmc_mode two_original_bmc
+lanes2_original_cover original cover_mode two_original_any
+general_bmc rolling bmc_mode rolling_any general
+lanes2_general_bmc two_rolling bmc_mode two_rolling_any general
 
 [options]
 prove_mode: mode prove
@@ -16,26 +24,43 @@ cover: depth 96
 original_prove: depth 8
 original_bmc: depth 64
 original_cover: depth 96
-timeout 600
+lanes2_prove: depth 8
+lanes2_bmc: depth 64
+lanes2_cover: depth 96
+lanes2_original_prove: depth 8
+lanes2_original_bmc: depth 64
+lanes2_original_cover: depth 96
+general_bmc: depth 16
+lanes2_general_bmc: depth 16
+~general: timeout 600
+general: timeout 1380
 
 [engines]
 bmc_mode: smtbmc --nopresat boolector
-prove_mode: smtbmc boolector
+prove_mode: smtbmc --nopresat boolector -- --noincr
 cover_mode: smtbmc boolector
 
 [script]
-rolling_any: read_slang --single-unit --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_stream_formal.sv vec_fp_cut_formal.sv
-bmc: read_slang --single-unit -GREPLAY=1 --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_cut_formal.sv
+rolling_any: read_slang -GLANES=4 --single-unit --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_stream_formal.sv vec_fp_cut_formal.sv
+two_rolling_any: read_slang -GLANES=2 --single-unit --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_stream_formal.sv vec_fp_cut_formal.sv
+bmc: read_slang -GLANES=4 --single-unit -GREPLAY=1 --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_cut_formal.sv
+two_bmc: read_slang -GLANES=2 --single-unit -GREPLAY=1 --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_cut_formal.sv
 # The original schedule excludes the separate two-lane BF16 reader.
 # bf16_walk_v256 checks that reader.
-original_any: read_slang --single-unit --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 -DFROST_VECTOR_BF16_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_stream_formal.sv vec_fp_cut_formal.sv
-original_bmc: read_slang --single-unit -GREPLAY=1 --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 -DFROST_VECTOR_BF16_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_cut_formal.sv
+original_any: read_slang -GLANES=4 --single-unit --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 -DFROST_VECTOR_BF16_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_stream_formal.sv vec_fp_cut_formal.sv
+two_original_any: read_slang -GLANES=2 --single-unit --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 -DFROST_VECTOR_BF16_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_stream_formal.sv vec_fp_cut_formal.sv
+original_bmc: read_slang -GLANES=4 --single-unit -GREPLAY=1 --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 -DFROST_VECTOR_BF16_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_cut_formal.sv
+two_original_bmc: read_slang -GLANES=2 --single-unit -GREPLAY=1 --top vec_fp_cut_formal -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 -DFROST_VECTOR_BF16_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_service_formal.sv vec_fp_cut_formal.sv
 hierarchy -top vec_fp_cut_formal
 script free_undefined.ys
 prep -top vec_fp_cut_formal -flatten
 rolling: select -assert-count 20 t:$check r:FLAVOR=assert %i
+two_rolling: select -assert-count 21 t:$check r:FLAVOR=assert %i
 original: select -assert-count 23 t:$check r:FLAVOR=assert %i
-select -assert-count 7 t:$check r:FLAVOR=cover %i
+rolling: select -assert-count 7 t:$check r:FLAVOR=cover %i
+two_rolling: select -assert-count 8 t:$check r:FLAVOR=cover %i
+original: select -assert-count 7 t:$check r:FLAVOR=cover %i
+
 
 [files]
 vec_fp_service_latency.svh

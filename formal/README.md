@@ -346,15 +346,29 @@ and 720 seconds per cover.
 
 ### Within-instruction vector FP reads
 
-These local targets take explicit numeric configurations. Use
+These targets take explicit numeric configurations. Use
 `./scripts/frost.py formal --target vec_fp_refill_identity` to run the
 on and off variants. Unprefixed tasks compile `FROST_VEC_FP_ROLLING=1`.
 Tasks prefixed with `original_` select zero. The targets retain the
 same five-read, two-write register file interface in either configuration.
+For `vec_fp_cut`, `vec_fp_roll_unit` and `vec_fp_pair`, use the outer
+prefix `lanes2_` for two lanes at VLEN 256. The same tasks without it use
+four lanes. For example, `lanes2_original_bmc` selects two lanes without
+general read-ahead in the cut and unit targets. Each pair of tasks has
+the same depth, engine and inputs except for the lane parameter.
+The two-lane cut also proves that general read-ahead needs at least two
+beats per group. Its snapshot check includes a matching transfer from
+the separate BF16 reader when enabled. Besides the eight-word replay,
+`general_bmc` checks arbitrary instructions for 16 frames from reset.
+The induction runs a new solver for each query.
+
+CI selects `vec_fp_cut:lanes2_general_bmc`,
+`vec_fp_pair:lanes2_accumulate_bmc` and `vec_fp_roll_unit:lanes2_zero_bmc`.
+Use an explicit target and task to run the other configurations.
 
 | Target | Induction, BMC, cover depths | Scope |
 | --- | --- | --- |
-| `vec_fp_cut` | 8, 64, 96 | Phase and current write equations, original registered schedule with both general and BF16 read-ahead off (see `bf16_walk_v256` for the dedicated reader), and an eight-word FMA replay |
+| `vec_fp_cut` | 8, 16 or 64, 96 | Phase and current write equations, BF16 snapshot capture from the saved group, owner and age with two lanes, original registered schedule with both readers off, and an eight-word FMA replay. `general_bmc` checks arbitrary instructions for 16 frames |
 | `vec_fp_roll` | 16, 64, 160, 192 | The four BMC tasks per mode partition native half, native single, widening half and widening single. Each checks pair positions, canceled early reads, retained operands, source rows and partial tails. With the repeated `0xf3` mask, ordinary reads skip the empty pair at positions 2 and 3 of each byte. The reference reads the mask independently and the cover reaches position 4 after one launch. Rolling reads visit the empty pair without launching. The ordinary schedule also checks for three launches per mask byte at drain. The rolling walks require read-ahead to resume after a stalled row refills. Each walk instantiates all four choices for the reset-sampled delay. The local proof retains arbitrary per-lane stalls. For these instruction shapes it proves that the separate two-lane BF16 reader cannot install a row. The two inductions and `stall_cover` allow 1,800 seconds each. Rolling covers also witness native double (`roll_short`), `vfmadd`, `vfcvt`, `vfwadd.wf` and `vfwadd.wv` across eight words. In the original schedule the four identical stream decode checks merge into one at preparation. `stall_cover` searches 64 clocks. |
 | `vec_fp_refill_identity` | 12, 80, 128 | Owner, word, route and row checks at the transfer. The two read stages use the actual register file in the bounded runs. |
 | `vec_fp_roll_double` | 160 | The local `double_bmc` and `original_double_bmc` walks check native FP64 group positions, retained operands, and partial tails. The first checks cancellation and refill. The second checks the launch count and skipping empty masked pairs across register boundaries. |
@@ -391,16 +405,33 @@ SoftFloat and the separate Spike transcript. A cover task alone establishes
 reachability only. The connected tasks have explicit local timeouts
 separate from the measured CI memory jobs.
 
+The first committed widening instruction starts at clock 5 after reset
+and writes 48 elements. The second writes 40. A two-lane beat writes
+eight bytes, a four-lane beat sixteen. This gives 44 or 22 writes.
+The second start follows the last beat of the first instruction.
+
+| FP lanes | Writes | Second start with read-ahead | Second start without read-ahead |
+| ---: | ---: | ---: | ---: |
+| 2 | 44 | 33 | 53 |
+| 4 | 22 | 22 | 41 |
+
+The four-lane reader spends an extra clock on extraction with read-ahead
+because each row spans only two beats. Without read-ahead each of five
+row crossings costs four clocks.
+
 The vector-unit safety tasks retain the production arithmetic modules
-and the bounded check keeps symbolic arrays. `vec_fp_roll_unit:bmc` and
+and the full bounded checks keep symbolic arrays. `vec_fp_roll_unit:bmc` and
 `original_bmc` therefore need about 56 GiB of free memory for all 160 steps.
 A run that stops for memory covers only the steps it has passed. The check that
-both instructions have finished begins at step 140. For the two unit covers,
+both instructions have finished begins at step 140. For the unit covers and the 160-frame
+`zero_bmc` variants,
 unspecified initial bits and the VRF read data are set to zero. Both unmasked
 widening multiply-accumulates read positive zero and write positive zero,
 so the image is self-consistent across both instructions. Redirects and
 partial flushes are symbolic. The address, issue, write and completion
-checks use the same harness in safety and reachability runs.
+checks use the same harness in safety and reachability runs. The
+zero-data checks exercise the assertions on this concrete input image.
+They give no guarantee about other arithmetic values or initial images.
 
 The CPU CSR target checks retirement at the boundary of a ready ROB
 head. A symbolic allocation provides the matching instruction, class,
@@ -428,7 +459,7 @@ instruction stream or numerical FP results.
 
 ### Packed dots beside FP
 
-CI does not run these local targets. They compile the vector executors with
+These targets compile the vector executors with
 `DOT_PAIR` or `DOT_FP_PAIR` set. For example,
 `./scripts/frost.py formal --target vec_fp_pair` runs every task of the third
 one.
@@ -437,7 +468,7 @@ one.
 | --- | --- | --- |
 | `vec_fp_pair_queue` | `prove` and `registered_prove` 12, `cover` and `registered_cover` 30 | A four-entry reference queue checks order, data, count and once-only delivery under any grants, with a combinational and a registered output. |
 | `vec_int_slot` | `prove` 7, `cover` 46 | Induction admits repeated packed dots at legal handoffs and arbitrary unannounced read data. It checks announcements, read spacing, the low 32 bits of each multiplier operand and full destination beats. Cover searches for two dots with quiet unannounced data. |
-| `vec_fp_pair` | `convert_bmc`, `accumulate_bmc` and `rolling_bmc` 76, `widen_bmc` 84, `convert_cover` and `accumulate_cover` 92, `widen_cover` 102 | `vec_fp_exec` runs one sharing instruction from reset to idle. A read request can be refused, but not twice in a row. Writes can be withheld for eight clocks in total in the bounded tasks and for 28 in the covers. Each register row holds a fixed pattern. One fixed value stands for a row that the instruction has overwritten, an unused port and a clock that answers no grant. The checks cover the captured operands, one write per register with all its bytes, pending masks, flags and completion. A separate launch history checks both lane responses at ten, nine or eleven clocks for conversion, accumulation or widening. The covers exercise denied writes, fill all four queue entries and convert in place. `rolling_bmc` enables read-ahead for other instructions. |
+| `vec_fp_pair` | `convert_bmc`, `accumulate_bmc` and `rolling_bmc` 76, `widen_bmc` 84, `convert_cover` and `accumulate_cover` 92, `widen_cover` 102 | `vec_fp_exec` runs one sharing instruction from reset to idle. A read request can be refused, but not twice in a row. Writes can be withheld for eight clocks in total in the bounded tasks and for 28 in the covers. Each register row holds a fixed pattern. One fixed value stands for a row that the instruction has overwritten, an unused port and a clock that answers no grant. The checks cover the captured operands, one write per register with all its bytes, pending masks, flags and completion. A separate launch history checks every lane response at ten, nine or eleven clocks for conversion, accumulation or widening. Conversion uses the two general lanes in both configurations. The other forms use all lanes, reserving one complete row every four launches with two lanes or every two launches with four. The covers exercise denied writes, fill all four queue entries and convert in place. `rolling_bmc` enables read-ahead for other instructions. |
 | `vec_pair_walk` | `bmc` 24, `accumulate_bmc`, `widen_bmc` and `convert_bmc` 58, `cover` 90, and each of the five with the prefix `rolling_` at the same depth | One program of six instructions with free register groups goes through `vec_unit`, `vec_engine` and the executors. The first is a packed dot, the second an FP instruction that can join it, and the rest any sharing forms. The program has no memory operation, flush, fault or nonzero `vstart`. Register reads and lane results are zero, so data are not checked. The simulation checks of those four modules are the properties. The checks of other modules, such as `vec_fp_contexts`, are not compiled. `bmc` leaves the FP form and the commit stalls free. The longer bounded tasks fix the form and commit without stalls. Both cover tasks retain the goals with a first FP accumulate and also seek a deferred widening write. At most five other instructions can each compete for four writes. This cannot test the cutoff after 32 denials. The `rolling_` tasks enable read-ahead beside port sharing. `rolling_cover` also reaches an instruction that reads ahead after a joined one. |
 | `vec_pair_walk` | `starve_bmc` and `starve_cover` 162 | A full dot, a disjoint `vfmacc.vv` and 24 more dots to the same accumulator with read-ahead enabled. The stream respects queue backpressure. The check counts consecutive FP write denials, checks all four grants at the write port and requires service and drain by clock 160. |
 

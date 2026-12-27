@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_pair_lanes2_accumulate_bmc]": {
+    "seconds": 141.105,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 1899921408
+  }
+}

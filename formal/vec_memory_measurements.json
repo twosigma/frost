@@ -42,6 +42,12 @@
       "memory_peak_bytes": 2808115200
     },
     {
+      "target": "vec_fp_roll_unit",
+      "task": "lanes2_zero_bmc",
+      "seconds": 160.422,
+      "source": "local-formal-cpu"
+    },
+    {
       "target": "vec_restart_queue",
       "task": "cover",
       "seconds": 136.603,
