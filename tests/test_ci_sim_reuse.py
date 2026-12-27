@@ -48,7 +48,11 @@ import ci_sim_plan
 import ci_sim_reuse as reuse
 import scripts.frost as frost
 from ci_matrix import expand_matrix, workflow
-from ci_sim_models import CACHE_BUILD_FILES, CACHE_COMPILER_ENV_VARS
+from ci_sim_models import (
+    CACHE_BUILD_FILES,
+    CACHE_COMPILER_ENV_VARS,
+    CACHE_RVV_BUILD_FILES,
+)
 from ci_verilator import aperture_matrix, job_matrix
 from test_run_cocotb import TEST_REGISTRY, CocotbRunConfig
 
@@ -2469,11 +2473,14 @@ def test_keys_hold_all_shared_inputs(
     }
     shared |= {"Dockerfile", "pyproject.toml", "scripts/frost.py", "tests/Makefile"}
     shared |= {reuse.RUNNER, *CACHE_BUILD_FILES}
+    shared |= {"tests/rvv_simulator.py", "tests/test_riscv_vector_tests.py"}
     assert len(shared) > 100 and shared <= entries.keys()
     for job in jobs:
         tests, view = keys.selected(job)
         files = view["files"]
         assert shared <= files.keys(), job.name
+        if job.job == "test-rvv":
+            assert set(CACHE_RVV_BUILD_FILES) <= files.keys(), job.name
         names = {*job.applications, *reuse.JOBS[job.job]}
         programs = tuple(f"sw/apps/{name}/" for name in names)
         assert files.keys() >= {

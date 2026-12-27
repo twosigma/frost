@@ -486,7 +486,7 @@ def test_ci_workflow_fast_python_step_wires_parallel_runner() -> None:
     assert "--env FROST_VEC_PERF_BASE" in run
     assert "python3 tests/ci_fast_python.py --workers 4 --" in run
     assert (
-        'pytest tests -m "not cocotb and not synthesis and not formal and not slow" -v'
+        'pytest tests fpga/ooc/tests -m "not cocotb and not synthesis and not formal and not slow" -v'
         in run
     )
 

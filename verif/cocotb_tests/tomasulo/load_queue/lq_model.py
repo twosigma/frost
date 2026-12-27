@@ -372,6 +372,10 @@ class LQModel:
             return None
         key = free if cached(e.address) else FAST
         self.reads[key] = ReadOwner(e, accepted=not parked)
+        if e.is_lr:
+            # Only the latest LR may pair with an SC, even if its reply
+            # is suppressed and cannot establish a new reservation.
+            self.reservation_valid = False
         e.issued = True
         return {"addr": e.address, "size": e.size}
 
