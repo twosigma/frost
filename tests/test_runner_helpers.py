@@ -49,6 +49,59 @@ def _failed_simulation() -> subprocess.CompletedProcess[str]:
     )
 
 
+@pytest.mark.parametrize("directory", ["tests", "tests/net10g"])
+@pytest.mark.parametrize("from_command_line", [False, True])
+def test_make_passes_test_filter_as_data(
+    tmp_path: Path, directory: str, from_command_line: bool
+) -> None:
+    """The actual results recipe passes regex punctuation to the simulator."""
+    if shutil.which("cocotb-config") is None or shutil.which("verilator") is None:
+        pytest.skip("requires the cocotb Verilator makefiles")
+
+    root = Path(__file__).resolve().parents[1]
+    result = tmp_path / "results.xml"
+    observed = tmp_path / "filter.txt"
+    simulator = tmp_path / "Vtop"
+    simulator.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os\n"
+        "from pathlib import Path\n"
+        f"Path({str(observed)!r}).write_text(os.environ['COCOTB_TEST_FILTER'])\n"
+        f"Path({str(result)!r}).write_text("  # cocotb still checks the result file
+        "'<testsuites><testsuite><testcase name=\"probe\"/></testsuite></testsuites>')\n"
+    )
+    simulator.chmod(0o755)
+
+    test_filter = r"(test_first|test_second) ['x']\$$"
+    env = dict(os.environ)
+    env.pop("COCOTB_TEST_FILTER", None)
+    command = [
+        "make",
+        "-o",
+        str(simulator),
+        "regression",
+        f"SIM_BUILD={tmp_path}",
+        f"COCOTB_RESULTS_FILE={result}",
+    ]
+    if from_command_line:
+        command.append(f"COCOTB_TEST_FILTER={test_filter}")
+    else:
+        env["COCOTB_TEST_FILTER"] = test_filter
+    completed = subprocess.run(
+        command,
+        cwd=root / directory,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    output = completed.stdout + completed.stderr
+    assert "syntax error" not in output, output
+    assert completed.returncode == 0, output
+    assert observed.read_text() == test_filter
+
+
 @pytest.mark.parametrize("app", ["vec_smoke", "vec_state_test"])
 @pytest.mark.parametrize(
     ("arguments", "external", "expected", "has_matrix"),
