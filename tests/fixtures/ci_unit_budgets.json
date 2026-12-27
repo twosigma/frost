@@ -319,7 +319,7 @@
     "hang_triage": 23,
     "hitpath_probe_order": 22,
     "hitpath_probe_order_probe_launch": 23,
-    "id_stage": 21,
+    "id_stage": 23,
     "if_fetch_provider": 73,
     "if_fetch_provider_direct": 75,
     "if_stage": 74,
@@ -667,7 +667,8 @@
     "vec_unit_memorder_zvvm_tile_legacy_v128": 121,
     "vec_unit_memorder_zvvm_tile_legacy_v256": 198,
     "vec_unit_memorder_zvvm_tile_v128": 138,
-    "vec_unit_memorder_zvvm_tile_v256": 171
+    "vec_unit_memorder_zvvm_tile_v256": 171,
+    "id_stage_vector": 56
   },
   "hosted_parallel_measurements": {
     "run": 51719284497,
@@ -3367,6 +3368,36 @@
       "additional_simulation_seconds": {
         "return_address_stack": 1.64
       }
+    },
+    {
+      "base_commit": "c33f12a62e694ea6e6fead31141204c5ed6203c5",
+      "description": "Clean Clang build with four compiler jobs, one simulation thread, random start 270129 and toggle coverage. The allowance adds the scalar mask and FS sweep to the hosted measurement.",
+      "measured_seconds": {
+        "id_stage": 23.32
+      },
+      "container_memory_peak_bytes": {
+        "id_stage": 448405504
+      },
+      "measured_peak_rss_bytes": {
+        "id_stage": 711704576
+      },
+      "additional_simulation_seconds": {
+        "id_stage": 1.55
+      }
+    },
+    {
+      "base_commit": "c33f12a62e694ea6e6fead31141204c5ed6203c5",
+      "description": "Clean Clang build with four compiler jobs, one simulation thread, random start 270129, RTL assertions and toggle coverage. Includes the Zvvm forms at VLEN 256 and both the FS and VS sweeps.",
+      "measured_seconds": {
+        "id_stage_vector": 25.22
+      },
+      "container_memory_peak_bytes": {
+        "id_stage_vector": 434585600
+      },
+      "measured_peak_rss_bytes": {
+        "id_stage_vector": 701652992
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -3471,8 +3502,8 @@
     "Unit Tests D": 2366,
     "Unit Tests E": 3211,
     "Unit Tests F": 6660,
-    "Unit Tests G": 2377,
-    "Unit Tests H": 2446,
+    "Unit Tests G": 2379,
+    "Unit Tests H": 2467,
     "Unit Tests I": 2925,
     "Unit Tests J": 4491
   },

@@ -252,6 +252,7 @@ def _clear_inputs(dut: Any) -> None:
     dut.i_pd_redirect_target.value = 0
     dut.i_pd_redirect_slot2.value = 0
     dut.i_mstatus_fs_off.value = 0
+    dut.i_mstatus_vs_off.value = 1
     dut.i_cbo_zero_illegal.value = 0
     dut.i_cbo_cf_illegal.value = 0
     dut.i_cbo_inval_illegal.value = 0
@@ -2146,3 +2147,70 @@ async def test_zbkx_encodings_do_not_alias(dut: Any) -> None:
                     assert packet["has_int_dest"] is False, name
                     assert packet["uses_int_rs1"] is False, name
                     assert packet["uses_int_rs2"] is False, name
+
+
+@cocotb.test()
+async def test_scalar_encodings_and_neighbors(dut: Any) -> None:
+    """Compare both registered ID slots with Spike's fixed instruction masks."""
+    from .decode_spec import scalar_cases
+
+    await _setup_test(dut)
+    dut.i_mstatus_vs_off.value = 1
+    cases = scalar_cases()
+    await _check_encodings(dut, cases)
+    # Revisit the accepted words. FS affects both directions of an
+    # integer/FP transfer as well as loads, stores and arithmetic.
+    accepted = {word: op for word, op in cases.items() if op is not None}
+    assert len(set(accepted.values())) == 215
+    dut.i_mstatus_fs_off.value = 1
+    await _check_encodings(
+        dut,
+        {
+            word: None if word & 127 in (7, 0x27, 0x43, 0x47, 0x4B, 0x4F, 0x53) else op
+            for word, op in accepted.items()
+        },
+    )
+
+
+async def _check_encodings(dut: Any, cases: dict[int, str | None]) -> None:
+    words = list(cases)
+    reserved = sum(op is None for op in cases.values())
+    assert words and reserved
+    dut._log.info(
+        "Words per slot: %d legal, %d rejected, %d operations",
+        len(words) - reserved,
+        reserved,
+        len(set(cases.values()) - {None}),
+    )
+    # Offset the two streams to catch a slot borrowing controls from its peer.
+    offset = len(words) // 2
+    for pair in zip(words, words[offset:] + words[:offset], strict=True):
+        for slot, word in enumerate(pair):
+            _drive_pd_packet(
+                dut,
+                {"instruction": word, "program_counter": BASE_PC + 4 * slot},
+                slot2=bool(slot),
+            )
+        await _advance_cycle(dut)
+        for slot, word in enumerate(pair):
+            expected = cases[word]
+            packet = _read_id_packet(dut, slot2=bool(slot))
+            where = f"slot {slot + 1}, word {word:#010x}, expected {expected}"
+            assert packet["instruction"] == word and packet["is_real"], where
+            assert packet["is_illegal_instruction"] == (expected is None), where
+            if expected is not None:
+                assert packet["instruction_operation"] == _INSTR_OPS[expected], where
+            else:
+                assert packet["rs_type"] == RS_INT, where
+                for flag in (
+                    "has_int_dest",
+                    "has_fp_dest",
+                    "uses_int_rs1",
+                    "uses_int_rs2",
+                    "uses_fp_rs1",
+                    "uses_fp_rs2",
+                    "uses_fp_rs3",
+                    "needs_lq",
+                    "needs_sq",
+                ):
+                    assert not packet[flag], (where, flag)
