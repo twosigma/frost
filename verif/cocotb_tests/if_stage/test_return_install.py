@@ -34,7 +34,9 @@ from cocotb_tests.if_stage.test_if_stage import (
     _backing_targets,
     _drive_from_ex,
     _evict_from_fast_btb,
+    _fast_btb_rows,
     _launch_and_present,
+    _look_up_fast_btb,
     _ras_state,
     _read_packet,
     _redirect_fence,
@@ -154,9 +156,9 @@ async def test_hot_return_needs_one_pd_redirect_and_stays_weak(dut: Any) -> None
 
 @cocotb.test()
 async def test_install_keeps_a_taken_counter(dut: Any) -> None:
-    """An install keeps a taken entry's counter and writes any other weakly taken."""
+    """An install writes the new target while keeping a taken entry's counter."""
     assert int(dut.COLD_RETURN.value)
-    link = BASE_PC + 4
+    old_target = BASE_PC + 0x40
     await _reset_with_backing_btb(dut)
     outcomes: tuple[tuple[tuple[bool, ...], int | None, int], ...] = (
         # Earlier outcomes at this PC, their counter, and the installed counter.
@@ -170,11 +172,14 @@ async def test_install_keeps_a_taken_counter(dut: Any) -> None:
     for index, (earlier, before, after) in enumerate(outcomes):
         pc = BASE_PC + 0x100 + 8 * index
         for taken in earlier:
-            await _train_btb(dut, pc=pc, target=link, taken=taken, repeats=1)
+            await _train_btb(dut, pc=pc, target=old_target, taken=taken, repeats=1)
         assert await _stored_counter(dut, pc) == before, earlier
-        for _ in range(3):
+        for link in (BASE_PC + 4, BASE_PC + 8, BASE_PC + 12):
             await _commit_return(dut, pc=pc, target=link)
             assert await _stored_counter(dut, pc) == after, earlier
+            assert await _look_up_fast_btb(dut, pc) == (pc, link), (
+                f"return at {pc:#x} did not install target {link:#x}"
+            )
 
 
 @cocotb.test()
@@ -190,7 +195,7 @@ async def test_far_return_leaves_no_entry_at_its_index(dut: Any, held: str) -> N
     """
     ret_pc, near = BASE_PC + 0x100, BASE_PC + 4
     far = near + (1 << 32)
-    branch_pc = ret_pc + 0x400
+    branch_pc = ret_pc + 8 * _fast_btb_rows(dut)
     code = {ret_pc: RETURN_RA_INSTR, branch_pc: BRANCH_INSTR}
     await _reset_with_backing_btb(dut)
 

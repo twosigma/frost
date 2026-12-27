@@ -1719,6 +1719,7 @@ _PD_DELAYS = {
 async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
     """Check PC selection and retirement when an older redirect meets a backing call."""
     from encoders.instruction_encode import enc_b, enc_i, enc_i_jalr, enc_j, enc_lui
+    from cocotb_tests.if_stage.test_if_stage import _fast_btb_rows
 
     commit = case.startswith("commit")
     stall = case.endswith("stall")
@@ -1731,12 +1732,14 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
     entry = site - (24 if commit else 16)
     branch = entry + 8
     s = System(dut, boot=call)
+    cpu = dut.hart.cpu_inst
+    front = cpu.if_stage_inst
     # Train the backing BTB after initialization. A taken conditional branch in
     # the call's fast-BTB set then evicts the call from the fast BTB only:
     # conditional branches do not train the backing BTB.
     # On the second visit an unpredicted JALR can hold the call in PD while
     # the older branch still waits for the load.
-    evict = call + 0x400
+    evict = call + 8 * _fast_btb_rows(front)
     s.read_latency[site] = 520
     s.program(
         [
@@ -1795,8 +1798,6 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
         expected += list(range(good, good + 24, 4))
 
     await s.reset()
-    cpu = dut.hart.cpu_inst
-    front = cpu.if_stage_inst
     pc = front.pc_controller_inst
     pd = cpu.pd_stage_inst
     dut.i_disable_branch_prediction.value = 1
