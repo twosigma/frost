@@ -1163,6 +1163,36 @@ def test_cbo_inval_clean_ncread_outcomes_in_solver(
     assert solved == expected
 
 
+def test_solver_lr_sc_after_peer_invalidation() -> None:
+    """An LR may reserve an old value that an earlier invalidation restored."""
+    test = scratch(
+        "0:x6=x; 0:x8=y; 1:x6=x; 1:x8=y",
+        [
+            "lw x11,0(x8); fence r,r; lr.w x7,(x6); ori x5,x0,2; sc.w x10,x5,(x6)",
+            "ori x5,x0,1; sw x5,0(x6); cbo.inval (x6); fence w,w; sw x5,0(x8)",
+        ],
+        "0:x11=1 /\\ 0:x7=0 /\\ 0:x10=0",
+    )
+    assert (1, 0, 0) in set(outcomes(test.program, test.observed))
+
+
+def test_solver_late_invalidation_cannot_hide_intervening_store() -> None:
+    """An invalidation after LR cannot move where the reservation began."""
+    test = scratch(
+        "0:x6=x; 0:x8=y; 0:x9=z; 1:x6=x; 1:x8=y; 1:x9=z",
+        [
+            "ori x5,x0,1; lr.w x7,(x6); fence r,w; sw x5,0(x8); "
+            "lw x11,0(x9); fence r,w; sc.w x10,x5,(x6)",
+            "ori x5,x0,1; lw x12,0(x8); fence r,w; sw x5,0(x6); "
+            "cbo.inval (x6); fence w,w; sw x5,0(x9)",
+        ],
+        "0:x11=1 /\\ 0:x7=0 /\\ 0:x10=0 /\\ 1:x12=1",
+    )
+    values = set(outcomes(test.program, test.observed))
+    assert (1, 0, 0, 1) not in values
+    assert (1, 0, 1, 1) in values
+
+
 def test_rule12_machine_matches_rvwmo() -> None:
     """PPO rule 12 always holds in the solver because forwarding needs store operands."""
     assert 12 not in {
