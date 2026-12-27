@@ -271,10 +271,39 @@ def test_read_sweep_reproduces_a_large_group_feeder_row() -> None:
         assert point[field] == int(expected[field]), field
 
 
-def test_vector_store_posts_before_acknowledgment() -> None:
+@pytest.mark.parametrize("lookup_cycles", [4, 5])
+def test_vector_store_posts_before_acknowledgment(
+    monkeypatch: pytest.MonkeyPatch, lookup_cycles: int
+) -> None:
     """A captured store releases its slot while its sector and dependency stay live."""
+    acks: list[int] = []
+    releases: list[tuple[int, int]] = []
+    real_release = read_sweep.model.CoherentHome.release_request
+    real_after = read_sweep.model.EventLoop.after
+
+    def track_release(self: Any, identity: Any) -> Any:
+        acks.append(self.loop.cycle)
+        return real_release(self, identity)
+
+    def track_after(self: Any, delay: int, callback: Any) -> None:
+        if getattr(callback, "__name__", None) == "release_posted":
+            ack_cycle = acks[-1]
+
+            def wrapped() -> None:
+                releases.append((self.cycle, ack_cycle))
+                callback()
+
+            real_after(self, delay, wrapped)
+            return
+        real_after(self, delay, callback)
+
+    monkeypatch.setattr(read_sweep.model.CoherentHome, "release_request", track_release)
+    monkeypatch.setattr(read_sweep.model.EventLoop, "after", track_after)
     cfg = read_sweep.configuration(8, 1, 64, *read_sweep.NOMINAL)
-    home = read_sweep.vector_configuration(cfg, "copy")
+    home = replace(
+        read_sweep.vector_configuration(cfg, "copy"),
+        l2_lookup_interval_cycles=lookup_cycles,
+    )
     base = read_sweep.BUFFER
     commands = [
         read_sweep.Command(base, 32, write=True),
@@ -287,6 +316,16 @@ def test_vector_store_posts_before_acknowledgment() -> None:
     assert window.pressure["posted_stores"] == 2
     assert window.pressure["deferred_store_posts"] == 1
     assert window.pressure["dependency"] > 0
+    # Measure from the release of the last sector identity to the release of the
+    # posted-store record, so lookup-interval changes do not break this pin.
+    assert len(releases) == window.pressure["posted_stores"]
+    assert [done - ack for done, ack in releases] == [2, 2]
+    acks.clear()
+    releases.clear()
+    stream = [read_sweep.Command(base + 64 * i, 32, write=True) for i in range(4)]
+    held = read_sweep.vector_home(home, stream, contexts=2, sectors=4)
+    assert held.pressure["posted_stores"] == len(releases) == 3
+    assert [done - ack for done, ack in releases] == [2, 2, 2]
 
 
 def test_read_sweep_fields_preserve_the_lookahead_record(
