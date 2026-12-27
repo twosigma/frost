@@ -24,7 +24,7 @@ w512: read_slang --single-unit -DSYNTHESIS --top vec_vmu_short_formal -GVLEN=512
 hierarchy -top vec_vmu_short_formal
 script free_undefined.ys
 prep -top vec_vmu_short_formal -flatten
-select -assert-count 46 t:$check r:FLAVOR=assert %i
+select -assert-count 48 t:$check r:FLAVOR=assert %i
 select -assert-count 3 t:$check r:FLAVOR=cover %i
 safety: chformal -cover -remove
 

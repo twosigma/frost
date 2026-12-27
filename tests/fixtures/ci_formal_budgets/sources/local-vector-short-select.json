@@ -1,0 +1,5 @@
+{
+  "local-vector-short-select": {
+    "description": "Complete registered proof CPU seconds in frost with static mask selection. Peak bytes use the larger of the maximum child RSS and the process tree RSS sampled at 100 ms intervals for that task."
+  }
+}

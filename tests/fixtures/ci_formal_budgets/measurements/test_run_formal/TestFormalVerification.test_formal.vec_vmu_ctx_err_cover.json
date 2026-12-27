@@ -2,7 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_ctx_err_cover]": {
     "seconds": 27.126,
     "source": "local-vector-short-load",
-    "memory_peak_bytes": 8084701184,
+    "memory_peak_bytes": 110301184,
     "memory_source": "local-vector-short-load",
     "previous_measurements": [
       {
@@ -24,6 +24,12 @@
         "source": "local-vector-sectors",
         "memory_source": "ci-50453837634",
         "memory_peak_bytes": 3368873165
+      },
+      {
+        "seconds": 21.768,
+        "source": "local-vector-short-select",
+        "memory_peak_bytes": 313442304,
+        "memory_source": "local-vector-short-select"
       }
     ]
   }

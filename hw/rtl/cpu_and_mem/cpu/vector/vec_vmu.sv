@@ -448,7 +448,14 @@ module vec_vmu #(
       i_first_elem == 0 && i_page_offset[3:0] == 0 &&
       (short_half || (short_full && !i_page_offset[4]));
   for (genvar b = 0; b < 32; b++) begin : gen_short_load
-    assign short_active[b] = i_active_mask[$clog2(VLEN)'(b)>>i_eew_log2];
+    always_comb begin
+      unique case (i_eew_log2)
+        2'd0: short_active[b] = i_active_mask[b];
+        2'd1: short_active[b] = i_active_mask[b>>1];
+        2'd2: short_active[b] = i_active_mask[b>>2];
+        2'd3: short_active[b] = i_active_mask[b>>3];
+      endcase
+    end
   end
   assign short_mask = i_page_offset[4] ? {short_active[15:0], 16'b0} :
       short_half ? {16'b0, short_active[15:0]} : short_active;
