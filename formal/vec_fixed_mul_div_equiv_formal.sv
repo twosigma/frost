@@ -99,8 +99,8 @@ module vec_fixed_mul_div_equiv_formal #(
                          choice == 11 ? 46 : choice == 12 ? 58 : choice == 15 ? 62 :
                          choice == 13 || choice == 14 ? 63 : 39;
   // Symbolic selector partitions widening and byte-dot products without
-  // duplicating the executor. 57 is reserved. Include the legacy 62.VV
-  // probe in addition to both forms of 63. Only 62.VX is architectural.
+  // duplicating the executor. Function 57 is reserved. Function 63 takes
+  // both operand forms. Function 62.VV is an extra nonarchitectural probe.
   wire [5:0] widen_op = source_f[2:0] == 1 ? 6'd56 : {3'b111, source_f[2:0]};
   wire [5:0] product_op = W == 32 && source_f[3] ? {3'b101, source_f[1:0], 1'b0} : widen_op;
   wire [5:0] issue_op = PRODUCTS ? product_op : source_f;
@@ -280,6 +280,12 @@ module vec_fixed_mul_div_equiv_formal #(
     // use opcode restrictions as premises.
     if (PRODUCTS) begin
       assert ((wide && W < 64 && f != 57) || (dot && W == 32 && !f[0] && (f != 46 || vx)));
+      // Check the free selector bits before sampling the transaction.
+      // A forced scalar operand would otherwise remove vwmaccsu.vv from
+      // the safety check while its separate concrete cover could pass.
+      if (rst && (W != 32 || !source_f[3]) && source_f[2:0] == 3'b111) begin
+        p_vwmaccsu_form : assert (word[31:26] == 6'h3f && word[14:12] == {source_vx, 2'b10});
+      end
       if (!rst) assert (!dut.div_valid && !dut.fx_valid_q && !sat);
     end else if (FIXED64) begin
       assert (integer_form && (f inside {32, 33, 34, 35, 39, 42, 43}));

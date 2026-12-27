@@ -33,6 +33,12 @@
         "memory_source": "local-vector-divide-cutpoints",
         "seconds": 156.656677,
         "source": "local-vector-divide-cutpoints"
+      },
+      {
+        "memory_peak_bytes": 11058081792,
+        "memory_source": "local-vector-mixed-products",
+        "seconds": 148.338975,
+        "source": "local-vector-mixed-products"
       }
     ],
     "seconds": 178.814,
