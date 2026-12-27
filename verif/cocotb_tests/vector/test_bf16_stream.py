@@ -119,6 +119,7 @@ def _cases(vlen: int) -> Any:
 @cocotb.test()
 async def score_stream(dut: Any) -> None:
     """Compare pre-edge launches, flags, owners, register samples and actual W0 writes."""
+    assert int(dut.Bf16Rolling.value) == int(os.environ["FROST_EXPECT_BF16_ROLLING"])
     await check_stream(dut, _cases(len(dut.o_wdata)))
 
 

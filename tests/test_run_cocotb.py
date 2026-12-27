@@ -6081,14 +6081,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"vec_bf16_stream{suffix}_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_bf16_stream",
             hdl_toplevel_module="vec_fp_exec",
-            description=f"BF16 real lanes, two contexts, alias preservation and cycle checks at VLEN {vlen}",
+            description=(
+                "BF16 two-lane read-ahead, contexts, aliases and cycle checks at VLEN 256"
+                if suffix == "_rolling"
+                else f"BF16 real lanes, two contexts, alias preservation and cycle checks at VLEN {vlen}"
+            ),
             verilator_extra_args=(
                 "--assert",
                 f"-GVLEN={vlen}",
                 f"-GVRF_REG_DATA={reg}",
+                # Only two lanes use the dedicated BF16 reader.
+                *(("-GLANES=2",) if suffix == "_rolling" else ()),
                 *(f"-D{x}" for x in Bf16Profile("111", rolling=bool(rolling)).defines),
             ),
-            extra_env=(("FROST_VECTOR_BF16_ROLLING", str(rolling)),),
+            extra_env=(
+                ("FROST_VECTOR_BF16_ROLLING", str(rolling)),
+                ("FROST_EXPECT_BF16_ROLLING", "1" if suffix == "_rolling" else "0"),
+            ),
             include_in_pytest=False,
         )
         for suffix, vlen, reg, rolling in (

@@ -9534,7 +9534,10 @@ Use the same wrapper locally for `bf16_scalar_equiv`, `bf16_convert_equiv`,
 `vec_bf16_mac`, `vec_bf16_widths`, `vec_bf16_vmu_v256` and
 `vec_bf16_stream_v256`. The last test has ordinary VLEN 128 and 512
 controls, plus `vec_bf16_stream_rolling_v256` and
-`vec_bf16_stream_unreg_v256`. With registered reads at VLEN 256, a
+`vec_bf16_stream_unreg_v256`. The rolling case selects two lanes and
+requires the dedicated BF16 reader. The other four cases use the default
+lane count and check that the dedicated reader is inactive.
+With registered reads at VLEN 256, a
 widening conversion starting at element zero can use ordinary FP
 read-ahead beyond eight elements even when BF16 read-ahead is disabled.
 The four-lane executor can also read ahead for narrowing on the
