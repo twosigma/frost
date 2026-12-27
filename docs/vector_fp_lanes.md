@@ -57,20 +57,31 @@ measurements and the workloads behind them.
 
 ## Resource use
 
+These measurements use the RTL from the commit
+`cpu: rank integer candidates before wakeup selects the winner`. Later
+hardware changes can shift the cell counts and logic depth.
+
 The two VLEN 256 configurations below include tile transfers, integer
 matrix products and BF16 matrix products. Only `VECTOR_FP_LANES`
-changes. Other vector options keep their defaults. Yosys 0.70
-reads the sources with `read_slang --single-unit -D SYNTHESIS`
+changes. Other vector options keep their defaults. Yosys 0.70 reads
+`hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv`,
+`hw/rtl/cpu_and_mem/cpu/misaligned/ma_pkg.sv`,
+`hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv`,
+`hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv`,
+`hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv` and
+`hw/rtl/cpu_and_mem/cpu/vector/vector.f` with
+`read_slang --single-unit --top vec_unit -D SYNTHESIS -Ihw/rtl/cpu_and_mem/cpu/vector -G VLEN=256 -G VECTOR_FP_LANES=<2|4>`
 and maps the full vector unit with
 `synth_xilinx -flatten -top vec_unit -family xcup -noiopad -noclkbuf`.
 
 | FP lanes | LUTs | Flip-flops | DSP blocks | Logic levels |
 | ---: | ---: | ---: | ---: | ---: |
-| 2 | 176,770 | 72,720 | 144 | 56 |
-| 4 | 195,729 | 79,331 | 172 | 56 |
+| 2 | 176,488 | 72,494 | 144 | 56 |
+| 4 | 195,443 | 79,105 | 172 | 56 |
 
-At this width, selecting two lanes saves 18,959 LUTs, 6,611 flip-flops
+At this width, selecting two lanes saves 18,955 LUTs, 6,611 flip-flops
 and 28 DSP blocks.
+The longest chain in each case contains one LUT and 55 carry cells.
 
 LUTs count LUT1 through LUT6, flip-flops count FD cells, and DSP
 blocks count DSP48E2 cells. Logic levels count the longest chain of
