@@ -553,6 +553,8 @@ class _Loader:
             self.bridge.send_aw,
             self.bridge.send_w,
             self.bridge.stall_b,
+            self.bridge.send_ar,
+            self.bridge.stall_r,
             self.controller.stall_aw,
             self.controller.stall_w,
         ):
@@ -721,6 +723,41 @@ async def test_release_waits_for_its_response(dut: Any, early: bool) -> None:
     assert load.p.o_image_load_rst_n.value
     await load.advance(2 * DRAIN)
     assert not load.p.i_core_rst.value and load.writes == [(0x40, 1)]
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(held=(False, True))
+async def test_jtag_read_preserves_image_hold(dut: Any, held: bool) -> None:
+    """Complete an AXI read of the command address with either reset state."""
+    load = _Loader(dut)
+    await load.boot()
+    if held:
+        await load.offer("AD", 0x40, 1)
+        await load.advance(2 * DRAIN)
+        load.assert_held()
+    writes = load.writes.copy()
+    bridge = load.bridge
+    completed = int(bridge.read_responses.value)
+    bridge.address.value = COMMAND
+    bridge.stall_r.value = 1
+    bridge.send_ar.value = 1
+    await load.advance(1)
+    bridge.send_ar.value = 0
+    for _ in range(4):
+        await load.advance(1)
+        assert bool(load.p.o_image_load_rst_n.value) == (not held), (
+            "JTAG read changed image load reset"
+        )
+    assert bridge.m_axi_rvalid.value and not bridge.m_axi_arvalid.value
+    assert int(bridge.m_axi_rdata.value) == int(bridge.m_axi_rresp.value) == 0
+    assert int(bridge.read_responses.value) == completed
+    bridge.stall_r.value = 0
+    await load.advance(2 * DRAIN)
+    assert int(bridge.read_responses.value) == completed + 1
+    assert bool(load.p.o_image_load_rst_n.value) == (not held)
+    assert load.writes == writes
+    if held:
+        await load.finish()
 
 
 @cocotb.test(timeout_time=60, timeout_unit="us")

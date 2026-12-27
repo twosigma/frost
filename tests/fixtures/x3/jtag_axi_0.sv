@@ -43,21 +43,26 @@ module jtag_axi_0 (
     output logic        m_axi_rready
 );
   // Cocotb holds send_aw or send_w for one clock to offer that channel, and
-  // stall_b for as long as a write response has to wait.
+  // stall_b for as long as a write response has to wait. Reads use the same
+  // one-clock offer convention, and stall_r holds the read response.
   logic send_aw = 1'b0, send_w = 1'b0, stall_b = 1'b0;
+  logic send_ar = 1'b0, stall_r = 1'b0;
   logic [31:0] address = '0, data = '0;
   logic [3:0] strobes = '1;
-  logic awvalid = 1'b0, wvalid = 1'b0;
-  logic [31:0] awaddr = '0, wdata = '0;
+  logic awvalid = 1'b0, wvalid = 1'b0, arvalid = 1'b0;
+  logic [31:0] awaddr = '0, wdata = '0, araddr = '0;
   logic [3:0] wstrb = '1;
   int unsigned responses = 0;
+  int unsigned read_responses = 0;
   always_ff @(posedge aclk) begin
     if (!aresetn) begin
       awvalid <= 1'b0;
       wvalid  <= 1'b0;
+      arvalid <= 1'b0;
     end else begin
       if (m_axi_awready) awvalid <= 1'b0;
       if (m_axi_wready) wvalid <= 1'b0;
+      if (m_axi_arready) arvalid <= 1'b0;
       if (send_aw) begin
         awvalid <= 1'b1;
         awaddr  <= address;
@@ -67,7 +72,12 @@ module jtag_axi_0 (
         wdata  <= data;
         wstrb  <= strobes;
       end
+      if (send_ar) begin
+        arvalid <= 1'b1;
+        araddr  <= address;
+      end
       if (m_axi_bvalid && m_axi_bready) responses <= responses + 1;
+      if (m_axi_rvalid && m_axi_rready) read_responses <= read_responses + 1;
     end
   end
   assign m_axi_awaddr  = awaddr;
@@ -77,8 +87,8 @@ module jtag_axi_0 (
   assign m_axi_wstrb   = wstrb;
   assign m_axi_wvalid  = wvalid;
   assign m_axi_bready  = !stall_b;
-  assign m_axi_araddr  = '0;
+  assign m_axi_araddr  = araddr;
   assign m_axi_arprot  = '0;
-  assign m_axi_arvalid = 1'b0;
-  assign m_axi_rready  = 1'b1;
+  assign m_axi_arvalid = arvalid;
+  assign m_axi_rready  = !stall_r;
 endmodule
