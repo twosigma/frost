@@ -7863,7 +7863,24 @@ module coherence_l1d #(
 `else
   assign f_bound_cut = 1'b1;
 `endif
+`endif
 `ifdef SNAPSHOT_OWNER_PROOF
+  // A one-way array still has a one-bit way port. A reused store
+  // skips the tag lookup, so bound both saved ways while valid and
+  // check the Modified entries in the tag array itself. Snapshot
+  // and SC proofs share these checks, including SC without FORMAL.
+  wire f_reuse_control = (!store_prior_valid_q ||
+      (int'(store_prior_way_q) < WAYS && f_arr_phase != 4'd0)) &&
+      (!store_reuse_q || (int'(store_reuse_way_q) < WAYS && phase_q == Lookup &&
+       operation_q == StoreOp && f_arr_phase == 4'd1 && !next_lookup));
+  wire f_reuse_tags = operation_q != StoreOp || phase_q == Idle ||
+      ((!store_prior_valid_q ||
+        f_arr_tags[store_prior_sector_q[5+:FArrSetBits]*FArrEntryBits+:FArrTagBits+2] ==
+            {2'b11, store_prior_sector_q[ADDR_WIDTH-1:5+FArrSetBits]}) &&
+       (!(store_reuse_q || phase_q == Update || phase_q == UpdateWait) ||
+        f_arr_tags[pending_addr_q[5+:FArrSetBits]*FArrEntryBits+:FArrTagBits+2] ==
+            {2'b11, pending_addr_q[ADDR_WIDTH-1:5+FArrSetBits]}));
+`ifdef FORMAL
   // Word-level invariants for proving absorbed-PutM ownership disjointness in
   // the single-way stream geometry.
   always_ff @(posedge i_clk)
@@ -8263,6 +8280,7 @@ module coherence_l1d #(
     end
 
     // Controller and array phase consistency.
+    if (!f_reuse_control) f_inv_arr_cons[8] = 1'b0;
     if (phase_q > LocalFail || f_arr_phase > 4'd5) f_inv_arr_cons[4] = 1'b0;
     // With the hit-port check a PrefetchOp leaves Idle only for its decision
     // cycle, which makes no lookup: the array is as Idle leaves it.
@@ -8315,6 +8333,7 @@ module coherence_l1d #(
     if (active && phase_q == UpdateWait) begin
       if ((next_grant_q ? f_arr_phase != 4'd2 :
           (f_arr_phase != 4'd1 && f_arr_phase != 4'd5)) || array_valid) f_inv_arr_cons[9] = 1'b0;
+      if (Overlap && operation_q == StoreOp && f_arr_phase == 4'd5) f_inv_arr_cons[9] = 1'b0;
       // The grant's tag read starts one edge before its packet transfers.
       // The read and store alternatives still need the array on this edge.
       if (next_grant_q) begin
@@ -8360,6 +8379,14 @@ module coherence_l1d #(
     end
 
     // Freeze and Update consistency.
+    if (!f_reuse_tags) f_inv_freeze_cons = 1'b0;
+    // A store updates the pending sector in Modified, whether the way
+    // came from a tag hit or from reuse. A stalled write cannot replace
+    // the saved sector with an unrelated tag.
+    if (active && phase_q == Update && operation_q == StoreOp &&
+        (state_q != coherence_pkg::Modified ||
+         update_addr_q[ADDR_WIDTH-1:5] != pending_addr_q[ADDR_WIDTH-1:5]))
+      f_inv_freeze_cons = 1'b0;
     if (int'(way_q) >= WAYS || int'(maint_way_q) >= WAYS || int'(f_arr_visit_way) >= WAYS ||
         int'(array_way) >= WAYS)
       f_inv_freeze_cons = 1'b0;

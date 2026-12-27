@@ -1,0 +1,5 @@
+{
+  "local-l1d-store-reuse": {
+    "description": "Two successful grant-line array inductions in the pinned container on 2026-12-27 checked the saved store way and reuse phase. The runner took 150.14 seconds in one run and 171 seconds in the other. Retain the slower wall time and the previous CI memory peak."
+  }
+}

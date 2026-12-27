@@ -31,6 +31,7 @@ general_bmc: timeout 9360
 general_cover: timeout 1500
 sc_wa_general_cover: timeout 1920
 sc_wa_s2_prove: timeout 1260
+sc_wa_s3_prove: timeout 1380
 
 sc_wa_s1_cover: timeout 2460
 [engines]

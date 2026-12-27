@@ -1,0 +1,5 @@
+{
+  "local-fp-store-gather": {
+    "description": "The 20-frame promoted-store gather cover reached step 15. The full runner time includes setup. A second copy on the previous design ran in parallel. The peak memory record comes from the earlier single-task measurement."
+  }
+}
