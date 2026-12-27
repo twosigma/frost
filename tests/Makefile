@@ -1209,6 +1209,7 @@ CUSTOM_COMPILE_DEPS += $(addprefix $(FROST_SIM_IMPORT)/,manifest.json Vtop Vtop_
 endif
 
 include $(shell cocotb-config --makefiles)/Makefile.sim
+include $(ROOT)/tests/cocotb_test_filter.mk
 
 # Only the generated submake can use the image objects. On rollback, let
 # the helper discard any prior copies before invoking the original rules.

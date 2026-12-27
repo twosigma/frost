@@ -2099,7 +2099,8 @@ AMO at the ROB head and remain armed through a machine timer trap.
 
 The `cocotb` and `pytest` shortcuts clean `tests/` first. With pytest, `-k`
 and `-m` select registry targets. For `--testcase`, quote the function regex
-in the shell. The runner appends `$` before setting `COCOTB_TEST_FILTER`.
+in the shell, for example `--testcase '(test_first|test_second)'`.
+The runner appends `$` before setting `COCOTB_TEST_FILTER`.
 `--seed-sweep` takes a positive count and draws distinct seeds. Each run
 gets its own build directory. The sweep prints a reproduction command for
 each failing seed to run from the image's `tests/` directory. From the
