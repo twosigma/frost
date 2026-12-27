@@ -1947,6 +1947,63 @@ async def _decode_in_slot(dut: Any, word: int, *, slot2: bool) -> dict:
 
 
 @cocotb.test()
+async def test_rv64_shift_and_unary_encodings(dut: Any) -> None:
+    """Check bit 25 as a shift bit, a reserved bit, or part of a fixed key."""
+    await _setup_test(dut)
+
+    async def check(opcode: int, funct3: int, imm: int, name: str | None) -> None:
+        word = _pack_i(imm=imm, rs1=7, funct3=funct3, rd=13, opcode=opcode)
+        for slot2 in (False, True):
+            packet = await _decode_in_slot(dut, word, slot2=slot2)
+            where = (hex(word), name, slot2)
+            assert packet["is_real"], where
+            assert packet["is_illegal_instruction"] == (name is None), where
+            assert packet["rs_type"] == RS_INT, where
+            assert packet["has_int_dest"] == (name is not None), where
+            assert packet["uses_int_rs1"] == (name is not None), where
+            assert not packet["uses_int_rs2"], where
+            if name is not None:
+                assert packet["instruction_operation"] == _INSTR_OPS[name], where
+                assert packet["instruction"] == word, where
+
+    # SLLI.UW uses the word opcode but shifts a zero-extended word by 0..63.
+    for amount in range(64):
+        for funct3, base, name in (
+            (1, 0x000, "SLLI"),
+            (5, 0x000, "SRLI"),
+            (5, 0x400, "SRAI"),
+            (5, 0x600, "RORI"),
+            (1, 0x280, "BSETI"),
+            (1, 0x480, "BCLRI"),
+            (1, 0x680, "BINVI"),
+            (5, 0x480, "BEXTI"),
+        ):
+            await check(0x13, funct3, base | amount, name)
+        await check(0x1B, 1, 0x080 | amount, "SLLI_UW")
+        for funct3, base, name in (
+            (1, 0x000, "SLLIW"),
+            (5, 0x000, "SRLIW"),
+            (5, 0x400, "SRAIW"),
+            (5, 0x600, "RORIW"),
+        ):
+            await check(0x1B, funct3, base | amount, name if amount < 32 else None)
+
+    # The rs2 field selects a unary operation. In particular the RV32 REV8
+    # key (0x698) is reserved here, while 0x687 selects BREV8.
+    for opcode, funct3, base, ops in (
+        (0x13, 1, 0x600, {0: "CLZ", 1: "CTZ", 2: "CPOP", 4: "SEXT_B", 5: "SEXT_H"}),
+        (0x1B, 1, 0x600, {0: "CLZW", 1: "CTZW", 2: "CPOPW"}),
+        (0x13, 5, 0x280, {7: "ORC_B"}),
+        (0x13, 5, 0x680, {7: "BREV8"}),
+        (0x13, 5, 0x6A0, {24: "REV8"}),
+    ):
+        for key in range(32):
+            await check(opcode, funct3, base | key, ops.get(key))
+    for funct3 in (1, 5):  # ZIP and UNZIP are RV32-only.
+        await check(0x13, funct3, 0x08F, None)
+
+
+@cocotb.test()
 async def test_fence_ignored_fields(dut: Any) -> None:
     """Both slots ignore reserved fields without turning them into operands."""
     await _setup_test(dut)

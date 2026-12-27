@@ -919,6 +919,8 @@ optional instruction-memory metadata banks used by component tests.
 
 ### Operation encoding
 
+FROST traps on the reserved SLLIW, SRLIW and SRAIW encodings with `imm[5]` set.
+
 `id_stage/instr_decoder.sv` maps each instruction to an eight-bit
 `riscv_pkg::instr_op_e` value, while `id_stage/instr_operand_classifier.sv`
 extracts its reservation station, register-operand flags and serialization
