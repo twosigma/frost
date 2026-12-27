@@ -1916,7 +1916,11 @@ parts, and a balanced reduction joins the ROB groups with backend and VL
 checks. Uncached admission remains serialized behind the whole backend. On indexed stores, data
 and index groups may overlap only at equal element widths. Both checks cover
 every data field of a segment. The unit then computes the active byte span
-from `vl`, `vstart` and `v0`. It uses its own input to the shared L2 TLB and
+from `vl`, `vstart` and `v0`. Mask transfers index bytes up to
+`ceil(vl / 8)`. Whole-register transfers use `NFIELDS * VLEN / EEW`
+elements regardless of `vl`. The ISA reserves a whole-register restart
+at or beyond this length. FROST retires it without accessing memory.
+The unit uses its own input to the shared L2 TLB and
 page-table walker to translate the one or two touched pages, then records the
 physical page segments in `vec_vmt`. It completes on CDB slot 6 to retire
 alone in slot 1, clearing `vstart` and setting VS Dirty on loads and when

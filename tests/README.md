@@ -3976,6 +3976,9 @@ or alignment on a later field prevents all transfers for that segment. It
 also models a device that fails the second field after accepting the first.
 Reissuing the store at the reported `vstart` repeats a FIFO write, and
 continuing after a fault-only-first trim repeats a FIFO read.
+`test_mask_and_whole_store_restart` restarts `vsm.v` and `vs2r.v` after
+an unmapped prefix. It checks the two remaining bytes, the byte index and
+address on a store error, and an empty restart at the effective length.
 `test_checked_stride_to_svpbmt_io` follows a masked stride-eight load
 from the last cached sector of one page to a Svpbmt IO page. It stalls the
 uncached grant and checks the two active IO words' addresses, widths, register
