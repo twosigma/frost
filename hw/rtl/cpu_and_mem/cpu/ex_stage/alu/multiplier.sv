@@ -28,13 +28,14 @@
  *
  * Pipeline:
  *   S0:         register low operands and correction terms sb*lo_a, sa*lo_b.
- *   tiled core: multiply 27x35 tiles and reduce through registered pairwise
+ *   tiled core: multiply 32x32 tiles and reduce through registered pairwise
  *               sums. Sum correction terms on entry and delay alongside it.
  *               o_product_low_early taps the registered low XLEN bits here,
- *               one cycle ahead of S_final alongside o_completing_next_cycle.
+ *               two cycles before S_final alongside o_low_valid.
+ *   align:      delay the full product for one cycle.
  *   S_final:    register the product with the upper-half correction applied.
  *
- * Latency is 1 + dsp_tiled_stages(XLEN, XLEN, 27, 35) + 1 cycles and must match
+ * Latency is 1 + dsp_tiled_stages(XLEN, XLEN, 32, 32) + 2 cycles and must match
  * riscv_pkg::MulPipeDepth, which sizes the shim's tracker.
  *
  * Caller operand extensions to XLEN+1:
@@ -52,13 +53,14 @@ module multiplier #(
     input logic signed [XLEN:0] i_operand_b,  // (XLEN+1)-bit signed input
     input logic i_valid_input,  // Start multiplication (1 cycle pulse)
     output logic [2*XLEN-1:0] o_product_result,  // 2*XLEN product (registered)
-    output logic [XLEN-1:0] o_product_low_early,  // Low XLEN product (1 cycle early)
+    output logic [XLEN-1:0] o_product_low_early,  // Low XLEN product (2 cycles early)
     output logic o_valid_output,  // Result ready (MulPipeDepth cycles after input)
+    output logic o_low_valid,  // Aligned to o_product_low_early
     output logic o_completing_next_cycle  // 1 cycle before o_valid_output
 );
 
   localparam int unsigned ProdW = 2 * XLEN;
-  localparam int unsigned TiledStages = riscv_pkg::dsp_tiled_stages(XLEN, XLEN, 27, 35);
+  localparam int unsigned TiledStages = riscv_pkg::dsp_tiled_stages(XLEN, XLEN, 32, 32);
 
   // ---------------------------------------------------------------------------
   // Stage S0: low parts and correction terms
@@ -87,7 +89,9 @@ module multiplier #(
 
   dsp_tiled_multiplier_unsigned #(
       .A_WIDTH(XLEN),
-      .B_WIDTH(XLEN)
+      .B_WIDTH(XLEN),
+      .A_TILE_WIDTH(32),
+      .B_TILE_WIDTH(32)
   ) u_tiled (
       .i_clk,
       .i_rst,
@@ -101,35 +105,43 @@ module multiplier #(
 
   // The correction is summed on the edge that starts the core and then rides
   // its own shift register beside it. Only its low XLEN bits reach the result.
-  logic [XLEN-1:0] corr_pipe[TiledStages];
+  logic [XLEN-1:0] corr_pipe[TiledStages+1];
   always_ff @(posedge i_clk) begin
     corr_pipe[0] <= corr_a_s0_reg + corr_b_s0_reg;
-    for (int s = 1; s < TiledStages; s++) begin
+    for (int s = 1; s < TiledStages + 1; s++) begin
       corr_pipe[s] <= corr_pipe[s-1];
     end
   end
   logic [XLEN-1:0] corr_at_output;
-  assign corr_at_output = corr_pipe[TiledStages-1];
+  assign corr_at_output = corr_pipe[TiledStages];
 
   // ---------------------------------------------------------------------------
   // Stage S_final: subtract the correction from the upper half
   // ---------------------------------------------------------------------------
   logic [ProdW-1:0] prod_final_reg;
   logic vld_final_reg;
+  // Retain the six-cycle high-product contract. The four tiles need
+  // one fewer reduction level than the default tiling used to size it.
+  logic [ProdW-1:0] aligned_product;
+  always_ff @(posedge i_clk) begin
+    aligned_product <= uprod;
+    if (i_rst) o_completing_next_cycle <= 1'b0;
+    else o_completing_next_cycle <= uprod_valid;
+  end
 
   always_ff @(posedge i_clk) begin
     if (i_rst) vld_final_reg <= 1'b0;
-    else vld_final_reg <= uprod_valid;
+    else vld_final_reg <= o_completing_next_cycle;
   end
 
   always_ff @(posedge i_clk) begin
-    prod_final_reg <= {uprod[ProdW-1:XLEN] - corr_at_output, uprod[XLEN-1:0]};
+    prod_final_reg <= {aligned_product[ProdW-1:XLEN] - corr_at_output, aligned_product[XLEN-1:0]};
   end
 
-  assign o_product_result        = prod_final_reg;
-  assign o_product_low_early     = uprod[XLEN-1:0];
-  assign o_valid_output          = vld_final_reg;
-  assign o_completing_next_cycle = uprod_valid;
+  assign o_product_result    = prod_final_reg;
+  assign o_product_low_early = uprod[XLEN-1:0];
+  assign o_valid_output      = vld_final_reg;
+  assign o_low_valid         = uprod_valid;
 
 `ifndef SYNTHESIS
   // The shim sizes its tracker from riscv_pkg::MulPipeDepth, so this
@@ -137,20 +149,20 @@ module multiplier #(
   initial begin
     p_mul_pipe_depth_matches :
 `ifdef FROST_SIM_ASSERTIONS
-    if (!((1 + TiledStages + 1) == riscv_pkg::MulPipeDepth))
+    if (!((1 + TiledStages + 2) == riscv_pkg::MulPipeDepth))
       $fatal(
           1,
           "multiplier depth %0d != riscv_pkg::MulPipeDepth %0d",
-          1 + TiledStages + 1,
+          1 + TiledStages + 2,
           riscv_pkg::MulPipeDepth
       );
 `else
-    assert ((1 + TiledStages + 1) == riscv_pkg::MulPipeDepth)
+    assert ((1 + TiledStages + 2) == riscv_pkg::MulPipeDepth)
     else
       $fatal(
           1,
           "multiplier depth %0d != riscv_pkg::MulPipeDepth %0d",
-          1 + TiledStages + 1,
+          1 + TiledStages + 2,
           riscv_pkg::MulPipeDepth
       );
 `endif
@@ -160,16 +172,10 @@ module multiplier #(
 endmodule : multiplier
 
 /*
- * Low 32 bits of a 32x32 product, in two cycles, one operation per cycle.
- *
- * For a = a1*2^16 + a0 and b = b1*2^16 + b0:
- *   a*b mod 2^32 = a0*b0 + 2^16*((a0*b1 + a1*b0) mod 2^16).
- * a1*b1 starts at bit 32, so three 16x16 products are enough, and only the low
- * half of two of them. The result is the same for signed and unsigned operands.
- *
- * Pipeline:
- *   S0:      register the three products, formed from the unregistered inputs.
- *   S_final: register their sum.
+ * Register the word product in one cycle. Bits above 31 are discarded.
+ * Split at bit 17 to fit the low product in one unsigned DSP multiply.
+ * Only 15 bits of each cross product contribute. The high product starts
+ * at bit 34. The three terms reduce to a sum and a shifted carry.
  */
 module mul_low_half (
     input logic i_clk,
@@ -180,29 +186,27 @@ module mul_low_half (
     output logic [31:0] o_product_low,
     output logic o_valid_output
 );
+  (* use_dsp = "yes" *) logic [31:0] ll;
+  (* use_dsp = "yes" *) logic [14:0] lh, hl;
+  assign ll = 32'(i_operand_a[16:0] * i_operand_b[16:0]);
+  assign lh = 15'(i_operand_a[14:0] * i_operand_b[31:17]);
+  assign hl = 15'(i_operand_a[31:17] * i_operand_b[14:0]);
 
-  (* use_dsp = "yes" *) logic [31:0] low_low_s0_reg;
-  (* use_dsp = "yes" *) logic [15:0] low_high_s0_reg;
-  (* use_dsp = "yes" *) logic [15:0] high_low_s0_reg;
-  logic vld_s0_reg;
-
+  logic [14:0] sum, carry, high;
+  assign sum   = ll[31:17] ^ lh ^ hl;
+  assign carry = {((ll[30:17] & lh[13:0]) | (ll[30:17] & hl[13:0]) | (lh[13:0] & hl[13:0])), 1'b0};
+  // Carry bit 0 is zero. Split the other 14 bits into two groups of
+  // seven. Compute both upper sums in parallel to bound the carry chain.
+  // Complementing both inputs and the result adds one modulo 2^7.
+  logic [7:0] low_sum;
+  logic [6:0] hi_sum, hi_inc;
+  assign low_sum = 8'(sum[7:1]) + 8'(carry[7:1]);
+  assign hi_sum = sum[14:8] + carry[14:8];
+  assign hi_inc = ~((~sum[14:8]) + (~carry[14:8]));
+  assign high = {low_sum[7] ? hi_inc : hi_sum, low_sum[6:0], sum[0]};
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
-      vld_s0_reg     <= 1'b0;
-      o_valid_output <= 1'b0;
-    end else begin
-      vld_s0_reg     <= i_valid_input;
-      o_valid_output <= vld_s0_reg;
-    end
+    if (i_rst) o_valid_output <= 1'b0;
+    else o_valid_output <= i_valid_input;
+    o_product_low <= {high, ll[16:0]};
   end
-
-  always_ff @(posedge i_clk) begin
-    low_low_s0_reg <= i_operand_a[15:0] * i_operand_b[15:0];
-    low_high_s0_reg <= 16'(i_operand_a[15:0] * i_operand_b[31:16]);
-    high_low_s0_reg <= 16'(i_operand_a[31:16] * i_operand_b[15:0]);
-    o_product_low <= {
-      low_low_s0_reg[31:16] + low_high_s0_reg + high_low_s0_reg, low_low_s0_reg[15:0]
-    };
-  end
-
 endmodule : mul_low_half

@@ -1764,7 +1764,7 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
     # resolution window, suppressing early recovery for the BEQ so it recovers
     # at commit once the load retires.
     if commit:
-        # mul s0, x0, x0 (five clocks with MUL_LOW_EARLY) schedules BEQ resolution against a
+        # mul s0, x0, x0 (four clocks with MUL_LOW_EARLY) schedules BEQ resolution against a
         # younger cold JAL (fetched in the same 8-byte word) that activates
         # early recovery to site - 8 on D+2 (blocking issue) and flushes the
         # backend on D+3 (where the surviving BEQ updates the ROB while early

@@ -51,17 +51,21 @@ exercise those timing assumptions against the model.
 | Operation | Execution depth | Selection to registered broadcast without contention |
 |---|---:|---:|
 | Integer ALU | 0 | 2 |
-| MUL | 5 | 7 |
+| MUL | 4 | 6 |
 | MULH, MULHSU, MULHU | 6 | 8 |
-| MULW | 2 | 4 |
+| MULW | 1 | 3 |
 | CLMUL, CLMULH, CLMULR | 2 | 4 |
 
 Selection precedes stage-2 launch by one edge and the product traverses
-one registered common data bus (CDB) edge. See `riscv_pkg.sv` lines
-3081–3109, `int_muldiv_shim.sv` lines 72–78 and 238–245,
-`fu_cdb_adapter.sv` lines 21–23 and 41, and `tomasulo_wrapper.sv`
-lines 1166–1174, 4789–4792 and 4900–4905. The multiply station issues
-one operation per cycle unless the result slot is already reserved.
+one registered common data bus (CDB) edge. The product depths are
+`LowMulDepth`, `MulPipeDepth`, `WordMulDepth` and `ClMulDepth` in
+`int_muldiv_shim.sv`. The processor selects the low-product tap and
+short word path in `u_muldiv_shim`. The carry-less path follows
+`riscv_pkg::ClMulTwoStage`. Replay allows one multiply
+per cycle if the result slot is free. The station can stall for an extra
+cycle after a gap. For example, after a MUL and a MULW, an idle issue
+stage can retain the short opcode and delay a new MULH even when its
+result slot is free.
 Direct products bypass the result FIFO (`int_muldiv_shim.sv`, `DIRECT_MUL`).
 A granted product can wake an integer consumer one edge before broadcast.
 

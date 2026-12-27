@@ -326,9 +326,9 @@ def test_conditional_pairs_only_with_sequential_noncontrol(widths: list[int]) ->
 def test_native_execution_stages_and_l0_dependency_span() -> None:
     """Replay's scalar stage counts and three-cycle resident chase are explicit."""
     assert model.instruction_execution_cycles(0x00108093) == 2  # ADDI
-    assert model.instruction_execution_cycles(0x021080B3) == 7  # MUL
+    assert model.instruction_execution_cycles(0x021080B3) == 6  # MUL
     assert model.instruction_execution_cycles(0x021090B3) == 8  # MULH
-    assert model.instruction_execution_cycles(0x021080BB) == 4  # MULW
+    assert model.instruction_execution_cycles(0x021080BB) == 3  # MULW
     assert model.instruction_execution_cycles(0x0A1090B3) == 4  # CLMUL
     with pytest.raises(ValueError, match="division"):
         model.instruction_execution_cycles(0x0210C0B3)

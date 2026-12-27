@@ -91,10 +91,10 @@ fallback: chparam -set SHORT_WORD_OPS 0 int_muldiv_shim
 direct: chparam -set DIRECT_MUL 1 int_muldiv_shim
 # Two-stage carry-less multiplies beside three-stage MULW and six-stage MUL.
 cl2: chparam -set CL_TWO_STAGE 1 -set MULW_TWO_STAGE 0 -set MUL_LOW_EARLY 0 int_muldiv_shim
-# Two-stage MULW and five-stage low-half MUL beside three-stage carry-less multiplies.
+# One-stage MULW and four-stage low-half MUL beside three-stage carry-less multiplies.
 mulw2: chparam -set MULW_TWO_STAGE 1 -set CL_TWO_STAGE 0 int_muldiv_shim
-# Both short multiplies with two stages and five-stage low-half MUL, as the core
-# builds them.
+# One-stage MULW, two-stage carry-less and four-stage low-half MUL.
+# Keep the mulw2 task names for existing CI selectors.
 mulw2cl2: chparam -set MULW_TWO_STAGE 1 -set CL_TWO_STAGE 1 int_muldiv_shim
 # The other tasks give both short multiplies three stages and MUL six stages.
 ~short2: chparam -set CL_TWO_STAGE 0 -set MULW_TWO_STAGE 0 -set MUL_LOW_EARLY 0 int_muldiv_shim
@@ -112,29 +112,29 @@ cov_buf_mulw2: select -assert-count 12 t:$check r:FLAVOR=cover %i
 cov_dir_mulw2: select -assert-count 18 t:$check r:FLAVOR=cover %i
 prove_alignment: select -assert-count 59 t:$check r:FLAVOR=assert %i
 prove_alignment_fallback: select -assert-count 59 t:$check r:FLAVOR=assert %i
-prove_direct: select -assert-count 74 t:$check r:FLAVOR=assert %i
-prove_direct_fallback: select -assert-count 74 t:$check r:FLAVOR=assert %i
-cover_direct: select -assert-count 74 t:$check r:FLAVOR=assert %i
-prove_alignment_direct: select -assert-count 69 t:$check r:FLAVOR=assert %i
-prove_alignment_direct_fallback: select -assert-count 69 t:$check r:FLAVOR=assert %i
+prove_direct: select -assert-count 75 t:$check r:FLAVOR=assert %i
+prove_direct_fallback: select -assert-count 75 t:$check r:FLAVOR=assert %i
+cover_direct: select -assert-count 75 t:$check r:FLAVOR=assert %i
+prove_alignment_direct: select -assert-count 70 t:$check r:FLAVOR=assert %i
+prove_alignment_direct_fallback: select -assert-count 70 t:$check r:FLAVOR=assert %i
 prove_cl2: select -assert-count 59 t:$check r:FLAVOR=assert %i
 cover_cl2: select -assert-count 59 t:$check r:FLAVOR=assert %i
 prove_alignment_cl2: select -assert-count 56 t:$check r:FLAVOR=assert %i
-prove_direct_cl2: select -assert-count 71 t:$check r:FLAVOR=assert %i
-cover_direct_cl2: select -assert-count 71 t:$check r:FLAVOR=assert %i
-prove_alignment_direct_cl2: select -assert-count 66 t:$check r:FLAVOR=assert %i
-prove_mulw2: select -assert-count 79 t:$check r:FLAVOR=assert %i
-cover_mulw2: select -assert-count 79 t:$check r:FLAVOR=assert %i
-prove_alignment_mulw2: select -assert-count 77 t:$check r:FLAVOR=assert %i
-prove_direct_mulw2: select -assert-count 94 t:$check r:FLAVOR=assert %i
-cover_direct_mulw2: select -assert-count 94 t:$check r:FLAVOR=assert %i
-prove_alignment_direct_mulw2: select -assert-count 89 t:$check r:FLAVOR=assert %i
-prove_mulw2_cl2: select -assert-count 76 t:$check r:FLAVOR=assert %i
-cover_mulw2_cl2: select -assert-count 76 t:$check r:FLAVOR=assert %i
-prove_alignment_mulw2_cl2: select -assert-count 74 t:$check r:FLAVOR=assert %i
-prove_direct_mulw2_cl2: select -assert-count 91 t:$check r:FLAVOR=assert %i
-cover_direct_mulw2_cl2: select -assert-count 91 t:$check r:FLAVOR=assert %i
-prove_alignment_direct_mulw2_cl2: select -assert-count 86 t:$check r:FLAVOR=assert %i
+prove_direct_cl2: select -assert-count 72 t:$check r:FLAVOR=assert %i
+cover_direct_cl2: select -assert-count 72 t:$check r:FLAVOR=assert %i
+prove_alignment_direct_cl2: select -assert-count 67 t:$check r:FLAVOR=assert %i
+prove_mulw2: select -assert-count 74 t:$check r:FLAVOR=assert %i
+cover_mulw2: select -assert-count 74 t:$check r:FLAVOR=assert %i
+prove_alignment_mulw2: select -assert-count 72 t:$check r:FLAVOR=assert %i
+prove_direct_mulw2: select -assert-count 90 t:$check r:FLAVOR=assert %i
+cover_direct_mulw2: select -assert-count 90 t:$check r:FLAVOR=assert %i
+prove_alignment_direct_mulw2: select -assert-count 85 t:$check r:FLAVOR=assert %i
+prove_mulw2_cl2: select -assert-count 71 t:$check r:FLAVOR=assert %i
+cover_mulw2_cl2: select -assert-count 71 t:$check r:FLAVOR=assert %i
+prove_alignment_mulw2_cl2: select -assert-count 69 t:$check r:FLAVOR=assert %i
+prove_direct_mulw2_cl2: select -assert-count 87 t:$check r:FLAVOR=assert %i
+cover_direct_mulw2_cl2: select -assert-count 87 t:$check r:FLAVOR=assert %i
+prove_alignment_direct_mulw2_cl2: select -assert-count 82 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

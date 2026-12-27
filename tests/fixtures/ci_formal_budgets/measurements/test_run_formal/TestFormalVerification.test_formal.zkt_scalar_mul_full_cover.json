@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zkt_scalar_mul_full_cover]": {
-    "seconds": 23,
-    "source": "recorded-local",
+    "seconds": 32.58,
+    "source": "local-scalar-regression-cpu",
     "memory_peak_bytes": 439201383,
     "memory_source": "ci-50661477473"
   }

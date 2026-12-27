@@ -52,7 +52,7 @@ def word_multiply_latency() -> int:
     )
     if match is None:
         raise RuntimeError("Could not find MULW_TWO_STAGE in int_muldiv_shim.sv")
-    return 2 if match[1] == "1" else 3
+    return 1 if match[1] == "1" else 3
 
 
 def mul_low_latency() -> int:
@@ -69,7 +69,7 @@ def mul_low_latency() -> int:
     )
     if match is None:
         raise RuntimeError("Could not find MUL_LOW_EARLY in int_muldiv_shim.sv")
-    return 5 if match[1] == "1" else 6
+    return 4 if match[1] == "1" else 6
 
 
 class IntMulDivShimInterface:

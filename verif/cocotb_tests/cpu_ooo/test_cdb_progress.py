@@ -81,10 +81,10 @@ def _program(
         # ready younger adds so they actively compete against older row 15.
         words += [enc_i(42, 3, 0, 6), enc_i(43, 3, 0, 7)] * 40
     else:
-        # Four dependent multiplies produce x3 = 16 (8-byte aligned) and wake a
+        # Five dependent multiplies produce x3 = 64 (8-byte aligned) and wake a
         # burst across INT_RS, MUL_RS, and MEM_RS just as radix-4 fsqrt.d(2.0)
         # reaches CDB slot 4. Taken branches discard younger adds.
-        for i in range(4):
+        for i in range(5):
             if recover and i in (1, 2):
                 words.extend([enc_b(2, 2, 0, 8), enc_i(0x777, 2, 0, 31)])
             words.append(enc_r(1, 2, 3 if i else 2, 0, 3))

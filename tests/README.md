@@ -2174,8 +2174,10 @@ tags to program addresses, since arithmetic issue packets omit their PCs. The
 bench checks the program's completion PC and fails on its failure PC or timeout.
 It derives the number of results and issue intervals from each instruction
 range in the linked program and records every multiplier tracker stage.
+The probe saves both dependent results and checks them after the independent
+multiply stream. This keeps speculative control recovery out of the measured chains.
 The integer chains check dependent issue two cycles after each multiply's
-latency: seven cycles for 64-bit `MUL` (eight with `MUL_LOW_EARLY=0`) and four
+latency. Expect six cycles for 64-bit `MUL` (eight with `MUL_LOW_EARLY=0`) and three
 cycles for `MULW` (five with `MULW_TWO_STAGE=0`).
 Each selected instruction's unit, adapter and CDB results are checked against
 the integer or exact double-precision vector, including flags and exceptions.
@@ -2507,7 +2509,7 @@ compare each stage against a Python queue through an isolated pulse, a gap,
 three consecutive inputs and a full drain. The FP bench checks each ROB tag
 from issue through forward wake, the result cycle and FIFO completion.
 The multiplier check uses
-`MULHU` to exercise all six tiles and each reduction level even when short
+`MULHU` to exercise all four tiles and each reduction level even when short
 word operations are enabled. To repeat these checks with selective VPI and
 two simulation threads, add the [unit probes](../verif/cocotb_tests/pipeline_visibility.vlt)
 to the system visibility list and override cocotb's `--public-flat-rw` flag.

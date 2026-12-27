@@ -27,9 +27,9 @@
  * Op decode:
  *   MUL, MULH, MULHSU, MULHU -> full-width multiplier path
  *     (riscv_pkg::MulPipeDepth-cycle latency, pipelined; MUL takes
- *     MulPipeDepth-1 cycles when MUL_LOW_EARLY=1 by tapping the tiled core's
- *     registered low XLEN bits one cycle before S_final)
- *   MULW -> dedicated unsigned 32-bit multiplier (2 cycles, 3 with
+ *     MulPipeDepth-2 cycles when MUL_LOW_EARLY=1 by tapping the tiled core's
+ *     registered low XLEN bits two cycles before S_final)
+ *   MULW -> dedicated unsigned 32-bit multiplier (1 cycle, 3 with
  *     MULW_TWO_STAGE=0)
  *   CLMUL, CLMULH, CLMULR -> carry-less multiplier (2 cycles, 3 with
  *     CL_TWO_STAGE=0)
@@ -38,7 +38,7 @@
  *     Full-width results take at most ceil(XLEN/3) + 3 cycles, W forms ceil(XLEN/6) + 3.
  * SHORT_WORD_OPS=0 sends MULW through the full-width multiplier, so
  * MULW_TWO_STAGE has no effect. Otherwise MULW_TWO_STAGE=1 computes MULW from
- * three 16x16 products.
+ * a 17x17 product and two 15x15 products.
  *
  * The multiplier path is pipelined. A shift register as deep as the
  * full-width unit tracks its in-flight operations, carrying each one's ROB
@@ -48,13 +48,11 @@
  * flight (one start per cycle for a homogeneous stream). Otherwise a 4-entry
  * result FIFO holds completions waiting for the CDB adapter, and credit-based
  * back-pressure (o_fu_busy) bounds unflushed operations plus FIFO occupancy
- * to four. With MUL_LOW_EARLY=1, 64-bit MUL enters stage 1 and waits while a
- * live 6-stage operation is about to shift from stage 0 into stage 1. A MULW
+ * to four. With MUL_LOW_EARLY=1, 64-bit MUL enters stage 2 and waits while a
+ * live 6-stage operation is about to shift from stage 1 into stage 2. A MULW
  * or carry-less multiply enters the tracker partway down, at the stage that
  * aligns with its product, and waits while a live operation is about to move
- * into that stage. If one of the two takes 2 cycles and the other 3, the
- * 2-cycle one enters one stage below the other, so the 3-cycle one also holds
- * off a 2-cycle one presented in the next cycle.
+ * into that stage. A one-cycle MULW enters the final stage directly.
  *
  * The divider holds one operation, and then its result until the DIV adapter
  * takes it; o_div_busy is high from the start until then. MUL_RS
@@ -76,6 +74,8 @@ module int_muldiv_shim #(
     parameter bit CL_TWO_STAGE = riscv_pkg::ClMulTwoStage,
     parameter bit VECTOR = 1'b0,
     parameter int unsigned VLEN = 256,
+    // Keep the existing parameter name for callers selecting the low-word
+    // implementation. It now produces the registered word in one cycle.
     parameter bit MULW_TWO_STAGE = 1'b1,
     parameter bit MUL_LOW_EARLY = 1'b1
 ) (
@@ -91,10 +91,10 @@ module int_muldiv_shim #(
     output riscv_pkg::fu_complete_t o_vcfg_fu_complete,  // -> adapter -> arbiter slot 5
     output riscv_pkg::vcfg_record_t o_vcfg_record,  // the held result's side record
 
-    // Early wakeup on carry-less products (DIRECT_MUL). o_mul_is_cl marks
+    // Early multiply wakeup (DIRECT_MUL). o_mul_is_cl marks
     // o_mul_fu_complete as a carry-less product while it is valid.
     // o_mul_next_tag is the tag o_mul_fu_complete carries next cycle, if a
-    // multiply completes then. Both come from the tracker registers alone.
+    // multiply completes then. A vacant slot allows a word launch to supply the preview.
     output logic                                        o_mul_is_cl,
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_mul_next_tag,
 
@@ -219,7 +219,7 @@ module int_muldiv_shim #(
 
   logic [2*MulXlen-1:0] mul_product;
   logic [  MulXlen-1:0] mul_product_low_early;
-  logic                 mul_completing_next_cycle;
+  logic                 mul_low_valid;
 
   multiplier u_multiplier (
       .i_clk                  (i_clk),
@@ -230,7 +230,8 @@ module int_muldiv_shim #(
       .o_product_result       (mul_product),
       .o_product_low_early    (mul_product_low_early),
       .o_valid_output         (multiplier_valid_output),
-      .o_completing_next_cycle(mul_completing_next_cycle)
+      .o_low_valid            (mul_low_valid),
+      .o_completing_next_cycle()
   );
 
   // ---------------------------------------------------------------------------
@@ -238,18 +239,14 @@ module int_muldiv_shim #(
   // multiplier.sv checks against its own latency.
   // ---------------------------------------------------------------------------
   localparam int unsigned MulPipeDepth = riscv_pkg::MulPipeDepth;
-  localparam int unsigned LowMulDepth = MUL_LOW_EARLY ? (MulPipeDepth - 1) : MulPipeDepth;
+  localparam int unsigned LowMulDepth = MUL_LOW_EARLY ? (MulPipeDepth - 2) : MulPipeDepth;
   localparam int unsigned LowMulInsert = MulPipeDepth - LowMulDepth;
   localparam int unsigned WordTileDepth = riscv_pkg::dsp_tiled_stages(32, 32, 27, 35);
-  localparam int unsigned WordMulDepth = MULW_TWO_STAGE ? 2 : WordTileDepth;
+  localparam int unsigned WordMulDepth = MULW_TWO_STAGE ? 1 : WordTileDepth;
   localparam int unsigned ClMulDepth = CL_TWO_STAGE ? 2 : 3;
   localparam int unsigned WordMulInsert = MulPipeDepth - WordMulDepth;
   localparam int unsigned ClMulInsert = MulPipeDepth - ClMulDepth;
-  // o_mul_next_tag reads stage MulPipeDepth-2, so a short multiply has to be
-  // in the tracker at least one cycle before its product.
-  if (WordMulDepth < 2 || ClMulDepth < 2) begin : gen_short_depth_check
-    $error("int_muldiv_shim: a short multiply needs at least two stages");
-  end
+
   logic [63:0] word_mul_product;
   logic word_mul_valid;
   if (SHORT_WORD_OPS && !MULW_TWO_STAGE) begin : gen_word_multiplier
@@ -338,11 +335,11 @@ module int_muldiv_shim #(
         mul_trk_valid[0]   <= 1'b0;
         mul_trk_flushed[0] <= 1'b0;
       end
-      // Low-half 64-bit MUL taps the tiled core one cycle before S_final,
-      // entering at stage 1 when MUL_LOW_EARLY is set.
+      // Low-half 64-bit MUL taps the tiled core two cycles before S_final,
+      // entering at stage 2 when MUL_LOW_EARLY is set.
       if (multiplier_valid_input && mul_is_low64_early) begin
-        mul_trk_valid[1] <= 1'b1;
-        mul_trk_flushed[1] <= i_flush_en && is_younger(
+        mul_trk_valid[LowMulInsert] <= 1'b1;
+        mul_trk_flushed[LowMulInsert] <= i_flush_en && is_younger(
             i_rs_issue.rob_tag, i_flush_tag, i_rob_head_tag
         );
       end
@@ -375,8 +372,8 @@ module int_muldiv_shim #(
       mul_trk_rsel[0] <= mul_result_sel;
     end
     if (multiplier_valid_input && mul_is_low64_early) begin
-      mul_trk_tag[1]  <= i_rs_issue.rob_tag;
-      mul_trk_rsel[1] <= mul_result_sel;
+      mul_trk_tag[LowMulInsert]  <= i_rs_issue.rob_tag;
+      mul_trk_rsel[LowMulInsert] <= mul_result_sel;
     end
     if (multiplier_valid_input && mul_is_short_word) begin
       mul_trk_tag[WordMulInsert]  <= i_rs_issue.rob_tag;
@@ -427,10 +424,12 @@ module int_muldiv_shim #(
       mul_trk_tag[MulPipeDepth-1], i_flush_tag, i_rob_head_tag
   );
 
-  // A short multiply enters no later than the stage read here, so the next
-  // completion's tag is always already in the tracker.
+  // The penultimate entry wins the next completion slot when live.
+  // Otherwise a one-cycle word multiply can take the slot on this edge.
   assign o_mul_is_cl = DIRECT_MUL && mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_CL;
-  assign o_mul_next_tag = mul_trk_tag[MulPipeDepth-2];
+  assign o_mul_next_tag = (SHORT_WORD_OPS && WordMulDepth == 1 &&
+      (!mul_trk_valid[MulPipeDepth-2] || mul_trk_flushed[MulPipeDepth-2])) ?
+      i_rs_issue.rob_tag : mul_trk_tag[MulPipeDepth-2];
 
   if (DIRECT_MUL) begin : gen_direct_mul
     assign mul_fifo_count = '0;
@@ -562,11 +561,11 @@ module int_muldiv_shim #(
   assign mul_credit_full = !DIRECT_MUL && (mul_total_occupancy >= 6'(MulFifoDepth));
   // The RS's registered op is independent of ready and valid, so these
   // completion-slot collision checks create no ready/valid loop and never
-  // stall six-stage multiplies; a five-stage MUL stalls only behind a live
-  // stage-0 entry, and short ops stall only behind their insertion stage.
+  // stall six-stage multiplies; a four-stage MUL stalls only behind a live
+  // stage-1 entry, and short ops stall only behind their insertion stage.
   // An entry marked flushed may be overwritten, so it holds nothing off.
   assign mul_busy = mul_credit_full ||
-      (mul_is_low64_early && mul_trk_valid[0] && !mul_trk_flushed[0]) ||
+      (mul_is_low64_early && mul_trk_valid[1] && !mul_trk_flushed[1]) ||
       (mul_is_short_word && mul_trk_valid[WordMulInsert-1] &&
        !mul_trk_flushed[WordMulInsert-1]) ||
       (mul_is_cl && mul_trk_valid[ClMulInsert-1] && !mul_trk_flushed[ClMulInsert-1]);
@@ -766,7 +765,7 @@ module int_muldiv_shim #(
           mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_SEXT_W ?
           word_mul_valid :
           MUL_LOW_EARLY && mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_LOW ?
-          mul_completing_next_cycle : multiplier_valid_output)) begin
+          mul_low_valid : multiplier_valid_output)) begin
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0)
         else $error("int_muldiv_shim: MUL tracker/data pipeline mismatch");
@@ -839,7 +838,7 @@ module int_muldiv_shim #(
       f_cl_mul   <= '0;
     end else begin
       f_full_mul <= {f_full_mul[MulPipeDepth-2:0], multiplier_valid_input && !mul_is_short};
-      f_word_mul <= {f_word_mul[WordMulDepth-2:0], multiplier_valid_input && mul_is_short_word};
+      f_word_mul <= (f_word_mul << 1) | WordMulDepth'(multiplier_valid_input && mul_is_short_word);
       f_cl_mul   <= {f_cl_mul[ClMulDepth-2:0], multiplier_valid_input && mul_is_cl};
     end
   end
@@ -1040,12 +1039,14 @@ module int_muldiv_shim #(
             SHORT_WORD_OPS && mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_SEXT_W ?
             word_mul_valid :
             MUL_LOW_EARLY && mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_LOW ?
-            mul_completing_next_cycle : multiplier_valid_output);
+            mul_low_valid : multiplier_valid_output);
 `endif
       if (DIRECT_MUL) begin
         assert (o_mul_fu_complete.valid == (f_full_live[MulPipeDepth-1] ||
             (MUL_LOW_EARLY && f_low_live[LowMulDepth-1]) ||
             f_word_live[WordMulDepth-1] || f_cl_live[ClMulDepth-1]));
+        // INT_RS captures the preview on the edge before completion.
+        if (o_mul_fu_complete.valid) assert (o_mul_fu_complete.tag == $past(o_mul_next_tag));
         if (f_full_live[MulPipeDepth-1]) begin
           assert (o_mul_fu_complete.tag == f_full_tag[MulPipeDepth-1]);
           case (f_full_rsel[MulPipeDepth-1])
@@ -1080,19 +1081,12 @@ module int_muldiv_shim #(
         cover (multiplier_valid_input && mul_is_cl && f_word_live[1]);
         cover (f_cl_live[ClMulDepth-1] && $past(f_word_live[WordMulDepth-1]));
       end
-      if (SHORT_WORD_OPS && WordMulInsert > ClMulInsert) begin
+      if (SHORT_WORD_OPS && WordMulDepth == 1) begin
         // A carry-less multiply holds off a MULW for one cycle. The next cycle
         // takes it, and their products leave the tail in consecutive cycles.
-        cover (mul_is_short_word && mul_busy && mul_total_occupancy < 4 && f_cl_live[0]);
-        cover (multiplier_valid_input && mul_is_short_word && f_cl_live[1]);
+        cover (mul_is_short_word && mul_busy && mul_total_occupancy < 4 && f_cl_live[ClMulDepth-2]);
+        cover (multiplier_valid_input && mul_is_short_word && f_cl_live[ClMulDepth-1]);
         cover (f_word_live[WordMulDepth-1] && $past(f_cl_live[ClMulDepth-1]));
-      end
-      if (SHORT_WORD_OPS && CL_TWO_STAGE && MULW_TWO_STAGE) begin
-        // Both take 2 cycles and enter the same stage, so neither holds off the
-        // other, and back-to-back products leave the tail in consecutive cycles.
-        cover (multiplier_valid_input && mul_is_cl && f_word_live[0]);
-        cover (multiplier_valid_input && mul_is_short_word && f_cl_live[0]);
-        cover (f_cl_live[ClMulDepth-1] && $past(f_word_live[WordMulDepth-1]));
       end
       if (DIRECT_MUL) begin
         // Occupancy 5 admitted without stalling, full-depth occupancy 6
@@ -1116,18 +1110,18 @@ module int_muldiv_shim #(
     always @(posedge i_clk) begin
       if (f_past_valid && i_rst_n) begin
 `ifndef F_MULDIV_ALIGNMENT
-        // No live entry shifts into stage 1 when a 5-stage MUL enters.
+        // No live entry shifts into stage 2 when a 4-stage MUL enters.
         if (multiplier_valid_input && mul_is_low64_early)
           assert (!mul_trk_valid[LowMulInsert-1] || mul_trk_flushed[LowMulInsert-1]);
 `else
-        assert (f_full_mul[MulPipeDepth-2] == mul_completing_next_cycle);
+        assert (f_full_mul[LowMulDepth-1] == mul_low_valid);
         if (mul_completing && mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_LOW)
           assert (mul_fifo_value_wr_data == riscv_pkg::FLEN'(mul_product_low_early));
 `endif
-        // A 6-stage multiply holds off a 5-stage MUL for one cycle. The next
+        // A 6-stage multiply holds off a 4-stage MUL for one cycle. The next
         // cycle takes it, and their products leave in consecutive cycles.
-        cover (mul_is_low64_early && mul_busy && mul_total_occupancy < 4 && f_full_live[0]);
-        cover (multiplier_valid_input && mul_is_low64_early && f_full_live[1]);
+        cover (mul_is_low64_early && mul_busy && mul_total_occupancy < 4 && f_full_live[1]);
+        cover (multiplier_valid_input && mul_is_low64_early && f_full_live[2]);
         cover (f_low_live[LowMulDepth-1] && $past(f_full_live[MulPipeDepth-1]));
       end
     end
@@ -1143,13 +1137,13 @@ module int_muldiv_shim #(
             assert (o_mul_fu_complete.tag == f_low_tag[LowMulDepth-1]);
             assert (o_mul_fu_complete.value == riscv_pkg::FLEN'(mul_product_low_early));
           end
-          // Five consecutive 5-stage MULs in flight admitting a sixth on the
-          // tail-completion cycle, and a 5-stage MUL overwriting a flushed
-          // stage-0 entry without stalling.
+          // Four consecutive 4-stage MULs in flight admitting a fifth on the
+          // tail-completion cycle, and a 4-stage MUL overwriting a flushed
+          // stage-1 entry without stalling.
           cover ((&f_low_live) && o_mul_fu_complete.valid &&
               multiplier_valid_input && mul_is_low64_early);
           cover (multiplier_valid_input && mul_is_low64_early &&
-              mul_trk_valid[0] && mul_trk_flushed[0]);
+              mul_trk_valid[1] && mul_trk_flushed[1]);
         end
       end
     end

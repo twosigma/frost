@@ -3647,7 +3647,7 @@ async def test_mul_shim_end_to_end(dut: Any) -> None:
     await dut_if.step()
     dut_if.clear_rs_dispatch()
 
-    # The multiplier takes 6 cycles at XLEN=64; wait for the CDB broadcast
+    # The low product takes four cycles. Wait for the CDB broadcast.
     cdb = await wait_for_cdb(dut_if, max_cycles=10)
     assert cdb.tag == tag, f"CDB tag mismatch: got {cdb.tag}, expected {tag}"
     assert cdb.value == expected_result, (
@@ -3722,7 +3722,7 @@ async def test_div_shim_end_to_end(dut: Any) -> None:
 
 @cocotb.test()
 async def test_integrated_fu_back_to_back(dut: Any) -> None:
-    """An ADD dispatched after a MUL (5-cycle default, 6 if MUL_LOW_EARLY=0) broadcasts first.
+    """An ADD dispatched after a MUL (4-cycle default, 6 if MUL_LOW_EARLY=0) broadcasts first.
 
     Both instructions still commit in ROB order.
     """
@@ -3732,7 +3732,7 @@ async def test_integrated_fu_back_to_back(dut: Any) -> None:
     dut_if.set_fu_ready(RS_INT, True)
     dut_if.set_fu_ready(RS_MUL, True)
 
-    # Dispatch instruction A: MUL (5-cycle default, 6 when MUL_LOW_EARLY=0; issues first)
+    # Dispatch instruction A: MUL (4-cycle default, 6 when MUL_LOW_EARLY=0; issues first)
     req_a = make_int_req(pc=0x4000, rd=1)
     tag_a = await dut_if.dispatch(req_a)
     model.dispatch(req_a)
@@ -3799,7 +3799,7 @@ async def test_integrated_fu_back_to_back(dut: Any) -> None:
     )
     model.fu_complete(FU_ALU, tag=tag_b, value=expected_add)
 
-    # Wait for MUL result on CDB (5-cycle default, 6 when MUL_LOW_EARLY=0). The ADD was
+    # Wait for MUL result on CDB (4-cycle default, 6 when MUL_LOW_EARLY=0). The ADD was
     # dispatched once, so the next broadcast is the MUL, not a second copy of the ADD.
     cdb = await wait_for_cdb(dut_if, max_cycles=10)
     assert cdb.tag == tag_a, f"Expected MUL tag={tag_a}, got {cdb.tag}"
@@ -3828,7 +3828,7 @@ async def test_integrated_fu_flush_inflight(dut: Any) -> None:
 
     dut_if.set_fu_ready(RS_MUL, True)
 
-    # Dispatch a MUL operation (5-cycle default, 6 when MUL_LOW_EARLY=0)
+    # Dispatch a MUL operation (4-cycle default, 6 when MUL_LOW_EARLY=0)
     req = make_int_req(pc=0x5000, rd=3)
     tag = await dut_if.dispatch(req)
     model.dispatch(req)
@@ -9323,16 +9323,16 @@ async def test_slot_six_vector_and_queued_fp(dut: Any) -> None:
 
 @cocotb.test()
 async def test_direct_mul_full_pipe_and_cdb_contention(dut: Any) -> None:
-    """Direct MUL reaches occupancy 5/6 with zero credit stalls and wins CDB lane 0 under full contention."""
+    """Direct MUL reaches occupancy 4/6 with zero credit stalls and wins CDB lane 0 under full contention."""
     dut_if, _model = await setup_test(dut)
     dut_if.set_fu_ready(RS_MUL, True)
     dut_if.set_fu_ready(RS_INT, True)
     dut_if.set_commit_hold(True)
 
     # Part 1: Sustained homogeneous 6-stage MULH burst (10 ops, 1/cycle) and
-    # 5-stage MUL burst (10 ops, 1/cycle) through real MUL_RS + u_muldiv_shim.
+    # 4-stage MUL burst (10 ops, 1/cycle) through real MUL_RS + u_muldiv_shim.
     for burst_idx, (op, op_name, want_occ) in enumerate(
-        ((OP_MULH, "MULH", 6), (OP_MUL, "MUL", 5))
+        ((OP_MULH, "MULH", 6), (OP_MUL, "MUL", 4))
     ):
         tags = [
             await dut_if.dispatch(
@@ -9379,7 +9379,7 @@ async def test_direct_mul_full_pipe_and_cdb_contention(dut: Any) -> None:
                 busy_seen += 1
             assert int(dut.mul_adapter_result_pending.value) == 0
             await dut_if.step()
-        assert peak_occ >= want_occ, (op_name, peak_occ, want_occ)
+        assert peak_occ == want_occ, (op_name, peak_occ, want_occ)
         assert busy_seen == 0, f"{op_name} saw {busy_seen} unexpected o_fu_busy cycles"
         dut_if.set_commit_hold(False)
         for tag in tags:

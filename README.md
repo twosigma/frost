@@ -414,9 +414,9 @@ none of the strings.
 - Four reservation stations, two integer ALUs, and an integer multiply/divide
   unit with carry-less multiplication. With the default multiply pipelines, a
   dependent instruction can issue through the registered result bus after
-  seven cycles for `MUL`, eight for `MULH*`, or four for `MULW` and carry-less
-  multiply. An eligible integer ALU consumer can issue one cycle sooner for
-  each. Disabling `MUL_LOW_EARLY` adds one cycle for `MUL`. The radix-8
+  six cycles for `MUL`, eight for `MULH*`, three for `MULW` and four for
+  carry-less products. An eligible integer ALU consumer can issue one cycle
+  sooner for each. Disabling `MUL_LOW_EARLY` adds two cycles for `MUL`. The radix-8
   divider takes up to 24 cycles, or 14 for W forms. A load result can wake
   dependent integer, multiply, memory, and floating-point operations a cycle
   before the common data bus broadcasts it.

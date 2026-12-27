@@ -121,18 +121,18 @@ async def test_direct_completion_schedule(dut: Any) -> None:
     assert max_live == 6, f"Expected full 6-entry pipeline occupancy, got {max_live}"
     assert completed > 1000 and killed > 100 and collisions > 100
     if (
-        MUL_LATENCIES["MUL"] == 5
+        MUL_LATENCIES["MUL"] == 4
         and MUL_LATENCIES["MULH"] == 6
         and MUL_LATENCIES["CLMUL"] == 2
     ):
-        if SHORT_WORD_OPS and MUL_LATENCIES["MULW"] == 2:
-            assert (issued, completed, collisions) == (3171, 2376, 925), (
+        if SHORT_WORD_OPS and MUL_LATENCIES["MULW"] == 1:
+            assert (issued, completed, collisions) == (3088, 2340, 1008), (
                 issued,
                 completed,
                 collisions,
             )
         elif not SHORT_WORD_OPS and MUL_LATENCIES["MULW"] == 6:
-            assert (issued, completed, collisions) == (3163, 2249, 933), (
+            assert (issued, completed, collisions) == (3171, 2276, 925), (
                 issued,
                 completed,
                 collisions,
@@ -149,7 +149,7 @@ async def test_direct_completion_schedule(dut: Any) -> None:
 
 @cocotb.test()
 async def test_direct_sustained_throughput_64(dut: Any) -> None:
-    """Verify 1/cycle sustained admission on 64-op homogeneous streams (occ 5 & 6)."""
+    """Verify 1/cycle sustained admission on 64-op homogeneous streams at every latency."""
     iface = await setup(dut)
     iface.drive_mul_accepted()
     rng = random.Random(0x64C1E)
@@ -234,6 +234,7 @@ async def test_direct_collision_gaps_and_retrying_driver(dut: Any) -> None:
             [
                 ("MULH", "MULW", MUL_LATENCIES["MULH"] - MUL_LATENCIES["MULW"]),
                 ("MUL", "MULW", MUL_LATENCIES["MUL"] - MUL_LATENCIES["MULW"]),
+                ("CLMUL", "MULW", MUL_LATENCIES["CLMUL"] - MUL_LATENCIES["MULW"]),
             ]
         )
 

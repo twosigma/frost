@@ -22,7 +22,7 @@ script free_undefined.ys
 prep -top zkt_products_formal -flatten
 ~cl2: select -assert-count 2 w:*gen_three_stage.valid_q
 cl2: select -assert-count 2 w:*gen_two_stage.valid_q
-select -assert-count 10 t:$check r:FLAVOR=assert %i
+select -assert-count 14 t:$check r:FLAVOR=assert %i
 select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]
