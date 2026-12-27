@@ -1178,8 +1178,9 @@ aging and rearming. The second streams up to the last DDR line and checks
 accepted AXI reads and responses. The third checks that coherent DMA,
 scalar doubleword and byte stores, loads of other lines, and cache block
 maintenance preserve the expected data while L2 prefetch and L1D write
-overlap are active. DMA keeps writing until the program reaches its flag
-poll, which comes after every store.
+overlap are active. DMA repeats its writes until the first read of the flag
+retires. A fence orders the racing scalar stores before that poll. The vector
+copies follow the poll.
 
 | Peripheral test | What it checks |
 | --- | --- |
@@ -2408,11 +2409,10 @@ correcting each start by the invalidate that the previous trial measured. The
 L0 suppresses a lookup hit in the cycle a line invalidate names its line, so a
 hit, the invalidate and the flush never share a cycle. The case asserts that,
 and counts a hit one cycle before a flush and invalidate that share a cycle,
-and a hit and flush followed by the invalidate. A fault that removes the flush
-gate from the L0 fast path is caught by the RTL assertions rather than by the
-bench's own checks. The wrong path must never retire and every correct-path
-load must return the DMA data. The case ends with the queued variants of the
-`l1d_lookup_cpu` store and DMA race.
+and a hit and flush with the invalidate one cycle later. The RTL assertions
+catch a missing flush gate on the L0 fast path. The wrong path must never
+retire and every correct-path load must return the DMA data. The case ends
+with the queued variants of the `l1d_lookup_cpu` store and DMA race.
 `l0_store_drain_during_cut_hold` holds a device read ahead of a plain cached
 `sd` or `sb` to a warm L0 dword, then starts a coherent DMA write to the
 neighbouring byte right after returning that read so the store's write-buffer
@@ -8088,7 +8088,7 @@ initramfs validation logic with fixtures.
 | Suite | Configurations |
 | --- | --- |
 | Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by median hosted duration ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads (`core`, `loops`, `nnet`) share the three-worker `CoreMark-PRO / long` shard and the other six share one; `lq_stale_slot_probe`, `cbo_zero_pages`, `full_line_test`, and `node_reuse_test` share the four-worker `Memory and cache benchmarks` shard; eligible indivisible single-worker coverage-off shards run with `FROST_VERILATOR_THREADS=4`; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
-| Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
+| Zicboz applications | Basic and eviction configurations have separate BRAM/DDR shards. The pages benchmark runs in `Memory and cache benchmarks`. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard. The clearing benchmark has its own shard |
 | Cocotb unit benches (ten jobs with up to 4 workers and an 11.5 GB cap each, split by the `cocotb_unit_a` through `cocotb_unit_j` marks and sized by their [measured budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
 | Architecture compliance | BRAM and DDR both include CMO's Zicboz `cbo.zero`. Zifencei, b15, Sv39 and FLI.H run in DDR. F and D share three BRAM shards. Manual `arch_ddr` adds [three DDR shards](#test_arch_compliancepy) for all 26 long or BRAM-overflowing F/D files. Only I B C in BRAM collects coverage. |
@@ -9108,9 +9108,10 @@ and manual runs simulate everything.
 
 `tests/ci_sim_reuse.py` gives each job a key, a SHA-256 over:
 
-- the mode and contents of every tracked file that the job can see, and the
-  commit of every submodule. The runner `tests/test_run_cocotb.py` and the two
-  files of time budgets enter only with their modes and the parts named below;
+- the mode and contents of the tracked files selected for the job's checkout,
+  including the commit of every submodule. The runner `tests/test_run_cocotb.py`
+  and the two files of time budgets enter only with their modes and the parts
+  named below;
 - the registry entry and the scheduling budgets of each test that the job
   collects or that its scripts look up;
 - the parameters, id and marks of each collected test, and whether it skips
