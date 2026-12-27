@@ -516,6 +516,55 @@ def _run_driver_function(
     assert ran.returncode == 0, ran.stderr
 
 
+def test_link_register_dump(tmp_path: Path) -> None:
+    """Read only the documented control and status words in the v1 order."""
+    source = DRIVER_SOURCE.read_text()
+    ops = _ethtool_ops(source)
+    for hook in ("get_regs_len", "get_regs"):
+        assert re.search(rf"\.{hook}\s*=\s*frost_{hook},", ops)
+    offsets = _group(r"(?s)(static const u32 frost_link_regs\[\] = \{.*?\};)", source)
+    definitions = "\n".join(
+        f"#define {name} {_define(name)}" for name in re.findall(r"NET10G_\w+", offsets)
+    )
+    _run_driver_function(
+        tmp_path,
+        definitions
+        + r"""
+#include <assert.h>
+#include <stdint.h>
+typedef uint32_t u32;
+struct frost_priv { void *base; };
+struct net_device { struct frost_priv priv; };
+struct ethtool_regs { u32 version; };
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define netdev_priv(n) (&(n)->priv)
+static unsigned char window[128];
+static unsigned int reads;
+static const u32 expected[] = {0x60, 0x64, 0x08, 0x68, 0x04, 0x40, 0x44};
+static u32 readl(const unsigned char *p)
+{
+    assert(reads < ARRAY_SIZE(expected) && p == window + expected[reads]);
+    return 0x80000000U | expected[reads++];
+}
+"""
+        + offsets,
+        ("frost_get_regs_len", "frost_get_regs"),
+        r"""
+int main(void)
+{
+    struct net_device dev = {{window}};
+    struct ethtool_regs regs = {0};
+    u32 words[ARRAY_SIZE(expected)] = {0};
+    assert(frost_get_regs_len(&dev) == sizeof(words));
+    frost_get_regs(&dev, &regs, words);
+    assert(regs.version == 1 && reads == ARRAY_SIZE(expected));
+    for (unsigned int i = 0; i < reads; i++)
+        assert(words[i] == (0x80000000U | expected[i]));
+}
+""",
+    )
+
+
 def test_driver_programs_tick_from_clock_frequency(tmp_path: Path) -> None:
     """Program cycles per microsecond after reset, keeping the default for old DTs."""
     pkg = (REPO_ROOT / "hw/rtl/peripherals/nic/nic_pkg.sv").read_text()

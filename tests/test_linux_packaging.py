@@ -132,29 +132,118 @@ def _fdt_cells(dtb: Path, node: str, prop: str) -> list[int]:
     return [int(cell) for cell in output.split()]
 
 
-@pytest.mark.parametrize("flavor", ["generated", "scalar", "vector"])
-@pytest.mark.parametrize("device", ["dma", "uart"])
+@pytest.mark.parametrize(
+    ("board", "vlen"),
+    [
+        ("x3", 0),
+        ("x3", 256),
+        ("vcu118", 0),
+        ("vcu118", 128),
+        ("vcu118", 256),
+        ("vcu118", 512),
+        ("flash", 0),
+        ("flash", 256),
+    ],
+)
 def test_boot_dtb_describes_mmio_contract(
-    tmp_path: Path, flavor: str, device: str
+    tmp_path: Path, board: str, vlen: int
 ) -> None:
-    """Check the compiled DMA resource and the console rate in each boot tree."""
+    """Follow the compiled interrupt routes and check each device's resource."""
     packer = _load_module(SBI_PACKER)
-    if flavor == "generated":
-        source = packer.gen_dts(
-            clk_hz=200_000_000, bootargs="", initrd_range=None, model="test"
-        )
-    else:
-        suffix = "_vector" if flavor == "vector" else ""
+    ddr_size = 1 << (30 if board == "x3" else 31)
+    if board == "flash":
+        suffix = "_vector" if vlen else ""
         source = (REPO_ROOT / f"boards/vcu118/dts/frost_vcu118{suffix}.dts").read_text()
-    packer.compile_dtb(source, tmp_path, "dtc")
-    dtb = tmp_path / "frost.dtb"
-    if device == "dma":
-        assert _fdt_cells(dtb, "/soc@0/dma-test-engine@40020000", "reg") == [
-            0x40020000,
-            0x100,
-        ]
     else:
-        assert _fdt_cells(dtb, "/soc@0/serial@40001000", "current-speed") == [115200]
+        source = packer.gen_dts(
+            clk_hz=200_000_000,
+            bootargs="",
+            initrd_range=None,
+            model="test",
+            board=board,
+            mem_size=ddr_size,
+            vector=bool(vlen),
+            vlen=vlen or 256,
+        )
+    nodes = packer.fdt_nodes(packer.compile_dtb(source, tmp_path, "dtc"))
+    dtb = tmp_path / "frost.dtb"
+    assert _fdt_cells(dtb, "/soc@0/serial@40001000", "current-speed") == [115200]
+
+    def cells(*values: int) -> bytes:
+        return struct.pack(f">{len(values)}I", *values)
+
+    soc = ("", "soc@0")
+    assert nodes[soc]["#address-cells"] == nodes[soc]["#size-cells"] == cells(1)
+    assert nodes[soc]["ranges"] == cells(0, 0, 0, 0x80000000)
+
+    def device(name: str, base: int, size: int) -> dict[str, bytes]:
+        path = (*soc, f"{name}@{base:x}")
+        node = nodes[path]
+        assert _fdt_cells(dtb, "/".join(path), "reg") == [base, size], name
+        assert node.get("status", b"okay\0") == b"okay\0", name
+        return node
+
+    assert nodes[("", "memory@80000000")]["reg"] == cells(0, 0x80000000, 0, ddr_size)
+    extensions = nodes[("", "cpus", "cpu@0")]["riscv,isa-extensions"].split(b"\0")
+    assert (b"v" in extensions) == bool(vlen)
+    for bits in (32, 64, 128, 256, 512):
+        assert (f"zvl{bits}b".encode() in extensions) == (bits <= vlen)
+    timebase = nodes[("", "cpus")]["timebase-frequency"]
+    cpu = nodes[("", "cpus", "cpu@0", "interrupt-controller")]
+    assert cpu["interrupt-controller"] == b""
+    assert cpu["#interrupt-cells"] == cells(1)
+    hart = cpu["phandle"]
+    clint = device("clint", 0x40010000, 0xC000)
+    assert clint["interrupts-extended"] == hart + cells(3) + hart + cells(7)
+
+    machine = device("interrupt-controller", 0x44000000, 0x8000)
+    supervisor = device("interrupt-controller", 0x44008000, 0x8000)
+    parent = supervisor["phandle"]
+    assert machine["riscv,children"] == parent
+    assert machine["riscv,delegation"] == parent + cells(1, 5)
+    for domain, page, cause in (
+        (machine, 0x48000000, 11),
+        (supervisor, 0x48100000, 9),
+    ):
+        imsic = device("interrupt-controller", page, 0x1000)
+        assert domain["interrupt-controller"] == imsic["interrupt-controller"] == b""
+        assert imsic["msi-controller"] == b""
+        assert imsic["#interrupt-cells"] == cells(0)
+        assert domain["#interrupt-cells"] == cells(2)
+        assert domain["riscv,num-sources"] == cells(5)
+        assert domain["msi-parent"] == imsic["phandle"]
+        assert imsic["#msi-cells"] == cells(0)
+        assert imsic["riscv,num-ids"] == cells(63)
+        assert imsic["interrupts-extended"] == hart + cells(cause)
+
+    # Source 2 shares the board input with the optional RJ-45 port.
+    sources = {
+        1: device("serial", 0x40001000, 0x100),
+        3: device("dma-test-engine", 0x40020000, 0x100),
+        4: device("ethernet", 0x40030000, 0x1000),
+        5: device("memory-controller", 0x40021000, 0x100),
+    }
+    if board != "x3":
+        sources[2] = device("ethernet", 0x40022000, 0x1000)
+    else:
+        assert (*soc, "ethernet@40022000") not in nodes
+    for irq, node in sources.items():
+        assert node["interrupt-parent"] == parent, irq
+        assert node["interrupts"] == cells(irq, 4), irq
+        if irq in (1, 2, 4):
+            assert node["clock-frequency"] == timebase, irq
+        if irq in (2, 4):
+            assert node["dma-coherent"] == b""
+    assert sources[1]["reg-shift"] == cells(2)
+    assert sources[1]["reg-io-width"] == cells(4)
+    reset = device("syscon", 0x4002F000, 0x1000)
+    assert reset["reg-io-width"] == cells(4)
+    reboot = nodes[(*soc, "syscon@4002f000", "reboot")]
+    assert reboot["regmap"] == reset["phandle"]
+    assert reboot["offset"] == cells(0)
+    assert reboot["value"] == cells(0x7777)
+    if board == "flash":
+        assert device("spi", 0x40023000, 0x1000)["clock-frequency"] == timebase
 
 
 def _linux_image(packer: ModuleType, image_size: int, length: int = 0x40) -> bytes:
@@ -293,6 +382,14 @@ def test_sbi_device_tree_matches_rtl_windows() -> None:
     packer = _load_module(SBI_PACKER)
     rtl_text = SOC_TOP.read_text()
     assert packer.CLINT_BASE == _rtl_localparam(rtl_text, "ClintMsip")
+    for offset, name in (
+        (0x4000, "ClintMtimecmpLo"),
+        (0x4004, "ClintMtimecmpHi"),
+        (0xBFF8, "ClintMtimeLo"),
+        (0xBFFC, "ClintMtimeHi"),
+    ):
+        assert packer.CLINT_BASE + offset == _rtl_localparam(rtl_text, name)
+    assert packer.CLINT_SIZE == 0xC000
     mmio_size = re.search(r"MmioSizeBytes = 32'h([0-9A-Fa-f_]+);", rtl_text)
     assert mmio_size is not None
     rtl_mmio_end = 0x40000000 + int(mmio_size.group(1).replace("_", ""), 16)
@@ -303,9 +400,14 @@ def test_sbi_device_tree_matches_rtl_windows() -> None:
     assert packer.MEMORY_ERROR_BASE == _rtl_localparam(rtl_text, "MemErrBase")
     assert packer.DMA_ENGINE_BASE + packer.DMA_ENGINE_SIZE <= packer.MEMORY_ERROR_BASE
     assert packer.NIC_BASE == _rtl_localparam(rtl_text, "NicBase")
+    assert packer.NIC_1G_BASE == _rtl_localparam(rtl_text, "Nic1gBase")
+    assert _rtl_localparam(rtl_text, "BootSpiCtrlAddr") == 0x40023000
     assert packer.MEMORY_ERROR_BASE + packer.MEMORY_ERROR_SIZE <= packer.NIC_BASE
     assert packer.NIC_BASE + packer.NIC_SIZE == rtl_mmio_end
-    assert packer.UART_BASE == _rtl_localparam(rtl_text, "Ns16550ThrRbr")
+    registers = ("ThrRbr", "IerDlm", "IirFcr", "Lcr", "Mcr", "Lsr", "Msr", "Scr")
+    for index, register in enumerate(registers):
+        uart_addr = _rtl_localparam(rtl_text, f"Ns16550{register}")
+        assert packer.UART_BASE + 4 * index == uart_addr
     # APLIC window: bits [31:22] select it (AplicWindowSel), 4 MiB wide.
     window_sel = re.search(r"AplicWindowSel = 10'h([0-9A-Fa-f]+);", rtl_text)
     assert window_sel is not None
@@ -5067,6 +5169,23 @@ def test_debian_kernel_rejects_missing_builtin_irqchips_and_platform_options(
     assert len(fetched) == len(helper.PACKAGES)
 
 
+@pytest.mark.parametrize(
+    "option",
+    ["CONFIG_SERIAL_8250", "CONFIG_SERIAL_8250_CONSOLE", "CONFIG_SERIAL_OF_PLATFORM"],
+)
+def test_debian_kernel_requires_ttys0_console(tmp_path: Path, option: str) -> None:
+    """The driver, kernel console and device-tree probe must all work at boot."""
+    helper = _load_module(DEBIAN_KERNEL)
+    config = helper.required_files(tmp_path)["config"]
+    config.parent.mkdir(parents=True)
+    settings = _synthetic_kernel_config(helper)
+    config.write_text(settings.replace(f"{option}=y", f"# {option} is not set"))
+    with pytest.raises(
+        RuntimeError, match=f"missing required built-in kernel options: {option}$"
+    ):
+        helper.check_interrupt_config(tmp_path)
+
+
 def test_debian_kernel_reports_all_missing_options(tmp_path: Path) -> None:
     """Report absent, modular and disabled options together by name."""
     helper = _load_module(DEBIAN_KERNEL)
@@ -5146,6 +5265,98 @@ def test_rj45_dhcp_uses_device_identity(
     calls = commands.read_text() if commands.exists() else ""
     assert ("udhcpc -i renamed" in calls) == (present and not configured)
     assert "eth0" not in calls
+
+
+@pytest.mark.parametrize("empty", ["firmware", "payload", "initrd"])
+def test_sbi_packer_rejects_empty_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, empty: str
+) -> None:
+    """A declared memory footprint cannot stand in for file data."""
+    packer = _load_module(SBI_PACKER)
+    args = ["--out", str(tmp_path), "--payload-footprint", "1"]
+    for name in ("firmware", "payload", "initrd"):
+        path = tmp_path / name
+        path.write_bytes(b"" if name == empty else b"X")
+        args.extend([f"--{name}", str(path)])
+    # Reject before replacing a staged DTB or invoking a cross compiler.
+    monkeypatch.setattr(packer, "compile_dtb", lambda *_: pytest.fail("compiled DTB"))
+    with pytest.raises(ValueError, match=rf"{empty}.*nonempty"):
+        packer.main(args)
+
+
+@pytest.mark.parametrize("missing", ["firmware", "payload"])
+def test_prebuilt_entry_words(tmp_path: Path, missing: str) -> None:
+    """The sparse loader must find both entry words before the handoff DTB."""
+    packer = _load_module(SBI_PACKER)
+    layout = packer.plan_layout(4)
+    shim = packer.build_shim(tmp_path, layout, "riscv64-linux-", "rv64i_zicsr", "lp64")
+    (tmp_path / "sw.mem").write_text("@0\n" + "\n".join(packer.to_words(shim)) + "\n")
+    path = tmp_path / "sw_ddr.mem"
+    limit = 64 << 20
+    dtb = packer.compile_dtb(
+        packer.gen_dts(
+            clk_hz=packer.X3_CLK_HZ,
+            initrd_range=None,
+            bootargs="",
+            model="FROST",
+            mem_size=limit,
+        ),
+        tmp_path,
+        "dtc",
+    )
+    # An entry word may be in the middle of a line. A later word in the
+    # same region cannot replace the one the processor jumps to.
+    tree = f"@{layout.dtb_offset // 4:x}\n" + "\n".join(packer.to_words(dtb)) + "\n"
+    firmware = "@0\n00000013 00000013\n"
+    payload = "@7ffff\n00000000 00000013 00000013\n"
+    path.write_text(firmware + payload + tree)
+    assert packer.read_prebuilt_dtb(path, limit) == dtb
+    if missing == "firmware":
+        firmware = "@1\n00000013\n"
+    else:
+        payload = "@7ffff\n00000000\n@80001\n00000013\n"
+    path.write_text(firmware + payload + tree)
+    with pytest.raises(ValueError, match=f"missing {missing} entry word"):
+        packer.read_prebuilt_dtb(path, limit)
+
+
+@pytest.mark.parametrize("damage", ["first", "middle", "early", "late"])
+def test_prebuilt_initrd_coverage(tmp_path: Path, damage: str) -> None:
+    """A matching last word alone cannot establish a valid initramfs range."""
+    packer = _load_module(SBI_PACKER)
+    layout = packer.plan_layout(4)
+    shim = packer.build_shim(tmp_path, layout, "riscv64-linux-", "rv64i_zicsr", "lp64")
+    (tmp_path / "sw.mem").write_text("@0\n" + "\n".join(packer.to_words(shim)) + "\n")
+    path = tmp_path / "sw_ddr.mem"
+    base = packer.DDR_BASE + layout.initrd_offset
+    limit = 64 << 20
+
+    def stage(shift: int, missing: int | None) -> bytes:
+        dts = packer.gen_dts(
+            clk_hz=packer.X3_CLK_HZ,
+            initrd_range=(base + shift, base + 9),
+            bootargs="",
+            model="FROST",
+            mem_size=limit,
+        )
+        dtb = packer.compile_dtb(dts, tmp_path, "dtc")
+        # Nine bytes occupy three words. Adjacent address records are legal.
+        records = ["@0", "00000013", "@80000", "00000013"]
+        records.append(f"@{layout.dtb_offset // 4:x}")
+        records.extend(packer.to_words(dtb))
+        for i, word in enumerate(packer.to_words(b"123456789")):
+            if i != missing:
+                records.extend([f"@{layout.initrd_offset // 4 + i:x}", word])
+        path.write_text("\n".join(records) + "\n")
+        return dtb
+
+    expected = stage(0, None)
+    assert packer.read_prebuilt_dtb(path, limit) == expected
+    stage(
+        {"early": -4, "late": 4}.get(damage, 0), {"first": 0, "middle": 1}.get(damage)
+    )
+    with pytest.raises(ValueError, match="initrd"):
+        packer.read_prebuilt_dtb(path, limit)
 
 
 def test_sbi_packer_accepts_supplied_dtb_and_checks_initrd_range(
