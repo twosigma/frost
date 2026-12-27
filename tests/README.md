@@ -3024,7 +3024,11 @@ full seven-bit address alongside its data.
 enables across program-buffer words, read and write autoexec for each
 program word, attempts to clear errors while busy,
 halt priority with a prior resume acknowledgement and a full-width `ddata`
-write following a narrow read. The registered GO tests check slice completion after reactivation,
+write following a narrow read. A resume request to a running hart clears
+the previous acknowledgement without queuing a resume for the next halt.
+The test repeats the request on the edge that observes a prior Debug Mode
+exit, with and without a simultaneous halt request, at each resume stage.
+The registered GO tests check slice completion after reactivation,
 stable targets, acknowledgement, reset and module deactivation. The first halt waits
 for slice publication. The write that activates the module ignores
 `haltreq`, `ndmreset` and `resumereq`, and repeating it applies them.

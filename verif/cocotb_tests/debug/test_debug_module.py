@@ -518,6 +518,35 @@ async def test_halt_preserves_resume_ack(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_running_hart_discards_resume(dut: Any) -> None:
+    """An ignored request still clears the last acknowledgement."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    target = await _prepare_go(dut, resume=True)
+    assert await _go_edge(dut) == (1, target)
+    await _go_edge(dut, i_go_taken=1)
+    await _go_edge(dut, i_go_taken=0, i_debug_mode=0, i_parked=0)
+    ack = 0b11 << 16
+    mask = DMSTATUS_RUNNING | DMSTATUS_HALTED | DMSTATUS_UNAVAIL | ack
+    assert (await _dmstatus(dut)) & mask == DMSTATUS_RUNNING | ack
+
+    assert await _request(dut, OP_WRITE, DM_DMCONTROL, (1 << 30) | 1) == (STATUS_OK, 1)
+    for _ in range(4):
+        assert (await _go_edge(dut))[0] == 0
+    assert (await _dmstatus(dut)) & mask == DMSTATUS_RUNNING
+
+    # Halting later must not release a stale request. A new one can resume.
+    await _go_edge(dut, i_debug_mode=1, i_parked=1)
+    for _ in range(5):
+        assert (await _go_edge(dut))[0] == 0
+    assert (await _dmstatus(dut)) & mask == DMSTATUS_HALTED
+    await _prepare_go(dut, resume=True)
+    assert await _go_edge(dut) == (1, target)
+    await _complete_go(dut, resume=True)
+    assert (await _dmstatus(dut)) & mask == DMSTATUS_HALTED | ack
+
+
+@cocotb.test()
 async def test_narrow_transfer_then_program_buffer_write(dut: Any) -> None:
     """Only the transfer's first ddata write preserves the high word."""
     await _setup(dut)
@@ -1220,3 +1249,37 @@ async def test_first_halt_before_park_write(dut: Any) -> None:
     cocotb.log.info(
         "Published park word %#x at %#x before halt", park_data, park_word << 2
     )
+
+
+@cocotb.test()
+@cocotb.parametrize(stage=RESUME_STAGES, halt=(False, True))
+async def test_resume_request_on_completion(dut: Any, stage: str, halt: bool) -> None:
+    """Only the last effective request owns the acknowledgement."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    await _start_resume(dut, stage)
+    # The hart is already running when the DM observes the earlier DRET.
+    # A second resume clears both status bits unless haltreq suppresses it.
+    go, _ = await _go_edge(
+        dut,
+        i_go_taken=0,
+        i_parked=0,
+        i_debug_mode=0,
+        i_dmi_req_valid=1,
+        i_dmi_req_op=OP_WRITE,
+        i_dmi_req_addr=DM_DMCONTROL,
+        i_dmi_req_data=0x4000_0001 | (int(halt) << 31),
+    )
+    assert not go and _answer(dut) == (STATUS_OK, 1)
+    dut.i_dmi_req_valid.value = 0
+    status = await _dmstatus(dut)
+    ack = 0b11 << 16
+    assert status & DMSTATUS_RUNNING == DMSTATUS_RUNNING, hex(status)
+    assert status & ack == (ack if halt else 0), hex(status)
+    # Let any stalled publication finish, then present a later halt.
+    for _ in range(8):
+        go, _ = await _go_edge(dut, i_debug_mode=1, i_parked=1, i_slice_all_done=1)
+        assert not go, "resume replayed after halt"
+    status = await _dmstatus(dut)
+    assert status & DMSTATUS_HALTED == DMSTATUS_HALTED, hex(status)
+    assert status & ack == (ack if halt else 0), hex(status)
