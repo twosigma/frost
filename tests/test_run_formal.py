@@ -4130,9 +4130,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_vmu_writeback.sby",
-        "Check two retired loads with reversed responses, arbitration, held or overlapping "
-        "destinations, memory wait events, register write dates and VMT release one "
-        "cycle after each write",
+        "Check retired loads with reversed replies, held or overlapping destinations, "
+        "memory wait events, register writes and VMT release one cycle later. Reuse each "
+        "context beside a live writer and check the third load waits only for overlap.",
         tasks=("bmc", "cover"),
     ),
     FormalTarget(

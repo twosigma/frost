@@ -919,22 +919,21 @@ module vec_vmu #(
   assign cmd_accept = i_cmd_valid && o_ready && !(i_run_sector && i_cancel_run);
   assign o_accept_ctx = alloc_ctx;
 
-  // A live load is always older than the presented command, and a command
-  // accepted beside another was already presented the cycle before. So the
-  // registered comparison names the one load that can precede it, in the
-  // other context. The wait ends as that load gives up its registers.
+  // A command accepted beside a load was already presented one cycle
+  // earlier. Only the other context can still own a destination. With
+  // FAST_TURN the context being replaced may have written that same
+  // register on the previous edge. Its old mask must not make the new
+  // load wait for a disjoint load in the other context.
   if (EARLY_LOAD) begin : gen_load_order
-    logic cmd_meets_load_q;
     logic [NumCtx-1:0] after_load_q;
-    always_ff @(posedge i_clk) begin
-      cmd_meets_load_q <= |(cmd_reg_mask & o_load_mask);
-    end
     for (genvar c = 0; c < NumCtx; c++) begin : gen_after_load
+      logic meets_peer_q;
       always_ff @(posedge i_clk) begin
+        meets_peer_q <= |(cmd_reg_mask & ctx_load_mask_q[1-c]);
         if (i_rst) after_load_q[c] <= 1'b0;
         else
           after_load_q[c] <= o_ctx_load_kept[1-c] && ((cmd_accept && (alloc_ctx == 1'(c))) ?
-                                                      cmd_meets_load_q : after_load_q[c]);
+                                                      meets_peer_q : after_load_q[c]);
       end
     end
     assign wb_after_load = after_load_q;

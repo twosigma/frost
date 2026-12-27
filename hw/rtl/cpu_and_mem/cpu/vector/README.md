@@ -329,7 +329,9 @@ once and delays only its register write:
 * The load may enter `vec_vmu` beside an older load into the same registers.
   Its data wait in the sector buffers until the older load has freed its
   registers, all older arithmetic has issued and none of it reserves the
-  load's registers.
+  load's registers. When a new load takes a completing context, it waits
+  for an overlapping load in the other context. The old destination of the
+  context it takes has already been released.
 * Stores, and loads that run at the ROB head, keep ordered admission.
 
 `vec_vmu` has a parameter of its own, `EARLY_LOAD`, which `vec_unit` sets.
