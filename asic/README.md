@@ -92,8 +92,8 @@ docker ps --all --quiet --filter label=org.frost.asic-flow | xargs --no-run-if-e
 
 `run` has three steps:
 
-1. In the frost image, `orfs.py prepare` converts the NIC and MAC/PCS
-   sources with sv2v as [`tests/test_run_yosys.py`](../tests/test_run_yosys.py)
+1. In the frost image, `orfs.py prepare` converts the NIC, MAC/PCS
+   and BF16 matrix pair sources with sv2v as [`tests/test_run_yosys.py`](../tests/test_run_yosys.py)
    does, and writes the source list from [`hw/rtl/frost.f`](../hw/rtl/frost.f)
    and header directories to `asic/build/sources.mk`. The SRAM macros have
    no initial contents, and the synthesis view reads no memory images.

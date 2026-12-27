@@ -277,7 +277,7 @@ def test_ambiguous_generate_scope_matches_are_rejected(
 
 
 def test_sv2v_receives_production_defines(tmp_path: Path) -> None:
-    """Do not add YOSYS before the production NIC/MAC conversion."""
+    """Do not add YOSYS before the production sv2v conversion."""
 
     class Runner:
         root_dir = ROOT
@@ -286,7 +286,7 @@ def test_sv2v_receives_production_defines(tmp_path: Path) -> None:
         def parse_filelist(self, path: Path) -> list[str]:
             return [str(ROOT / "hw/rtl/platform_top.sv")]
 
-        def convert_nic_sources(
+        def convert_sv2v_sources(
             self, sources: list[str], directory: Path, defines: str, timeout: int
         ) -> list[str]:
             assert "-DYOSYS" not in defines.split()

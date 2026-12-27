@@ -406,15 +406,16 @@ class YosysRunner:
                         seen.add(resolved)
                         files.append(file_path)
 
-    def convert_nic_sources(
+    def convert_sv2v_sources(
         self, verilog_files: list[str], directory: Path, defines: str, timeout: int
     ) -> list[str]:
-        """Lower NIC/MAC SystemVerilog with the image's pinned sv2v frontend.
+        """Lower the network and BF16 pair sources with the pinned sv2v.
 
         Yosys read_verilog cannot parse the MAC's package imports/function
-        returns or the NIC's packed multidimensional ports. Convert this
-        subtree together so packages resolve; the CPU and library sources
-        go through Yosys's own frontend. Lower always_comb to
+        returns or the NIC's packed multidimensional ports. It also creates
+        undriven wires for the BF16 pair's field selects on indexed arrays
+        of packed structs. The other CPU and library sources still go
+        through Yosys's own frontend. Lower always_comb to
         always @* ourselves: sv2v's explicit sensitivity list can contain a
         whole unpacked array, which read_verilog rejects. Keeping always_comb
         instead makes Yosys reject sv2v's otherwise unused loop-index latches.
@@ -424,10 +425,15 @@ class YosysRunner:
             self.root_dir / "hw/rtl/net10g",
             self.root_dir / "hw/rtl/peripherals/nic",
         }
-        nic_sources = [
-            source for source in verilog_files if Path(source).parent in nic_directories
+        bf16_pair = (
+            self.root_dir / "hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_bf16_pair.sv"
+        )
+        sources = [
+            source
+            for source in verilog_files
+            if Path(source).parent in nic_directories or Path(source) == bf16_pair
         ]
-        if not nic_sources:
+        if not sources:
             return verilog_files
 
         converted = directory / "nic.v"
@@ -437,7 +443,7 @@ class YosysRunner:
                 *defines.split(),
                 "--exclude=Always",
                 f"--write={converted}",
-                *nic_sources,
+                *sources,
                 "+RTS",
                 "-N2",
                 "-M2G",
@@ -450,7 +456,7 @@ class YosysRunner:
         converted.write_text(
             re.sub(r"\balways_comb\b", "always @*", converted.read_text())
         )
-        converted_sources = set(nic_sources)
+        converted_sources = set(sources)
         return [str(converted)] + [
             source for source in verilog_files if source not in converted_sources
         ]
@@ -499,7 +505,7 @@ class YosysRunner:
         print(f"Using timeout: {timeout_sec}s")
 
         with TemporaryDirectory(prefix="frost-yosys-") as temp_dir:
-            verilog_files = self.convert_nic_sources(
+            verilog_files = self.convert_sv2v_sources(
                 verilog_files, Path(temp_dir), defines, timeout_sec
             )
             yosys_script = []
@@ -659,18 +665,40 @@ def test_synthesis_filelist_includes_cached_tier_dependencies(
     assert all(Path(source).is_file() for source in sources)
 
 
+def test_matrix_product_metadata_is_driven(tmp_path: Path) -> None:
+    """Catch implicit wires at either BF16 lane's sign, exponent or flags."""
+    runner = YosysRunner(memory_images=False)
+    files = runner.parse_filelist(runner.filelist)
+    modules = {"fp_pipe_lzc", "vec_matrix_bf16_pair"}
+    sources = [source for source in files if Path(source).stem in modules]
+    converted = runner.convert_sv2v_sources(sources, tmp_path, "-DSYNTHESIS", 120)
+    script = [
+        *(f"read_verilog -sv -defer -DSYNTHESIS {source}" for source in converted),
+        "hierarchy -check -top vec_matrix_bf16_pair",
+        "proc",
+        "check -assert",
+    ]
+    result = subprocess.run(
+        ["yosys", "-q", "-p", "\n".join(script)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def _xilinx_scripts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[str, dict[str, str], set[str]]:
     """Build the full-chip and partition Xilinx scripts without running Yosys.
 
-    Return them with the names of the modules the sources declare. The NIC
-    sources stay unconverted, so the scripts name the files of the filelist.
+    Return them with the names of the modules the sources declare. Skip
+    conversion so the scripts name the files of the filelist.
     """
     monkeypatch.setattr(YosysRunner, "setup_sw_mem", lambda self: None)
     monkeypatch.setattr(
         YosysRunner,
-        "convert_nic_sources",
+        "convert_sv2v_sources",
         lambda self, files, directory, defines, timeout: files,
     )
     monkeypatch.delenv("FROST_DDR_CAPACITY_LOG2_BYTES", raising=False)

@@ -21,9 +21,10 @@ images run as the invoking user with the checkout mounted at /workspace, and
 everything the flow writes goes under asic/build.
 
 ``prepare`` runs inside the frost image, like tests/test_run_yosys.py: it
-converts the NIC and MAC/PCS sources with sv2v. ``summary`` rereads a
-finished or partial build. ``check-pdn`` runs inside the ORFS image, from
-config.mk, and fails on vias that PDN generation removed.
+converts the NIC, MAC/PCS and BF16 matrix pair sources with sv2v.
+``summary`` rereads a finished or partial build. ``check-pdn`` runs inside
+the ORFS image, from config.mk, and fails on vias that PDN generation
+removed.
 """
 
 import argparse
@@ -170,17 +171,17 @@ def _write_if_changed(path: Path, content: bytes) -> None:
 
 
 def sources_makefile(
-    sources: Sequence[str], nic_source: str, include_dirs: Sequence[str] = ()
+    sources: Sequence[str], converted_source: str, include_dirs: Sequence[str] = ()
 ) -> str:
     """Return sources.mk with sources and header directories for asic/config.mk.
 
     Repository paths become $(FROST_ROOT)-relative so the list holds wherever
-    the checkout is mounted; the converted NIC lives in $(WORK_HOME).
+    the checkout is mounted; the sv2v output lives in $(WORK_HOME).
     """
     root = str(REPOSITORY_ROOT)
     lines = ["$(WORK_HOME)/src/nic.v"]
     for source in sources:
-        if source == nic_source:
+        if source == converted_source:
             continue
         resolved = str(Path(source).resolve())
         if not resolved.startswith(root + os.sep):
@@ -215,16 +216,18 @@ def prepare(build_directory: Path) -> None:
     runner = test_run_yosys.YosysRunner(memory_images=False)
     sources = runner.parse_filelist(runner.filelist)
     with TemporaryDirectory(prefix="frost-orfs-") as temporary:
-        converted = runner.convert_nic_sources(
+        converted = runner.convert_sv2v_sources(
             sources, Path(temporary), SV2V_DEFINES, SV2V_TIMEOUT_SECONDS
         )
-        nic_source = converted[0]
-        if Path(nic_source).parent != Path(temporary):
-            raise RuntimeError("hw/rtl/frost.f lists no NIC sources to convert")
+        converted_source = converted[0]
+        if Path(converted_source).parent != Path(temporary):
+            raise RuntimeError("hw/rtl/frost.f lists no sources to convert")
         _write_if_changed(
-            build_directory / "src" / "nic.v", Path(nic_source).read_bytes()
+            build_directory / "src" / "nic.v", Path(converted_source).read_bytes()
         )
-        makefile = sources_makefile(converted, nic_source, sorted(runner.include_dirs))
+        makefile = sources_makefile(
+            converted, converted_source, sorted(runner.include_dirs)
+        )
     _write_if_changed(build_directory / "sources.mk", makefile.encode())
     print(f"Prepared {len(converted)} sources in {build_directory}")
 

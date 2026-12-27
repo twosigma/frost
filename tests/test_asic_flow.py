@@ -1406,7 +1406,7 @@ def test_clock_period_option_rejects_periods_the_sdc_refuses(
 
 
 def test_sources_makefile_is_independent_of_the_mount_point(tmp_path: Path) -> None:
-    """Sources are relative to the checkout; the converted NIC is in the build."""
+    """Sources are checkout-relative and the build holds the sv2v output."""
     rtl = orfs.REPOSITORY_ROOT / "hw" / "rtl"
     converted = str(tmp_path / "nic.v")
     makefile = orfs.sources_makefile(

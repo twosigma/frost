@@ -191,7 +191,7 @@ def read_commands(
     slang_sources = list(unit.sources)
     native_dir = directory / "native"
     conversion_started = time.monotonic()
-    native_sources = runner.convert_nic_sources(
+    native_sources = runner.convert_sv2v_sources(
         native_sources, native_dir, " ".join(conversion_options), ELABORATION_SECONDS
     )
     (directory / "conversion.json").write_text(
