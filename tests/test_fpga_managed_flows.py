@@ -3216,6 +3216,22 @@ def test_board_vector_config_respects_explicit_sv_width(tmp_path: Path) -> None:
             loader.board_vector_config("x3", project_root=tmp_path)
 
 
+@pytest.mark.parametrize(("binding", "expected"), (("VLEN", 256), ("alt$VLEN", 128)))
+def test_board_vector_config_keeps_complete_parameter_names(
+    tmp_path: Path, binding: str, expected: int
+) -> None:
+    """The suffix of a parameter containing a dollar sign is a different name."""
+    _write_vector_board_repo(tmp_path)
+    top = tmp_path / "boards/x3/x3_frost.sv"
+    top.write_text(
+        "module x3_frost #(parameter int VLEN = 256, parameter int alt$VLEN = 128) ();\n"
+        f"  xilinx_frost_subsystem #(.VECTOR(1), .VLEN({binding})) subsystem ();\n"
+        "endmodule\n",
+        encoding="utf-8",
+    )
+    assert loader.board_vector_config("x3", project_root=tmp_path)[0] == expected
+
+
 MATRIX_DEFAULT_FLAGS = (
     " -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
     " -DFROST_VECTOR_ZVVM_INT=1 -DFROST_VECTOR_ZVVM_BF16=1"

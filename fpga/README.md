@@ -246,6 +246,8 @@ the default image for vector applications and Linux.
 
 The [lane build guide](build/README.md) gives the `--vector-fp-lanes` choices
 and defaults for each target.
+When the Linux device tree gives no vector length, the ISA probe can take
+it from the VCU118 image selection or the board's vector parameter binding.
 
 VCU118 leaves the vector unit off by default; `./fpga/build/build.py vcu118 --vector`
 enables it (`VLEN=256`, `VECTOR=1`, `VECTOR_ADVERTISE=1`), places
@@ -870,6 +872,11 @@ previous image archived. These directories can include a full checkpoint and
 remain until you remove them. The programmer's default path is populated only
 after fresh reports, any required debug probes, board metadata and a
 `.complete.json` file with the product hashes are ready.
+Before selecting a target, the programmer checks the image hash and matches
+the recorded GTY equalization mode against the VCU118 image profile. If the
+completion record lists a netlist configuration and the file sits beside the
+image, the programmer verifies its hash and mode as well. A copied image can
+carry its completion record independently of its original build directory.
 
 ### Near-critical path report
 

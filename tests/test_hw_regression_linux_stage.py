@@ -6628,6 +6628,24 @@ def test_isa_probe_accepts_vlen_128_256_512_and_resolves_from_dtb_or_rtl(
     assert hw.resolve_isa_vlenb(REPO_ROOT, "x3", None) == 32
 
 
+def test_isa_probe_follows_the_board_subsystem_vlen(tmp_path: Path) -> None:
+    """The Linux probe uses the wrapper's named binding before the core default."""
+    board_dir = tmp_path / "boards/x3"
+    board_dir.mkdir(parents=True)
+    (board_dir.parent / "xilinx_frost_subsystem.sv").write_text(
+        "module xilinx_frost_subsystem #(parameter bit VECTOR=0, parameter int VLEN=256) (); endmodule\n"
+    )
+    (board_dir / "x3_frost.sv").write_text(
+        "module x3_frost #(parameter int BOARD_WIDTH = 512) ();\n"
+        "  xilinx_frost_subsystem #(.VECTOR(1), .VLEN(BOARD_WIDTH)) subsystem ();\n"
+        "endmodule\n"
+    )
+    rtl = tmp_path / "hw/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "frost.sv").write_text("parameter int unsigned VLEN = 256,\n")
+    assert hw.resolve_isa_vlenb(tmp_path, "x3", None) == 64
+
+
 def test_preflight_scalar_binary_scan_fails_closed_and_scopes_leaf_exception(
     prepared: tuple[Any, dict[str, str]],
 ) -> None:

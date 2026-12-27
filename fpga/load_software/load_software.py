@@ -458,8 +458,9 @@ _SV_NUMBER_RE = re.compile(
     r"|(?P<prefixed>[+-]?0[xXbBoO][0-9a-fA-F_]+)"  # 0x_100
     r"|[+-]?[0-9][0-9_]*"  # 1_024
 )
-_SV_PARAM_ASSIGN_RE = re.compile(r"\b([A-Za-z_]\w*)\s*=\s*(.+)$", re.S)
-_SV_NAMED_PARAM_RE = re.compile(r"\.\s*([A-Za-z_]\w*)\s*\(")
+_SV_IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_$]*"
+_SV_PARAM_ASSIGN_RE = re.compile(rf"(?<![\w$])({_SV_IDENTIFIER})\s*=\s*(.+)$", re.S)
+_SV_NAMED_PARAM_RE = re.compile(rf"\.\s*({_SV_IDENTIFIER})\s*\(")
 
 
 def _strip_sv_comments(text: str) -> str:
@@ -520,7 +521,7 @@ def _parse_sv_int(expression: str) -> int:
                     f"integer literal does not fit its width: {expression!r}"
                 )
         return value
-    return int(cleaned, 0)
+    return int(cleaned, 10)
 
 
 def _parse_sv_module_param_defaults(text: str, module_name: str) -> dict[str, str]:

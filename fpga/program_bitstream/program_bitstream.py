@@ -17,6 +17,8 @@
 """Program a supported FPGA board over JTAG."""
 
 import argparse
+from contextlib import suppress
+from hashlib import sha256
 import json
 import subprocess
 import sys
@@ -31,6 +33,7 @@ from hw_target import (
     validate_target_args,
 )
 from vcu118_metadata import (
+    VCU118_NETLIST_CONFIG_NAME,
     Vcu118Target,
     check_recorded_part,
     file_sha256,
@@ -59,10 +62,28 @@ def check_image_completion(image: Path, board: str) -> dict[str, Any] | None:
             raise ValueError(
                 f"invalid GTY RX equalization mode {record['gty_rx_eq']!r}"
             )
+        config = image.with_name(
+            VCU118_NETLIST_CONFIG_NAME if board == "vcu118" else "netlist_config.json"
+        )
+        # A copied image may carry its completion record without the build directory.
+        config_data = None
+        if config.name in record:
+            with suppress(FileNotFoundError):
+                config_data = config.read_bytes()
+        if config_data is not None:
+            if record[config.name] != sha256(config_data).hexdigest():
+                raise ValueError(f"SHA-256 mismatch for {config.name}")
+            netlist = json.loads(config_data)
+            if not isinstance(netlist, dict):
+                raise ValueError(f"expected a JSON object in {config.name}")
+            if netlist.get("gty_rx_eq") != record.get("gty_rx_eq"):
+                raise ValueError(f"gty_rx_eq disagrees with {config.name}")
         if board == "vcu118" and sidecar.name in record:
             if not sidecar.is_file() or record[sidecar.name] != file_sha256(sidecar):
                 raise ValueError(f"SHA-256 mismatch for {sidecar.name}")
         profile = read_image_sidecar(sidecar) if board == "vcu118" else None
+        if profile is not None and profile.get("gty_rx_eq") != record.get("gty_rx_eq"):
+            raise ValueError(f"gty_rx_eq disagrees with {sidecar.name}")
         if "vector_fp_lanes" in record:
             lanes = record["vector_fp_lanes"]
             if type(lanes) is not int or lanes not in (0, 2, 4):
