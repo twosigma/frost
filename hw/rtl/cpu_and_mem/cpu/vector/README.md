@@ -40,7 +40,7 @@ six or seven clocks through the widening unit before executor state
 overhead. Same-width operations bypass conversion. Min/max reductions use
 `vec_fp_lane` and, in four-lane builds, `vec_fp_fma_lite_lane`.
 
-With one lane or `FROST_VEC_SUM_UNIT=0`, `vec_fp_exec` evaluates both sum
+With `FROST_VEC_SUM_UNIT=0`, `vec_fp_exec` evaluates both sum
 forms in element order through `vec_ordered_sum`. This applies to native FP16,
 FP32 and FP64 sums and to widening sums. It forwards each rounded result
 directly to the next same-width step within the current source-register

@@ -23,11 +23,12 @@
 // On a data beat, i_last marks the final beat.
 // Ordered sums fold the active elements into the seed in index order.
 // Unordered sums feed one position per turn to a two-entry FIFO of partials.
-// An arriving position pairs with the oldest partial, or waits if none is
-// ready. With no arrival, two waiting partials pair. Results join the FIFO
-// after that choice. The seed is the first partial. Each position, including
-// a mask hole, occupies the same turn and return slot in every mask. A node
-// with one live child copies it bit for bit. With neither, it stays empty.
+// At most one pair forms per cycle. An arriving position pairs with the
+// oldest partial, or waits if none is ready. With no arrival, two waiting
+// partials pair. Results join the FIFO after that choice. The seed is the
+// first partial. Each position, including a mask hole, occupies the same
+// turn and return slot in every mask. A node with one live child copies
+// it bit for bit. With neither, it stays empty.
 module vec_fp_sum #(
     // Beats the queue holds, a power of two.
     parameter int unsigned DEPTH = 32,
@@ -91,7 +92,8 @@ module vec_fp_sum #(
   // Ordered mode adds a_q to the running sum (b_q or returning i_add_result).
   // hold_q marks an ordered widening addition in flight, which still reads a_q
   // and b_q. In unordered mode valid counts positions and live qualifies
-  // their data. The exact widener carries both bits alongside the source.
+  // their data. Only two live operands request an addition. The exact
+  // widener carries both bits alongside the source.
   logic a_valid_q, b_valid_q, wide_q, hold_q, ord_add, add_done;
   logic [63:0] a_q, b_q, acc1_q;
   logic [4:0] flags_q;
