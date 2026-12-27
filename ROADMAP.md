@@ -512,8 +512,8 @@ arithmetic in Linux workloads.
    if the core-to-array path fits the target clock. Extend safe retries to
    more bank refusals while preserving controller read merges. Today a new
    load replaces a retained offer, and an LR or AMO clears it. Narrow probe
-   blocking to the matching sector and start misses from the hit path's tag
-   result where the controller would otherwise repeat that lookup.
+   blocking to the matching sector, and evaluate extending hit-path miss
+   admission beyond isolated idle loads where safe.
 10. Compressed code. Try staged target-buffer lookahead for an unpaired
     16-bit instruction at the start of a fetch word and measure loop and
     jump alignment (`-falign-loops`, `-falign-jumps`) for self-built software.
@@ -543,11 +543,6 @@ If a second hart is added, it adds a second core (matching the first or
 smaller) and its own L0 and L1 caches while sharing the L2, DDR controller,
 NIC and DMA engine. Measure and reduce the remaining area in fetch and its
 predictors, the integer reservation station, the ROB and both ALUs.
-
-Reduce DMA byte-mask logic by comparing line address prefixes once and
-decoding the first and last byte offsets within the line. Preserve the
-exclusive end including its carry, the address and overflow checks, byte
-strobes, burst behavior and backpressure. Keep the NIC and DMA functionality.
 
 ## X3 closure at the target clock
 
