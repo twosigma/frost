@@ -59,6 +59,16 @@ and no competing readers. They leave the initial byte, response data and
 write hold release times free. The 41 route checks include the identity
 of the older writer when both loads own the same register.
 
+The registered [`vmu_forwarding`](../vmu_forwarding.sby) program now
+reaches both overwrite goals by step 18. It uses the same commands and
+watched byte as `overwrite_long_cover`, with additional scheduling
+restrictions only. Each trace is also an example for the 24-frame goal.
+The historical times below describe the original direct searches.
+The scheduled pair leaves the unrestricted `route_long_bmc` open.
+That search runs for 24 frames with early loads, fast turnaround and
+stride spans enabled. The 16-frame `vec_vmu_ctx:route_bmc` uses ordered
+loads with all three options off.
+
 `LOCAL_FORMAL_TARGETS` in [the runner](../../tests/test_run_formal.py) lists
 the local files and tasks. They share the runner's define checks and artifact
 validation with [the main suite](../README.md). They are excluded from

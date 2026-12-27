@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_memory_256_cover]": {
+    "seconds": 127.515,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 2378862592,
+    "observations": [
+      {
+        "seconds": 173.675,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 2518208512
+      }
+    ]
+  }
+}

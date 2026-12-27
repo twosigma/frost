@@ -166,6 +166,8 @@ def test_memory_proof_boundaries(rows: list[vector.Case]) -> None:
     for module, names in {
         "vec_vmu": [
             "vec_vmu:bmc",
+            "vec_vmu_route_256:bmc",
+            "vec_vmu_write:prove",
             "vec_vmu_fwd_idle:prove",
             "vmu_forwarding:overwrite_program_bmc",
             "vec_sector:prove_control_stride",
@@ -184,6 +186,8 @@ def test_memory_proof_boundaries(rows: list[vector.Case]) -> None:
             "vec_unit_prepare:arith_early_bmc",
             "vec_unit_prepare:admit_queue_prove",
             "vec_fp_release:memory_bmc",
+            "vec_fp_memory_256:bmc",
+            "vec_restart_queue:prove",
             "vec_crypto_bypass:v256_bmc",
             "vec_csr_pending:prove",
         ],

@@ -24,6 +24,42 @@
       "source": "local-formal-reachability"
     },
     {
+      "target": "vec_fp_memory_256",
+      "task": "cover",
+      "seconds": 127.515,
+      "source": "local-formal-cpu",
+      "reference_seconds": 173.675,
+      "rerun_seconds": 127.515,
+      "memory_peak_bytes": 2378862592
+    },
+    {
+      "target": "vec_fp_memory_256",
+      "task": "bmc",
+      "seconds": 277.101,
+      "source": "local-formal-cpu",
+      "reference_seconds": 220.799,
+      "rerun_seconds": 277.101,
+      "memory_peak_bytes": 2808115200
+    },
+    {
+      "target": "vec_restart_queue",
+      "task": "cover",
+      "seconds": 136.603,
+      "source": "local-formal-cpu",
+      "reference_seconds": 126.12,
+      "rerun_seconds": 136.603,
+      "memory_peak_bytes": 1984004096
+    },
+    {
+      "target": "vec_restart_queue",
+      "task": "prove",
+      "seconds": 63.048,
+      "source": "local-formal-cpu",
+      "reference_seconds": 55.751,
+      "rerun_seconds": 63.048,
+      "memory_peak_bytes": 2378862592
+    },
+    {
       "target": "vec_vmu",
       "task": "bmc",
       "seconds": 1351,
@@ -233,6 +269,42 @@
       "seconds": 286,
       "reference_seconds": 286,
       "rerun_seconds": 144.57
+    },
+    {
+      "target": "vec_vmu_route_256",
+      "task": "cover",
+      "seconds": 88.674,
+      "source": "local-formal-cpu",
+      "reference_seconds": 91.493,
+      "rerun_seconds": 88.674,
+      "memory_peak_bytes": 2808115200
+    },
+    {
+      "target": "vec_vmu_route_256",
+      "task": "bmc",
+      "seconds": 634.615,
+      "source": "local-formal-cpu",
+      "reference_seconds": 340.055,
+      "rerun_seconds": 634.615,
+      "memory_peak_bytes": 3373830144
+    },
+    {
+      "target": "vec_vmu_write",
+      "task": "prove",
+      "seconds": 108.123,
+      "source": "local-formal-cpu",
+      "reference_seconds": 110.913,
+      "rerun_seconds": 108.123,
+      "memory_peak_bytes": 3551772672
+    },
+    {
+      "target": "vec_vmu_write",
+      "task": "cover",
+      "seconds": 20.675,
+      "source": "local-formal-cpu",
+      "reference_seconds": 25.451,
+      "rerun_seconds": 20.675,
+      "memory_peak_bytes": 3217526784
     },
     {
       "target": "vmu_forwarding",

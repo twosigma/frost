@@ -99,6 +99,10 @@ L1D_JOINT_TASKS = tuple(
     for kind in ("prove", "bmc", "cover")
 )
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("vec_vmu_route_256", "bmc"): 1980,
+    ("vec_vmu_route_256", "cover"): 1500,
+    ("vec_fp_memory_256", "bmc"): 1500,
+    ("vec_fp_memory_256", "cover"): 1500,
     ("fp_leaf_ieee_equiv", "scalar64_bmc"): 3540,
     ("vec_fp_lane_dead_ff_equiv", "caller128_fp16sum_r0_prove"): 600,
     ("vec_fp_lane_dead_ff_equiv", "caller128_fp16sum_r1_prove"): 600,
@@ -3954,6 +3958,18 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "vec_fp_memory_256.sby",
+        "Two queued FP operations beside sector loads at VLEN 256 with shared ports, "
+        "including source release and register ownership",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "vec_restart_queue.sby",
+        "Track the live vstart, vl and instruction at retirement through the "
+        "eight-slot queue to the engine pins, including nonzero packed dot restart",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "vec_fp_mem_overlap.sby",
         "Production vec_unit, vec_vmu and vec_fp_contexts prove every live FP context's "
         "read and write masks exclude conflicting VMU accesses, registered conflict_q "
@@ -4035,6 +4051,18 @@ FORMAL_TARGETS = [
             "v256_cover",
             "v512_cover",
         ),
+    ),
+    FormalTarget(
+        "vec_vmu_write.sby",
+        "All 32 VMU write bytes, strobe, register and cancellation on every "
+        "sector-to-row transfer at VLEN 256, with a write to byte 31",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_vmu_route_256.sby",
+        "Two vector memory commands at VLEN 256 with arbitrary response order, "
+        "partial element runs, held writes and watched-byte routing",
+        tasks=("bmc", "cover"),
     ),
     FormalTarget(
         "vec_vmu_ctx.sby",
@@ -14302,6 +14330,28 @@ def test_in_contract_diagnostic_models() -> None:
                 for cmd in commands
                 if cmd[0] == "chformal"
             )
+
+
+def test_vmu_write_reachability() -> None:
+    """Exercise the same write port from reset with all safety inputs intact."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / "vec_vmu_write.sby")
+    proof, reach = source.task("prove"), source.task("cover")
+    assert proof.files == reach.files
+    assert proof.options["mode"] == "prove"
+    assert reach.options["mode"] == "cover"
+    assert reach.options["depth"] == "14" and "skip" not in reach.options
+    commands = proof.commands(directory)
+    assert commands == reach.commands(directory)
+    assert "-GVLEN=256" in commands[0]
+    assert [
+        "select",
+        "-assert-count",
+        "1",
+        "t:$check",
+        "r:FLAVOR=cover",
+        "%i",
+    ] in commands
 
 
 def test_vector_witness_inputs() -> None:

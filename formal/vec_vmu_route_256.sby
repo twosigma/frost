@@ -1,0 +1,39 @@
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+bmc: aigsmt boolector
+cover: mode cover
+depth 14
+bmc: timeout 1980
+cover: timeout 1500
+
+[engines]
+bmc: abc bmc3 -g
+cover: smtbmc boolector
+
+[script]
+# Both tasks keep arbitrary response order and write holds. The commands
+# choose masks, one of eight offsets and a one- or two-register range.
+bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_ROUTE_PROOF -GVLEN=256 -GNCMD=2 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_ROUTE_PROOF -GVLEN=256 -GNCMD=2 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+hierarchy -top vec_vmu_ctx_formal
+script free_undefined.ys
+prep -top vec_vmu_ctx_formal -flatten
+select -assert-count 41 t:$check r:FLAVOR=assert %i
+bmc: select -assert-none t:$check r:FLAVOR=cover %i
+cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
+bmc: memory_map -keepdc
+bmc: opt -keepdc
+bmc: techmap
+bmc: opt -keepdc
+bmc: setundef -undriven -anyseq
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vrf_read_arbiter.sv
+vec_vmu_ctx_formal.sv
+free_undefined.ys
