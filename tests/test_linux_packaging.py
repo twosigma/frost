@@ -132,29 +132,118 @@ def _fdt_cells(dtb: Path, node: str, prop: str) -> list[int]:
     return [int(cell) for cell in output.split()]
 
 
-@pytest.mark.parametrize("flavor", ["generated", "scalar", "vector"])
-@pytest.mark.parametrize("device", ["dma", "uart"])
+@pytest.mark.parametrize(
+    ("board", "vlen"),
+    [
+        ("x3", 0),
+        ("x3", 256),
+        ("vcu118", 0),
+        ("vcu118", 128),
+        ("vcu118", 256),
+        ("vcu118", 512),
+        ("flash", 0),
+        ("flash", 256),
+    ],
+)
 def test_boot_dtb_describes_mmio_contract(
-    tmp_path: Path, flavor: str, device: str
+    tmp_path: Path, board: str, vlen: int
 ) -> None:
-    """Check the compiled DMA resource and the console rate in each boot tree."""
+    """Follow the compiled interrupt routes and check each device's resource."""
     packer = _load_module(SBI_PACKER)
-    if flavor == "generated":
-        source = packer.gen_dts(
-            clk_hz=200_000_000, bootargs="", initrd_range=None, model="test"
-        )
-    else:
-        suffix = "_vector" if flavor == "vector" else ""
+    ddr_size = 1 << (30 if board == "x3" else 31)
+    if board == "flash":
+        suffix = "_vector" if vlen else ""
         source = (REPO_ROOT / f"boards/vcu118/dts/frost_vcu118{suffix}.dts").read_text()
-    packer.compile_dtb(source, tmp_path, "dtc")
-    dtb = tmp_path / "frost.dtb"
-    if device == "dma":
-        assert _fdt_cells(dtb, "/soc@0/dma-test-engine@40020000", "reg") == [
-            0x40020000,
-            0x100,
-        ]
     else:
-        assert _fdt_cells(dtb, "/soc@0/serial@40001000", "current-speed") == [115200]
+        source = packer.gen_dts(
+            clk_hz=200_000_000,
+            bootargs="",
+            initrd_range=None,
+            model="test",
+            board=board,
+            mem_size=ddr_size,
+            vector=bool(vlen),
+            vlen=vlen or 256,
+        )
+    nodes = packer.fdt_nodes(packer.compile_dtb(source, tmp_path, "dtc"))
+    dtb = tmp_path / "frost.dtb"
+    assert _fdt_cells(dtb, "/soc@0/serial@40001000", "current-speed") == [115200]
+
+    def cells(*values: int) -> bytes:
+        return struct.pack(f">{len(values)}I", *values)
+
+    soc = ("", "soc@0")
+    assert nodes[soc]["#address-cells"] == nodes[soc]["#size-cells"] == cells(1)
+    assert nodes[soc]["ranges"] == cells(0, 0, 0, 0x80000000)
+
+    def device(name: str, base: int, size: int) -> dict[str, bytes]:
+        path = (*soc, f"{name}@{base:x}")
+        node = nodes[path]
+        assert _fdt_cells(dtb, "/".join(path), "reg") == [base, size], name
+        assert node.get("status", b"okay\0") == b"okay\0", name
+        return node
+
+    assert nodes[("", "memory@80000000")]["reg"] == cells(0, 0x80000000, 0, ddr_size)
+    extensions = nodes[("", "cpus", "cpu@0")]["riscv,isa-extensions"].split(b"\0")
+    assert (b"v" in extensions) == bool(vlen)
+    for bits in (32, 64, 128, 256, 512):
+        assert (f"zvl{bits}b".encode() in extensions) == (bits <= vlen)
+    timebase = nodes[("", "cpus")]["timebase-frequency"]
+    cpu = nodes[("", "cpus", "cpu@0", "interrupt-controller")]
+    assert cpu["interrupt-controller"] == b""
+    assert cpu["#interrupt-cells"] == cells(1)
+    hart = cpu["phandle"]
+    clint = device("clint", 0x40010000, 0xC000)
+    assert clint["interrupts-extended"] == hart + cells(3) + hart + cells(7)
+
+    machine = device("interrupt-controller", 0x44000000, 0x8000)
+    supervisor = device("interrupt-controller", 0x44008000, 0x8000)
+    parent = supervisor["phandle"]
+    assert machine["riscv,children"] == parent
+    assert machine["riscv,delegation"] == parent + cells(1, 5)
+    for domain, page, cause in (
+        (machine, 0x48000000, 11),
+        (supervisor, 0x48100000, 9),
+    ):
+        imsic = device("interrupt-controller", page, 0x1000)
+        assert domain["interrupt-controller"] == imsic["interrupt-controller"] == b""
+        assert imsic["msi-controller"] == b""
+        assert imsic["#interrupt-cells"] == cells(0)
+        assert domain["#interrupt-cells"] == cells(2)
+        assert domain["riscv,num-sources"] == cells(5)
+        assert domain["msi-parent"] == imsic["phandle"]
+        assert imsic["#msi-cells"] == cells(0)
+        assert imsic["riscv,num-ids"] == cells(63)
+        assert imsic["interrupts-extended"] == hart + cells(cause)
+
+    # Source 2 shares the board input with the optional RJ-45 port.
+    sources = {
+        1: device("serial", 0x40001000, 0x100),
+        3: device("dma-test-engine", 0x40020000, 0x100),
+        4: device("ethernet", 0x40030000, 0x1000),
+        5: device("memory-controller", 0x40021000, 0x100),
+    }
+    if board != "x3":
+        sources[2] = device("ethernet", 0x40022000, 0x1000)
+    else:
+        assert (*soc, "ethernet@40022000") not in nodes
+    for irq, node in sources.items():
+        assert node["interrupt-parent"] == parent, irq
+        assert node["interrupts"] == cells(irq, 4), irq
+        if irq in (1, 2, 4):
+            assert node["clock-frequency"] == timebase, irq
+        if irq in (2, 4):
+            assert node["dma-coherent"] == b""
+    assert sources[1]["reg-shift"] == cells(2)
+    assert sources[1]["reg-io-width"] == cells(4)
+    reset = device("syscon", 0x4002F000, 0x1000)
+    assert reset["reg-io-width"] == cells(4)
+    reboot = nodes[(*soc, "syscon@4002f000", "reboot")]
+    assert reboot["regmap"] == reset["phandle"]
+    assert reboot["offset"] == cells(0)
+    assert reboot["value"] == cells(0x7777)
+    if board == "flash":
+        assert device("spi", 0x40023000, 0x1000)["clock-frequency"] == timebase
 
 
 def _linux_image(packer: ModuleType, image_size: int, length: int = 0x40) -> bytes:
@@ -293,6 +382,14 @@ def test_sbi_device_tree_matches_rtl_windows() -> None:
     packer = _load_module(SBI_PACKER)
     rtl_text = SOC_TOP.read_text()
     assert packer.CLINT_BASE == _rtl_localparam(rtl_text, "ClintMsip")
+    for offset, name in (
+        (0x4000, "ClintMtimecmpLo"),
+        (0x4004, "ClintMtimecmpHi"),
+        (0xBFF8, "ClintMtimeLo"),
+        (0xBFFC, "ClintMtimeHi"),
+    ):
+        assert packer.CLINT_BASE + offset == _rtl_localparam(rtl_text, name)
+    assert packer.CLINT_SIZE == 0xC000
     mmio_size = re.search(r"MmioSizeBytes = 32'h([0-9A-Fa-f_]+);", rtl_text)
     assert mmio_size is not None
     rtl_mmio_end = 0x40000000 + int(mmio_size.group(1).replace("_", ""), 16)
@@ -303,9 +400,14 @@ def test_sbi_device_tree_matches_rtl_windows() -> None:
     assert packer.MEMORY_ERROR_BASE == _rtl_localparam(rtl_text, "MemErrBase")
     assert packer.DMA_ENGINE_BASE + packer.DMA_ENGINE_SIZE <= packer.MEMORY_ERROR_BASE
     assert packer.NIC_BASE == _rtl_localparam(rtl_text, "NicBase")
+    assert packer.NIC_1G_BASE == _rtl_localparam(rtl_text, "Nic1gBase")
+    assert _rtl_localparam(rtl_text, "BootSpiCtrlAddr") == 0x40023000
     assert packer.MEMORY_ERROR_BASE + packer.MEMORY_ERROR_SIZE <= packer.NIC_BASE
     assert packer.NIC_BASE + packer.NIC_SIZE == rtl_mmio_end
-    assert packer.UART_BASE == _rtl_localparam(rtl_text, "Ns16550ThrRbr")
+    registers = ("ThrRbr", "IerDlm", "IirFcr", "Lcr", "Mcr", "Lsr", "Msr", "Scr")
+    for index, register in enumerate(registers):
+        uart_addr = _rtl_localparam(rtl_text, f"Ns16550{register}")
+        assert packer.UART_BASE + 4 * index == uart_addr
     # APLIC window: bits [31:22] select it (AplicWindowSel), 4 MiB wide.
     window_sel = re.search(r"AplicWindowSel = 10'h([0-9A-Fa-f]+);", rtl_text)
     assert window_sel is not None
