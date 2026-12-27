@@ -448,7 +448,7 @@ async def test_l1d_install_under_store_hits(dut: Any) -> None:
 @cocotb.test()
 @drained
 async def test_miss_under_miss(dut: Any) -> None:
-    """Three demand misses overlap: all complete within one memory latency of each other."""
+    """Overlap three cold misses and bound their spread by the longest read delay."""
     await _setup(dut)
     col = _Collector(dut, "up")
     model = ReferenceModel(dut)
@@ -465,6 +465,7 @@ async def test_miss_under_miss(dut: Any) -> None:
     ids = [_ids.take("up") for _ in addrs]
     for req_id, addr in zip(ids, addrs):
         await _fire(dut, "up", write=False, addr=addr, req_id=req_id)
+    last_request = col.cycle
     cycles = []
     for req_id, addr in zip(ids, addrs):
         cycle, got = await col.wait_for(req_id)
@@ -472,7 +473,16 @@ async def test_miss_under_miss(dut: Any) -> None:
         cycles.append(cycle)
     spread = max(cycles) - min(cycles)
     dut._log.info(f"three overlapped misses: responses within {spread} cycles")
-    assert spread < MEM_LATENCY, f"misses serialized: spread {spread}"
+    assert min(cycles) > last_request, "first response before all misses were in flight"
+    # delay_for in axi_behavioral_memory adds up to latency_jitter cycles
+    # and, with reordering, the three high bits of the LFSR (0..7).
+    mem = dut.main_memory
+    longest = (
+        int(mem.latency.value)
+        + int(mem.latency_jitter.value)
+        + (7 if int(mem.reorder.value) else 0)
+    )
+    assert spread < longest, f"misses serialized: spread {spread}, limit {longest}"
     col.stop()
 
 
