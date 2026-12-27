@@ -39,6 +39,21 @@ def receiver():
     return mf.check_lock(mf.HERE.parents[1], mf.HERE / "interfaces.lock")[:2]
 
 
+def test_vector_widths(receiver):
+    """Both vector shells must pass each matrix width through to the RTL."""
+    features, modules = receiver
+    cases = [c for c in matrix() if c.h in (5, 6)]
+    assert sorted((c.div, c.h, c.width) for c in cases) == [
+        (div, h, width) for div in (1, 2) for h in (5, 6) for width in (128, 256, 512)
+    ]
+    for case in cases:
+        text, _, _, defines, params = mf.render(case, features, modules)
+        assert params["V_BITS"] == case.width, case
+        instance = "cpu_inst" if case.h == 5 else "u_vec_unit"
+        connections = mf.connections(mf.preprocess(text, defines), instance)
+        assert connections["parameter", "VLEN"] == "V_BITS", case
+
+
 def test_primary_shells(receiver):
     """All eleven production associations remain in declared order."""
     f, modules = receiver
