@@ -65,12 +65,14 @@
   payload is copied into its entry when its last VRF beat is captured, and the
   entry is free again once the line client takes the request. Every identity
   records its context with the request kind, physical sector, byte mask and
-  VRF routing of its request, and a response is routed by that record alone. A context
-  completes (o_done, with its VMT index when the command frees one) on the edge
-  after its last response and, for a load, after its last VRF write; at most
-  one context completes per cycle. It then spends one cycle in the done state,
-  which reports the completion, and takes its next command from the cycle after
-  that or, with FAST_TURN = 1, in the done cycle itself.
+  VRF routing of its request, and a response is routed by that record alone.
+  A context asks for completion once issue has stopped, every sector has
+  returned and every register write has landed. With FAST_TURN = 1 a
+  retired load may ask on its last registered write edge. Context 0 wins
+  a tie and the posted-store record waits for both contexts. The winner
+  reports o_done and any VMT release in the following cycle. It can take
+  its next command in that cycle with FAST_TURN = 1 or one cycle later
+  with FAST_TURN = 0.
 
   With no context live, any command is accepted. A retired span
   (i_free_vmt_on_done) may also start in the free context while the other
@@ -92,8 +94,8 @@
   o_store_mask name the registers of live loads until completion and of
   live stores until capture; o_store_busy covers a store until its last
   acknowledgement. With FAST_TURN = 1 a load gives up its registers on the edge
-  its last VRF write lands on, before its context completes: a reader in the
-  next cycle sees the written data. CONCURRENT = 0 keeps one command in the
+  its last VRF write lands on, even if another context wins completion. A
+  reader in the next cycle sees the written data. CONCURRENT = 0 keeps one command in the
   unit at a time, for comparison.
 
   With FORWARD = 1, a retired store may also start while a retired load whose
@@ -132,8 +134,8 @@ module vec_vmu #(
     parameter bit EARLY_LOAD = 1'b0,
     // 1 accepts a stride-8 command that covers several sectors
     parameter bit STRIDE_SPAN = 1'b0,
-    // Take the next command in the done cycle, and give up a load's registers
-    // with its last register write. Zero does each one cycle later.
+    // Take the next command in the done cycle. Release a load's registers
+    // with the last write and let a retired load request completion then.
     parameter bit FAST_TURN = 1'b0,
     localparam int unsigned NumSlots = 6,
     localparam int unsigned SlotBits = 3,
@@ -747,7 +749,7 @@ module vec_vmu #(
   // A context has drained once the issue datapath has left it and no
   // identity, writeback beat or registered VRF write belongs to it.
   logic [NumCtx-1:0] ctx_slot_busy, ctx_wb_busy, ctx_drained, ctx_enter_done, ctx_free;
-  logic [NumCtx-1:0] ctx_last_write;
+  logic [NumCtx-1:0] ctx_last_write, ctx_can_retire;
   always_comb begin
     for (int c = 0; c < NumCtx; c++) begin
       ctx_cancel_now[c] = ctx_sector_q[c] && (ctx_cancel_q[c] || i_cancel_run);
@@ -766,11 +768,18 @@ module vec_vmu #(
       // through its writeback beats, so the beat term is only a safeguard.
       ctx_last_write[c] = FAST_TURN && ctx_live_q[c] && !ctx_store_q[c] && !ctx_issuing_q[c] &&
           !ctx_slot_busy[c] && !((wb_state_q == WB_BEAT) && (wb_ctx_q == 1'(c)));
+      // The last registered write lands on this edge. Retired loads
+      // can report completion in the following cycle. Keep the VMT
+      // index until the end of that cycle even if the slot is reused.
+      ctx_can_retire[c] = ctx_live_q[c] && !ctx_issuing_q[c] && !ctx_slot_busy[c] &&
+          !((wb_state_q == WB_BEAT) && (wb_ctx_q == 1'(c))) &&
+          (!(xw_en_q && (xw_ctx_q == 1'(c))) ||
+           (FAST_TURN && !ctx_store_q[c] && ctx_free_vmt_q[c] && !ctx_sector_q[c]));
     end
   end
-  // One completion per cycle; context 0 goes first when both drain together.
-  assign ctx_enter_done[0] = ctx_drained[0];
-  assign ctx_enter_done[1] = ctx_drained[1] && !ctx_drained[0];
+  // One completion per cycle. Context 0 goes first.
+  assign ctx_enter_done[0] = ctx_can_retire[0];
+  assign ctx_enter_done[1] = ctx_can_retire[1] && !ctx_can_retire[0];
 
   // The edge on which a live load gives up its registers.
   logic [NumCtx-1:0] ctx_load_release;
@@ -789,7 +798,7 @@ module vec_vmu #(
   // completes on the same edge (one completion per cycle).
   logic rec_slot_busy, rec_enter_done, rec_free;
   assign rec_slot_busy = |(buf_valid_q & buf_rec_q);
-  assign rec_enter_done = rec_valid_q && !rec_slot_busy && !(|ctx_drained);
+  assign rec_enter_done = rec_valid_q && !rec_slot_busy && !(|ctx_can_retire);
   assign rec_free = Fwd && !rec_busy_q;
 
   // A captured retired store that still owns an identity moves into a free
@@ -1130,8 +1139,8 @@ module vec_vmu #(
         end
 
         // 4. Context completion: one cycle in the done state, then free.
-        // With FAST_TURN the done cycle may already take the next command
-        // (step 5), and a load stops reporting its registers earlier.
+        // With FAST_TURN the done cycle may take the next command. A
+        // load releases its registers even when it loses arbitration.
         for (int c = 0; c < NumCtx; c++) begin
           if (ctx_done_q[c]) begin
             ctx_done_q[c] <= 1'b0;
@@ -1643,8 +1652,8 @@ module vec_vmu #(
 `ifdef VEC_VMU_CTX_COVER
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin
-      // Reachable once a posted store drains beside a load.
-      c_done_collision : cover (ctx_drained == 2'b11);
+      // A store in one context may finish alongside a load in the other.
+      c_done_collision : cover (ctx_can_retire == 2'b11);
       c_queue_full : cover (pay_valid_q == 2'b11);
     end
   end

@@ -585,11 +585,11 @@
     "vec_fp_overlap_v128": 27,
     "vec_fp_overlap_v256": 21,
     "vec_fp_overlap_v512": 24,
-    "vec_fp_vmu_two_v256": 110,
-    "vec_fp_vmu_two_v512": 128,
-    "vec_fp_vmu_v128": 10,
-    "vec_fp_vmu_v256": 13,
-    "vec_fp_vmu_v512": 18,
+    "vec_fp_vmu_two_v256": 122,
+    "vec_fp_vmu_two_v512": 140,
+    "vec_fp_vmu_v128": 91,
+    "vec_fp_vmu_v256": 117,
+    "vec_fp_vmu_v512": 144,
     "vec_ghash_group": 25,
     "vec_head_controls_v128": 35,
     "vec_head_controls_v256": 18,
@@ -3714,6 +3714,50 @@
         "vec_engine_split_v256": 7407312896,
         "vec_engine_split_v512": 7407312896
       }
+    },
+    {
+      "base_commit": "e01216088af8fdd0fe7ceac2a30285574807de89",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean FP hazard, vector memory unit and ordering simulations for load completion, in frost. CPU seconds include the runner and children. Keep larger existing or measured costs. Memory is the shared container peak at completion.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_unit_memorder.py": "1a697ab63112ac8e1fe4b21c81ee6ad5ecc2e183f7dbc3d498a455ec9bb773d8",
+        "verif/cocotb_tests/vector/test_vec_vmu.py": "0cbdf91e4a4d40b8b90cffd2464590d0bbe4937746c1758bb7878303d4f6a478",
+        "verif/cocotb_tests/vector/test_vec_fp_vmu.py": "7667bbd84eb1e347f0c67e8ccdb32ac7d032eeb8ce8a8a9665064d8456a37007"
+      },
+      "measured_seconds": {
+        "vec_unit_memorder_v128": 110.953,
+        "vec_unit_memorder_v256": 162.868,
+        "vec_unit_memorder_v512": 167.134,
+        "vec_unit_memorder_zvvm_tile_v128": 104.451,
+        "vec_unit_memorder_zvvm_tile_v256": 150.127,
+        "vec_unit_memorder_zvvm_tile_legacy_v128": 105.79,
+        "vec_unit_memorder_zvvm_tile_legacy_v256": 135.885,
+        "vec_vmu_v128": 40.179,
+        "vec_vmu_v256": 39.434,
+        "vec_vmu_v512": 46.244,
+        "vec_fp_vmu_two_v256": 121.369,
+        "vec_fp_vmu_two_v512": 139.468,
+        "vec_fp_vmu_v128": 90.312,
+        "vec_fp_vmu_v256": 116.665,
+        "vec_fp_vmu_v512": 143.51
+      },
+      "container_memory_peak_bytes": {
+        "vec_unit_memorder_v128": 11719364608,
+        "vec_unit_memorder_v256": 11719364608,
+        "vec_unit_memorder_v512": 11719364608,
+        "vec_unit_memorder_zvvm_tile_v128": 7552356352,
+        "vec_unit_memorder_zvvm_tile_v256": 7552356352,
+        "vec_unit_memorder_zvvm_tile_legacy_v128": 7407312896,
+        "vec_unit_memorder_zvvm_tile_legacy_v256": 7552356352,
+        "vec_vmu_v128": 7552356352,
+        "vec_vmu_v256": 7552356352,
+        "vec_vmu_v512": 7552356352,
+        "vec_fp_vmu_two_v256": 7857643520,
+        "vec_fp_vmu_two_v512": 7857643520,
+        "vec_fp_vmu_v128": 7552356352,
+        "vec_fp_vmu_v256": 7857643520,
+        "vec_fp_vmu_v512": 7857643520
+      }
     }
   ],
   "hosted_measurements": [
@@ -3814,9 +3858,9 @@
   "shard_planned_seconds": {
     "Unit Tests A": 2426,
     "Unit Tests B": 7017,
-    "Unit Tests C": 2504,
+    "Unit Tests C": 2551,
     "Unit Tests D": 2406,
-    "Unit Tests E": 3369,
+    "Unit Tests E": 3381,
     "Unit Tests F": 6660,
     "Unit Tests G": 2410,
     "Unit Tests H": 2467,

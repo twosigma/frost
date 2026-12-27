@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_fwd_idle_prove]": {
     "memory_peak_bytes": 1695804212,
     "memory_source": "ci-51040281951",
+    "seconds": 86.709,
+    "source": "local-vector-load-reply",
     "observations": [
       {
         "seconds": 48.75,
@@ -22,9 +24,13 @@
             "source": "local-vector-sectors"
           }
         ]
+      },
+      {
+        "seconds": 85.328,
+        "source": "local-vector-load-done",
+        "memory_peak_bytes": 1569763328,
+        "memory_source": "local-vector-load-done"
       }
-    ],
-    "seconds": 86.709,
-    "source": "local-vector-load-reply"
+    ]
   }
 }

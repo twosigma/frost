@@ -69,7 +69,7 @@ class Mutation:
 
 SLOT_LOAD_ALIVE = "      slot_load_alive[s] = buf_valid_q[s] && !buf_store_q[s] &&"
 REC_ENTER_DONE = (
-    "  assign rec_enter_done = rec_valid_q && !rec_slot_busy && !(|ctx_drained);"
+    "  assign rec_enter_done = rec_valid_q && !rec_slot_busy && !(|ctx_can_retire);"
 )
 # The verdict ignores the writeback beat, so a read meets the write's edge
 # and the read-first VRF returns the older byte.
@@ -422,7 +422,7 @@ MUTATIONS = {
             ),
             (
                 "          rec_done_q  <= 1'b1;",
-                "          rec_done_q  <= !(|ctx_drained);",
+                "          rec_done_q  <= !(|ctx_can_retire);",
             ),
         ),
         ("p_done_once",),
@@ -439,7 +439,7 @@ MUTATIONS = {
                 REC_ENTER_DONE,
                 "  assign rec_enter_done = rec_valid_q &&\n"
                 "      (!rec_slot_busy || (i_lc_resp_valid && buf_rec_q[resp_slot])) && "
-                "!(|ctx_drained);",
+                "!(|ctx_can_retire);",
             ),
         ),
         ("p_posted_vmt",),

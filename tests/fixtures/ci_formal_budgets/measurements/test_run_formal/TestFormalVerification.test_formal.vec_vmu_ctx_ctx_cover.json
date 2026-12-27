@@ -47,6 +47,12 @@
         "source": "local-vector-short-load",
         "memory_peak_bytes": 584056832,
         "memory_source": "local-vector-short-load"
+      },
+      {
+        "seconds": 378.667,
+        "source": "local-vector-load-done",
+        "memory_peak_bytes": 835063808,
+        "memory_source": "local-vector-load-done"
       }
     ]
   }

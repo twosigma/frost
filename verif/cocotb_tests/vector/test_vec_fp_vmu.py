@@ -162,7 +162,7 @@ async def memory_hazards(dut: Any) -> None:
         memory_retired = fp_retired = False
         overlap = blocked = completed_early = False
         blocked_by_store_capture = False
-        last_write = first_active = -1
+        last_write = load_done = first_active = -1
         for cycle in range(500):
             pulses: dict[str, int] = {}
             if memory_cdb >= 0 and cycle == memory_cdb + 2:
@@ -202,6 +202,9 @@ async def memory_hazards(dut: Any) -> None:
             load_mask = int(dut.vmu_load_mask.value)
             if int(dut.vmu_xw_en.value):
                 last_write = cycle
+            if load and int(dut.vmu_done.value):
+                assert load_done < 0
+                load_done = cycle
             if active and first_active < 0:
                 first_active = cycle
             if not load and relation == "write":
@@ -232,13 +235,14 @@ async def memory_hazards(dut: Any) -> None:
         # while the store still awaits its line-client acknowledgement.
         independent = relation == "disjoint" or not load
         assert completed_early == independent
-        # A load frees its registers after its last register write. FAST_TURN
-        # frees them one cycle sooner, so an FP instruction that waited for them
-        # starts while the memory unit still completes the load.
-        assert overlap == (independent or fast), f"{load=} {relation=} {overlap=}"
+        # A conflicting FP operation starts one cycle after the VMU done
+        # pulse. FAST_TURN advances both by one cycle for a retired load.
+        assert overlap == independent, f"{load=} {relation=} {overlap=}"
         if load and relation != "disjoint":
             assert blocked
-            assert first_active - last_write == (2 if fast else 3)
+            assert last_write >= 0
+            assert load_done - last_write == (1 if fast else 2)
+            assert first_active == load_done + 1
         if not load and relation == "write":
             assert blocked_by_store_capture
             assert stored_bytes == b"\x00\x00\x80\x3f" * (b.vlen // 32)

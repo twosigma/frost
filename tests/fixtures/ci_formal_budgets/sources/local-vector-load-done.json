@@ -1,0 +1,5 @@
+{
+  "local-vector-load-done": {
+    "description": "CPU seconds per registered vector memory task or single mutation in frost, including setup and children. Memory uses child peak RSS or the sampled tree peak, whichever is larger."
+  }
+}

@@ -10,6 +10,12 @@
         "source": "local-vector-load-reply",
         "memory_peak_bytes": 258727936,
         "memory_source": "local-vector-load-reply"
+      },
+      {
+        "seconds": 14.61,
+        "source": "local-vector-load-done",
+        "memory_peak_bytes": 257060864,
+        "memory_source": "local-vector-load-done"
       }
     ]
   }

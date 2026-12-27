@@ -290,13 +290,18 @@ device registers only when every register in the segment accepts the access.
 # Faster memory context turnaround
 
 The numeric build option `FROST_VEC_FAST_TURN` defaults to `1`. When enabled
-it saves a cycle at two points when a memory instruction finishes:
+it changes three steps when a memory instruction finishes.
 
 * A load frees its registers in the cycle of its last register write. With `0`
   it frees them one cycle later. An instruction that waits for the
   loaded data therefore issues one cycle sooner. When both contexts finish in
   the same cycle, one of them completes a cycle after the other. A load that
   has to wait for this no longer keeps its registers.
+* A retired load can request completion on its final register write edge.
+  Its last sector must already have left the aligner. If it wins arbitration,
+  the unit reports completion and releases the VMT entry in the next cycle.
+  With `0` the request waits until after the write. Checked sector runs and
+  loads without a VMT entry to free always wait until after the write.
 * A context takes its next command in the cycle in which it reports its
   completion. With `0` it takes the command one cycle later.
 
