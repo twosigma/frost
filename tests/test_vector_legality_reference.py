@@ -24,7 +24,8 @@ The crypto forms are also swept over other lengths and nonzero vstart values,
 with the ROB head's element-group bounds check on the RTL side.
 Spike omits the general source/source EEW reservation, so the comparator
 checks that specification rule separately and reports its cases separately.
-All other accepted/rejected results come from Spike's instruction functions.
+An independent integer sweep checks five register layouts at vl=0 across
+every register triple and mask setting. Its counts are separate from Spike.
 """
 
 import argparse
@@ -131,7 +132,9 @@ def compare(binary: Path, vlen: int, output: Path, *, negative: bool = False) ->
 def test_integer_legality_reference(tmp_path: Path, vlen: int) -> None:
     """Compare each integer form at matching RTL and reference lengths."""
     binary = build(tmp_path / f"v{vlen}", "integer", vlen)
-    compare(binary, vlen, tmp_path / f"legality_integer_{vlen}.log")
+    log = tmp_path / f"legality_integer_{vlen}.log"
+    compare(binary, vlen, log)
+    assert log.read_text().count("EMPTY op=") == 5
     if vlen == 128:
         compare(binary, vlen, tmp_path / "negative_integer.log", negative=True)
         mismatch = subprocess.run(

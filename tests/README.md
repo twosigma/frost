@@ -9163,7 +9163,12 @@ source/source EEW reservation in the vector specification's Vector Operands
 section. The comparator checks that rule separately from the instruction
 functions, using operand names and the reference's SEW/LMUL, and reports those
 cases as `reserved_width`. Those counts are specification checks, not agreements
-with Spike. Every other legality outcome must agree with the reference. Use
+with Spike. All other outcomes in the Spike sweep must agree with the reference.
+The integer comparator also checks `vl=0` directly against the register
+rules for `vrgatherei16.vv`, `vwaddu.vv`, `vwmaccu.vv`, `vnsrl.wv` and
+`vmseq.vv`. Each `EMPTY` line counts all register triples and both mask
+settings across the 22 legal SEW/LMUL pairs with undisturbed policies.
+These checks are separate from the Spike totals. Use
 `--negative-control` to check that a flipped outcome fails the comparison.
 
 `python3 tests/test_vector_integer_corners.py --vlen 256 --rtl` adds fixed-point
