@@ -1,0 +1,5 @@
+{
+  "local-rs-issue-arithmetic": {
+    "description": "Reservation-station payload checks in separate project containers. Seconds include user and system CPU time for the formal runner and its children, with one thread per solver. Each memory peak is the container high-water mark."
+  }
+}

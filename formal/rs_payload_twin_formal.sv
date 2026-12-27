@@ -19,6 +19,39 @@ module rs_payload_twin_formal #(
     parameter int unsigned VLEN = 256,
     parameter bit REGISTERED_SECTOR_MATCH = 1'b0
 ) (
+`ifndef RS_FIRST_USE
+    // Bound to the actual shim and arithmetic ports after flattening.
+    // ALU inputs comprise the instruction, operation, two operands, shift
+    // hint, two immediates, link address and side result.
+    input riscv_pkg::rs_issue_t watch_issue_a,
+    watch_issue_b,
+    input logic watch_cl_fire_a,
+    watch_cl_fire_b,
+    input logic [129:0] watch_cl_a,
+    watch_cl_b,
+    input logic watch_word_fire_a,
+    watch_word_fire_b,
+    input logic [63:0] watch_word_a,
+    watch_word_b,
+    input logic watch_mul_fire_a,
+    watch_mul_fire_b,
+    input logic [129:0] watch_mul_a,
+    watch_mul_b,
+    input logic [127:0] watch_tiles_a,
+    watch_tiles_b,
+    input logic watch_div_fire_a,
+    watch_div_fire_b,
+    input logic [130:0] watch_div_a,
+    watch_div_b,
+    input riscv_pkg::rs_issue_t watch_int_a,
+    watch_int_b,
+    input logic [429:0] watch_alu_a,
+    watch_alu_b,
+    input riscv_pkg::rs_issue_t watch_int2_a,
+    watch_int2_b,
+    input logic [429:0] watch_alu2_a,
+    watch_alu2_b,
+`endif
     input logic i_cmo_ready,
     input logic i_cmo_done,
     input logic i_coherent_store_pending,
@@ -1309,6 +1342,27 @@ module rs_payload_twin_formal #(
     end
 `endif
 
+`ifndef RS_FIRST_USE
+  // A pure combinational function returns equal bits on equal arguments.
+  // Choose a fresh pair each frame, independently per function. Even an
+  // invalid operation may write the real data flops with unequal values.
+  (* anyseq, keep *) logic [127:0] free_cl_a, free_cl_other;
+  (* keep *) wire [127:0] free_cl_b;
+  assign free_cl_b = watch_cl_a == watch_cl_b ? free_cl_a : free_cl_other;
+  (* anyseq, keep *) logic [61:0] free_word_a, free_word_other;
+  (* keep *) wire [61:0] free_word_b;
+  assign free_word_b = watch_word_a == watch_word_b ? free_word_a : free_word_other;
+  (* anyseq, keep *) logic [255:0] free_tiles_a, free_tiles_other;
+  (* keep *) wire [255:0] free_tiles_b;
+  assign free_tiles_b = watch_tiles_a == watch_tiles_b ? free_tiles_a : free_tiles_other;
+  (* anyseq, keep *) logic [63:0] free_alu_a, free_alu_other;
+  (* keep *) wire [63:0] free_alu_b;
+  assign free_alu_b = watch_alu_a == watch_alu_b ? free_alu_a : free_alu_other;
+  (* anyseq, keep *) logic [63:0] free_alu2_a, free_alu2_other;
+  (* keep *) wire [63:0] free_alu2_b;
+  assign free_alu2_b = watch_alu2_a == watch_alu2_b ? free_alu2_a : free_alu2_other;
+`endif
+
   always_comb begin
     assert (o_coherent_sc_valid_a == o_coherent_sc_valid_b);
     if (o_coherent_sc_valid_a) assert (o_coherent_sc_addr_a == o_coherent_sc_addr_b);
@@ -1489,5 +1543,23 @@ module rs_payload_twin_formal #(
     assert (o_perf_counter_data_a == o_perf_counter_data_b);
     assert (o_perf_mem_rs_two_ready_one_issued_a == o_perf_mem_rs_two_ready_one_issued_b);
     assert (o_perf_cdb_oversubscribed_a == o_perf_cdb_oversubscribed_b);
+`ifndef RS_FIRST_USE
+    p_twin_issue_valid : assert (watch_issue_a.valid == watch_issue_b.valid);
+    if (watch_issue_a.valid) p_twin_issue : assert (watch_issue_a == watch_issue_b);
+    p_twin_cl_valid : assert (watch_cl_fire_a == watch_cl_fire_b);
+    if (watch_cl_fire_a) p_twin_cl : assert (watch_cl_a == watch_cl_b);
+    p_twin_word_valid : assert (watch_word_fire_a == watch_word_fire_b);
+    if (watch_word_fire_a) p_twin_word : assert (watch_word_a == watch_word_b);
+    p_twin_mul_valid : assert (watch_mul_fire_a == watch_mul_fire_b);
+    if (watch_mul_fire_a) p_twin_mul : assert (watch_mul_a == watch_mul_b);
+    p_twin_div_valid : assert (watch_div_fire_a == watch_div_fire_b);
+    if (watch_div_fire_a) p_twin_div : assert (watch_div_a == watch_div_b);
+    p_twin_alu_valid : assert (watch_int_a.valid == watch_int_b.valid);
+    if (watch_int_a.valid) p_twin_alu : assert (watch_alu_a == watch_alu_b);
+    if (watch_int_a.valid) p_twin_alu_tag : assert (watch_int_a.rob_tag == watch_int_b.rob_tag);
+    p_twin_alu2_valid : assert (watch_int2_a.valid == watch_int2_b.valid);
+    if (watch_int2_a.valid) p_twin_alu2 : assert (watch_alu2_a == watch_alu2_b);
+    if (watch_int2_a.valid) p_twin_alu2_tag : assert (watch_int2_a.rob_tag == watch_int2_b.rob_tag);
+`endif
   end
 endmodule : rs_payload_twin_formal

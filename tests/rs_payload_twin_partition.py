@@ -58,9 +58,10 @@ def compile_groups(work: Path) -> list[str]:
     split = next(i for i, line in enumerate(common) if line.startswith("select -set "))
     prefix = common[:split]
     commands = [
+        # The common script checks defined inputs before deleting drivers.
         *prefix,
         "design -save complete",
-        "dump -o ../../drivers.il t:$eq t:$mux",
+        "dump -o ../../drivers.il t:$eq t:$mux t:$anyseq",
     ]
     tails: dict[str, list[str]] = {"all": []}
     for task, config in zip(tasks, configs, strict=True):
@@ -125,7 +126,7 @@ def source_statements(
     """Use compiled source positions to recover each complete guarded statement."""
     # Preserve line and column offsets while ignoring punctuation in comments.
     text = re.sub(
-        r"//[^\n]*|/\*.*?\*/",
+        r"//[^\n]*|/\*.*?\*/|`ifndef RS_FIRST_USE|`endif",
         lambda m: re.sub(r"[^\n]", " ", m[0]),
         text,
         flags=re.DOTALL,
@@ -151,12 +152,63 @@ def source_statements(
     return statements
 
 
+def check_arithmetic(path: Path, reference: dict[str, tuple[str, str, str]]) -> None:
+    """Check the two independent choices and selector of each compiled cut."""
+    choices = {}
+    for kind, name, _, ports in cells(path):
+        result = ports[r"\Y"]
+        if result.startswith(r"\free_"):
+            assert result not in choices, (result, name)
+            choices[result] = (kind, ports)
+
+    # Bits of arithmetic data and bits compared to decide whether to share.
+    widths = {
+        "cl": (128, 130),
+        "word": (62, 64),
+        "tiles": (256, 128),
+        "alu": (64, 430),
+        "alu2": (64, 430),
+    }
+    selects = {}
+    for unit, (width, _) in widths.items():
+        prefix = rf"\free_{unit}_"
+        for side in ("a", "other"):
+            kind, source = choices.pop(prefix + side)
+            assert (kind, source[r"\WIDTH"]) == ("$anyseq", str(width)), unit
+        kind, mux = choices.pop(prefix + "b")
+        assert (kind, mux[r"\WIDTH"]) == ("$mux", str(width)), unit
+        assert mux[r"\A"] == prefix + "other" and mux[r"\B"] == prefix + "a", unit
+        selects[unit] = mux[r"\S"]
+        if unit != "tiles":
+            assert selects[unit] == reference[rf"\p_twin_{unit}"][2], unit
+    assert not choices
+    predicates = {
+        ports[r"\Y"]: ports
+        for kind, _, _, ports in cells(path)
+        if kind == "$eq" and ports[r"\Y"] in selects.values()
+    }
+    for unit, (_, bits) in widths.items():
+        predicate = predicates[selects[unit]]
+        assert predicate[r"\A_WIDTH"] == predicate[r"\B_WIDTH"] == str(bits), unit
+        assert predicate[r"\A"] != predicate[r"\B"], unit
+    # The tiles operate one register after the full multiplier launch.
+    tiles = predicates[selects["tiles"]]
+    for pin, side in (("A", "a"), ("B", "b")):
+        full = rf"\u_{side}.u_muldiv_shim.u_multiplier"
+        assert tiles["\\" + pin] == f"{{ {full}.a_lo_s0_reg {full}.b_lo_s0_reg }}"
+    print(
+        "Five separate pairs of free vectors with input equality selectors.",
+        file=sys.stderr,
+    )
+
+
 def report(work: Path, tasks: list[str]) -> None:
     """Check the disjoint union and print each source comparison and its drivers."""
     reference = assertions(work / "all.checks")
     statements = source_statements(
         (work / "setup/src/rs_payload_twin_formal.sv").read_text(), reference
     )
+    check_arithmetic(work / "drivers.il", reference)
     circuit = work / "all.il"
     with circuit.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").digest()
@@ -229,7 +281,7 @@ def report(work: Path, tasks: list[str]) -> None:
 
 
 def check_cmo_request(work: Path) -> None:
-    """Run the registered cover on the second commit group's bounded model."""
+    """Run the registered request cover with the real arithmetic."""
     task = "cover_cmo_request"
     subprocess.run(
         ["sby", "-f", "-d", str(work / "cmo_request"), TARGET + ".sby", task],

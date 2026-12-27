@@ -1134,7 +1134,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rs_payload_twin", "bmc_cdb"): 5520,
     ("rs_payload_twin", "bmc_cdb_2"): 6300,
     ("rs_payload_twin", "bmc_commit_2"): 12000,
-    ("rs_payload_twin", "bmc_operands"): 7620,
+    ("rs_payload_twin", "bmc_operands"): 7080,
     ("tomasulo_wrapper", "cover"): 5400,
     ("tomasulo_wrapper", "cover_b2b_reopen"): 6300,
     ("tomasulo_wrapper", "fp_repair_bmc_depth6"): 3660,
@@ -4631,7 +4631,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rs_payload_twin.sby",
         "Two tomasulo_wrapper copies whose reservation stations hold arbitrary stage2 payloads while "
-        "empty have equal outputs",
+        "empty have equal outputs and launch equal arithmetic operations",
         tasks=(
             "bmc",
             "bmc_cdb",
@@ -22227,6 +22227,36 @@ def test_axi_bridge_post_map_count_rejects_another_selection() -> None:
     ("source", "old", "new"),
     [
         pytest.param("", "", "", id="reviewed-model"),
+        pytest.param(
+            "sby",
+            "u_b.u_muldiv_shim.u_cl_multiplier.reduced free_cl_b",
+            "u_b.u_muldiv_shim.u_cl_multiplier.reduced free_cl_a",
+            id="unconditional-sharing",
+        ),
+        pytest.param(
+            "sby",
+            "u_b.u_alu2_shim.u_alu.o_result free_alu2_b",
+            "u_b.u_alu2_shim.u_alu.o_result free_alu_b",
+            id="shared-alu-lanes",
+        ),
+        pytest.param(
+            "sby",
+            "watch_word_b u_b.u_muldiv_shim.gen_word_multiplier_low",
+            "watch_word_b u_a.u_muldiv_shim.gen_word_multiplier_low",
+            id="wrong-word-input",
+        ),
+        pytest.param(
+            "sv",
+            "if (watch_cl_fire_a) p_twin_cl :",
+            "if (watch_word_fire_a) p_twin_cl :",
+            id="wrong-operation-guard",
+        ),
+        pytest.param(
+            "sv",
+            "watch_int2_a.rob_tag == watch_int2_b.rob_tag",
+            "watch_int2_a.rob_tag == watch_int_a.rob_tag",
+            id="wrong-alu-tag",
+        ),
         pytest.param("sby", "depth 5", "depth 5\nbmc_operands: depth 1", id="depth"),
         pytest.param(
             "sby",
@@ -22419,7 +22449,7 @@ def test_rs_payload_twin_assertion_groups(
     }
     cmo = {"cmo_valid": "", "cmo_kind": "o_cmo_valid_a", "cmo_addr": "o_cmo_valid_a"}
     counts = {
-        "bmc": 153,
+        "bmc": 169,
         "bmc_cdb": 1,
         "bmc_cdb_2": 1,
         "bmc_commit": 1,
@@ -22433,6 +22463,70 @@ def test_rs_payload_twin_assertion_groups(
         **{task: f"{all_asserts} c:p_twin_{port} %d" for task, port in packets.items()},
     }
     selections["bmc_commit_2"] = f"{all_asserts} @commit_and_cmo %d"
+    shim = "u_muldiv_shim"
+    full = f"{shim}.u_multiplier"
+    tiles = f"{full}.u_tiled"
+    cl = f"{shim}.u_cl_multiplier"
+    word = f"{shim}.gen_word_multiplier_low.u_word_multiplier"
+    divider = f"{shim}.u_divider"
+    alu = "u_alu_shim"
+    alu2 = "u_alu2_shim"
+    operands_in = "i_operand_a i_operand_b"
+    alu_inputs = (
+        "i_instruction i_instruction_operation i_operand_a i_operand_b "
+        "i_shift_amount_hint i_immediate_u_type i_immediate_i_type i_link_address i_side_result"
+    )
+    observed = {
+        "issue": (shim, "i_rs_issue"),
+        "cl_fire": (cl, "i_valid_input"),
+        "cl": (cl, operands_in + " i_reverse i_high"),
+        "word_fire": (word, "i_valid_input"),
+        "word": (word, operands_in),
+        "mul_fire": (full, "i_valid_input"),
+        "mul": (full, operands_in),
+        "tiles": (tiles, "operand_a operand_b"),
+        "div_fire": (divider, "i_start"),
+        "div": (divider, "i_dividend i_divisor i_is_signed i_is_word i_is_rem"),
+        "int": (alu, "i_rs_issue"),
+        "alu": (f"{alu}.u_alu", alu_inputs),
+        "int2": (alu2, "i_rs_issue"),
+        "alu2": (f"{alu2}.u_alu", alu_inputs),
+    }
+    terms = " ".join(
+        f"gen_a_tiles[{i}].gen_b_tiles[{j}].tiled_partial_product"
+        for i in range(2)
+        for j in range(2)
+    )
+    replaced = {
+        "cl": (cl, "reduced"),
+        "word": (word, "ll lh hl"),
+        "tiles": (tiles, terms),
+        "alu": (f"{alu}.u_alu", "o_result"),
+        "alu2": (f"{alu2}.u_alu", "o_result"),
+    }
+
+    def signals(side: str, unit: str, pins: str) -> str:
+        return ",".join(f"u_{side}.{unit}.{pin}" for pin in pins.split())
+
+    drivers = [
+        "select -assert-count 4 *alu/o:o_result %ci1 *alu/t:$or %i",
+        "select -assert-count 1 *cl_multiplier*/w:reduced %ci1 *cl_multiplier*/t:$xor %i",
+        "select -assert-count 3 mul_low_half/t:$mul",
+        "select -assert-count 4 *dsp_tiled_multiplier_unsigned/t:$mul",
+        "delete *alu/o:o_result %ci1 *alu/t:$or %i",
+        "delete *cl_multiplier*/w:reduced %ci1 *cl_multiplier*/t:$xor %i",
+        "delete mul_low_half/t:$mul *dsp_tiled_multiplier_unsigned/t:$mul",
+    ]
+    cuts = [
+        "setattr -unset keep w:*.u_muldiv_shim.u_cl_multiplier.triples "
+        "w:*.u_muldiv_shim.u_cl_multiplier.partial",
+        *(
+            f"connect -nomap -nounset -set {signals(side, unit, pins)} free_{name}_{side}"
+            for name, (unit, pins) in replaced.items()
+            for side in "ab"
+        ),
+        "check -assert",
+    ]
     model = [
         "read -formal -sv riscv_pkg.sv vec_hold_rows.sv",
         "read -formal -sv sdp_dist_ram.sv",
@@ -22485,13 +22579,55 @@ def test_rs_payload_twin_assertion_groups(
         *(" ".join(c) for c in UNDEFINED_OPENING),
         "chformal -assert -remove * rs_payload_twin_formal %d",
         "prep -top rs_payload_twin_formal",
+        "select -assert-count 20 *alu/x:*",
+        "select -assert-none *alu/t:$*ff* *alu/t:$*latch*",
+        "select -assert-count 1 t:*cl_multiplier*TWO_STAGE=1*0",
+        "select -assert-count 9 *cl_multiplier*/x:*",
+        "select -assert-count 2 *cl_multiplier*/t:$dff",
+        "select -assert-count 7 mul_low_half/x:*",
+        "select -assert-count 2 mul_low_half/t:$dff",
+        "select -assert-count 10 multiplier/x:*",
+        "select -assert-count 13 multiplier/t:$dff",
+        "select -assert-count 8 *dsp_tiled_multiplier_unsigned/x:*",
+        "select -assert-count 8 *dsp_tiled_multiplier_unsigned/t:$dff",
+        "select -assert-count 12 *alu/i:* s:64 %i",
+        "select -assert-count 2 *alu/i:* s:32 %i",
+        "select -assert-count 2 *alu/i:* s:8 %i",
+        "select -assert-count 2 *alu/i:* s:6 %i",
+        "select -assert-count 2 *cl_multiplier*/i:* s:64 %i",
+        "select -assert-count 5 *cl_multiplier*/i:* s:1 %i",
+        "select -assert-count 2 mul_low_half/i:* s:32 %i",
+        "select -assert-count 3 mul_low_half/i:* s:1 %i",
+        "select -assert-count 2 multiplier/i:* s:65 %i",
+        "select -assert-count 3 multiplier/i:* s:1 %i",
+        "select -assert-count 2 *dsp_tiled_multiplier_unsigned/i:* s:64 %i",
+        "select -assert-count 3 *dsp_tiled_multiplier_unsigned/i:* s:1 %i",
+        "select -assert-count 2 *divider*/i:* s:64 %i",
+        "select -assert-count 8 *divider*/i:* s:1 %i",
+        "select -assert-none *alu/o:o_result %ci* *alu/t:$any* *alu/t:$*ff* *alu/t:$*latch* *alu/t:$mem* %u %u %u %i",
+        "select -assert-none *cl_multiplier*/w:reduced %ci* *cl_multiplier*/t:$any* *cl_multiplier*/t:$*ff* *cl_multiplier*/t:$*latch* *cl_multiplier*/t:$mem* %u %u %u %i",
+        "select -assert-none mul_low_half/t:$mul %ci* mul_low_half/t:$any* mul_low_half/t:$*ff* mul_low_half/t:$*latch* mul_low_half/t:$mem* %u %u %u %i",
+        "select -assert-none *dsp_tiled_multiplier_unsigned/t:$mul %ci* *dsp_tiled_multiplier_unsigned/t:$any* *dsp_tiled_multiplier_unsigned/t:$*ff* *dsp_tiled_multiplier_unsigned/t:$*latch* *dsp_tiled_multiplier_unsigned/t:$mem* %u %u %u %i",
+        *drivers,
         "setattr -mod -unset keep_hierarchy *",
         "flatten",
+        "select -assert-count 2 w:*.u_muldiv_shim.u_cl_multiplier.reduced s:128 %i",
+        "select -assert-count 8 w:*.u_muldiv_shim.u_multiplier.u_tiled.*.tiled_partial_product s:64 %i",
+        "select -assert-count 2 w:*.u_muldiv_shim.gen_word_multiplier_low.u_word_multiplier.ll s:32 %i",
+        "select -assert-count 4 w:*.u_alu*_shim.u_alu.o_result s:64 %i",
+        "select -assert-count 28 i:watch_*",
+        "delete -input w:watch_*",
+        *(
+            f"connect -nomap -nounset -set watch_{name}_{side} {signals(side, unit, pins)}"
+            for name, (unit, pins) in observed.items()
+            for side in "ab"
+        ),
+        *cuts,
         "memory_map -keepdc",
         "opt_clean",
         "setundef -zero -init",
         "select -assert-count 126 t:$check r:FLAVOR=assume %i",
-        "select -assert-count 176 t:$check r:FLAVOR=assert %i",
+        "select -assert-count 192 t:$check r:FLAVOR=assert %i",
         "select -set packets c:p_twin_cdb c:p_twin_cdb_2 c:p_twin_commit_comb c:p_twin_commit_comb_2",
         "select -set operands c:p_twin_operand_*",
         "select -set cmo c:p_twin_cmo_*",
@@ -22559,8 +22695,8 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "1fa2a3427e83269649d5a7e5d16378dac57e5ab0f08ce340cba8bfa4bc0faf2f",
-            "rs_payload_twin_formal.sv": "7b9c7cbb15ceafc2f9663399717abfc189ba4f79ca2c3fe8a057c32b2892bf8f",
+            "rs_payload_twin.sby": "0b1bb755d2fe08fe617379e6def71e70375c4fe085124c84a8e504cb021acb32",
+            "rs_payload_twin_formal.sv": "e12c0eef096672a117d9d4ad4163299bda9d6be447d8b7d38147c8efff0bf737",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
         procedure = (
@@ -22597,7 +22733,11 @@ def test_rs_payload_twin_assertion_groups(
             "[options]": ["mode cover", "depth 6"],
             "[engines]": ["smtbmc boolector"],
             "[script]": [
-                *second_commit["[script]"],
+                *(
+                    line
+                    for line in second_commit["[script]"]
+                    if line not in drivers + cuts
+                ),
                 "chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_twin_cmo_request %d",
                 "select -assert-count 1 t:$check r:FLAVOR=cover %i",
             ],
@@ -22653,28 +22793,62 @@ def test_rs_payload_twin_assertion_groups(
         for port in operands:
             record("bmc_operands", "", f"p_twin_operand_{port}", port)
 
+        # The general task checks each valid bit independently of payload.
+        # The multiply/divide packet includes the common operation and ROB tag.
+        launch = {
+            "issue": "issue_{}.valid",
+            "cl": "cl_fire_{}",
+            "word": "word_fire_{}",
+            "mul": "mul_fire_{}",
+            "div": "div_fire_{}",
+            "alu": "int_{}.valid",
+            "alu2": "int2_{}.valid",
+        }
+        for unit, valid in launch.items():
+            lhs, rhs = (f"watch_{valid.format(side)}" for side in "ab")
+            label = f"p_twin_{unit}"
+            expected["", label + "_valid", lhs, rhs] = "bmc"
+            expected[lhs, label, f"watch_{unit}_a", f"watch_{unit}_b"] = "bmc"
+            if unit in ("alu", "alu2"):
+                expected[
+                    lhs,
+                    label + "_tag",
+                    lhs.replace(".valid", ".rob_tag"),
+                    rhs.replace(".valid", ".rob_tag"),
+                ] = "bmc"
+
         # Consume complete statements so a nested condition or trailing expression
         # cannot disappear between two matched assertions.
         body = re.sub(r"//[^\n]*|/\*.*?\*/", " ", harness, flags=re.DOTALL)
         assert re.findall(
             r"\bc_twin_cmo_request\s*:\s*cover\s*\(([^;]+)\)\s*;", body
         ) == ["o_cmo_valid_a && o_cmo_valid_b"]
-        assert len(re.findall(r"\bassert\s*\(", body)) == 176
+        assert len(re.findall(r"\bassert\s*\(", body)) == 192
         block = re.search(
             r"\balways_comb\s+begin\b(.*?)\bend\s+endmodule\s*:\s*rs_payload_twin_formal\s*\Z",
             body,
             re.DOTALL,
         )
         assert block is not None
-        statements = block[1].strip().split(";")
+        statements = (
+            block[1]
+            .replace("`ifndef RS_FIRST_USE", "")
+            .replace("`endif", "")
+            .strip()
+            .split(";")
+        )
         assert statements.pop() == ""
-        assert len(statements) == len(expected) == sum(counts.values()) == 176
+        assert len(statements) == len(expected) == sum(counts.values()) == 192
         comparison = re.compile(
             r"(?:if\s*\(\s*([\w.]+)\s*\)\s*)?(?:(\w+)\s*:\s*)?"
             r"assert\s*\(\s*([\w.]+)\s*==\s*([\w.]+)\s*\)"
         )
         owners = {
             "": "bmc",
+            **{f"p_twin_{unit}": "bmc" for unit in launch},
+            **{f"p_twin_{unit}_valid": "bmc" for unit in launch},
+            "p_twin_alu_tag": "bmc",
+            "p_twin_alu2_tag": "bmc",
             **{f"p_twin_{p}": t for t, p in packets.items()},
             **{f"p_twin_{p}": "bmc_commit_2" for p in cmo},
             **{f"p_twin_operand_{p}": "bmc_operands" for p in operands},
@@ -30529,7 +30703,7 @@ def test_fatal_frame_validation(
         ("rs_payload_twin", "bmc_cdb", 5520),
         ("rs_payload_twin", "bmc_cdb_2", 6300),
         ("rs_payload_twin", "bmc_commit_2", 12000),
-        ("rs_payload_twin", "bmc_operands", 7620),
+        ("rs_payload_twin", "bmc_operands", 7080),
         ("tomasulo_wrapper", "bmc_depth6", 3720),
         ("csr_file", "bmc", 8640),
         ("csr_file", "bmc_perf_off", 8100),
