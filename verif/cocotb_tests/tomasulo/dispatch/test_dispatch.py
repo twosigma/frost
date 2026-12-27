@@ -46,6 +46,8 @@ from .dispatch_interface import (
     FENCE_I,
     FETCH_FAULT,
     FETCH_PAGE_FAULT,
+    ECALL,
+    EBREAK,
     ILLEGAL,
     SFENCE_VMA,
     ADDI,
@@ -246,7 +248,7 @@ async def test_illegal_memory_ops_take_no_queue_entry(dut: Any) -> None:
 
 @cocotb.test()
 async def id_fault_priority(dut: Any) -> None:
-    """Fetch faults override illegal bytes and operations that complete at allocation."""
+    """Fetch faults override illegal bytes, ECALL, EBREAK and allocation-time completion."""
     dut_if = await _setup(dut)
     dut_if.set_lq_full(True)
     dut_if.set_sq_full(True)
@@ -278,7 +280,24 @@ async def id_fault_priority(dut: Any) -> None:
         if valid:
             assert rs["op"] == ILLEGAL
 
+    # ECALL and EBREAK have identical low halfwords. A fault on the
+    # second parcel must win even when the other bytes form a valid trap.
+    traps = ((ECALL, 0x0000_0073), (EBREAK, 0x0010_0073))
+    for op, word in traps:
+        for illegal in (False, True):
+            dut_if.drive_instruction(
+                instruction_operation=op,
+                instruction=word,
+                insn_bits=word,
+                program_counter=pc,
+                is_illegal_instruction=illegal,
+            )
+            await dut_if.step()
+            rs = dut_if.read_int_rs_dispatch()
+            assert rs["valid"] and rs["op"] == (ILLEGAL if illegal else op)
+
     cases = (
+        *traps,
         (JAL, 0x0400_00EF),
         (JALR, 0x0080_82E7),
         (MRET, 0x3020_0073),

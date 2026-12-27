@@ -6674,7 +6674,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "dispatch": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.dispatch.test_dispatch",
         hdl_toplevel_module="dispatch",
-        description="Dispatch pairing, lookup-based operand values, and resource stalls",
+        description=(
+            "Dispatch pairing, fetch fault priority over ECALL and EBREAK, lookup-based "
+            "operand values, and resource stalls"
+        ),
     ),
     "dispatch_raw_int_rf": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.dispatch.test_dispatch",
