@@ -15,6 +15,7 @@
 
 """Check the CoreMark build options and branch profiles."""
 
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -26,11 +27,34 @@ import pytest
 APP = Path(__file__).resolve().parents[1] / "sw/apps/coremark"
 
 
+def _make_environment() -> dict[str, str]:
+    """Use the test's Make assignments and keep the image's compiler PATH."""
+    overrides = {
+        "APP_TUNE_FLAGS",
+        "FROST_DDR_STACK_BYTES",
+        "GNUMAKEFLAGS",
+        "ITERATIONS",
+        "MAKEFILES",
+        "MAKEFLAGS",
+        "MAKEOVERRIDES",
+        "MEM_CONFIG",
+        "MFLAGS",
+        "OPT_LEVEL",
+        "UNROLL_LOOPS",
+    }
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key not in overrides and not key.startswith("COREMARK_")
+    }
+
+
 def _options(*variables: str) -> list[str]:
     result = subprocess.run(
         ["make", "-s", "-f", "Makefile", "-f", "-", *variables, "show-options"],
         input="show-options:\n\t@echo $(LDFLAGS) $(APP_TUNE_FLAGS) '$(COREMARK_MEM_LOCATION)'\n",
         cwd=APP,
+        env=_make_environment(),
         check=True,
         text=True,
         capture_output=True,
@@ -39,8 +63,11 @@ def _options(*variables: str) -> list[str]:
     return shlex.split(result.stdout)
 
 
-def test_compiler_settings() -> None:
+def test_compiler_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Only profile options distinguish the two tuned builds."""
+    monkeypatch.setenv("COREMARK_PLAIN", "1")
+    monkeypatch.setenv("COREMARK_PGO", "0")
+    monkeypatch.setenv("MAKEFLAGS", "-- COREMARK_COMPRESSED=2")
     default = _options()
     assert {"-funroll-loops", "-fbranch-probabilities", "-mtune=generic-ooo"} <= set(
         default
@@ -67,8 +94,10 @@ def test_compiler_settings() -> None:
         assert options[:3] == default[:3]
 
 
-def test_stack_placement() -> None:
+def test_stack_placement(monkeypatch: pytest.MonkeyPatch) -> None:
     """Only an explicit request moves the scalar stack to DDR."""
+    monkeypatch.setenv("MEM_CONFIG", "ddr")
+    monkeypatch.setenv("COREMARK_DDR_STACK", "1")
     stack = "-Wl,--defsym=__frost_ddr_stack_bytes=0x100000"
     assert stack not in _options()
     assert stack not in _options("MEM_CONFIG=ddr")
@@ -82,19 +111,26 @@ def test_stack_placement() -> None:
 
 
 @pytest.mark.parametrize(
-    "variables",
+    ("variables", "diagnostic"),
     [
-        ("COREMARK_PLAIN=2",),
-        ("COREMARK_PLAIN=1", "COREMARK_PGO=1"),
-        ("COREMARK_DDR_STACK=1",),
-        ("COREMARK_SV39=1",),
-        ("MEM_CONFIG=ddr", "COREMARK_SV39=1", "COREMARK_DDR_STACK=0"),
+        (("COREMARK_PLAIN=2",), "COREMARK_PLAIN must be 0 or 1"),
+        (
+            ("COREMARK_PLAIN=1", "COREMARK_PGO=1"),
+            "COREMARK_PLAIN=1 requires COREMARK_PGO=0",
+        ),
+        (("COREMARK_DDR_STACK=1",), "COREMARK_DDR_STACK=1 requires MEM_CONFIG=ddr"),
+        (("COREMARK_SV39=1",), "COREMARK_DDR_STACK=1 requires MEM_CONFIG=ddr"),
+        (
+            ("MEM_CONFIG=ddr", "COREMARK_SV39=1", "COREMARK_DDR_STACK=0"),
+            "COREMARK_SV39=1 requires the DDR stack",
+        ),
     ],
 )
-def test_bad_options(variables: tuple[str, ...]) -> None:
+def test_bad_options(variables: tuple[str, ...], diagnostic: str) -> None:
     """Reject incompatible layouts and compiler settings."""
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(subprocess.CalledProcessError) as failure:
         _options(*variables)
+    assert diagnostic in failure.value.stderr
 
 
 @pytest.mark.skipif(
@@ -123,7 +159,9 @@ def test_refused_profile(tmp_path: Path, target: str) -> None:
         shutil.copytree(
             src,
             tmp_path / src.relative_to(APP.parents[2]),
-            ignore=shutil.ignore_patterns(".git", "*.elf", ".frost-*"),
+            ignore=shutil.ignore_patterns(
+                ".git", "*.elf", ".frost-*", "build", "sw.txt", "sw_ddr.*"
+            ),
         )
     with (app / "sw.elf-core_state.gcda").open("r+b") as profile:
         profile.seek(4)
@@ -131,6 +169,7 @@ def test_refused_profile(tmp_path: Path, target: str) -> None:
     result = subprocess.run(
         ["make", "-s", target],
         cwd=app,
+        env=_make_environment(),
         capture_output=True,
         text=True,
         timeout=120,
