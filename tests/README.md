@@ -1379,6 +1379,8 @@ except funct3=100, MISC-MEM, AMO, FP-compute, OP-V and OP-VE instructions. Zimop
 instructions can lead a pair or start slot 2. `imem_predecode_fast_replica`
 and `imem_predecode_capacity` enable the optional metadata banks and apply
 that rule through programming writes, bank swaps and overlay boundaries.
+The fast replica bench holds both resets before the first simulation step
+and checks that reset preserves every physical memory row.
 
 Run the following app-free benches with `./scripts/frost.py cocotb <key>`.
 Unit Tests H runs every key with coverage. Each run requires all the listed
