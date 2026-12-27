@@ -1,8 +1,17 @@
 # Combinational assertion audit
 
-The audit locations below refer to the source before this change
-(`db0428f7d`). They are stable search references, rather than current line
-numbers. The scan covers immediate assertions in `always_comb`, `always @*`,
+Simulation checks that depend on combinational signals sample those signals
+on the consuming clock edge. Formal-only identities can compare
+combinational results directly. In the
+[reservation station](../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/reservation_station.sv),
+look for `p_primary_readiness_exact`, `p_port1_readiness_exact`,
+`p_ready_choice_exact` and `p_lower_choice_exact`. The simulation and proof
+forms use different sampling regions for the same identities.
+
+## Audit record
+
+The original inventory refers to revision `db0428f7d`. Its line numbers
+identify the assertion sites in that revision. The scan covers immediate assertions in `always_comb`, `always @*`,
 and `always @(*)` throughout `hw/rtl`, including proof-only branches. Each row
 names the process and all assertion lines in it. It includes input contracts
 whose operands arrive from independently evaluated caller logic, as well as
