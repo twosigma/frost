@@ -783,8 +783,9 @@ multiplier read for that single clock (re-announcing the paused beat once it
 resumes). Read-ahead within an instruction is off for an FP instruction that
 shares the ports. The request predicts PRE or READ from acceptance, a
 denied read, a live ADDRESS or a register crossing that needs fresh data.
-The executor detects the crossing from the low bits of the last element
-in the aligned beat, including on a restart.
+A scalar insert leaves PRE even without a read grant. The executor
+detects the crossing from the low bits of the last element in the aligned
+beat, including on a restart.
 
 The integer executor and the group pipeline also keep write port 0. A sharing
 FP instruction collects each result register in `vec_fp_pair_queue`, which

@@ -31,6 +31,8 @@ module vec_fp_due_formal #(
     input logic accept_instruction,
     input logic idle_port_q,
     input logic bc_port_q,
+    input logic pair_request,
+    input logic pair_request_ref,
     input logic pre_q,
     input logic pre2_q,
     input logic snap_q,
@@ -131,6 +133,9 @@ module vec_fp_due_formal #(
     if (past) begin
       p_idle : assert (idle_port_q == idle);
       p_broadcast : assert (bc_port_q == broadcast);
+      // Check the next port request against the actual state transition.
+      // A scalar insert can leave PRE even when the grant is denied.
+      p_pair_request : assert (pair_request == pair_request_ref);
       p_prepare : assert (pre_q == prepare);
       p_second : assert (pre2_q == second_read);
       p_snapshot : assert (snap_q == snapshot);
@@ -178,6 +183,8 @@ bind vec_fp_exec vec_fp_due_formal #(
     .accept_instruction,
     .idle_port_q,
     .bc_port_q,
+    .pair_request(o_rd_req_next),
+    .pair_request_ref(dot_pair_d && (state_d == PRE || state_d == READ)),
     .pre_q,
     .pre2_q,
     .snap_q,

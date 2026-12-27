@@ -1679,16 +1679,19 @@ module vec_fp_exec #(
   // and PRE reloads only values derived from the accepted descriptor.
   if (Pair) begin : g_dot_pair
     logic rd_state;
-    assign rd_state = state == PRE || state == READ;
+    assign rd_state   = state == PRE || state == READ;
     assign dot_pair_d = accept_instruction ? i_pair : dot_pair_q;
-    assign pair_wait = dot_pair_q && rd_state && !i_rd_grant;
-    assign pair_take = dot_pair_q && rd_state && i_rd_grant;
-    // Scalar inserts leave PRE independently of the read grant.
-    // stream_raddr_step already checks the boundary and excludes the tail.
+    assign pair_wait  = dot_pair_q && rd_state && !i_rd_grant;
+    assign pair_take  = dot_pair_q && rd_state && i_rd_grant;
+    // Only a fresh PRE, a stalled read or a register boundary can
+    // request the ports. A scalar insert leaves PRE even without a
+    // grant. Forwarded operands affect EXTRACT and STREAM, never this
+    // request. stream_raddr_step already excludes the final beat.
+    wire hold_read = pair_wait && (state == READ || !scalar_move_d);
+    wire start_read = (state == ADDRESS && !idx_done_q) ||
+        (stream_raddr_step && !roll_cross && !bf_roll_installed_q);
     assign o_rd_req_next = accept_instruction ? (i_pair && !prefetch_ready) :
-        dot_pair_q && ((pair_wait && (state == READ || !scalar_move_d)) ||
-                       (state == ADDRESS && !idx_done_q) ||
-                       (stream_raddr_step && !roll_cross && !bf_roll_installed_q));
+        (hold_read || (dot_pair_q && start_read));
     assign o_rd_done = !dot_pair_q || pair_rd_done_q;
     always_ff @(posedge i_clk) begin
       if (i_rst) begin
