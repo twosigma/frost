@@ -6811,6 +6811,10 @@ In each of these seven queues, the three largest retained memory bounds
 sum to less than 12.0 GB. The workflow lists each queue's worker count
 and memory index.
 
+The two-worker L1D queues use measured durations and memory bounds for
+packing. A long case can share a runner with work that fits beside it under
+the 12.0 GB budget. The job order uses the resulting memory-aware plans.
+
 The load-queue core-configuration and busy-port-disabled BMCs, L1D control
 proofs and other-sector probe proofs use independent assertion
 groups at their original depths. `test_formal_control_partitions.py`
