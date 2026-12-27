@@ -41,7 +41,7 @@ snapshot protocol below applies to the optional profiling counters.
 ## Build option
 
 `PERF_COUNTERS=1` includes the counters and the `mperf*` CSR state. This
-custom extension sets bit 23 (`X`) in the read-only `misa` register. On the
+custom extension sets bit 23 (`X`) in the fixed `misa` register. On the
 FPGA, `build.py --perf-counters` includes them. They default to off at
 any clock. The setting is fixed at synthesis, so a resumed build keeps its
 checkpoint's setting. Simulation targets that need the counters, such as

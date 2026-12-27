@@ -10725,7 +10725,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cpu_ooo.perf.test_perf_csr_half",
         hdl_toplevel_module="perf_csr_half_test_harness",
         description=(
-            "Performance CSR half reads and misa.X, HPM cache selector changes and "
+            "RV64 CSR reset values, WARL masks, status views and zero-only counters, "
+            "performance CSR half reads and misa.X, HPM cache selector changes and "
             "inhibition, Sscofpmf overflow/filtering, SRET attribution, privilege masks, "
             "snapshot carries and CSR writeback around retiring FP flags"
         ),

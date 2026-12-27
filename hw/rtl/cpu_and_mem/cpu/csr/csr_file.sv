@@ -44,7 +44,7 @@
 
   mstatus.MPRV makes data accesses use MPP. MPP and dcsr.prv fold reserved
   2'b10 to U. FS resets to Initial and becomes Dirty on FP state writes;
-  SD is set while FS or VS is Dirty. Read-only misa reports RV64 IMAFDC+B+S+U,
+  SD is set while FS or VS is Dirty. Fixed misa reports RV64 IMAFDC+B+S+U,
   plus X for the custom profiling counters and V when advertised.
 
   VECTOR=1 adds the vector state: mstatus.VS and its sstatus view, vstart,

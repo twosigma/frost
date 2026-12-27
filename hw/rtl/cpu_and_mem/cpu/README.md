@@ -1505,6 +1505,21 @@ so the second reset run checks that hardware clears them. The saved TestRIG trac
 AIA-specific masks and accesses are covered by the CPU application because
 Sail lacks AIA. S and U probes check FCSR access with the machine enables clear.
 
+## CSR reset and write choices
+
+FROST starts in M with FS Initial, VS Off, MIE and MPRV clear, and
+`mcause` zero for every reset source. The `misa` CSR accepts writes and
+keeps its build-time value. Both counter-enable registers reset
+to `0x7ff`, `mcountinhibit` to zero and `stimecmp` to all ones.
+
+| Field | FROST readback |
+|---|---|
+| `mstatus.MPP`, `dcsr.prv` | Encoding 2 writes U |
+| `mtvec`, `stvec` | Keep BASE and bit 0, clear bit 1 |
+| `mepc`, `sepc`, `dpc` | Keep bit 1, clear bit 0 |
+| `medeleg` | Writable mask `0xb3ff`. Bit 0 is writable even though IALIGN=16 precludes instruction-address-misaligned traps |
+| `mideleg` | Writable mask `0x2222` for supervisor interrupts and counter overflow |
+
 ## CSR writes
 
 CSR instructions execute one at a time at commit, sequenced by the ROB
