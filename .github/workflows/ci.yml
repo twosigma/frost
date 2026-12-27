@@ -3124,6 +3124,24 @@ jobs:
               or test_vec_vmu_fwd_rejects_planted_bug[window_kept_across_sectors]
               or test_vec_vmu_fwd_rejects_planted_bug[window_one_sided]
               or test_formal[fp_forward_live_
+          - shard: Memory management and interrupts
+            memory_index: 28
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[aplic_
+              or test_formal[dmmu_
+              or test_formal[dtlb_
+              or test_formal[immu_
+              or test_formal[imsic_
+              or test_formal[l2tlb_
+              or test_formal[pm_
+              or test_formal[pointer_
+              or test_formal[ptw_
+              or test_formal[stimecmp_
+              or test_formal[tlb_
+              or test_formal[vec_head_mmu_stride_
           - shard: Core and vector serial 8
             memory_index: 74
             workers: 2
@@ -3236,24 +3254,6 @@ jobs:
               or test_formal[zkt_
               or (test_formal[zvkt_ and not test_formal[zvkt_exec_int512_cover]
               and not test_formal[zvkt_group_)
-          - shard: Memory management and interrupts
-            memory_index: 28
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[aplic_
-              or test_formal[dmmu_
-              or test_formal[dtlb_
-              or test_formal[immu_
-              or test_formal[imsic_
-              or test_formal[l2tlb_
-              or test_formal[pm_
-              or test_formal[pointer_
-              or test_formal[ptw_
-              or test_formal[stimecmp_
-              or test_formal[tlb_
-              or test_formal[vec_head_mmu_stride_
           - shard: Coherence L1D serial 9
             memory_index: 42
             workers: 2

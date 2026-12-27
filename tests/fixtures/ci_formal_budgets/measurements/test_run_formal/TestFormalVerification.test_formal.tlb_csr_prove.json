@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tlb_csr_prove]": {
+    "seconds": 3.579,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 1762258944
+  }
+}
