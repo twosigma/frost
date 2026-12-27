@@ -108,16 +108,21 @@ module predictor_fetch_contract (
       assert (!i_backing_hit[1] ||
                   s1.program_counter[Width-1:riscv_pkg::PhysAddrBits] ==
                   s2.program_counter[Width-1:riscv_pkg::PhysAddrBits]);
+      // The sequential wire PC in slot 2 feeds the speculative branch
+      // sums. A taken pair selects the full target at the PD register.
+      // Check the expanded opcode and all bits of the canonical return.
       p_pair_control :
-      assert (s2.sel_nop || s1.fetch_fault || !(raw_compressed ? riscv_pkg::imem_compressed_control(
+      assert (s2.sel_nop ||
+              (!s1.btb_predicted_taken && (s1.fetch_fault ||
+               !(raw_compressed ? riscv_pkg::imem_compressed_control(
           s1.raw_parcel
       ) : riscv_pkg::imem_native_control(
           s1.effective_instr[6:0]
-      )) || (instr1[6:0] == riscv_pkg::OPC_BRANCH && instr1[14:13] != 2'b01 &&
-             !s1.btb_predicted_taken && !s2.fetch_fault &&
-             (s2.decomp_illegal || !riscv_pkg::imem_native_control(
+      )))) || (!s1.fetch_fault && !s2.fetch_fault && !s2.btb_predicted_taken &&
+               (s2.decomp_illegal || !riscv_pkg::imem_native_control(
           instr2[6:0]
-      ))));
+      )) && ((instr1[6:0] == riscv_pkg::OPC_BRANCH && instr1[14:13] != 2'b01) ||
+             (s1.btb_predicted_taken && (instr1[11:0] == 12'h06f || instr1 == 32'h00008067)))));
       p_pair_fault : assert (s2.sel_nop || !s1.fetch_fault || s2.fetch_fault);
       p_pair_bubble : assert (!s1.sel_nop || s2.sel_nop);
       p_backing_by_size :

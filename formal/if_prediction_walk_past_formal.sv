@@ -542,20 +542,27 @@ module if_prediction_walk_past_formal (
   function automatic logic parcel_sideband_ok(input logic [FParcelBits-1:0] raw);
     logic [15:0] hw;
     logic [riscv_pkg::ImemSidebandWidth-1:0] sb;
-    logic control, sequential_branch;
+    logic control, permitted, can_reserve;
     begin
       hw = raw[FParcelBits-1-:16];
       sb = riscv_pkg::imem_make_sideband({16'h0, hw});
       control = hw[1:0] != 2'b11 ? riscv_pkg::imem_compressed_control(hw) :
           riscv_pkg::imem_native_control(hw[6:0]);
-      // A stale fast prediction can veto a candidate even when the saved
-      // validated BTB bit is clear. Only a sequential branch may gain it.
-      sequential_branch = riscv_pkg::PairBranchFallthrough && riscv_pkg::imem_cond_branch(hw) &&
-          !raw[riscv_pkg::PhysAddrBits+2];
+      // This projection sees a single parcel. The delivery check looks
+      // at both halves and establishes the complete first instruction.
+      permitted = riscv_pkg::PairBranchFallthrough &&
+          (riscv_pkg::imem_cond_branch(hw) ||
+           (raw[riscv_pkg::PhysAddrBits+2] && (hw[11:0] == 12'h06f || {hw[15:13], hw[1:0]} ==
+                                               5'b10101 || hw == 16'h8082 || hw == 16'h8067)));
+      can_reserve = hw[11:7] != 0 &&
+          ((hw[1:0] == 2'b10 && hw[15:12] == 4'b1000 && hw[6:2] != 0) ||
+           (hw[14:12] == 0 && (hw[6:0] == 7'h13 || hw[6:0] == 7'h33)));
       parcel_sideband_ok =
           (raw[FParcelBits-20] == control) &&
-          (raw[FParcelBits-18] == (sb[riscv_pkg::ImemSbSlot2StartValidLo] && !control)) &&
-          ((raw[FParcelBits-17] == sb[riscv_pkg::ImemSbAllowsSlot2AfterLo]) || sequential_branch) &&
+          (!raw[riscv_pkg::PhysAddrBits+2] || control) &&
+          ((raw[FParcelBits-18] == (sb[riscv_pkg::ImemSbSlot2StartValidLo] && !control)) ||
+           (!raw[FParcelBits-18] && can_reserve)) &&
+          ((raw[FParcelBits-17] == sb[riscv_pkg::ImemSbAllowsSlot2AfterLo]) || permitted) &&
           (raw[FParcelBits-21-:2] == sb[riscv_pkg::ImemSbRvcSourceHotLoLsb+:2]) &&
           (raw[FParcelBits-23-:5] == sb[riscv_pkg::ImemSbRvcBits24To20LoLsb+:5]) &&
           (raw[FParcelBits-28-:3] == sb[riscv_pkg::ImemSbRvcRs1RestLoLsb+:3]) &&
@@ -573,7 +580,34 @@ module if_prediction_walk_past_formal (
       (!u_if_stage.q_view_ctl[0][3] && u_if_stage.q_ring_last[1])) : u_if_stage.q_count_eq1;
   assign itt_second_window = itt_next_window ? u_if_stage.meta1.itt_target :
                                              u_if_stage.meta0.itt_target;
+`ifdef PREDICTOR_FETCH_CONTRACT
+  // Sidebands alone cannot establish that the upper half of a native
+  // JALR is zero. Track that relation at all occupied physical entries,
+  // including across bank and ring wrap. A paired return is pushed in
+  // full. Its second parcel must stay in the ring as long as its first.
+  // Pick a physical index on the initial reset edge and retain it.
+  // The induction step must check the same slot as its hypothesis.
+  // The choice affects no DUT state, input or assumption.
+  (* anyseq *)logic [ 3:0] return_index;
+  logic [ 3:0] watched_return;
+  logic [15:0] return_ok;
+  for (genvar k = 0; k < 16; k++) begin : gen_return
+    localparam int Next = (k + 1) % 16;
+    wire [FParcelBits:0] lo = u_if_stage.u_parcel_queue.ring_q[k%4][k/4];
+    wire [FParcelBits:0] hi = u_if_stage.u_parcel_queue.ring_q[Next%4][Next/4];
+    wire [3:0] distance = 4'(k) - u_if_stage.u_parcel_queue.head_q;
+    wire [4:0] count = u_if_stage.u_parcel_queue.count_q;
+    assign return_ok[k] = (5'(distance) >= count) || !lo[FParcelBits-17] ||
+        lo[FParcelBits-1-:16] != 16'h8067 ||
+        (5'(distance) + 5'd1 < count && hi[FParcelBits-1-:16] == 16'd0);
+  end
+`endif
   logic checked_edge = 1'b0;
+`ifdef PREDICTOR_FETCH_CONTRACT
+  always_ff @(posedge i_clk) begin
+    if (!checked_edge) watched_return <= return_index;
+  end
+`endif
   logic [3:0][3:0] queue_slot_valid_q = '0;
   logic queue_source_ok;
   logic queue_sideband_ok;
@@ -672,6 +706,22 @@ module if_prediction_walk_past_formal (
           u_if_stage.u_ittage_predictor.f_target
       ) : $past(
           u_if_stage.f1_pred_hold_q.itt_target
+      )));
+      p_queue_returns : assert (&return_ok);
+      // A launch needs fewer than eight queued parcels. A concurrent
+      // response can add four. The reserved window must still fit if it
+      // arrives after a stall and no instructions have drained.
+      p_return_headroom :
+      assert ((u_if_stage.q_stop_fetch || u_if_stage.u_parcel_queue.count_q <= 5'd7) &&
+              (!u_if_stage.f1_req_valid_q || u_if_stage.u_parcel_queue.count_q <= 5'd11) &&
+              u_if_stage.u_parcel_queue.count_q <= 5'd15);
+      p_return_at_index :
+      assert (return_ok[watched_return] && ($past(
+          checked_edge
+      ) ? $stable(
+          watched_return
+      ) : watched_return == $past(
+          return_index
       )));
       p_itt_banks :
       assert ({u_if_stage.f1_push_meta.itt_target[!u_if_stage.f1_win_pc[2]],

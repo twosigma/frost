@@ -1,8 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tage_history_owners_prove]": {
-    "seconds": 5.222701367,
+    "seconds": 6.021,
     "memory_peak_bytes": 345145344,
-    "source": "local-branch-recovery",
+    "source": "local-taken-pair",
     "memory_source": "local-branch-recovery-post1171",
     "observations": [
       {
@@ -15,7 +15,12 @@
         "sby_elapsed_whole_seconds": 2,
         "memory_peak_bytes": 345145344,
         "source": "local-branch-recovery-post1171"
+      },
+      {
+        "seconds": 5.222701367,
+        "source": "local-branch-recovery"
       }
-    ]
+    ],
+    "process_group_peak_rss_bytes": 189980672
   }
 }

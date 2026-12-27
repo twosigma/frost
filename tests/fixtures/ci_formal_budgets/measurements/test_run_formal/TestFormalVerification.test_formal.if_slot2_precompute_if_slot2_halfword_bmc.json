@@ -1,8 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_halfword_bmc]": {
-    "seconds": 44.13,
-    "source": "local-tage-halfword-key",
+    "seconds": 54.431,
+    "source": "local-taken-pair",
     "memory_peak_bytes": 622308557,
-    "memory_source": "local-tage-halfword-key-peaks"
+    "memory_source": "local-tage-halfword-key-peaks",
+    "observations": [
+      {
+        "seconds": 44.13,
+        "source": "local-tage-halfword-key"
+      }
+    ],
+    "process_group_peak_rss_bytes": 614735872
   }
 }

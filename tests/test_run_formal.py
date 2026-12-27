@@ -937,7 +937,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_owner_lead", "prove_pair_uncached"): 300,
     ("fetch_owner_lead", "cover_pair_uncached"): 480,
     ("fetch_parcel_delivery", "bmc"): 240,
-    ("fetch_parcel_delivery", "cover"): 180,
+    ("fetch_parcel_delivery", "cover"): 600,
     ("fetch_parcel_queue", "bmc"): 5220,
     ("fetch_parcel_queue", "cover"): 120,
     ("fetch_parcel_queue", "bmc_raw"): 6480,
@@ -956,21 +956,21 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_shadow_capture", "cover_pair_uncached"): 60,
     ("if_slot2_precompute", "if_slot2_precompute_bmc"): 7380,
     ("if_prediction_walk_past", "bmc"): 1920,
-    ("if_prediction_walk_past", "prove_queue_source"): 1200,
+    ("if_prediction_walk_past", "prove_queue_source"): 1320,
     ("if_prediction_walk_past", "continuity"): 1620,
     ("if_prediction_walk_past", "cover"): 120,
     ("if_prediction_walk_past", "width_prove"): 300,
     ("if_prediction_walk_past", "width_cover"): 180,
-    ("predictor_fetch_contract", "bmc"): 240,
+    ("predictor_fetch_contract", "bmc"): 360,
     ("if_prediction_walk_past", "protect_cover"): 120,
     ("if_prediction_walk_past", "tage_start_prove"): 300,
     ("if_prediction_walk_past", "tage_start_cover"): 300,
-    ("predictor_fetch_contract", "cover"): 240,
+    ("predictor_fetch_contract", "cover"): 300,
     ("predictor_fetch_contract", "cover_backing"): 1260,
-    ("predictor_fetch_contract", "prove_addresses"): 120,
+    ("predictor_fetch_contract", "prove_addresses"): 720,
     ("predictor_fetch_contract", "prove_buffer_source"): 1620,
     ("predictor_fetch_contract", "prove_queue_sideband"): 2040,
-    ("predictor_fetch_contract", "prove_order"): 180,
+    ("predictor_fetch_contract", "prove_order"): 300,
     ("predictor_fetch_contract", "prove_slot1_sources"): 660,
     ("predictor_fetch_contract", "prove_slot2_sources"): 660,
     ("predictor_fetch_contract", "prove_targets"): 120,
@@ -3401,7 +3401,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "fetch_parcel_delivery.sby",
         "Normal and collapsed IF accepts through queued and bypassed parcels to both PD "
-        "packets, including compressed expansion and illegal status",
+        "packets, including taken pair PCs, compressed expansion and illegal status",
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
@@ -4796,7 +4796,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rob_link_dispatch.sby",
-        "Dispatch admits ready fall-through writers and gives the checkpoint to the only "
+        "Dispatch admits ready writers on either path and gives the checkpoint to the only "
         "branch in the bundle across all interface configurations",
         tasks=("p00", "p01", "p10", "p11"),
     ),
@@ -5195,7 +5195,7 @@ FORMAL_TARGETS = [
         "pd_history_twin.sby",
         "Decode packets, redirects, stack operations, history folds, training and FTQ RAM "
         "pins match the original stages with full Sv39 targets, fast-taken call links restored "
-        "and taken fall-through candidates discarded. With cold return redirects enabled they "
+        "and the selected successor in slot 2. With cold return redirects enabled they "
         "match on traces that exclude every cold-return pattern, including one in the data of "
         "a slot-2 bubble. With the slot-2 bimodal fallback on they match on every packet except "
         "a slot-2 branch that only its bimodal bit predicts taken",
@@ -5288,6 +5288,7 @@ FORMAL_TARGETS = [
         "a reserved compressed jump preserves only its trap, and stack operations, "
         "refreshes, directions and targets match PD's reference models across address regions; induction checks "
         "indirect eligibility, targets, call pushes, non-call stack preservation and reserved traps. "
+        "Both branch directions qualify the younger PC, and a paired jump keeps its target. "
         "Each redirect has sources in only one slot. Redirects from aligned inputs "
         "are aligned, indirect targets select a taken "
         "JALR, and taken direction redirects select the decoded branch target. With cold return "
@@ -8016,11 +8017,11 @@ SBY_TASKS = [
     ),
     (
         "prove_order",
-        "Prove fetch slot order, fault propagation and the registered PD restore",
+        "Prove slot order, paired control types, fault propagation and the PD restore",
     ),
     (
         "prove_addresses",
-        "Prove the slot PC step and backing target region and size selection",
+        "Prove the slot PC step, backing selection, queue headroom and both return parcels",
     ),
     (
         "prove_buffer_source",
@@ -14767,7 +14768,7 @@ def test_dot_and_wrap_check_counts(
             8,
             3,
         ),
-        ("fetch_parcel_delivery", "bmc", "cover", 9, 2, 9),
+        ("fetch_parcel_delivery", "bmc", "cover", 10, 2, 12),
     ],
 )
 def test_fetch_sideband_delivery(
@@ -14785,7 +14786,14 @@ def test_fetch_sideband_delivery(
     assert safety.options["mode"] == check.split("_")[0]
     assert reach.options["mode"] == "cover"
     assert "skip" not in safety.options and "skip" not in reach.options
-    assert safety.files == reach.files and safety.engines == reach.engines
+    assert safety.files == reach.files
+    if name == "fetch_parcel_delivery":
+        # CPU-level target witnesses need a trained hit. Pin both
+        # engines while checking the identical circuit and properties.
+        assert safety.engines == [["btor", "btormc"]]
+        assert reach.engines == [["smtbmc", "boolector"]]
+    else:
+        assert safety.engines == reach.engines
     commands = safety.commands(directory)
     assert commands == reach.commands(directory)
     for flavor, count in (
@@ -14874,7 +14882,8 @@ def test_fetch_sideband_delivery(
             "ooo_pipeline_control",
         }
         assert cuts == [["-blackbox"]]
-        assert safety.options["depth"] == reach.options["depth"] == "6"
+        assert safety.options["depth"] == "6"
+        assert reach.options["depth"] == "12"
         assert "-GF1_OWNER_BYPASS=1" in reader
     assert all(f"{module}.sv" in reader and module not in reader for module in kept)
 
@@ -17816,7 +17825,7 @@ PREDICTOR_ASSERTION_TASKS = {
         (
             "pd_history_twin",
             ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
-            "a4196517c2ed724acc93bb29862a74e2586ed62151fdc991b718c9d3359ac336",
+            "b8c4e3287f779b7ace55fc057c810280e2448872da28fed6b51f0c97b60338c9",
             (12, 3, 7),
         ),
         (
@@ -17852,7 +17861,7 @@ PREDICTOR_ASSERTION_TASKS |= {
 PREDICTOR_ASSERTION_TASKS |= {
     ("pd_history_twin", task): (
         ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
-        "7259738becea80a6ad19e140c588a6eaf922418ad8179c905b6bc4e5a2ffb8a7",
+        "dfc58095950f7af19867450b6ccbf61a77161a5fb429a779bf45920742b04102",
         depth,
     )
     for task, depth in (("prove_cold_return", 3), ("cover_cold_return", 7))
@@ -17861,7 +17870,7 @@ PREDICTOR_ASSERTION_TASKS |= {
 PREDICTOR_ASSERTION_TASKS |= {
     ("pd_history_twin", task): (
         ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
-        "78eb31fd1e5d57153f7beae4866a4c066f728a7e84ad69568c343d578086bd90",
+        "b9262f7e0e879bbb41a9da9349ed617abb84555ba6b092c71a001480a7979a89",
         depth,
     )
     for task, depth in (

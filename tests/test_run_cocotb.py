@@ -6725,14 +6725,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.dispatch.test_dispatch",
         hdl_toplevel_module="dispatch",
         description=(
-            "Dispatch pairing, fetch fault priority over ECALL and EBREAK, lookup-based "
+            "Predicted-path pairing, fetch fault priority over ECALL and EBREAK, lookup-based "
             "operand values, and resource stalls"
         ),
     ),
     "dispatch_raw_int_rf": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.dispatch.test_dispatch",
         hdl_toplevel_module="dispatch",
-        description="Dispatch pairing, raw integer register file operands, and resource stalls",
+        description="Predicted-path pairing, raw integer operands, and resource stalls",
         verilator_extra_args=("-GRAW_INT_RF_VALUES=1",),
         extra_env=(("FROST_DISPATCH_RAW_INT_RF_VALUES", "1"),),
         unit_shard="f",
@@ -10985,7 +10985,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Instruction-fetch integration with protected entries and certified predicted windows, "
             "live reset during a span and a queue stall, mixed widths, short sequential windows, "
-            "queued direction bits, conditional branch pairs, "
+            "queued direction bits, sequential and taken pairs, "
             "tagged lookups of every start, history overrides and loop training, "
             "boundary faults, RAS recovery, and "
             "backing BTB clears and Debug Mode masks, with TAGE_HALFWORD_KEY=0 and "
@@ -11060,7 +11060,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "pd_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",
         hdl_toplevel_module="pd_stage",
-        description="Instruction predecode, fall-through pairing, illegal flags, spanning redirects, "
+        description="Instruction predecode, target and fall-through pairs, illegal flags, spanning redirects, "
         "backing and ITTAGE call links in both slots for native and compressed code, "
         "with COLD_RETURN=0",
         verilator_extra_args=("-GCOLD_RETURN=0",),

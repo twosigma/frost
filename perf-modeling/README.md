@@ -607,8 +607,13 @@ accept on the returning-data cycle. BRAM cache hits supply a window in one cycle
 services misses through the shared SoC local port.
 
 Replay can pair a conditional branch with a sequential, non-serializing
-successor when F0 and PD both predict fall-through and execution keeps
-the pair. Each bundle contains at most one control transfer. An eligible
+successor when F0 and PD predict fall-through. A queued conditional,
+JAL x0 or return through ra can instead pair with its predicted target.
+A fresh predicted head and a spanning prediction stay single. A jump
+also needs a launched response. Replay reserves a move at the start of
+a predicted target for a possible load. It counts surviving pairs in
+`branch_fallthrough_pairs` and `branch_target_pairs`. Each bundle contains
+at most one control transfer. An eligible
 same-bundle LD can use the source of ADDI rd,rs,0 directly, including
 when rd equals rs. ADD rd,x0,rs requires distinct registers.
 

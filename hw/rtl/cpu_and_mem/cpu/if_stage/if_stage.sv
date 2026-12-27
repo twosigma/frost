@@ -1850,6 +1850,8 @@ module if_stage #(
   logic [3:0] f1_dir_taken;
   assign f1_dir_taken = f1_req_q.dir_taken;
 
+  logic [3:0] q_count_ge;
+  logic next_is_target_q;
   function automatic parcel_t make_parcel(
       input logic [15:0] p_raw, input logic p_allows_s2, input logic p_cond_branch,
       input logic p_s2_nonctrl, input logic p_indirect, input logic p_ctrl,
@@ -1858,14 +1860,37 @@ module if_stage #(
       input logic p_fault_page, input logic p_dir, input logic p_btb_taken, input logic p_bk_hit,
       input logic p_bk_comp, input logic p_bk_ret, input logic [BackingTargetBits-1:0] p_bk_tgt);
     parcel_t res;
+    logic jump_ok;
     res.parcel = p_raw;
-    // A fast prediction can truncate the push at this branch. Veto its
-    // position from the registered request, without waiting for validation.
-    // A stale prediction can cost a pair but cannot consume the target.
+    // Specialize the validation at each fixed position. A jump without
+    // a positive check stays single. Restrict to launched, complete hits.
+    jump_ok = f1_req_valid_q && !f1_req_q.span_tail && !f1_req_q.btb_is_span &&
+        !f1_req_q.btb_veto && !f1_req_q.span_veto && f1_req_q.btb_taken &&
+        f1_req_q.btb_pos == p_hw_idx && f1_req_q.btb_comp == hw_comp[p_hw_idx] &&
+        !i_instr_fault0 && !i_instr_fault1 && p_ctrl && (p_hw_idx != 3 || hw_comp[p_hw_idx]) &&
+        is_start(p_hw_idx, f1_start_at_1, hw_comp[2:0]) &&
+        (p_raw[11:0] == 12'h06f ||
+         {p_raw[15:13], p_raw[1:0]} == 5'b10101 ||
+         p_raw == 16'h8082 ||
+         (p_hw_idx != 3 && p_raw == 16'h8067 && hw_raw[p_hw_idx + 2'd1] == 16'h0));
+    // The head of an empty queue cannot receive a target in this push.
+    // A spanned prediction has no third metadata window for the target.
     res.allows_slot2_after = p_allows_s2 ||
-        (riscv_pkg::PairBranchFallthrough && p_cond_branch &&
-        !(f1_req_q.btb_taken && (f1_req_q.btb_pos == p_hw_idx)));
-    res.slot2_start_nonctrl = p_s2_nonctrl;
+        (riscv_pkg::PairBranchFallthrough && (p_cond_branch || jump_ok) &&
+        !(f1_req_q.btb_taken && f1_req_q.btb_pos == p_hw_idx &&
+          (f1_req_q.btb_is_span || (!q_count_ge[0] && p_hw_idx == {1'b0, f1_start_off}))));
+    // An identity ADDI, ADD x0,rs or C.MV at a window boundary can
+    // use the existing dependent LD shortcut if left to lead a pair.
+    // Classify the first word only. This never needs the next word or
+    // accesses inactive trailing instruction bits on a short response.
+    res.slot2_start_nonctrl = p_s2_nonctrl &&
+        !(next_is_target_q && p_hw_idx == {1'b0, f1_start_off} && p_raw[11:7] != 0 &&
+          ((p_raw[1:0] == 2'b10 && p_raw[15:12] == 4'b1000 && p_raw[6:2] != 0) ||
+           (!p_hw_idx[0] && p_raw[14:12] == 0 &&
+           ((p_raw[6:0] == 7'h13 && hw_raw[1][15:4] == 0 &&
+             {hw_raw[1][3:0], p_raw[15]} != 0) ||
+            (p_raw[6:0] == 7'h33 && {hw_raw[1][3:0], p_raw[15]} == 0 &&
+             hw_raw[1][15:9] == 0 && hw_raw[1][8:4] != 0)))));
     res.is_indirect = p_indirect;
     res.is_control = p_ctrl;
     res.rvc_source_hot = p_src_hot;
@@ -1990,6 +2015,12 @@ module if_stage #(
   assign f1_push_count_notaken = f1_is_span_tail ? 3'd1 :
       f1_short_win ? (f1_start_off ? 3'd1 : 3'd2) : (f1_start_off ? 3'd3 : 3'd4);
   assign f1_push_taken = f1_btb_taken_raw && !f1_src_btb_is_span;
+  // This hint only narrows slot-2 admission. Retain it across holes
+  // in the response stream, including a cache or translation wait.
+  always_ff @(posedge i_clk) begin
+    if (i_pipeline_ctrl.reset || pqueue_flush) next_is_target_q <= 1'b0;
+    else if (f1_push_valid) next_is_target_q <= f1_push_taken;
+  end
   assign f1_push_count = f1_push_taken ? f1_push_count_taken : f1_push_count_notaken;
 
   // Pass unshifted raw parcels to u_parcel_queue and fold f1_start_off into
@@ -2220,7 +2251,6 @@ module if_stage #(
   logic [2:0] q_pop_count;
   logic [4:0] q_avail;
   logic [3:0] q_avail_ge;
-  logic [3:0] q_count_ge;
   logic [3:0] q_avail_ge_drain;
   logic [3:0][ParcelBits-1:0] q_view_raw;
   logic [3:0] q_view_last;
@@ -2281,11 +2311,12 @@ module if_stage #(
       .o_stop_fetch(q_stop_fetch)
   );
 
-  // Derive drain availability from registered occupancy and f1_push_valid
-  // without waiting for f1_push_count: a validated BTB hit always pushes all
-  // halfwords through the end of that control instruction (stopping slot 2 via
-  // allows_slot2_after), so push truncation never shortens a valid slot-1 or
-  // pairable slot-2 instruction.
+  // Drain availability uses registered occupancy and f1_push_valid,
+  // without waiting for f1_push_count. A hit supplies the entire transfer.
+  // At the head of a fresh push it blocks slot 2. A predicted transfer
+  // behind older instructions can lead a pair only after it is queued,
+  // when the following window starts at its target. A spanning transfer
+  // cannot lead a taken pair because two metadata windows are already used.
   //
   // The push class ("supplies at least n halfwords") uses the registered
   // request and response certificate: a span tail supplies 1, a short window
@@ -2443,12 +2474,23 @@ module if_stage #(
   ));
 
   // ---- Slot 2 (precompute +2 and +4 candidates in parallel, select by s1_comp) ----
-  logic [XLEN-1:0] s2_pc_p2;
-  logic [XLEN-1:0] s2_pc_p4;
+  localparam int unsigned Slot2PcSplit = 24;
+  logic [Slot2PcSplit-1:0] s2_pc_p2;
+  logic [Slot2PcSplit-1:0] s2_pc_p4;
   logic [XLEN-1:0] s2_pc;
-  assign s2_pc_p2 = s1_pc + riscv_pkg::PcIncrementCompressed;
-  assign s2_pc_p4 = s1_pc + riscv_pkg::PcIncrement32bit;
-  assign s2_pc    = s1_comp ? s2_pc_p2 : s2_pc_p4;
+  assign s2_pc_p2 = s1_pc[Slot2PcSplit-1:0] + Slot2PcSplit'(riscv_pkg::PcIncrementCompressed);
+  assign s2_pc_p4 = s1_pc[Slot2PcSplit-1:0] + Slot2PcSplit'(riscv_pkg::PcIncrement32bit);
+  // Both steps can enter the next 16 MiB region only from its
+  // predecessor's last word. Compute that region in parallel with the low
+  // alternatives. A compressed instruction crosses from the last halfword.
+  logic [XLEN-1:Slot2PcSplit] s2_pc_hi_next;
+  logic s2_crosses;
+  assign s2_pc_hi_next = s1_pc[XLEN-1:Slot2PcSplit] + 1'b1;
+  assign s2_crosses = (&s1_pc[Slot2PcSplit-1:2]) && (!s1_comp || s1_pc[1]);
+  assign s2_pc = {
+    s2_crosses ? s2_pc_hi_next : s1_pc[XLEN-1:Slot2PcSplit],
+    s1_comp ? s2_pc_p2 : s2_pc_p4
+  };
 
   parcel_t s2_p;
   logic [15:0] s2_hi_parcel;
@@ -2488,8 +2530,8 @@ module if_stage #(
     endcase
   end
 
-  // s2_have_bytes already implies s1_have_bytes, and s1_p.allows_slot2_after
-  // excludes jumps and any BTB-taken slot 1.
+  // s2_have_bytes includes all of slot 1. A control can only be
+  // followed by a non-control. PD annuls it on a direction reversal.
   // Keep pqueue_flush off the raw slot-2 qualifier so queue pop counts stay
   // decoupled from redirects.
   assign s2_valid_raw = f1_push_valid ? q_delivery_p.s2_valid : q_delivery_np.s2_valid;
@@ -2716,6 +2758,8 @@ module if_stage #(
   end
 
   always_comb begin
+    // This is always the sequential input to PD's target arithmetic.
+    // PD selects the architectural PC from slot 1 on a taken pair.
     o_from_if_to_pd_2.program_counter = s2_pc;
     o_from_if_to_pd_2.raw_parcel = s2_p.parcel;
     o_from_if_to_pd_2.sel_nop = !s2_valid;
@@ -3113,13 +3157,27 @@ module if_stage #(
         p_if_slot1_size_matches_raw_parcel :
         assert (o_from_if_to_pd.sel_compressed == (o_from_if_to_pd.raw_parcel[1:0] != 2'b11));
         p_if_single_control :
-        assert (!s1_p.is_control || (riscv_pkg::imem_cond_branch(
-            s1_p.parcel
-        ) && !s1_btb_taken && !s2_p.is_control && (o_tage_lookup_hist == s1_m.itt_hist)));
+        assert (!s1_p.is_control ||
+                ((riscv_pkg::imem_cond_branch(s1_p.parcel) ||
+                  (s1_btb_taken &&
+                   (s1_p.parcel[11:0] == 12'h06f ||
+                    {s1_p.parcel[15:13], s1_p.parcel[1:0]} == 5'b10101 ||
+                    s1_p.parcel == 16'h8082 || s1_instr == 32'h00008067))) &&
+                 !s2_p.is_control && o_tage_lookup_hist == s1_m.itt_hist));
       end
       if (!o_from_if_to_pd_2.sel_nop && !$isunknown(
               {o_from_if_to_pd_2.sel_compressed, o_from_if_to_pd_2.raw_parcel[1:0]}
           )) begin
+        if (s1_btb_taken) begin
+          p_if_target_owner :
+          assert (q_count_ge[0] && !s2_p.is_control && !s2_fault && s2_p.slot2_start_nonctrl);
+          p_if_target_metadata :
+          assert (s2_have_bytes && s2_uses_meta1 && !s2_p.hw_in_win[1]);
+          p_if_target_pc :
+          assert (s1_btb_target == {s2_m.word0_pc, s2_p.hw_in_win[0], 1'b0});
+          p_if_target_boundary :
+          assert ((s1_comp && q_ring_last[0]) || (!s1_comp && !q_ring_last[0] && q_ring_last[1]));
+        end
         p_if_slot2_size_matches_raw_parcel :
         assert (o_from_if_to_pd_2.sel_compressed == (o_from_if_to_pd_2.raw_parcel[1:0] != 2'b11));
       end
@@ -3946,12 +4004,20 @@ module if_stage #(
     if (f_wp_past_valid) begin
       p_wp_btb_veto_covers_span_veto : assert (!f1_req_q.span_veto || f1_req_q.btb_veto);
     end
-    // Slot 2 never emits when slot 1 is a bubble, fault, or predicted-taken
-    // (checked after reset once count_ge_q is initialized).
+    // A valid partner needs a live older instruction and, for a taken
+    // pair, the first instruction of the target window.
     if (f_wp_past_valid && !i_pipeline_ctrl.reset) begin
       p_wp_slot2_order :
       assert (!f_wp_s2_real || (f_wp_s1_real && !o_from_if_to_pd.fetch_fault &&
-                                !o_from_if_to_pd.btb_predicted_taken));
+              (!o_from_if_to_pd.btb_predicted_taken ||
+               ((riscv_pkg::imem_cond_branch(s1_p.parcel) ||
+                 s1_p.parcel[11:0] == 12'h06f ||
+                 {s1_p.parcel[15:13], s1_p.parcel[1:0]} == 5'b10101 ||
+                 s1_p.parcel == 16'h8082 || s1_instr == 32'h8067) && !s2_p.is_control &&
+                !o_from_if_to_pd_2.btb_predicted_taken && s2_uses_meta1 &&
+                q_count_ge[0] && !s2_p.hw_in_win[1] &&
+                o_from_if_to_pd.btb_predicted_target ==
+                    {s2_m.word0_pc, s2_p.hw_in_win[0], 1'b0}))));
       p_wp_slot2_pc_step :
       assert (!f_wp_s2_real ||
               (o_from_if_to_pd_2.program_counter ==
@@ -3982,7 +4048,8 @@ module if_stage #(
   assign f_wp_s1_step = o_from_if_to_pd.sel_compressed ? 64'd2 : 64'd4;
   assign f_wp_s2_step = o_from_if_to_pd_2.sel_compressed ? 64'd2 : 64'd4;
   assign f_wp_bundle_next_pc =
-      o_from_if_to_pd.btb_predicted_taken ? o_from_if_to_pd.btb_predicted_target :
+      o_from_if_to_pd.btb_predicted_taken ?
+      (o_from_if_to_pd.btb_predicted_target + (f_wp_s2_real ? f_wp_s2_step : 64'd0)) :
       (f_wp_s2_real && o_from_if_to_pd_2.btb_predicted_taken) ?
       o_from_if_to_pd_2.btb_predicted_target :
       (o_from_if_to_pd.program_counter + f_wp_s1_step + (f_wp_s2_real ? f_wp_s2_step : 64'd0));

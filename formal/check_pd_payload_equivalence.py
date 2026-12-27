@@ -86,6 +86,12 @@ def wrapper(pd, decode, unmask=False):
         else:
             connections.append(f".{name}({name})")
     body.append("pd_stage #(.XLEN(XLEN)) u_pd (" + ",".join(connections) + ");")
+    # The slot-2 PC stays paired even on a bubble. Compare it separately
+    # so the output mask cannot hide a difference in the chosen target.
+    extra.append("output wire [XLEN-1:0] relation_payload_pd1_pc")
+    body.append(
+        "assign relation_payload_pd1_pc = raw_o_from_pd_to_id_2.program_counter;"
+    )
     masks = {
         "o_pd_redirect_taken": "raw_o_pd_redirect",
         "o_pd_redirect_target": "raw_o_pd_redirect",
@@ -274,13 +280,45 @@ def with_packet_history(source: str) -> str:
     return source
 
 
+def with_taken_pairs(source: str) -> str:
+    """Apply the path choice to the frozen design before comparing payload enables."""
+    # The frozen payload still has the old reset and bubble logic. Supply
+    # its PC and annul condition from the original IF input pins. Preserve
+    # the sequential positions used by the old branch arithmetic separately.
+    changes = {
+        "i_from_if_to_pd_2.sel_nop || pd_taken_candidate ||": (
+            "i_from_if_to_pd_2.sel_nop || "
+            "(i_from_if_to_pd.btb_predicted_taken && pd_not_taken_candidate) || "
+            "(!i_from_if_to_pd.btb_predicted_taken && pd_taken_candidate) ||"
+        ),
+        "o_from_pd_to_id_2.program_counter <= i_from_if_to_pd_2.program_counter;": (
+            "o_from_pd_to_id_2.program_counter <= i_from_if_to_pd.btb_predicted_taken ? "
+            "i_from_if_to_pd.btb_predicted_target : i_from_if_to_pd_2.program_counter;"
+        ),
+        "assign pd_s2_ft_sum = {1'b0, o_from_pd_to_id_2.program_counter[": (
+            "logic [PdTargetSplit:0] pd_sequential_s2_pc;\n"
+            "  always_ff @(posedge i_clk) if (!i_pipeline_ctrl.stall) "
+            "pd_sequential_s2_pc <= i_from_if_to_pd_2.program_counter[PdTargetSplit:0];\n"
+            "  assign pd_s2_ft_sum = {1'b0, pd_sequential_s2_pc["
+        ),
+        "assign pd_reg_s2_pc_carry = o_from_pd_to_id_2.program_counter[": (
+            "assign pd_reg_s2_pc_carry = pd_sequential_s2_pc["
+        ),
+    }
+    for old, new in changes.items():
+        assert source.count(old) == 1
+        source = source.replace(old, new)
+    return source
+
+
 def prove(vector, mutation=None):
     """Prove one arbitrary-state transition and its observable outputs."""
     name = f"vector{vector}" + ("_" + mutation if mutation else "")
     work = TASK / name
     work.mkdir(parents=True, exist_ok=True)
     old = {path: reference_source(work, path) for path in (PD, ID)}
-    old[PD] = with_packet_history(with_full_indirect_targets(old[PD]))
+    old[PD] = with_taken_pairs(with_full_indirect_targets(old[PD]))
+    old[PD] = with_packet_history(old[PD])
     if mutation == "lost_push":
         # Restore the two fast-taken vetoes from before call replay.
         start = old[PD].index("  assign o_pd_redirect_ras_push =")

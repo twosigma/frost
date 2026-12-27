@@ -22,11 +22,11 @@ same-cycle functions of the bundle and the back end's resource status.
 Slot 2 fires only when slot 1 does, and a bundle fires or stalls as a unit.
 If a valid slot 2 lacks room in a structure it needs, the whole bundle waits
 and is presented again next cycle, so slot 2 never reaches the back end
-alone. A bundle holds at most one branch or jump. A conditional branch in
-slot 1 may carry a non-control, non-serializing instruction in slot 2 when
-PD predicts not taken. IF never pairs a jump or a fast taken prediction in
-slot 1. Dispatch checks the decoded control classes and final prediction
-before it admits a branch pair.
+alone. A bundle holds at most one branch or jump. IF and PD can pair a
+conditional with a non-control, non-serializing instruction on the final
+predicted path. A queued JAL x0 or return through ra can carry the first
+instruction at its predicted target. Dispatch requires a jump in such a
+pair to be predicted taken and to have no link destination.
 
 FP-compute ops (bound for FP_RS) and vector instructions stay out of slot 2;
 FP loads and stores go to MEM_RS and may use either slot. The instruction
@@ -44,7 +44,7 @@ The checkpoint check is plain `i_checkpoint_available`, since a bundle saves
 at most one checkpoint. When slot 2 is the branch,
 `o_checkpoint_save_for_slot2` tells the RAT to include slot 1's same-cycle
 rename in the snapshot. A branch in slot 1 instead saves the map before
-either rename. If the branch resolves taken, recovery discards the younger
+either rename. On a direction or target miss, recovery discards the younger
 ROB entry and any load or store queue entry it allocated.
 
 With the decoded queue (the default), cpu_ooo sets `SLOT2_VALID_FROM_BUNDLE`,

@@ -1,8 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[pd_backing_redirect_prove_cold_return]": {
-    "seconds": 3.09,
-    "source": "local-pd-cold-return",
+    "seconds": 9.001,
+    "source": "local-taken-pair",
     "memory_peak_bytes": 300795495,
-    "memory_source": "local-pd-cold-return-peaks"
+    "memory_source": "local-pd-cold-return-peaks",
+    "observations": [
+      {
+        "seconds": 3.09,
+        "source": "local-pd-cold-return"
+      }
+    ],
+    "process_group_peak_rss_bytes": 216281088
   }
 }

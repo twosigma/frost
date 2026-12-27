@@ -3423,6 +3423,80 @@ async def test_tage_and_ittage_cross_window_slot2_metadata(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_queued_transfer_pair_and_target_ownership(dut: Any) -> None:
+    """Only a validated transfer may consume the first instruction at its target."""
+    await _reset_dut(dut, boot_addr=BASE_PC, enable_bp=True)
+    # Two short instructions leave the prediction at the queue head when
+    # its target arrives. Train different source words to avoid stale hits.
+    for index, (transfer, offset, partner, pairs) in enumerate(
+        (
+            (BRANCH_INSTR, 0, ADD_INSTR_A, True),
+            (COMPRESSED_BEQZ, 2, COMPRESSED_ADDIW, True),
+            (JAL_X0_INSTR, 2, ADD_INSTR_B, True),
+            (COMPRESSED_J, 0, ADD_INSTR_C, True),
+            (RETURN_RA_INSTR, 0, ADD_INSTR_D, True),
+            (COMPRESSED_JR_RA, 2, COMPRESSED_NOP, True),
+            (CALL_RA_INSTR, 0, ADD_INSTR_A, False),
+            (0x0010_8067, 0, ADD_INSTR_A, False),  # jalr x0, 1(ra)
+            (BRANCH_INSTR, 0, JAL_X0_INSTR, False),
+            (COMPRESSED_J, 0, 0x0005_0593, False),  # mv a1, a0
+            (BRANCH_INSTR, 2, 0x85AA, False),  # c.mv a1, a0
+        )
+    ):
+        pc = BASE_PC + index * 16
+        target = BRANCH_TARGET + offset
+        compressed = transfer & 3 != 3
+        await _train_btb(
+            dut,
+            pc=pc + 4,
+            target=target,
+            compressed=compressed,
+            jump=transfer not in (BRANCH_INSTR, COMPRESSED_BEQZ),
+            call=transfer == CALL_RA_INSTR,
+            ret=transfer in (RETURN_RA_INSTR, COMPRESSED_JR_RA),
+        )
+        await _redirect_fence(dut, pc)
+        target_data = (partner << (8 * offset)) | (
+            ADD_INSTR_D << (8 * offset + (16 if partner & 3 != 3 else 32))
+        )
+        mem = _SimpleFetchMem(
+            {
+                pc: _word(lo=COMPRESSED_NOP, hi=COMPRESSED_ADDIW),
+                pc + 4: transfer,
+                BRANCH_TARGET: target_data & 0xFFFF_FFFF,
+                BRANCH_TARGET + 4: (target_data >> 32) & 0xFFFF_FFFF,
+            }
+        )
+        dut.i_itt_hist.value = 0x1234
+        await _launch_and_present(dut, mem)
+        _check_fetch_slots(dut, (pc, COMPRESSED_NOP), (pc + 2, COMPRESSED_ADDIW))
+        assert int(dut.o_pc.value) == target, index
+        dut.i_itt_hist.value = 0x5678
+        mem.capture_request(dut)
+        await _step(dut)
+        mem.present(dut, valid=1)
+        await _settle()
+        first = _read_packet(dut)
+        assert first["btb_predicted_taken"] and first["btb_predicted_target"] == target
+        assert int(dut.o_tage_lookup_hist.value) == 0x1234
+        # IF retains the sequential input to PD's branch adders. The PD
+        # register takes the full target from the first packet.
+        sequential = pc + (6 if compressed else 8)
+        expected = [(pc + 4, transfer)]
+        if pairs:
+            expected.append((sequential, partner))
+        _check_fetch_slots(dut, *expected)
+        mem.capture_request(dut)
+        await _step(dut)
+        mem.present(dut, valid=1)
+        await _settle()
+        following = _read_packet(dut)
+        assert not following["sel_nop"]
+        size = 2 if partner & 3 != 3 else 4
+        assert following["program_counter"] == target + (size if pairs else 0)
+
+
+@cocotb.test()
 async def test_branch_pair_cross_window_history(dut: Any) -> None:
     """A branch at +6 owns history even if its partner uses the next window."""
     await _reset_dut(dut, boot_addr=BASE_PC, enable_bp=True)

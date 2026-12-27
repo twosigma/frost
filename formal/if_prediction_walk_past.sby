@@ -25,7 +25,7 @@ tage_start_prove: depth 1
 tage_start_cover: timeout 300
 tage_start_cover: mode cover
 tage_start_cover: depth 6
-prove_queue_source: timeout 1200
+prove_queue_source: timeout 1320
 prove_queue_source: mode prove
 prove_queue_source: aigsmt boolector
 bmc: timeout 1920

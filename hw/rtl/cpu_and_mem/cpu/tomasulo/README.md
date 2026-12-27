@@ -277,9 +277,10 @@ instruction traps and its result never retires.
 
 The 64-bit fetch aligner delivers one or two instructions per cycle,
 compressed or full size, including pairs that straddle two fetch words. It
-can pair a conditional branch in slot 1 with a non-control instruction on
-the sequential path. PD discards that partner if it predicts taken. Jumps
-end a bundle. Neither slot may be serializing, and slot 2 must have all its
+can pair a conditional branch with its sequential successor. A queued
+branch, JAL x0 or return through ra can also pair with its predicted target.
+In either case slot 2 must be a non-control instruction. PD discards that
+partner on a direction change. Neither slot may be serializing, and slot 2 must have all its
 parcels available and cannot be an FP compute op or a vector instruction.
 
 Dispatch fires the pair as a unit after checking that every target structure

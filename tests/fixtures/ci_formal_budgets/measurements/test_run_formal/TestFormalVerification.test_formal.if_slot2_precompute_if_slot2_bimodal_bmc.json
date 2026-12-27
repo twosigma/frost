@@ -1,8 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_bimodal_bmc]": {
-    "seconds": 44.55,
-    "source": "local-slot2-bimodal",
+    "seconds": 46.094,
+    "source": "local-taken-pair",
     "memory_peak_bytes": 494572340,
-    "memory_source": "local-slot2-bimodal-peaks"
+    "memory_source": "local-slot2-bimodal-peaks",
+    "observations": [
+      {
+        "seconds": 44.55,
+        "source": "local-slot2-bimodal"
+      }
+    ],
+    "process_group_peak_rss_bytes": 597340160
   }
 }

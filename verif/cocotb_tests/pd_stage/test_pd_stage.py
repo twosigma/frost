@@ -970,6 +970,71 @@ async def test_branch_fallthrough_direction(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_taken_pair_target_and_direction_veto(dut: Any) -> None:
+    """A paired target keeps its full PC across a hold unless TAGE reverses IF."""
+    await _setup_test(dut)
+    target = 0xFFFF_FFC0_0000_4002 & MASK_XLEN
+    branch = _pack_b(imm=8, rs2=0, rs1=8, funct3=0, opcode=OPC_BRANCH)
+    auipc = 0x0000_1517  # auipc a0, 1
+    for pc, raw, instr, conditional in (
+        (MASK_XLEN - 3, branch & 0xFFFF, branch, True),
+        (MASK_XLEN - 1, _pack_compressed_branch(imm=8), branch, True),
+        (BASE_PC, 0x006F, 0x006F, False),
+        (BASE_PC + 2, 0x8082, 0x8067, False),  # c.jr ra
+    ):
+        compressed = raw & 3 != 3
+        sequential = (pc + (2 if compressed else 4)) & MASK_XLEN
+        for tagged, taken in ((False, False), (True, True), (True, False)):
+            # Without a tagged correction the BTB already owns the path,
+            # even if the bimodal fallback disagrees. Jumps ignore direction.
+            reverse = conditional and tagged and not taken
+            _drive_if_packet(
+                dut,
+                {
+                    "program_counter": pc,
+                    "raw_parcel": raw,
+                    "sel_nop": False,
+                    "sel_compressed": compressed,
+                    "effective_instr": instr,
+                    "btb_predicted_taken": True,
+                    "btb_predicted_target": target,
+                    "tage_valid": tagged,
+                    "tage_taken": taken,
+                    "bp_dir_taken": False,
+                },
+            )
+            _drive_if_packet(
+                dut,
+                {
+                    "program_counter": sequential,
+                    "sel_nop": False,
+                    "raw_parcel": auipc & 0xFFFF,
+                    "effective_instr": auipc,
+                },
+                slot2=True,
+            )
+            await _advance_cycle(dut)
+            partner = _read_pd_packet(dut, slot2=True)
+            assert bool(partner["inject_nop"]) == reverse
+            assert int(dut.o_q_cf.value) == 1
+            expected_history = int(not reverse) if conditional else (target >> 2) & 1
+            assert int(dut.o_q_pred_taken.value) & 1 == expected_history
+            assert bool(dut.o_pd_redirect.value) == reverse
+            if reverse:
+                assert int(dut.o_pd_redirect_target.value) == sequential
+            else:
+                assert partner["instruction"] == auipc
+                assert partner["program_counter"] == target
+            _clear_inputs(dut)
+            _drive_pipeline_ctrl(dut, {"stall": True})
+            await _advance_cycle(dut)
+            assert _read_pd_packet(dut, slot2=True) == partner
+            _drive_pipeline_ctrl(dut, {})
+            await _advance_cycle(dut)
+            _assert_nop_slot(_read_pd_packet(dut, slot2=True))
+
+
+@cocotb.test()
 async def test_direction_predicted_branch_masks_wrong_path_candidate_across_stall(
     dut: Any,
 ) -> None:

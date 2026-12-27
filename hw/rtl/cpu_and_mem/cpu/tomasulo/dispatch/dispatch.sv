@@ -841,11 +841,13 @@ module dispatch #(
   assign sq_full_for_slot2 = need_sq ? i_sq_full_for_2 : i_sq_full;
 
   (* max_fanout = 64 *)logic bundle_fire_ok;  // Whole bundle fires (slot-1 + optional slot-2)
-  // ID's prediction includes the PD direction override. Only a sequential
-  // conditional can share the single checkpoint and link port with a non-branch.
+  // IF and PD select the sequential instruction or the first target.
+  // Slot 1 owns the only checkpoint. A jump may lead a pair only when
+  // steered and linkless, so no link write needs checkpoint repair.
   logic branch_pair_block;
   assign branch_pair_block = is_branch_flag &&
-      (!riscv_pkg::PairBranchFallthrough || predicted_taken || is_jal_flag || is_jalr_flag ||
+      (!riscv_pkg::PairBranchFallthrough ||
+       ((is_jal_flag || is_jalr_flag) && (!predicted_taken || has_dest)) ||
        is_branch_flag_2 || i_from_id_to_ex_2.is_csr_instruction || i_from_id_to_ex_2.is_fence ||
        i_from_id_to_ex_2.is_fence_i || i_from_id_to_ex_2.is_amo_instruction ||
        i_from_id_to_ex_2.is_mret || i_from_id_to_ex_2.is_wfi);
@@ -2321,20 +2323,22 @@ module dispatch #(
   // supplies its single-branch allocation contract in every state.
   always_comb begin
     if (riscv_pkg::PairBranchFallthrough && slot1_can_fire && is_branch_flag &&
-        !predicted_taken && !is_jal_flag && !is_jalr_flag && slot2_present_for_admission &&
+        (!(is_jal_flag || is_jalr_flag) || (predicted_taken && !has_dest)) &&
+        slot2_present_for_admission &&
         has_dest_2 && !is_branch_flag_2 && !i_from_id_to_ex_2.is_csr_instruction &&
         !i_from_id_to_ex_2.is_fence && !i_from_id_to_ex_2.is_fence_i &&
         !i_from_id_to_ex_2.is_amo_instruction && !i_from_id_to_ex_2.is_mret &&
         !i_from_id_to_ex_2.is_wfi && !i_rob_full_for_2 && !rs_full_for_slot2 &&
         !(need_lq_2 && lq_full_for_slot2) && !(need_sq_2 && sq_full_for_slot2)) begin
-      p_nt_writer_pair_admitted :
+      p_branch_writer_pair_admitted :
       assert (o_rob_alloc_req.alloc_valid && o_rob_alloc_req_2.alloc_valid &&
               o_rat_alloc_valid_2 && o_checkpoint_save && !o_checkpoint_save_for_slot2);
     end
     p_slot1_branch_owns_pair :
     assert (!(o_rob_alloc_req_2.alloc_valid && o_rob_alloc_req.is_branch) ||
-            (o_rob_alloc_req.alloc_valid && !o_rob_alloc_req.predicted_taken &&
-             !is_jal_flag && !is_jalr_flag && !o_rob_alloc_req_2.is_branch &&
+            (o_rob_alloc_req.alloc_valid &&
+             (!(is_jal_flag || is_jalr_flag) || (predicted_taken && !has_dest)) &&
+             !o_rob_alloc_req_2.is_branch &&
              o_checkpoint_save && !o_checkpoint_save_for_slot2 && !o_checkpoint_slot2_candidate &&
              (o_checkpoint_branch_tag == i_rob_alloc_resp.alloc_tag) &&
              (o_rat_alloc_valid_2 == o_rob_alloc_req_2.dest_valid)));

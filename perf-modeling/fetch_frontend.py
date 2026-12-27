@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from collections import Counter, deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from instruction_stream import Instruction
 
@@ -40,6 +40,7 @@ class Parcel:
     half: int
     window: int
     last: bool = False
+    target_pair: bool = False
 
 
 class ParcelQueue:
@@ -236,6 +237,23 @@ class FetchFrontend:
             self.provider_request(pc, returned)
         return request
 
+    def _accept(self, req: FetchRequest) -> None:
+        """Save the taken pair permission with the transfer's first parcel."""
+        last = self.program[req.parcels[-1].instruction]
+        start = len(req.parcels) - last.length // 2
+        # A spanning transfer lacks another metadata window. A fresh
+        # predicted head stays single, including through a decode stall.
+        if (
+            last.prediction is not None
+            and last.prediction.f0_taken
+            and req.parcels[-1].half + 1 == last.length // 2
+            and start >= 0
+            and (start or self.queue.parcels)
+            and (not req.collapsed or last.instruction & 127 == 0x63)
+        ):
+            req.parcels[start] = replace(req.parcels[start], target_pair=True)
+        self.queue.push(req.parcels)
+
     def _drain(self) -> tuple[Instruction, ...]:
         bundle: list[Instruction] = []
         used = 0
@@ -260,6 +278,9 @@ class FetchFrontend:
                 or (bundle[0].kind == "branch" and insn.kind == "branch")
             ):
                 break
+            if bundle and bundle[0].prediction and bundle[0].prediction.f0_taken:
+                if not view[0].target_pair or insn.reserve_target_move:
+                    break
             bundle.append(insn)
             used += count
             if not insn.allows_pair:
@@ -268,7 +289,12 @@ class FetchFrontend:
             self.queue.parcels.popleft()
         self.stats["drained_parcels"] += used
         if len(bundle) == 2 and bundle[0].kind == "branch":
-            self.stats["branch_fallthrough_pairs"] += 1
+            counter = (
+                "branch_target_pairs"
+                if view[0].target_pair
+                else "branch_fallthrough_pairs"
+            )
+            self.stats[counter] += 1
         return tuple(bundle)
 
     def step(self, cycle: int, decode_ready: bool = True) -> None:
@@ -320,7 +346,7 @@ class FetchFrontend:
                     return
                 # A collapsed lead waits for registered queue headroom.
                 if not req.collapsed or not stop:
-                    self.queue.push(req.parcels)
+                    self._accept(req)
                     self.stats["windows"] += 1
                     collapsed_accept = req.collapsed
                     if collapsed_accept:

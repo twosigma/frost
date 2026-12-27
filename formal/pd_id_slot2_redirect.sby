@@ -64,12 +64,12 @@ setattr -mod -unset keep_hierarchy *
 hierarchy -top pd_id_slot2_redirect_formal
 script free_undefined.ys
 prep -flatten -top pd_id_slot2_redirect_formal
-plain: select -assert-count 101 t:$check r:FLAVOR=assert %i
-plain: select -assert-count 36 t:$check r:FLAVOR=cover %i
-cold: select -assert-count 108 t:$check r:FLAVOR=assert %i
-cold: select -assert-count 46 t:$check r:FLAVOR=cover %i
-bimodal: select -assert-count 104 t:$check r:FLAVOR=assert %i
-bimodal: select -assert-count 38 t:$check r:FLAVOR=cover %i
+plain: select -assert-count 103 t:$check r:FLAVOR=assert %i
+plain: select -assert-count 40 t:$check r:FLAVOR=cover %i
+cold: select -assert-count 110 t:$check r:FLAVOR=assert %i
+cold: select -assert-count 50 t:$check r:FLAVOR=cover %i
+bimodal: select -assert-count 106 t:$check r:FLAVOR=assert %i
+bimodal: select -assert-count 42 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

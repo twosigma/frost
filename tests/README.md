@@ -2660,7 +2660,11 @@ done
 PD packet tests treat `inject_nop` as the only invalidation state. Payload
 loads or holds without a reset or bubble clear. The PD bench checks held
 payload across stalled reset, and ID checks that poisoned fault and illegal
-status on a bubble produces no fault or real instruction. The composed
+status on a bubble produces no fault or real instruction. A paired AUIPC
+takes its full target PC across a hold. A tagged reversal drops it, including
+when the branch falls through across address wrap. Dispatch checks that
+a branch or linkless jump owns the checkpoint across ROB tag wrap.
+The composed
 transition proof in `formal/check_pd_payload_equivalence.py` checks both
 scalar and vector decode. Its negative controls include payload and validity
 errors, an unqualified output and a missing ITTAGE call push.
@@ -2718,8 +2722,8 @@ prepared-drain interface, independently varies the unused arrival and drain
 cases, and checks raw control projections and masking of empty head entries.
 The registered formal target also checks the default scalar-drain interface
 with `bmc_raw` and `cover_raw`. The `if_stage` bench covers the same queue
-integrated with fetch validation and instruction pairing. It checks conditional
-branch pairs in both instruction widths, history selection across windows, delayed
+integrated with fetch validation and instruction pairing. It checks
+fall-through and target pairs, history selection across windows, delayed
 spanning predictions, recovery after short and certified false hits, and
 redirects while a split instruction awaits its upper half.
 
@@ -7352,6 +7356,9 @@ settings to the tool directly, as in
 | `COCOTB_MAX_CYCLES` | Cycle budget per application run (default 500,000); some targets set their own |
 | `COCOTB_COREMARK_MAX_CYCLES` | CoreMark and CoreMark-PRO cycle budget (default 15,000,000; the registry sets 20,000,000 for `coremark_pro_loops`) |
 | `COCOTB_AMO_TORTURE_MAX_CYCLES` | AMO interrupt workload cycle budget (default 6,000,000; the registry sets 12,000,000 for `amo_irq_torture_sim`) |
+| `FROST_COREMARK_IF_CHECK` | Set to `1` to check both dispatched instructions against `sw.S`, each at its own PC. A jump can enter the selected function in the second slot. |
+| `FROST_COREMARK_RETIRE_TRACE_PATH` | Trace up to 20,000 retired instructions in the selected function. |
+| `FROST_COREMARK_IF_CHECK_SYMBOL`, `FROST_COREMARK_RETIRE_TRACE_SYMBOL` | Select the function for the corresponding diagnostic. Both default to `core_bench_matrix`. Choose another symbol present in `sw.S` if the build inlines it. |
 | `COCOTB_COREMARK_PROGRESS_INTERVAL` | CoreMark progress diagnostics interval in cycles (default 500,000); `0` disables the optional per-cycle Python observer, as CI does for CoreMark-PRO |
 | `COCOTB_NUM_RUNS` | Positive boot count in the shared program bench, with a reset between boots. The bench checks the completed count. The default is 2. The runner sets 1 in DDR and for entries with `rerun_after_reset=False`. Some entries set the value directly. |
 | `FROST_CALIBRATION_TRACE_PATH` | Records a calibration trace of one run for the [performance model](../perf-modeling/README.md); the other `FROST_CALIBRATION_*` variables choose the run, the window, and more output files |

@@ -5,13 +5,17 @@ cover
 [options]
 bmc: mode bmc
 cover: mode cover
-depth 6
-vcd_sim on
-timeout 180
+bmc: depth 6
+# Building a prediction and consuming its queued target takes more than
+# six steps. Keep the CPU-level witnesses alongside the IF and PD proofs.
+cover: depth 12
+bmc: vcd_sim on
+cover: timeout 600
 bmc: timeout 240
 
 [engines]
-btor btormc
+bmc: btor btormc
+cover: smtbmc boolector
 
 [script]
 # Keep the CPU's IF, parcel queue, fault hold and PD registers together,
@@ -33,9 +37,9 @@ opt -fast -keepdc
 setundef -undriven -anyseq
 setundef -anyseq
 opt_clean -purge
-select -assert-count 9 t:$check r:FLAVOR=assert %i
+select -assert-count 10 t:$check r:FLAVOR=assert %i
 select -assert-count 2 t:$check r:FLAVOR=assume %i
-select -assert-count 9 t:$check r:FLAVOR=cover %i
+select -assert-count 12 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/lib/cache/cache_perf_pkg.sv

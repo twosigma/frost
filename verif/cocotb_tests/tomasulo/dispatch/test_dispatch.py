@@ -1414,36 +1414,60 @@ async def test_slot2_different_rs_ignores_unrelated_full_for_2(dut: Any) -> None
 
 @cocotb.test()
 async def test_slot1_branch_pair_admission(dut: Any) -> None:
-    """A sequential conditional owns the only checkpoint and both slots fire together."""
+    """A paired transfer owns the only checkpoint, including across tag wrap."""
     dut_if = await _setup(dut)
     dut_if.drive_checkpoint(available=True, alloc_id=3)
     dut_if.drive_rob_alloc_resp(alloc_ready=1, alloc_tag=31)
     dut_if.drive_rob_alloc_resp_2(alloc_ready=1, alloc_tag=0)
-    dut_if.drive_instruction(
-        instruction_operation=BEQ,
-        instruction=OPC_BRANCH,
-        ras_checkpoint_top=0x1234,
-    )
-    for op, opcode in ((ADD, OPC_OP), (LOAD, OPC_LOAD), (STORE, OPC_STORE)):
-        dut_if.drive_instruction_2(
-            instruction_operation=op,
-            instruction=_make_instr(dest_reg=5, opcode=opcode),
-            ras_checkpoint_top=0x5678,
+    for first, code, taken in (
+        (BEQ, OPC_BRANCH, 0),
+        (BEQ, OPC_BRANCH, 1),
+        (JAL, OPC_JAL, 1),
+        (JALR, OPC_JALR, 1),
+    ):
+        dut_if.drive_instruction(
+            instruction_operation=first,
+            instruction=_make_instr(opcode=code, source_reg_1=int(first == JALR)),
+            btb_predicted_taken=taken,
+            btb_predicted_target=0x2002,
+            ras_checkpoint_top=0x1234,
         )
+        for op, opcode in ((ADD, OPC_OP), (LOAD, OPC_LOAD), (STORE, OPC_STORE)):
+            dut_if.drive_instruction_2(
+                instruction_operation=op,
+                instruction=_make_instr(dest_reg=5, opcode=opcode),
+                ras_checkpoint_top=0x5678,
+            )
+            await dut_if.step()
+            assert not dut_if.stall and dut_if.checkpoint_save
+            assert not dut_if.checkpoint_save_for_slot2
+            assert dut_if.checkpoint_branch_tag == 31 and dut_if.checkpoint_id == 3
+            assert dut_if.ras_top_out == 0x1234
+            assert dut_if.read_rob_alloc_req()["alloc_valid"]
+            assert dut_if.read_rob_alloc_req_2()["alloc_valid"]
+            assert not dut_if.rat_alloc_valid
+            assert dut_if.rat_alloc_valid_2 == (op != STORE)
+            if op != STORE:
+                assert (
+                    dut_if.rat_alloc_dest_reg_2 == 5 and dut_if.rat_alloc_rob_tag_2 == 0
+                )
+
+    for first, code in ((JAL, OPC_JAL), (JALR, OPC_JALR)):
+        dut_if.drive_instruction(
+            instruction_operation=first,
+            instruction=_make_instr(dest_reg=1, opcode=code),
+            btb_predicted_taken=1,
+        )
+        dut_if.drive_instruction_2(instruction_operation=ADD)
         await dut_if.step()
-        assert not dut_if.stall and dut_if.checkpoint_save
-        assert not dut_if.checkpoint_save_for_slot2
-        assert dut_if.checkpoint_branch_tag == 31 and dut_if.checkpoint_id == 3
-        assert dut_if.ras_top_out == 0x1234
-        assert dut_if.read_rob_alloc_req()["alloc_valid"]
-        assert dut_if.read_rob_alloc_req_2()["alloc_valid"]
-        assert not dut_if.rat_alloc_valid
-        assert dut_if.rat_alloc_valid_2 == (op != STORE)
-        if op != STORE:
-            assert dut_if.rat_alloc_dest_reg_2 == 5 and dut_if.rat_alloc_rob_tag_2 == 0
+        assert dut_if.stall and not dut_if.checkpoint_save
+        assert not dut_if.read_rob_alloc_req()["alloc_valid"]
+        assert not dut_if.read_rob_alloc_req_2()["alloc_valid"]
 
     for first, taken, second in (
-        (BEQ, 1, ADD),
+        (BEQ, 1, BEQ),
+        (JAL, 1, FENCE),
+        (JALR, 1, JAL),
         (JAL, 0, ADD),
         (JALR, 0, ADD),
         (BEQ, 0, BEQ),

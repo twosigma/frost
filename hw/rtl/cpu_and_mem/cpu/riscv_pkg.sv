@@ -150,7 +150,8 @@ package riscv_pkg;
     end
   endfunction
 
-  // IF may offer a sequential successor to PD behind a conditional branch.
+  // IF can pair a branch with its sequential successor or a queued
+  // branch, JAL x0 or return with the first instruction at its target.
   // Keep the stored sideband independent of prediction and of this switch.
   localparam bit PairBranchFallthrough = 1'b1;
 
@@ -854,8 +855,8 @@ package riscv_pkg;
       sb[ImemSbIsControlHi] = compressed_control_hi || imem_native_control(word[22:16]);
       sb[ImemSbCondBranchLo] = imem_cond_branch(word[15:0]);
       sb[ImemSbCondBranchHi] = imem_cond_branch(word[31:16]);
-      // Static pairing excludes all control flow. IF adds conditional branches
-      // only on the sequential path. Serializing instructions cannot pair.
+      // Static pairing excludes control flow. IF adds eligible transfers
+      // using the prediction and queue position. Serializing instructions cannot pair.
       // CSR results are read at commit, while the CDB carries only the
       // write operand, so a slot-2 partner could bypass the CSR dispatch hold.
       // Native slot 1 pairs via NEXT_LO/NEXT_HI; FP compute can use slot 1.
@@ -2363,6 +2364,8 @@ package riscv_pkg;
   localparam int unsigned PdTargetSplit = 13;
 
   typedef struct packed {
+    // Slot 2 carries the sequential position for the PD target adders.
+    // A paired transfer supplies its full target as slot 2's PC at PD.
     logic [XLEN-1:0] program_counter;
     // Raw 16-bit parcel at the instruction's start. PD takes slot 1's size and
     // compressed branch offset from it, and expands it only in simulation, as

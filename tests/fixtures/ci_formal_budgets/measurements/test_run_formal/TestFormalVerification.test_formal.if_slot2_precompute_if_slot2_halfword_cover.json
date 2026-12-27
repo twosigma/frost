@@ -1,8 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_halfword_cover]": {
-    "seconds": 48.54,
-    "source": "local-tage-halfword-key",
+    "seconds": 73.122,
+    "source": "local-taken-pair",
     "memory_peak_bytes": 503390208,
-    "memory_source": "local-tage-halfword-key-peaks"
+    "memory_source": "local-tage-halfword-key-peaks",
+    "observations": [
+      {
+        "seconds": 48.54,
+        "source": "local-tage-halfword-key"
+      }
+    ],
+    "process_group_peak_rss_bytes": 396713984
   }
 }

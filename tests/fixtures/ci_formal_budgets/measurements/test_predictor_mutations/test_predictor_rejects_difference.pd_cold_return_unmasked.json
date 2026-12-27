@@ -1,8 +1,15 @@
 {
   "tests/test_predictor_mutations.py::test_predictor_rejects_difference[pd_cold_return_unmasked]": {
-    "seconds": 2.33,
-    "source": "local-pd-cold-return",
+    "seconds": 6.034,
+    "source": "local-taken-pair",
     "memory_peak_bytes": 318342759,
-    "memory_source": "local-pd-cold-return-peaks"
+    "memory_source": "local-pd-cold-return-peaks",
+    "observations": [
+      {
+        "seconds": 2.33,
+        "source": "local-pd-cold-return"
+      }
+    ],
+    "process_group_peak_rss_bytes": 164397056
   }
 }

@@ -173,7 +173,14 @@ def git_source(path, btb_bits=FAST_BTB_BITS[0]):
         # slot validity, faults and pop count independent of prepared drain.
         live = (ROOT / IF).read_text()
         start = "  logic [2:0] q_pop_count;"
-        source = live[: live.index(start)] + source[source.index(start) :]
+        # The producer now needs occupancy to distinguish a queued
+        # prediction from the head of the arriving window. Reuse its
+        # declaration with the scalar queue's independent output.
+        count = "  logic [3:0] q_count_ge;"
+        assert live[: live.index(start)].count(count) == 1
+        scalar_drain = source[source.index(start) :]
+        assert scalar_drain.count(count) == 1
+        source = live[: live.index(start)] + scalar_drain.replace(count, "")
         for begin, end in (
             (
                 "  logic [XLEN-1:0] s1_btb_target;",
