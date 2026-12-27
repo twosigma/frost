@@ -5194,6 +5194,11 @@ In the four-lane VLEN 256 configuration with registered reads,
 consecutive conversions at LMUL 1, 2 and 4. It also checks masked tails,
 in-place conversion and a destination ending at v31.
 
+At every VLEN, `bf16_context_reuse` crosses a narrowing conversion
+with a separate scalar-vector widening MAC, then consumes both results.
+It checks lane and instruction flags, both directions of legal register
+overlap, and preservation of masked and tail elements across six operations.
+
 With the default sum unit, dependent same-width ordered additions start
 three, four or five clocks apart at FP16, FP32 or FP64 when operands are
 ready. Two-element ordered widening sums check seven and eight clocks
