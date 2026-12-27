@@ -2547,13 +2547,15 @@ indirect jump or a consumed bypass, check both ROB allocation requests through
 holdoff, and require the next two-slot bundle to dispatch exactly once.
 
 Run `./scripts/frost.py cocotb <key>` to select one of these app-free
-front-end benches. Unit Tests H runs the two standalone modules. Unit
-Tests B runs the three stage benches, Unit Tests F runs `if_stage_btb_512`, and
-Unit Tests I runs `if_stage_halfword_key`, the two `_cold_return` variants and
-the two `_slot2_bimodal` variants.
+front-end benches. Unit Tests A runs the return stack, G runs `if_stage`
+and `id_stage`, and H runs `pd_stage`, `fetch_dir_4b` and `instruction_type_decoder`.
+Unit Tests F runs `if_stage_btb_512`. Unit Tests I runs
+`if_stage_halfword_key`, the two `_cold_return` variants and the two
+`_slot2_bimodal` variants.
 
 | Key | Checks |
 | --- | --- |
+| `return_address_stack` | Crosses pending and replayed calls, returns, swaps and idle cycles at empty, one entry and every full-stack pointer. Checks the visible pending result, repairs a damaged top, drains every surviving link in order and resets during a full-stack pop. |
 | `fetch_dir_4b` | Compares the four predictions before and after commit training with a banked saturating-counter model. One-hot predictions distinguish the two word orders, including the last row wrapping to row zero. A fixed-seed stream mixes collisions with unrelated writes. |
 | `instruction_type_decoder` | Checks all 32,768 opcode, funct3 and funct5 combinations against a raw class table. Additional cases vary atomic ordering and rs2, CSR address and immediate, privileged encodings and return-stack hints. |
 | `id_stage` | Checks the load width carried in funct3 and legality in both slots. Reserved LOAD/111 retains its raw unsigned and load flags but cannot allocate a load queue entry. Both access and page faults check the fault address and prediction match at address wrap. |
