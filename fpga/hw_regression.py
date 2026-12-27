@@ -91,12 +91,14 @@ from hw_defaults import (  # noqa: E402
 from fpga.load_software.load_software import (  # noqa: E402
     BOARD_CONFIG,
     CPU_CLK_ENV,
+    MATRIX_TEST_APPS,
     SUPPORTED_VEC_STATE_VLENS,
     VEC_ADVERTISE_APPS,
     VEC_VLEN_APPS,
     VECTOR_UNIT_APPS,
     board_clock_freq,
     board_vector_config,
+    enabled_matrix_tests,
     valid_apps_for_board,
 )
 from software_registry import COREMARK_PRO_APP_NAMES  # noqa: E402
@@ -4280,6 +4282,16 @@ def stage_loader_extra(
     return extra
 
 
+def unavailable_matrix_tests(
+    vlen: int | None, metadata: dict[str, Any] | None
+) -> frozenset[str]:
+    """Use the loader's effective width and installed datapaths."""
+    switches = zvvm.recorded_switches(metadata) if metadata else {}
+    width = vlen or (int(metadata["vlen"]) if metadata else 256)
+    profile = zvvm.Profile.from_env(switches or os.environ, True, width)
+    return MATRIX_TEST_APPS - enabled_matrix_tests(profile)
+
+
 def regression_stages(board: str, *, vector: bool = False) -> list[str]:
     """Return the selected board's stages in order.
 
@@ -4637,6 +4649,17 @@ def _main() -> int:
                     f"--vlen {args.vlen} does not match recorded VCU118 bitstream "
                     f"VLEN {vcu118_meta['vlen']}"
                 )
+    if MATRIX_TEST_APPS.intersection(selected):
+        try:
+            unavailable = unavailable_matrix_tests(args.vlen, vcu118_meta)
+        except ValueError as error:
+            parser.error(str(error))
+        rejected = sorted(unavailable.intersection(selected))
+        if rejected and args.stages:
+            parser.error(
+                "matrix stage(s) unavailable on this image: " + ", ".join(rejected)
+            )
+        selected = [stage for stage in selected if stage not in unavailable]
     if args.vec_advertise and args.vlen is None and "vec_state_test" in selected:
         try:
             board_vlen, _ = board_vector_config(

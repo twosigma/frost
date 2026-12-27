@@ -876,10 +876,16 @@ static void test_midtile_timer_irq(void)
         clear_traps();
         unsigned long before = g_irq_count;
         unsigned long pc;
-        uint32_t now = MTIME_LO;
+        /* A board can already have ticked past the first low-word wrap. */
+        uint32_t hi, now;
+        do {
+            hi = MTIME_HI;
+            now = MTIME_LO;
+        } while (hi != MTIME_HI);
+        uint32_t deadline = now + (128u << iter);
         MTIMECMP_HI = 0xFFFFFFFFu;
-        MTIMECMP_LO = now + (128u << iter);
-        MTIMECMP_HI = 0u;
+        MTIMECMP_LO = deadline;
+        MTIMECMP_HI = hi + (deadline < now);
         {
             register unsigned long a0_ __asm__("a0") = DDR_SRC;
             register unsigned long a1_ __asm__("a1") = 19ul;

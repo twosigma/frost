@@ -42,6 +42,7 @@ _PROGRAM_LIMITS = {
     "vec_mem_test": ("COCOTB_MAX_CYCLES", 2_000_000),
     # Allow headroom for the exhaustive unit-stride and alignment sweeps.
     "vec_mem_reserved_forms_test": ("COCOTB_MAX_CYCLES", 1_500_000),
+    "vec_matrix_test": ("COCOTB_MAX_CYCLES", 9_000_000),
     # Headroom above measured full-SoC tile LSU runs (802k at VLEN 256, 551k at VLEN 128).
     "vec_tile_lsu_test": ("COCOTB_MAX_CYCLES", 1_500_000),
     "linux_irq_active_ddr_test": ("COCOTB_MAX_CYCLES", 2_000_000),

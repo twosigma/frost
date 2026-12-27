@@ -157,6 +157,7 @@ VALID_APPS = [
     "vec_fp_test",
     "vec_index_test",
     "vec_integer_test",
+    "vec_matrix_test",
     "vec_mem_reserved_forms_test",
     "vec_mem_source_eew_test",
     "vec_mem_test",
@@ -165,6 +166,7 @@ VALID_APPS = [
     "vec_source_eew_test",
     "vec_state_test",
     "vec_stride_test",
+    "vec_tile_lsu_test",
     "vec_vsetvl_test",
     "vec_vstart_reload_test",
     "vec_vtype_handoff_test",
@@ -198,9 +200,11 @@ VEC_VLEN_APPS = frozenset(
         "vec_index_test",
         "vec_stride_test",
         "vec_integer_test",
+        "vec_matrix_test",
         "vec_mem_reserved_forms_test",
         "vec_source_eew_test",
         "vec_state_test",
+        "vec_tile_lsu_test",
         "vec_vsetvl_test",
         "vec_vstart_reload_test",
         "vec_vtype_handoff_test",
@@ -211,13 +215,28 @@ VEC_ADVERTISE_APPS = frozenset({"vec_state_test"})
 MATRIX_APPS = frozenset(
     {
         "vec_bf16_test",
+        "vec_matrix_test",
         "vec_mem_reserved_forms_test",
         "vec_state_test",
+        "vec_tile_lsu_test",
         "vec_vsetvl_test",
         "vec_vstart_reload_test",
         "vec_vtype_handoff_test",
     }
 )
+
+MATRIX_TEST_APPS = frozenset({"vec_matrix_test", "vec_tile_lsu_test"})
+
+
+def enabled_matrix_tests(profile: MatrixProfile) -> set[str]:
+    """Select the self-checks that can execute on this image."""
+    stages = set()
+    if profile.tile:
+        stages.add("vec_tile_lsu_test")
+    if profile.integer or profile.bf16:
+        stages.add("vec_matrix_test")
+    return stages
+
 
 # The vector-only test programs require the X3's vector unit; vec_state_test
 # runs on both scalar and vector boards with each board's vector configuration.
@@ -234,6 +253,7 @@ BOARD_SPECIFIC_APPS = {
     "vec_fp_test": frozenset({"x3"}),
     "vec_index_test": frozenset({"x3"}),
     "vec_integer_test": frozenset({"x3"}),
+    "vec_matrix_test": frozenset({"x3"}),
     "vec_mem_reserved_forms_test": frozenset({"x3"}),
     "vec_mem_source_eew_test": frozenset({"x3"}),
     "vec_mem_test": frozenset({"x3"}),
@@ -241,6 +261,7 @@ BOARD_SPECIFIC_APPS = {
     "vec_segment_test": frozenset({"x3"}),
     "vec_source_eew_test": frozenset({"x3"}),
     "vec_stride_test": frozenset({"x3"}),
+    "vec_tile_lsu_test": frozenset({"x3"}),
     "vec_vsetvl_test": frozenset({"x3"}),
     "vec_vstart_reload_test": frozenset({"x3"}),
     "vec_vtype_handoff_test": frozenset({"x3"}),
@@ -384,6 +405,7 @@ DDR_APPS = frozenset(COREMARK_PRO_APP_NAMES) | {
     "vec_order_test",
     "vec_segment_test",
     "vec_stride_test",
+    "vec_tile_lsu_test",
     "vec_vstart_reload_test",
     "x3_ecc_capture_order",
 }
@@ -816,6 +838,12 @@ def vector_app_make_vars(
         profile = MatrixProfile.from_env(
             environment, bool(effective_vlen), effective_vlen or 256
         )
+        if app_name in MATRIX_TEST_APPS and app_name not in enabled_matrix_tests(
+            profile
+        ):
+            raise ValueError(
+                f"{app_name} requires its Zvvm datapath on the selected image"
+            )
         for key, value in zip(
             MATRIX_SWITCHES,
             (profile.has_state, profile.tile, profile.integer, profile.bf16),

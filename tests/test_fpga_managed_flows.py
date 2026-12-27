@@ -4760,6 +4760,34 @@ def test_upper_vcu118_ddr_needs_an_image() -> None:
         )
 
 
+@pytest.mark.parametrize("mask", range(8))
+def test_matrix_app_profile_selects_firmware(tmp_path: Path, mask: int) -> None:
+    """Check compile defines for tile-only, single-compute and combined images."""
+    _write_vector_board_repo(tmp_path, x3_vlen=256, x3_advertise=True)
+    settings = {
+        "FROST_VECTOR_ZVVM_STATE": "1",
+        "FROST_VECTOR_ZVVM_TILE": str(mask & 1),
+        "FROST_VECTOR_ZVVM_INT": str((mask >> 1) & 1),
+        "FROST_VECTOR_ZVVM_BF16": str((mask >> 2) & 1),
+    }
+    for app, required in (("vec_tile_lsu_test", 1), ("vec_matrix_test", 6)):
+        assert app in loader.valid_apps_for_board("x3")
+        assert app in loader.valid_apps_for_board("vcu118", vector=True)
+        assert app not in loader.valid_apps_for_board("vcu118")
+        if not mask & required:
+            with pytest.raises(ValueError, match="requires its Zvvm datapath"):
+                loader.vector_app_make_vars(
+                    app, "x3", environment=settings, project_root=tmp_path
+                )
+            continue
+        flags = loader.vector_app_make_vars(
+            app, "x3", environment=settings, project_root=tmp_path
+        )["EXTRA_CFLAGS"].split()
+        assert "-DVEC_VLEN=256" in flags
+        for key, value in settings.items():
+            assert (f"-D{key}=1" in flags) == (value == "1")
+
+
 def test_loader_matrix_profiles(tmp_path: Path) -> None:
     """Keep the effective state and the per-group firmware options synchronized."""
     _write_vector_board_repo(tmp_path, x3_vlen=256, x3_advertise=True)

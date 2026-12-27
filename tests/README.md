@@ -9537,6 +9537,20 @@ check all three datapaths and the state at VLEN 128 and 256.
 The ordinary vector build enables all three datapaths at VLEN 128 and
 256. Setting all four switches to zero selects base vector state. The
 tile-only configurations isolate transfers from both compute groups.
+
+The board program `vec_matrix_test` also runs in simulation as
+`vec_matrix_test_v128` and `vec_matrix_test_v256` (explicit selections).
+It uses the supported compute shape, e32 with λ = 1. The number of rows
+is VLEN/32. Each register group from LMUL 1 through 8 supplies full,
+partial and empty column counts. The scalar reference checks int4, int8
+and int16 with both signs of each operand, and BF16 products with exactly
+representable sums. Readback covers all 32 registers. An illegal nonzero
+`vstart` must trap at the multiply and preserve the data. Each case runs
+again with a machine timer armed, and each operation must take at least
+one interrupt within the register-load, multiply and store sequence.
+The [FPGA runner](../fpga/README.md) selects the available groups
+and runs the separate tile test on images with the memory extension.
+
 Use `vec_head_mmu_zvvm_tile_v128` or `_v256` for the address and register
 walk, `vec_unit_memorder_zvvm_tile_v128` or `_v256` for dependencies and
 `vec_tile_lsu_test_v128` or `_v256` for whole-core transfer, fault and

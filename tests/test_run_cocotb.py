@@ -3122,6 +3122,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         include_in_pytest=True,
     ),
     **{
+        f"vec_matrix_test_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_matrix_test",
+            nic_mac_clocks=False,
+            description=(
+                f"Board matrix check at VLEN {vlen}, all integer formats and BF16, "
+                "register groups, tails, vstart traps and machine timer interrupts"
+            ),
+            verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
+            extra_env=(("EXTRA_CFLAGS", f"-DVEC_VLEN={vlen}"),),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256)
+    },
+    **{
         f"vec_tile_lsu_test_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",
             hdl_toplevel_module="frost",

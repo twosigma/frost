@@ -694,6 +694,8 @@ floating-point probe checks the exact result bits or ring pointer.
 | `vec_dot_fp/` | Bit-exact float32 and float64 dot products against a scalar model and fixed signatures. Grouped float16 dot products use an integer fused-rounding reference for Zvfh or conversions only with `-DVT_NO_ZVFH`. |
 | `vec_crypto/` | AES-128 and AES-256 key schedule, encryption and decryption, AES-GCM, and a SHA-256 block, against published answers and a scalar implementation |
 | `vec_zvbb/` | Zvbb and Zvbc: `vandn`, rotates, bit and byte reversal, count leading and trailing zeros, population count, `vwsll`, and carry-less multiply |
+| `vec_tile_lsu_test/` | Zvvm tile loads and stores, including transpose, masking, address translation, fault and timer restart. Uses DDR and uncached BRAM. |
+| `vec_matrix_test/` | Integer and BF16 matrix accumulates at e32 with LMUL 1, 2, 4 and 8, a scalar reference, tail and source checks, illegal `vstart`, and machine timer interrupts. |
 | `vec_matrix_bench/` | VLEN 256 matrix products on packed int4, int8 and BF16 panels, with [simulation instructions](../hw/rtl/cpu_and_mem/cpu/vector/README.md#simulated-matrix-throughput) and checked results |
 | `vec_util_matrix/` | [Vector HPM utilization](apps/vec_util_matrix/README.md) at VLEN 256 and 512, with shared bare-metal and Linux kernels and exact integer grading |
 | `vec_perf_bench/` | [Vector/scalar performance suite](apps/vec_perf_bench/README.md): memory and strings, integer and FP dots, reductions, axpy, GEMV/GEMM, small-model inference and crypto, plus the original engine instruction probes, at VLEN 128/256/512 in cached DDR |
