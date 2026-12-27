@@ -4450,18 +4450,20 @@ fault-only-first instructions. Directed tests also exercise faults, `vstart`,
 and register overlap.
 
 The unordered floating-point sums, `vfredusum.vs` and `vfwredusum.vs`, may
-add the seed and the active elements along any binary tree, rounding at each
-node, so most operands have several legal results. Spike adds in element order
-and FROST in a tree. Before Spike records the results of these two
-instructions, [`rvv_sum_operands.py`](rvv_sum_operands.py) replaces their
-operands (for `vl > 0`) with ones that every tree adds to one value with one
-set of flags: exact sums, one tiny or half-ulp operand for the rounding modes,
-overflow (range-end inexact for widening), infinities, NaNs, signed zeros and
-subnormals, with signaling NaNs in the inactive and tail elements. It also
-makes each program check `fflags` after each sum.
-`pytest tests/test_riscv_vector_tests.py -k sum_` checks small sums against
-every binary tree, larger sums against sampled trees and both folds, and the
-flag checks on Spike.
+add the seed and active elements along any binary tree and round each node in a
+format with range and precision at least as great as the destination format.
+Arbitrary operands can have several legal results.
+Spike adds in element order and FROST adds in a tree. Before Spike records the
+results, [`rvv_sum_operands.py`](rvv_sum_operands.py) replaces operands for
+`vl > 0` with ones that give one result and flag set across reduction trees.
+The cases exercise exact sums, tiny and half-ulp addends, overflow, infinities,
+NaNs, signed zeros and subnormals. Widening range-end sums with active elements
+raise NX. They also raise OF when rounding toward infinity of the seed's sign.
+Inactive and tail slots in the rewritten cases hold signaling NaNs. Every sum
+checks `fflags`, including when `vl = 0`.
+`pytest tests/test_riscv_vector_tests.py -k sum_` enumerates small trees and
+samples larger trees, including both folds, at destination precision. It also
+checks the operand constraints for higher precision and the flag checks on Spike.
 
 ```bash
 # Run one class in full on the native RTL simulator.
