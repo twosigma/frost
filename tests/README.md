@@ -9569,6 +9569,10 @@ straight-line program with a separate software interrupt and debug halt in
 each observed operation state. Both handlers switch vector configuration
 and restore the interrupted state. The checks compare the resume PC,
 memory results and vector CSRs with an uninterrupted execution.
+A second program releases a burst of multiplies and scalar address
+calculations from one load. It checks that both ALU2 result slots fill,
+narrows two FP32 registers per operand, runs a BF16 matrix product and
+narrows its first two columns. It checks the stored bytes and flags.
 
 `vec_matrix_exec_v128` and `vec_matrix_exec_v256` check int4, int8 and
 int16 against the integer reference. The corresponding `vec_matrix_engine`
@@ -9577,6 +9581,11 @@ legality, format capture and dependencies on the last accumulator register.
 The memory ordering case compares loads and stores around matrix issue
 with an in-order register and memory model. It also checks that a disjoint
 load can write its result while the matrix unit owns its operands.
+The `vec_matrix_dual_unit_v128` and `vec_matrix_dual_unit_v256` handoff
+case checks all registers against a sequential model after mixed vector
+and matrix work. It exercises exact and inexact division, packed
+saturation, integer multiply and dot products, and dependent AES,
+GHASH and SHA groups at the two- and four-cycle forwarding distances.
 The `_off_v256` executor and engine checks exercise disabled configurations.
 `zvvm_int_equiv` proves the arithmetic lanes and the two stages of the
 production `vec_matrix_int_reduce` with independent products in all four

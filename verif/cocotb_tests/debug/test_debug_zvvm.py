@@ -22,6 +22,7 @@ flags must still match the reference, including an interrupted element run.
 """
 
 import os
+import struct
 import sys
 from pathlib import Path
 from typing import Any
@@ -47,8 +48,10 @@ from cocotb_tests.debug.test_debug_vector import (
     csrw,
     csrwi,
     li,
+    load,
     slli,
     store,
+    vsetvli,
 )
 
 from cocotb_tests.vector.test_vec_unit_offhead import enc_vmv_vx, enc_vmv_xs
@@ -277,3 +280,127 @@ async def zvvm_redirects(dut: Any) -> None:
             visited.add(state)
             for event in ("irq", "halt"):
                 await run(dut, op, event, state)
+
+
+@cocotb.test()
+async def zvvm_scalar_and_bf16_handoffs(dut: Any) -> None:
+    """Back-to-back tile I/O and format conversion under scalar result pressure."""
+    bench = Bench(dut)
+    c = Code(bench.s.boot)
+    width = ROWS * 4
+    trigger = SRC + 0x1000
+    bench.s.memory.update(enumerate(ROWS.to_bytes(4, "little"), trigger))
+    values = [1 + i % 7 for i in range(2 * ROWS)]
+    for i, value in enumerate(values):
+        bench.s.memory.update(enumerate(struct.pack("<f", value), SRC + i * 4))
+    c.put(
+        "start",
+        *li(1, MMIO),
+        *li(2, 0x6600),
+        csrw(CSR_MSTATUS, 2),
+        csrwi(CSR_FFLAGS, 0),
+        *li(9, SRC),
+        *li(14, trigger),
+        *li(11, DST),
+        addi(5, 0, ROWS),
+        addi(6, 0, 3),
+        slli(6, 6, 57),
+        addi(6, 6, 16),
+        vsetvli(3, 0, 16),  # e32, m1
+    )
+
+    def pressure(base: int, offset: int) -> list[int]:
+        # The first scalar load misses. Its return releases four products
+        # and a burst of paired ALU writes together. Compute the tile base
+        # and stride in that burst and check results from both ALU ports.
+        mul = 0x02000033 | (5 << 20) | (26 << 15)
+        add_base = 0x33 | (10 << 7) | (base << 15) | (27 << 20)
+        return [
+            load(26, 14, 0, 2),
+            *(mul | (rd << 7) for rd in (20, 21, 28, 29)),
+            *(addi(rd, 26, rd) for rd in range(15, 20)),
+            addi(22, 26, 11),
+            addi(23, 26, 19),
+            addi(24, 26, 37),
+            addi(25, 26, 41),
+            addi(12, 26, 1 - ROWS),
+            addi(27, 26, offset - ROWS),
+            add_base,
+        ]
+
+    for i in range(2):
+        c.put(
+            f"read{i}",
+            *pressure(9, i * width),
+            tile_word(False, False, 0, 1, 12, 10, 8 + i),
+        )
+    c.put(
+        "narrow",
+        vsetvli(3, 0, 8),  # e16, m1. Read both FP32 registers.
+        0x4A8E9057,  # vfncvtbf16.f.f.w v0, v8
+        0x4A8E9057 | (4 << 7),
+        vsetvli(3, 0, 19),  # e32, m8
+        enc_vmv_vx(8, 0),
+        vsetvl(5, 6),
+    )
+    c.put(
+        "multiply",
+        matrix_word("vfwmmacc.vv", 8, 0, 4),
+        *pressure(11, 0),
+        tile_word(True, False, 0, 1, 12, 10, 8),
+        vsetvli(3, 0, 8),
+        0x4A8E9057 | (16 << 7),  # v16 consumes the first two columns.
+        vsetvli(3, 0, 16),
+    )
+    for i in range(1, ROWS + 1):
+        c.put(
+            f"write{i}",
+            FENCE,
+            *pressure(11, i * width),
+            tile_word(True, False, 0, 1, 12, 10, 16 if i == ROWS else 8 + i),
+            FENCE,
+            cbo_flush(10),
+        )
+    c.put("first", FENCE, cbo_flush(11), FENCE)
+    for r in range(20, 26):
+        c.put(f"check{r}", store(r, 1, 0x40 + 8 * (r - 20), 3))
+    c.put("flags", csrr(4, CSR_FFLAGS), store(4, 1, 0x38, 3))
+    c.put("done", addi(7, 0, 1), store(7, 1, 8, 3), SPIN)
+    bench.s.program(c.words, c.base)
+    await bench.start()
+    pending = full = swaps = grants = 0
+    back = bench.cpu.u_tomasulo
+    fp = bench.unit.u_engine.u_fp_exec
+    for _ in range(20000):
+        pending += int(back.alu2_adapter_result_pending.value)
+        full += int(back.alu2_adapter_full.value)
+        swaps += int(fp.roll_swap.value)
+        grants += int(bench.unit.pop_mx_exec.value)
+        await bench.step()
+        if any(a == DONE for _, a, _ in bench.s.effects):
+            break
+    else:
+        raise AssertionError(bench.retired[-12:])
+    dut._log.info(
+        "ALU2 pending %d full %d FP swaps %d matrix grants %d",
+        pending,
+        full,
+        swaps,
+        grants,
+    )
+    if ROWS == 8 and int(fp.Rolling.value) and int(fp.LANES.value) == 4:
+        assert swaps >= 3
+    expected = [0, ROWS**2, ROWS**2, *(ROWS + k for k in (11, 19, 37, 41))]
+    for i, want in enumerate(expected):
+        got = [v for _, a, v in bench.s.effects if a == MMIO + 0x38 + 8 * i]
+        assert got == [want], (i, got, want)
+    # Small positive integers make both the dot sums and narrowing exact.
+    cols = [
+        struct.pack("<f", sum(values[2 * i + k] * values[2 * j + k] for k in (0, 1)))
+        for j in range(ROWS)
+        for i in range(ROWS)
+    ]
+    data = b"".join(cols) + b"".join(x[2:] for x in cols[: 2 * ROWS])
+    for i, want in enumerate(data):
+        assert bench.s.memory.get(DST + i) == want, (i, want)
+    assert grants == 1 and pending and full
