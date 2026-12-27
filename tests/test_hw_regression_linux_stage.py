@@ -3045,6 +3045,14 @@ def test_matrix_stages_follow_datapaths(mask: int) -> None:
         assert hw.stage_loader_extra(app, [], vlen=128) == ["--vlen", "128"]
 
 
+def test_scalar_width_disables_both_matrix_stages() -> None:
+    """Only a missing width may inherit the default or recorded vector width."""
+    stages = frozenset({"vec_matrix_test", "vec_tile_lsu_test"})
+    assert hw.unavailable_matrix_tests(0, None) == stages
+    assert hw.unavailable_matrix_tests(0, {"vlen": 256}) == stages
+    assert hw.unavailable_matrix_tests(None, {"vlen": 0}) == stages
+
+
 @pytest.mark.parametrize("stage", ["vec_matrix_test", "vec_tile_lsu_test"])
 def test_state_only_image_rejects_matrix_stage(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stage: str
