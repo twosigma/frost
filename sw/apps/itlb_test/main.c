@@ -831,12 +831,13 @@ int main(void)
      * straight to the M recording handler. ITLB_NO_CACHED_FETCH omits this
      * case for the fetch-fuzz build, which serves only low BRAM.
      *
-     * Thrashing runs 16.5 KiB of DDR instructions to evict the stub from
-     * L1I and the provider buffers. sfence.vma evicts its translation and
-     * performs a fence.i cache sync (store drain and L1I invalidation).
-     * With neither, the stub stays warm after the first iteration. Thrashing
-     * without sfence keeps its ITLB entry warm. ITLB_Z_L2_THRASH adds a
-     * 4 MiB store sweep to make it L2-cold (board only).
+     * Thrashing runs L1I_TEST_BYTES plus 512 bytes of DDR instructions to
+     * evict the stub from L1I and the provider buffers. sfence.vma evicts its
+     * translation and performs a fence.i cache sync (store drain and L1I
+     * invalidation). With neither, the stub stays warm after the first
+     * iteration. Thrashing without sfence keeps its ITLB entry warm.
+     * ITLB_Z_L2_THRASH adds a 4 MiB store sweep to make it L2-cold (board
+     * only).
      * The low-VA variants put the handler below 2 GiB, like static busybox,
      * so the return and the RAS prediction target different 4 GiB regions. */
 #ifdef ITLB_NO_CACHED_FETCH

@@ -2616,12 +2616,13 @@ The `32 and 64 KiB L1I` job runs in both tiers. The `ifread_test` and
 `smc_fencei_test` variants use `_l1i32` for VCU118 and `_l1i64` for X3.
 The X3 cases use the hardware reset sweep. Run
 `./scripts/frost.py cocotb l1i_set_test_l1i64_hw_sweep` to check all 512
-sets, a 48 KiB warm footprint, a five-line conflict at set 389 and two
-Sv39 aliases of physical set 426. The 32 KiB cases are
-`l1i_set_test_l1i32` and `l1i_set_test_l1i32_hw_sweep`. The unsuffixed
-programs retain the 16 KiB default. Unit Tests I checks the same board
-capacities with `frost_cache_l1i32` and `frost_cache_l1i64`, including
-hardware initialization and instruction invalidation.
+sets, a 48 KiB warm footprint, the data of a fourth line in each set, a
+five-line conflict at set 389 and two Sv39 aliases of physical set 426. The
+32 KiB cases are `l1i_set_test_l1i32` and `l1i_set_test_l1i32_hw_sweep`. The
+unsuffixed programs retain the 16 KiB default. Unit Tests I checks the same
+board capacities with `frost_cache_l1i32` and `frost_cache_l1i64`, including
+hardware initialization, instruction invalidation and the data of every L1I
+way.
 
 Block benches ignore this setting, and so do applications with a fixed
 layout, such as `opensbi_smoke`. In the DDR tier, pytest skips the programs

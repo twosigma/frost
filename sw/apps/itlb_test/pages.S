@@ -45,6 +45,11 @@
  *            reports a0 = 0 and a skipped window reports the next pair's marker
  */
 
+/* The target's L1I capacity in bytes, which sizes ddr_thrash. */
+#ifndef L1I_TEST_BYTES
+#define L1I_TEST_BYTES 16384
+#endif
+
     /* No linker relaxation: with it, .balign emits maximal NOP padding
      * that the linker later shrinks, which moves the location counter past
      * the .org offsets below. Every instruction here is a fixed encoding. */
@@ -222,10 +227,11 @@ itlb_page_t:
      *               0x3B4: the same, with the jalr at 0x3C0 (a line start, as
      *                      busybox ash's signal_handler returns)
      *   ddr_page_t  0x000 / 0x5E0 / 0x7E8: li a7, 139; ecall; zeros
-     *   ddr_thrash  16.5 KiB of straight-line nops and a ret: run from
-     *               M-mode at its physical address, it walks every L1I set
-     *               and overwrites the provider's 64-line direct store, so the
-     *               next fetch of ddr_page_t misses all the way to L2
+     *   ddr_thrash  straight-line nops and a ret, L1I_TEST_BYTES plus 512
+     *               bytes of them: run from M-mode at its physical address,
+     *               it walks every L1I set and overwrites the provider's
+     *               64-line direct store, so the next fetch of ddr_page_t
+     *               misses all the way to L2
      *   z_s_handler the S-mode "kernel": ecall from U with state 0 is the
      *               interrupted syscall: it writes a signal frame to the
      *               data page (SUM), points sepc at the handler and ra at
@@ -293,13 +299,6 @@ itlb_ddr_page_t:
     .word 0x08B00893            /* addi a7, zero, 139 (offset 0x7E8) */
     .word 0x00000073            /* ecall */
     .fill (0x1000 - (. - itlb_ddr_page_t)) / 4, 4, 0x00000000
-
-    .section .ddr_text.itlb_ddr_thrash, "ax", @progbits
-    .balign 64
-    .globl itlb_ddr_thrash
-itlb_ddr_thrash:
-    .fill 4224, 4, 0x00000013   /* 16.5 KiB of nops: every L1I set */
-    .word 0x00008067            /* ret */
 
     .section .ddr_text.itlb_ddr_z_s_handler, "ax", @progbits
     .balign 64
@@ -386,3 +385,13 @@ itlb_ddr_z_s_handler:
     csrr a1, scause
     ecall
     j    .
+
+    /* Last in .ddr_text: the run grows with the L1I, and main, in low BRAM,
+     * has to reach the symbols above. The run covers the whole L1I and 512
+     * bytes more, so it fetches at least four lines into every set. */
+    .section .ddr_text.itlb_ddr_thrash, "ax", @progbits
+    .balign 64
+    .globl itlb_ddr_thrash
+itlb_ddr_thrash:
+    .fill (L1I_TEST_BYTES + 512) / 4, 4, 0x00000013
+    .word 0x00008067            /* ret */
