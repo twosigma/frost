@@ -209,41 +209,43 @@ def test_dma_window_32bit_and_33bit_reject_alias_high_bits_and_overflow() -> Non
             )
             assert not rej.accepted
 
-        # Out-of-port-width high bit truncating to valid low address is rejected.
-        high_trunc = (1 << addr_width) | low_sentinel_addr
-        rej_high = contract.check_dma_transfer_contract(
-            aperture_base=base,
-            aperture_bytes=cap_2g,
-            addr_width=addr_width,
-            src=src,
-            dst=high_trunc,
-            status_addr=status,
-            length=32,
-        )
-        assert not rej_high.accepted
 
-        # Independent 64-bit addition overflow (dst + length wraps 64 bits) is rejected.
-        wrap_addr = (1 << 64) - 32
-        rej_wrap_dst = contract.check_dma_transfer_contract(
-            aperture_base=base,
-            aperture_bytes=cap_2g,
-            addr_width=addr_width,
-            src=src,
-            dst=wrap_addr,
-            status_addr=status,
-            length=64,
-        )
-        assert not rej_wrap_dst.accepted
-        rej_wrap_src = contract.check_dma_transfer_contract(
-            aperture_base=base,
-            aperture_bytes=cap_2g,
-            addr_width=addr_width,
-            src=wrap_addr,
-            dst=dst,
-            status_addr=status,
-            length=64,
-        )
-        assert not rej_wrap_src.accepted
+@pytest.mark.parametrize("register", ["src", "dst", "status_addr"])
+@pytest.mark.parametrize("width", [32, 33])
+def test_dma_port_width_rejects_an_address_inside_the_aperture(
+    register: str, width: int
+) -> None:
+    """Only the DMA port-width check rejects this in-range address."""
+    base = 0x8000_0000
+    addresses = {"src": base, "dst": base + 32, "status_addr": base + 64}
+    addresses[register] |= 1 << width
+    config = dict(aperture_base=base, aperture_bytes=(1 << width) + 256, length=32)
+
+    assert contract.check_dma_transfer_contract(
+        **config, **addresses, addr_width=width + 1
+    ).accepted
+    decision = contract.check_dma_transfer_contract(
+        **config, **addresses, addr_width=width
+    )
+    assert not decision.accepted
+    assert decision.reason == f"{register} exceeds DMA ADDR_WIDTH"
+
+
+@pytest.mark.parametrize("register", ["src", "dst"])
+def test_dma_end_check_rejects_u64_wrap_from_inside_the_aperture(register: str) -> None:
+    """Run the checked addition with a valid start at the end of a 64-bit aperture."""
+    limit = 1 << 64
+    base = limit - 256
+    addresses = {"src": base, "dst": base + 64, "status_addr": base + 128}
+    addresses[register] = limit - 32
+    config = dict(aperture_base=base, aperture_bytes=256, addr_width=64)
+
+    assert contract.check_dma_transfer_contract(
+        **config, **addresses, length=32
+    ).accepted
+    decision = contract.check_dma_transfer_contract(**config, **addresses, length=64)
+    assert not decision.accepted
+    assert decision.reason == f"{register} out of DMA aperture or overflows end"
 
 
 def test_rtl_sources_define_matching_svpbmt_and_dma_equations() -> None:
