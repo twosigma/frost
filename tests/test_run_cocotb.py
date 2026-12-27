@@ -6674,7 +6674,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "dispatch": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.dispatch.test_dispatch",
         hdl_toplevel_module="dispatch",
-        description="Instruction dispatch, branch pairing, operand resolution, and resource stalls",
+        description="Dispatch pairing, lookup-based operand values, and resource stalls",
+    ),
+    "dispatch_raw_int_rf": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.dispatch.test_dispatch",
+        hdl_toplevel_module="dispatch",
+        description="Dispatch pairing, raw integer register file operands, and resource stalls",
+        verilator_extra_args=("-GRAW_INT_RF_VALUES=1",),
+        extra_env=(("FROST_DISPATCH_RAW_INT_RF_VALUES", "1"),),
+        unit_shard="f",
     ),
     "branch_jump_unit": CocotbRunConfig(
         python_test_module="cocotb_tests.ex_stage.test_branch_jump_unit",
