@@ -4,9 +4,9 @@ These are historical notes on the two-lane checkpoint named below. Current
 executor behavior, including ordered sums and retired CSR tracking, is described
 in the [vector unit notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md).
 
-The two-lane implementation is retained. Full beat width is deferred: every FP
-pair improves, but extra element throughput does not remove the dominant memory
-and instruction costs.
+The two-lane measurements isolate element throughput from memory and
+instruction costs. The [lane guide](vector_fp_lanes.md) lists the supported
+lane counts and gives area measurements for each.
 
 ## Revisions, controls and validation
 
@@ -90,7 +90,7 @@ the two-lane checkpoint.
 ## Follow-up priorities
 
 These priorities follow from the two-lane profile. The accepted next sequence is
-[shared arithmetic, then instruction overlap](vector_fp_next.md).
+[floating-point instruction ownership](vector_fp_next.md).
 
 1. **Vector-memory item: reduce command/admission cost and overlap independent
    transfers.** This addresses the largest component in streamed kernels and
