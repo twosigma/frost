@@ -688,3 +688,36 @@ async def test_long_calibration_dip(dut: Any, phase: int) -> None:
     await board.boot()
     early, short, trace = await _calibration_trace(board, phase, 0, 20)
     assert not early and not short, trace
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+async def diagnostic_leds(dut: Any) -> None:
+    """Distinguish the four GPIO indications while reset and lock diverge."""
+    board = Board(dut)
+    await board.prepare()
+    assert int(dut.gpio_led.value) == 0b0001  # lock only
+    # Seed two reachable counter states to cross both heartbeat boundaries
+    # without waiting for a complete period. Check the pin after each edge.
+    for boundary in (1 << 26, 1 << 27):
+        dut.heartbeat_cnt_q.value = boundary - 2
+        for offset in (-1, 0, 1):
+            await board.tick()
+            heartbeat = ((boundary + offset) >> 26) & 1
+            assert int(dut.gpio_led.value) == 1 | (heartbeat << 2)
+    await board.sweep(pause_at_done=True)
+    # DONE precedes the release hold and survives calibration loss.
+    assert int(dut.gpio_led.value) == 0b0011
+    dut.heartbeat_cnt_q.value = (1 << 26) - 1
+    await board.tick()
+    assert int(dut.gpio_led.value) == 0b0111
+    # Button assertion clears DONE immediately. Only loss of lock clears
+    # the heartbeat while the clocks are stopped.
+    await board.pins(1, 1, 0)
+    assert int(dut.gpio_led.value) == 0b1101
+    await board.pins(1, 0, 0)
+    assert int(dut.gpio_led.value) == 0b1000
+    await board.pins(0, 0, 0)
+    assert int(dut.gpio_led.value) == 0
+    await board.release_controller()
+    await board.sweep()
+    assert int(dut.gpio_led.value) == 0b0011

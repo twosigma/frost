@@ -18,14 +18,16 @@ Vector memory instructions are allocated in program order (ROB tags are the
 low bits of a sequence number), commit oldest first, are flushed (all
 unretired ones, or those younger than a flush point), complete only after
 they retire (including that edge), and get their range once. Independent
-head and memory completions may release two entries together. Flush removals remain live for one
-extra cycle; they cannot retire or release a retired entry's ordering hold.
-Every cycle the bench compares the
-table's view, its allocation index and full flag, the generations and the
-registered "no live retired entry" term with the model.
+head and memory completions may release two entries together. Flush removals
+remain live for one extra cycle. They cannot retire or release a retired
+entry's ordering hold. The random test compares the table view, allocation
+index, full flag, generations and registered quiet signal with the model.
+Directed cases cover ordered retirement, pair release with and without a
+coincident flush, generation wrap and reset with pending work.
 """
 
 import random
+from itertools import combinations, product
 from typing import Any
 
 import cocotb
@@ -181,158 +183,213 @@ async def test_vec_vmt_random(dut: Any) -> None:
     assert min(stats.values()) > 50, "traffic too thin"
 
 
+def _live(dut: Any) -> int:
+    ent_w = len(dut.o_view) // VMT
+    view = int(dut.o_view.value)
+    return sum(((view >> (ent_w * (t + 1) - 1)) & 1) << t for t in range(VMT))
+
+
+async def _tick(dut: Any, **values: int) -> None:
+    await FallingEdge(dut.i_clk)
+    for name, value in values.items():
+        getattr(dut, name).value = value
+    await RisingEdge(dut.i_clk)
+    await ReadOnly()
+
+
+async def _reset(dut: Any) -> None:
+    await _tick(
+        dut,
+        i_rst=1,
+        i_alloc_valid=0,
+        i_alloc_tag=0,
+        i_commit_valid=0,
+        i_commit_tag=0,
+        i_flush_all=0,
+        i_flush_en=0,
+        i_flush_tag=0,
+        i_head_tag=0,
+        i_range_valid=0,
+        i_range_idx=0,
+        i_range_seg0=0,
+        i_range_seg1=0,
+        i_done_mask=0,
+    )
+    await _tick(dut, i_rst=0)
+
+
 @cocotb.test()
 async def test_flush_retirement_and_reuse(dut: Any) -> None:
     """Flush cleanup cannot release retired work or kill a reused entry."""
     Clock(dut.i_clk, 10, unit="ns").start()
-    ent_w = len(dut.o_view) // VMT
-
-    def live() -> int:
-        view = int(dut.o_view.value)
-        return sum(((view >> (ent_w * t + ent_w - 1)) & 1) << t for t in range(VMT))
-
-    async def tick(**values: int) -> None:
-        await FallingEdge(dut.i_clk)
-        for name, value in values.items():
-            getattr(dut, name).value = value
-        await RisingEdge(dut.i_clk)
-        await ReadOnly()
-
-    await tick(
-        **{
-            name: 0
-            for name in (
-                "i_alloc_valid",
-                "i_alloc_tag",
-                "i_commit_valid",
-                "i_commit_tag",
-                "i_flush_all",
-                "i_flush_en",
-                "i_flush_tag",
-                "i_head_tag",
-                "i_range_valid",
-                "i_range_idx",
-                "i_range_seg0",
-                "i_range_seg1",
-                "i_done_mask",
-            )
-        },
-        i_rst=1,
-    )
-    await tick(i_rst=0)
+    await _reset(dut)
     for tag in (4, 5, 6):
-        await tick(i_alloc_valid=1, i_alloc_tag=tag, i_head_tag=4)
-    assert live() == 7
+        await _tick(dut, i_alloc_valid=1, i_alloc_tag=tag, i_head_tag=4)
+    assert _live(dut) == 7
     # Retirement wins on the flush edge, and quiet falls on that same edge.
-    await tick(i_alloc_valid=0, i_commit_valid=1, i_commit_tag=4, i_flush_all=1)
-    assert live() == 7, "flush cleanup must wait for its local register"
+    await _tick(dut, i_alloc_valid=0, i_commit_valid=1, i_commit_tag=4, i_flush_all=1)
+    assert _live(dut) == 7, "flush cleanup must wait for its local register"
     assert int(dut.o_quiet_q.value) == 0
     # The first recovery allocation uses the pre-edge free index, not a
     # pending removal. The head can move without changing the sampled mask.
-    await tick(
-        i_flush_all=0, i_commit_valid=0, i_head_tag=20, i_alloc_valid=1, i_alloc_tag=20
+    await _tick(
+        dut,
+        i_flush_all=0,
+        i_commit_valid=0,
+        i_head_tag=20,
+        i_alloc_valid=1,
+        i_alloc_tag=20,
     )
-    assert live() == 9 and int(dut.o_quiet_q.value) == 0
-    await tick(i_alloc_tag=21)
-    assert live() == 11, "a pending flush must not kill a reused index"
-    await tick(i_alloc_valid=0, i_flush_en=1, i_flush_tag=20)
-    assert live() == 11
-    await tick(i_flush_en=0, i_head_tag=21)
-    assert live() == 9
+    assert _live(dut) == 9 and int(dut.o_quiet_q.value) == 0
+    await _tick(dut, i_alloc_tag=21)
+    assert _live(dut) == 11, "a pending flush must not kill a reused index"
+    await _tick(dut, i_alloc_valid=0, i_flush_en=1, i_flush_tag=20)
+    assert _live(dut) == 11
+    await _tick(dut, i_flush_en=0, i_head_tag=21)
+    assert _live(dut) == 9
     # Full flushes on consecutive cycles remove only unretired work; the
     # live retired entry keeps quiet low until its completion edge.
-    await tick(i_flush_all=1)
-    await tick(i_flush_all=1)
-    assert live() == 1 and int(dut.o_quiet_q.value) == 0
-    await tick(i_flush_all=0, i_done_mask=1)
-    assert live() == 0 and int(dut.o_quiet_q.value) == 1
-    await tick(i_done_mask=0, i_alloc_valid=1, i_alloc_tag=21)
-    await tick(i_alloc_valid=0)
-    assert live() == 1
+    await _tick(dut, i_flush_all=1)
+    await _tick(dut, i_flush_all=1)
+    assert _live(dut) == 1 and int(dut.o_quiet_q.value) == 0
+    await _tick(dut, i_flush_all=0, i_done_mask=1)
+    assert _live(dut) == 0 and int(dut.o_quiet_q.value) == 1
+    await _tick(dut, i_done_mask=0, i_alloc_valid=1, i_alloc_tag=21)
+    await _tick(dut, i_alloc_valid=0)
+    assert _live(dut) == 1
     # Neither a trap's nor an interrupt's full flush creates a quiet pulse
     # before retired memory completes; an unretired entry never affects it.
-    await tick(i_flush_all=1)
-    assert live() == 1 and int(dut.o_quiet_q.value) == 1
-    await tick(i_flush_all=0)
-    assert live() == 0 and int(dut.o_quiet_q.value) == 1
+    await _tick(dut, i_flush_all=1)
+    assert _live(dut) == 1 and int(dut.o_quiet_q.value) == 1
+    await _tick(dut, i_flush_all=0)
+    assert _live(dut) == 0 and int(dut.o_quiet_q.value) == 1
     await Timer(1, unit="ns")
+
+
+async def _retire(
+    dut: Any, tag: int, slot: int, *, done: int = 0, flush: int = 0
+) -> None:
+    """Supply a fresh range at the head before retiring the instruction."""
+    ent_w = len(dut.o_view) // VMT
+    seg_w = len(dut.i_range_seg0)
+    known = 1 << (slot * ent_w + 2 * seg_w)
+    assert not int(dut.o_view.value) & known, (tag, slot)
+    await _tick(
+        dut,
+        i_alloc_valid=0,
+        i_head_tag=tag,
+        i_commit_valid=0,
+        i_done_mask=0,
+        i_range_valid=1,
+        i_range_idx=slot,
+        i_range_seg0=1 << (seg_w - 1),
+    )
+    assert int(dut.o_view.value) & known, (tag, slot)
+    await _tick(
+        dut,
+        i_range_valid=0,
+        i_commit_valid=1,
+        i_commit_tag=tag,
+        i_done_mask=done,
+        i_flush_all=flush,
+    )
 
 
 @cocotb.test()
 async def test_completion_pairs_and_generations(dut: Any) -> None:
-    """All six distinct pairs survive commit/flush and leave allocation pre-edge."""
-    from itertools import combinations
-
+    """Complete each pair at retirement, both normally and under flush."""
     Clock(dut.i_clk, 10, unit="ns").start()
-    ent_w = len(dut.o_view) // VMT
-
-    def live() -> int:
-        view = int(dut.o_view.value)
-        return sum(((view >> (ent_w * t + ent_w - 1)) & 1) << t for t in range(VMT))
-
-    async def tick(**values: int) -> None:
-        await FallingEdge(dut.i_clk)
-        for name, value in values.items():
-            getattr(dut, name).value = value
-        await RisingEdge(dut.i_clk)
-        await ReadOnly()
-
-    for a, b in combinations(range(VMT), 2):
-        await tick(
-            i_rst=1,
-            i_alloc_valid=0,
-            i_alloc_tag=0,
-            i_commit_valid=0,
-            i_commit_tag=0,
-            i_flush_all=0,
-            i_flush_en=0,
-            i_flush_tag=0,
-            i_head_tag=0,
-            i_range_valid=0,
-            i_range_idx=0,
-            i_range_seg0=0,
-            i_range_seg1=0,
-            i_done_mask=0,
-        )
-        await tick(i_rst=0)
+    full = (1 << VMT) - 1
+    for (a, b), flush in product(combinations(range(VMT), 2), (0, 1)):
+        await _reset(dut)
         for tag in range(VMT):
-            await tick(i_alloc_valid=1, i_alloc_tag=tag)
+            await _tick(dut, i_alloc_valid=1, i_alloc_tag=tag)
         assert int(dut.o_full.value)
-        # Retire all but b, then complete a and b on b's retirement/flush edge.
+        assert int(dut.o_gen.value) == 0x55  # One allocation per slot.
+
+        # Retire in order. Free b and reuse it for the youngest instruction
+        # so every pair can complete on b's retirement edge.
         for tag in range(VMT):
-            if tag != b:
-                await tick(i_alloc_valid=0, i_commit_valid=1, i_commit_tag=tag)
+            await _retire(dut, tag, tag, done=(1 << b) if tag == b else 0)
+        assert _live(dut) == full ^ (1 << b)
+        assert int(dut.o_alloc_idx.value) == b
+        await _tick(
+            dut,
+            i_commit_valid=0,
+            i_done_mask=0,
+            i_head_tag=VMT,
+            i_alloc_valid=1,
+            i_alloc_tag=VMT,
+        )
+        assert int(dut.o_full.value)
+        generations = 0x55 + (1 << (2 * b))
+        assert int(dut.o_gen.value) == generations
         mask = (1 << a) | (1 << b)
-        await tick(i_commit_tag=b, i_done_mask=mask, i_flush_all=1)
-        assert live() == 15 ^ mask
+        await _retire(dut, VMT, b, done=mask, flush=flush)
+        assert _live(dut) == full ^ mask
         assert not int(dut.o_quiet_q.value)
-        assert int(dut.o_alloc_idx.value) == min(a, b)
-        # Reuse follows the invalid cycle; a sampled flush must not kill it.
-        await tick(
+        assert int(dut.o_alloc_idx.value) == a
+        # Reuse follows the invalid cycle. A sampled flush must not kill it.
+        await _tick(
+            dut,
             i_commit_valid=0,
             i_flush_all=0,
-            i_done_mask=15 ^ mask,
+            i_done_mask=full ^ mask,
             i_alloc_valid=1,
-            i_alloc_tag=9,
+            i_head_tag=VMT + 1,
+            i_alloc_tag=VMT + 1,
         )
-        assert live() == 1 << min(a, b)
+        generations += 1 << (2 * a)
+        assert int(dut.o_gen.value) == generations
+        assert _live(dut) == 1 << a
         assert int(dut.o_quiet_q.value)
-        await tick(i_alloc_valid=0, i_done_mask=0)
-        assert live() == 1 << min(a, b)
-        await tick(i_commit_valid=1, i_commit_tag=9, i_done_mask=1 << min(a, b))
-        assert live() == 0
-        await tick(i_commit_valid=0, i_done_mask=0)
-        # Allocation generation wraps while the old owner stays dead.
-        for count in range(1, 6):
-            previous = int(dut.o_gen.value) & 3
-            await tick(i_alloc_valid=1, i_alloc_tag=count + 10)
-            assert int(dut.o_gen.value) & 3 == (previous + 1) % 4
-            assert live() == 1
-            await tick(
-                i_alloc_valid=0,
-                i_commit_valid=1,
-                i_commit_tag=count + 10,
-                i_done_mask=1,
-            )
-            assert live() == 0 and int(dut.o_quiet_q.value)
-            await tick(i_commit_valid=0, i_done_mask=0)
+        await _tick(dut, i_alloc_valid=0, i_done_mask=0)
+        assert _live(dut) == 1 << a
+        await _retire(dut, VMT + 1, a, done=1 << a)
+        assert _live(dut) == 0
+        await _tick(dut, i_commit_valid=0, i_done_mask=0)
+        # Compute wrap from allocation history, including the untouched slots.
+        for tag in range(VMT + 2, VMT + 7):
+            await _tick(dut, i_alloc_valid=1, i_alloc_tag=tag, i_head_tag=tag)
+            generations = (generations & ~3) | ((generations + 1) & 3)
+            assert int(dut.o_gen.value) == generations
+            assert _live(dut) == 1
+            await _retire(dut, tag, 0, done=1)
+            assert _live(dut) == 0 and int(dut.o_quiet_q.value)
+            await _tick(dut, i_commit_valid=0, i_done_mask=0)
+
+
+@cocotb.test()
+async def test_reset_with_pending_work(dut: Any) -> None:
+    """A single reset edge clears a retired owner and pending flushes."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    await _reset(dut)
+    tags = 1 << len(dut.i_alloc_tag)
+    oldest = tags - 2
+    for offset in range(VMT):
+        await _tick(
+            dut,
+            i_alloc_valid=1,
+            i_alloc_tag=(oldest + offset) % tags,
+            i_head_tag=oldest,
+        )
+    await _retire(dut, oldest, 0)
+    await _tick(
+        dut, i_range_valid=0, i_commit_valid=0, i_head_tag=oldest + 1, i_flush_all=1
+    )
+    assert _live(dut) == (1 << VMT) - 1
+    assert int(dut.o_full.value) and not int(dut.o_quiet_q.value)
+    assert int(dut.o_gen.value) == 0x55
+    await _tick(dut, i_rst=1, i_flush_all=0)
+    assert _live(dut) == 0 and not int(dut.o_full.value)
+    assert int(dut.o_quiet_q.value) and int(dut.o_gen.value) == 0
+    assert int(dut.o_alloc_idx.value) == 0
+
+    await _tick(dut, i_rst=0, i_alloc_valid=1, i_alloc_tag=0, i_head_tag=0)
+    assert _live(dut) == 1 and int(dut.o_gen.value) == 1
+    known = 1 << (2 * len(dut.i_range_seg0))
+    assert not int(dut.o_view.value) & known
+    await _tick(dut, i_alloc_valid=0)
+    assert _live(dut) == 1 and int(dut.o_quiet_q.value)
+    await _retire(dut, 0, 0, done=1)
+    assert _live(dut) == 0 and int(dut.o_quiet_q.value)
