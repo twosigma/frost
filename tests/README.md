@@ -639,7 +639,9 @@ Two benches stay outside ordinary CI and each runs one named test:
   doorbell order. The default selection is bounded.
   `FROST_RVA23_EDGES_FULL=1` selects 38 pages with 988 parcel races and 50
   blocks with 800 block operations. Races in which the writer missed the fetch
-  window are binned and reported separately.
+  window are binned and reported separately. The fast tests compare each
+  selection with the expected page and block sets, every parcel and block
+  operation at each offset, and both doorbell directions at both ends.
 - `./scripts/frost.py cocotb rva23_alias_device` runs one S-mode program on
   `platform_top` with external DDR. A dirty cached store followed by an NC
   alias read of the same line must return the stored doubleword. Two cold alias
