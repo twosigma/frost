@@ -6286,6 +6286,7 @@ both limits). A timeout leaves the task unresolved.
 | --- | --- |
 | `bf16_decode_equiv` | Both decoders, all words, independent intervals at three vector lengths, local and registered dispatch, CPU allocation through trap or retirement |
 | `bf16_off_equiv` | Baseline instruction and restart tables, scalar engine and two-lane executor. A list of legal scalar format-H encodings excludes the Zfh and Zfa words that the frozen decoder rejects. Reserved H words and disabled BF16 conversions remain in the decoder legality comparison. For `xperm4` and `xperm8` the decoder check requires the frozen copy to reject the word and the current copy to select the matching XPERM operation. Scalar engine starts exclude XPERM and the accelerated finite FP-to-integer and normal-range FP-to-FP conversions, while retaining special operands, `FCVTMOD.W.D` and subnormal conversions. Each enabled profile excludes its legal BF16 additions on offers, prepared candidates and starts. The explicit off profile sets all four BF16 switches to zero, and `absent` uses the defaults. The frozen executor comparison excludes divide and square root because the reference consumes the first returning lane. The inductions pair shared registers and check the baseline return stage against the preceding lane return. |
+| `bf16_off_control` | Registered two-lane tag head, queue pointers and empty split-return buffer under non-iterative offers |
 | `bf16_convert_equiv` | Exact widening, independent precision and tininess rounding, low-bit residue classes, default (`EXTRA_PIPE = 4`) and zero-pad (`EXTRA_PIPE = 0`) standalone converters, scalar boxing, 4-cycle scalar latency and cancellation on kill with both scalar engine specializations |
 | `bf16_mac_equiv` | BF16 multiply-adds on the lane's direct path: operands, result, flags, fixed latency and contention with the older widening path |
 | `bf16_mac_pipe` | A single-precision multiply-add's answer from the lane's pipeline depends only on its own operands and rounding mode, whatever single- and double-precision operations surround it |
@@ -6429,9 +6430,29 @@ The owner safety checks use the original free inputs throughout.
 
 The frozen executor in `bf16_off_equiv` pops a beat on the first return.
 Its comparison excludes iterative divide and square root because these
-operations permit split returns. This local target also predates the
-registered FIFO head and the current snapshot schedule. Its state pairing
-requires a matching reference before it can establish executor equivalence.
+operations permit split returns. The shared assertions in
+`bf16_tag_checks.svh` follow this exclusion through decode, check the
+empty iterative return buffer and relate the registered head to the
+tag array while the FIFO is nonempty. Check the registered presence and
+room bits against the count, and forwarding against both presence and
+context availability.
+
+The local `bf16_off_control:prove` checks these eleven assertions on the
+two-lane executor with the same default feature settings. It requires
+only the first reset. Every non-iterative offer can enter, even while
+busy. The 24-frame `cover` asks for a launch into an empty queue and a
+return with more than one tag present. Induction took 48.629 CPU seconds.
+The two witnesses fired at steps 6 and 10 in 203.391 CPU seconds. They
+concern the executor interface and give no guarantee of an issue by the CPU.
+
+The full comparison still requires a matching reference schedule.
+An unmasked FP32 add can issue directly from the snapshot while the
+frozen executor still needs a separate extraction clock. The frozen
+executor also registers the lane results for an extra clock before
+packing them. The same-clock comparison of launches and writes is
+therefore not a valid equivalence claim for this pair of executors.
+The original checks remain available for diagnosis.
+
 Other offers enter whenever the baseline is ready, bypassing CPU restart legality. For example, a reduction with
 nonzero `vstart` can skip the initial accumulator load and expose independent
 uninitialized values at the serial lane comparison. Consider the dispatch
