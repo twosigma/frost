@@ -7330,6 +7330,10 @@ time; board reset during the clock stop blocks unsampled strobes, while a
 staged write to the instruction copy whose strobe was already sampled before
 the stop can still complete on the first returning CPU/4 edge while reset
 holds the CPU.
+The bench reads the command address while the core runs and while it is held.
+It stalls and then accepts the AXI read response in both cases and checks
+that the image-load reset state stays the same. The loader currently returns
+zero on reads.
 Three more loader cases run with both orders of the BRAM controller: strobes
 after it accepts a write, and strobes before that, as in the generated core. A
 write without byte enables directly behind the release command must keep the
