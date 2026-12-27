@@ -78,6 +78,8 @@ CACHE_BUILD_FILES = (
     "tests/ci_sim_models.py",
     "tests/coverage_toggle.py",
     "tests/coverage_toggle.json",
+)
+CACHE_NATIVE_RUNNER_FILES = (
     "tests/native_benchmark_runner.py",
     "tests/native_result.py",
 )
@@ -1445,6 +1447,10 @@ def verilator_cache_inputs(
         walk(repo / "tests/fixtures", suffix_filter=SOURCE_SUFFIXES)
 
     build_files = list(CACHE_BUILD_FILES)
+    # The Cocotb producer runs Make with a normalized configuration. Only
+    # native producers load these Python runners, directly or via the RVV CLI.
+    if not models or any("native" in model or "vlen" in model for model in models):
+        build_files.extend(CACHE_NATIVE_RUNNER_FILES)
     if any("native" in model for model in models):
         build_files.extend(CACHE_NATIVE_BUILD_FILES)
     # Only the generated-vector model builder invokes the RVV suite's CLI.
