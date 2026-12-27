@@ -2213,6 +2213,111 @@ async def test_superpage_beats_take_the_leaf_type(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_segment_device_replay(dut: Any) -> None:
+    """Distinguish a failed precheck from an error after a device transfer."""
+    store_word = 0x22056427  # vsseg2e32.v v8,(a0)
+    ff_word = 0x23056407  # vlseg2e32ff.v v8,(a0)
+    for store, word in ((1, store_word), (0, ff_word)):
+        # Field zero maps to a device. A walk fault or missing permission
+        # on field one must prevent even the first device request.
+        for denied in (
+            {"fault_kind": 2},
+            {"perm_w": 0} if store else {"perm_r": 0, "perm_w": 0, "perm_x": 1},
+        ):
+            run = await _uncached_case(
+                dut,
+                insn=word,
+                base=0x400FFC,
+                vl=1,
+                eew_log2=2,
+                store=store,
+                translate=1,
+                page_map={0x400: {"ppn": 0x40024}, 0x401: {"ppn": 0x40025, **denied}},
+            )
+            assert not run["unc_beats"] and not run["cached_descs"], run
+            assert run["walks"] == [0x400, 0x401]
+            assert run["exc"] == (15 if store else 13, 0x401000, 1, 0), run
+
+        # Both fields have the same alignment. Only the second touches
+        # a device page here. The first, cached field must also stay idle.
+        run = await _uncached_case(
+            dut,
+            insn=word,
+            base=0x400FFA,
+            vl=1,
+            eew_log2=2,
+            store=store,
+            translate=1,
+            page_map={0x400: {"ppn": 0x83000}, 0x401: {"ppn": 0x40024}},
+        )
+        assert not run["unc_beats"] and not run["cached_descs"], run
+        assert run["walks"] == [0x400, 0x401]
+        assert run["exc"] == (6 if store else 4, 0x400FFA, 1, 0), run
+
+    # Model an external AXI4-Lite FIFO followed by a register that fails
+    # once. Each invocation starts from the supplied architectural state.
+    # An accepted field remains observable across those invocations.
+    fifo = 0x40024008
+
+    async def push(start: int, error: int | None) -> dict[str, Any]:
+        return await _uncached_case(
+            dut,
+            insn=store_word,
+            base=fifo,
+            vl=1,
+            vstart=start,
+            eew_log2=2,
+            store=1,
+            store_vregs={8: 0x11223344, 9: 0x55667788},
+            bus_err_beat=error,
+        )
+
+    first = await push(0, 1)
+    assert first["exc"] == (7, fifo + 4, 1, 0), first
+    retry = await push(first["exc"][3], None)
+    assert retry["exc"] is None and retry["freed"], retry
+    for attempt in (first, retry):
+        beats = attempt["unc_beats"]
+        assert [b["addr"] for b in beats] == [fifo, fifo + 4]
+        assert beats[0]["wstrb"] == 0x0F
+        assert beats[0]["wdata"] & 0xFFFFFFFF == 0x11223344
+
+    # Segment one pops the FIFO before the next field returns an error.
+    # Continuing from the trimmed length reads the same address again.
+    popped: list[int] = []
+
+    def read(addr: int, _beat: int) -> int:
+        if addr == fifo:
+            popped.append(addr)
+            return len(popped)
+        return 0
+
+    ff = await _uncached_case(
+        dut,
+        insn=ff_word,
+        base=fifo - 8,
+        vl=2,
+        eew_log2=2,
+        store=0,
+        bus_err_beat=3,
+        read_fn=read,
+    )
+    assert ff["exc"] is None and ff["vl_trim"] == 1 and ff["freed"], ff
+    assert popped == [fifo]
+    rest = await _uncached_case(
+        dut,
+        insn=ff_word,
+        base=fifo - 8 + 8 * ff["vl_trim"],
+        vl=2 - ff["vl_trim"],
+        eew_log2=2,
+        store=0,
+        read_fn=read,
+    )
+    assert rest["exc"] is None and rest["vl_trim"] is None and rest["freed"], rest
+    assert popped == [fifo, fifo]
+
+
+@cocotb.test()
 async def test_uncached_faults_svpbmt_and_irq(dut: Any) -> None:
     """Alignment, PMA, Svpbmt, bus-error, FoF trim, and mid-run IRQ on uncached ops."""
     vle32 = (1 << 25) | (10 << 15) | (6 << 12) | (8 << 7) | 0x07
