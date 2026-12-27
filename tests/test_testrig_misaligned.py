@@ -23,7 +23,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -173,15 +172,10 @@ def test_sail_executes_misaligned_trace_set(tmp_path: Path) -> None:
         stderr=subprocess.DEVNULL,
     )
     try:
-        sock = None
-        for _ in range(40):
-            try:
-                sock = socket.create_connection(("127.0.0.1", port), timeout=2.0)
-                break
-            except OSError:
-                time.sleep(0.05)
-        assert sock is not None, "Sail did not open RVFI-DII socket"
-        with sock:
+        test_testrig.wait_for_sail_listener(proc, port)
+        with socket.create_connection(
+            ("127.0.0.1", port), timeout=test_testrig.DII_TEST_TIMEOUT_S
+        ) as sock:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             reader = rvfi_dii.PacketReader(sock)
             sock.sendall(rvfi_dii.DiiPacket(rvfi_dii.VERSION_QUERY_WORD, 1, 0).encode())
@@ -244,7 +238,7 @@ def test_sail_executes_misaligned_trace_set(tmp_path: Path) -> None:
             assert trap_counts["05_region_misaligned_and_access_traps.S"] >= 60
     finally:
         proc.terminate()
-        proc.wait(timeout=5)
+        proc.wait(timeout=test_testrig.DII_TEST_TIMEOUT_S)
 
 
 def test_ci_scalar_testrig_runs_misaligned_trace_set() -> None:

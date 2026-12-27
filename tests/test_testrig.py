@@ -219,6 +219,43 @@ def free_ports() -> tuple[int, int]:
         return sail.getsockname()[1], frost.getsockname()[1]
 
 
+DII_TEST_TIMEOUT_S = 60
+
+
+def wait_for_sail_listener(process: subprocess.Popen[Any], port: int) -> None:
+    """Wait for Sail's own listening socket without consuming its only connection."""
+    proc = Path("/proc") / str(process.pid)
+    deadline = time.monotonic() + DII_TEST_TIMEOUT_S
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(
+                f"Sail exited with status {process.returncode} before listening"
+            )
+        sockets: set[str] = set()
+        try:
+            for table in ("tcp", "tcp6"):
+                path = proc / "net" / table
+                if path.exists():
+                    for row in path.read_text().splitlines()[1:]:
+                        fields = row.split()
+                        if (
+                            fields[3] == "0A"
+                            and int(fields[1].rsplit(":", 1)[1], 16) == port
+                        ):
+                            sockets.add(f"socket:[{fields[9]}]")
+            if sockets:
+                for descriptor in (proc / "fd").iterdir():
+                    try:
+                        if os.readlink(descriptor) in sockets:
+                            return
+                    except FileNotFoundError:
+                        continue
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+        time.sleep(0.01)
+    raise TimeoutError(f"Sail did not listen on RVFI-DII port {port}")
+
+
 def tool_path(name: str, environment_variable: str) -> str:
     """Return a tool's path from the environment or PATH."""
     return os.environ.get(environment_variable, name)
