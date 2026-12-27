@@ -43,7 +43,7 @@ from .reorder_buffer_model import (
     REORDER_BUFFER_DEPTH,
     MASK64,
 )
-from .reorder_buffer_interface import ReorderBufferInterface
+from .reorder_buffer_interface import ReorderBufferInterface, unpack_commit
 from .reorder_buffer_monitors import (
     CommitMonitor,
     StatusMonitor,
@@ -57,6 +57,7 @@ from .reorder_buffer_monitors import (
 CLOCK_PERIOD_NS = 10
 RESET_CYCLES = 5
 RS_INT = 0
+RS_MUL = 1
 RS_MEM = 2
 RS_FP = 3
 PRIV_U = 0
@@ -2213,6 +2214,149 @@ async def test_nontranslation_csrs_do_not_wait_for_sq(dut: Any) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(scenario=["fault_lane0", "fault_lane1", "redirect", "reset"])
+async def test_two_lane_recovery_at_wrap(dut: Any, scenario: str) -> None:
+    """A memory fault beside a result is precise only on the surviving path."""
+    port, _ = await setup_test(dut)
+    pc = 0xFFFF_FFFF_8000_0000
+    fault_address = 0xFFFF_FFC0_0000_2000
+    product = (0xF123_4567_89AB_CDEF * 13) & MASK64
+    branch = scenario == "redirect"
+    reset = scenario == "reset"
+
+    async def edge(*expected: tuple[int, int, int]) -> None:
+        """Check both the retiring edge and the following registered packets."""
+        await RisingEdge(port.clock)
+        packets = (port.read_commit(), port.read_commit_2())
+        assert bool(dut.o_commit_valid_raw.value) == bool(expected)
+        assert port.commit_2_valid_raw == (len(expected) == 2)
+        for index, packet in enumerate(packets):
+            assert packet["valid"] == (index < len(expected)), (scenario, packet)
+            if packet["valid"]:
+                tag, address, value = expected[index]
+                assert (packet["tag"], packet["pc"]) == (tag, address)
+                if branch and address == pc + 4:
+                    assert packet["is_branch"] and packet["misprediction"]
+                    assert packet["early_recovered"] and packet["redirect_pc"] == target
+                    assert not dut.o_commit_misprediction_raw.value
+                else:
+                    assert packet["dest_valid"] and packet["dest_reg"] == 9
+                    assert packet["value"] == value
+        await FallingEdge(port.clock)
+        for packet, bus in zip(packets, (dut.o_commit, dut.o_commit_2), strict=True):
+            registered = unpack_commit(int(bus.value))
+            assert registered["valid"] == packet["valid"]
+            if packet["valid"]:
+                assert registered == packet
+        port.clear_cdb_writes()
+
+    # Advance the head to 31 with a stream of same-register writes. Complete
+    # pairs in reverse lane order, then leave one entry to retire alone.
+    for tag in range(0, 30, 2):
+        base = pc - 4 * (31 - tag)
+        await drive_dual_alloc(
+            port,
+            make_simple_alloc_request(base, 9),
+            make_simple_alloc_request(base + 4, 9),
+        )
+        await port.step()
+        port.drive_cdb_write(CDBWrite(tag + 1, tag + 101))
+        port.drive_cdb_write_2(CDBWrite(tag, tag + 100))
+        await edge((tag, base, tag + 100), (tag + 1, base + 4, tag + 101))
+    assert await drive_single_alloc(port, make_simple_alloc_request(pc - 4, 9)) == 30
+    await port.step()
+    port.drive_cdb_write(CDBWrite(30, 130))
+    await edge((30, pc - 4, 130))
+    assert port.empty and port.head_tag == 31
+
+    # MUL beats MEM and MEM beats ALU. Select the peer so a real arbiter
+    # can put the fault in each of the two lane positions.
+    fault_first = scenario == "fault_lane0"
+    first = make_simple_alloc_request(pc, 9)
+    first.rs_type = RS_INT if fault_first else RS_MUL
+    result = 0x8000_0000_0000_0001 if fault_first else product
+    target = pc + 0x100
+    fault_tag = 1 if branch else 0
+    fault = make_simple_alloc_request(pc + 4 * (fault_tag + 1), 9)
+    fault.rs_type = RS_MEM
+    if branch:
+        port.drive_checkpoint(0)
+    _, second = await drive_dual_alloc(
+        port,
+        first,
+        make_branch_request(pc + 4, branch_target=target) if branch else fault,
+    )
+    port.clear_checkpoint()
+    assert second == (True, 0, False)
+    await drive_dual_alloc(
+        port,
+        fault if branch else make_simple_alloc_request(pc + 8, 9),
+        make_simple_alloc_request(pc + 12, 9),
+    )
+    await edge()
+    if branch:
+        port.drive_branch_update(BranchUpdate(0, True, target, mispredicted=True))
+    else:
+        port.drive_cdb_write(CDBWrite(1, 0xBAD1))
+        port.drive_cdb_write_2(CDBWrite(2, 0xBAD2))
+    await edge()
+    port.clear_branch_update()
+    success = CDBWrite(31, result)
+    failure = CDBWrite(fault_tag, fault_address, exception=True, exc_cause=13)
+    port.drive_cdb_write(failure if fault_first else success)
+    port.drive_cdb_write_2(success if fault_first else failure)
+    if branch:
+        # Restore first, then cut the ROB while a wrong-path ALU completes.
+        dut.i_early_recovery_en.value = 1
+        dut.i_early_recovery_tag.value = 0
+        await edge()
+        dut.i_early_recovery_en.value = 0
+        port.drive_partial_flush(0)
+        port.drive_cdb_write(CDBWrite(2, 0xBAD2))
+        await edge()
+        port.clear_partial_flush()
+        assert port.count == 2 and not port.trap_pending
+        await edge((31, pc, result))
+        await edge((0, pc + 4, 0))
+        assert port.empty
+    else:
+        await edge((31, pc, result))
+        assert port.count == 3 and port.head_tag == 0
+        for _ in range(3):
+            assert port.trap_pending and (port.trap_pc, port.trap_cause) == (pc + 4, 13)
+            assert int(dut.o_trap_value.value) == fault_address
+            await edge()
+        if reset:
+            dut.i_rst_n.value = 0
+            await edge()
+            dut.i_rst_n.value = 1
+        else:
+            port.set_trap_taken(True)
+            port.drive_full_flush()
+            await edge()
+            port.clear_full_flush()
+            port.set_trap_taken(False)
+    assert port.empty and not port.trap_pending
+
+    # Reallocate both discarded destinations. No stale exception or ready
+    # bit may escape while waiting for their replacements.
+    start = 1 if branch else 0
+    await drive_dual_alloc(
+        port,
+        make_simple_alloc_request(target, 9),
+        make_simple_alloc_request(target + 4, 9),
+    )
+    await edge()
+    assert not port.entry_done(start) and not port.entry_done(start + 1)
+    assert not port.trap_pending
+    port.drive_cdb_write(CDBWrite(start, 3))
+    port.drive_cdb_write_2(CDBWrite(start + 1, 5))
+    await edge((start, target, 3), (start + 1, target + 4, 5))
+    await edge()
+    assert port.empty and not port.trap_pending
+
+
+@cocotb.test()
 async def test_exception_handling(dut: Any) -> None:
     """An exceptional completion at the head raises trap_pending with pc and cause."""
     cocotb.log.info("=== Test: Exception Handling ===")
@@ -2291,10 +2435,10 @@ async def test_alloc_priv_fault_survives_nonexception_cdb(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_hpm_user_alias_allocation_masks(dut: Any) -> None:
-    """Each HPM alias uses its own allocation-time permission bit."""
+async def test_counter_user_alias_allocation_masks(dut: Any) -> None:
+    """Check CY, TM, IR, HPM permissions and access to zero-only aliases."""
     dut_if, _ = await setup_test(dut)
-    for counter in range(3, 11):
+    for counter in range(11):
         for priv in (0, 1, 3):
             for blocked, write_intent in ((False, False), (True, False), (False, True)):
                 await dut_if.reset_dut(RESET_CYCLES)
@@ -2333,7 +2477,7 @@ async def test_hpm_user_alias_allocation_masks(dut: Any) -> None:
                     assert dut_if.trap_cause == EXC_ILLEGAL_INSTR
                     assert dut_if.trap_pc == req.pc
 
-    for counter in (11, 31):
+    for counter in range(11, 32):
         for priv in (0, 1, 3):
             for write_intent in (False, True):
                 await dut_if.reset_dut(RESET_CYCLES)
@@ -2360,6 +2504,41 @@ async def test_hpm_user_alias_allocation_masks(dut: Any) -> None:
                 if fault:
                     assert dut_if.trap_cause == EXC_ILLEGAL_INSTR
                     assert dut_if.trap_pc == req.pc
+
+
+@cocotb.test()
+async def test_rv64_counter_high_halves_are_absent(dut: Any) -> None:
+    """RV32 upper-half addresses trap even for reads at machine privilege."""
+    dut_if, _ = await setup_test(dut)
+    # User aliases include timeh. There is no mtimeh CSR in the machine bank.
+    for base, indices in (
+        (0xC80, range(32)),
+        (0xB80, (0, *range(2, 32))),
+        (0x720, range(3, 32)),  # mhpmevent3h through mhpmevent31h
+    ):
+        for index in indices:
+            await dut_if.reset_dut(RESET_CYCLES)
+            dut.i_priv.value = PRIV_M
+            dut.i_priv_is_u.value = 0
+            dut.i_counter_blocked.value = 0
+            addr = base + index
+            req = AllocationRequest(
+                pc=0x2180,
+                dest_reg=5,
+                dest_valid=True,
+                is_csr=True,
+                csr_addr=addr,
+                csr_write_intent=False,
+                csr_op=0,
+            )
+            tag = await drive_single_alloc(dut_if, req)
+            dut_if.drive_cdb_write(CDBWrite(tag=tag, value=0))
+            await RisingEdge(dut_if.clock)
+            await FallingEdge(dut_if.clock)
+            dut_if.clear_cdb_write()
+            assert dut_if.trap_pending and not dut_if.csr_start, hex(addr)
+            assert dut_if.trap_cause == EXC_ILLEGAL_INSTR, hex(addr)
+            assert dut_if.trap_pc == req.pc, hex(addr)
 
 
 @cocotb.test()
