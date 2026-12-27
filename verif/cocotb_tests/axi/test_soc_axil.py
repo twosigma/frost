@@ -597,7 +597,7 @@ async def nic_narrow_store(dut: Any) -> None:
 
 @cocotb.test()
 async def local_narrow_commands(dut: Any) -> None:
-    """UART and MSIP require their data byte, and a FIFO push requires a word."""
+    """Check UART, FIFO and MSIP strobes and the single pending bit at both aliases."""
     b = Bench(dut)
     await b.reset()
     uart_bytes: list[int] = []
@@ -627,12 +627,27 @@ async def local_narrow_commands(dut: Any) -> None:
         await b.write(scratch, 0x5A, size=0)
         assert await b.read(scratch) == 0x5A
 
-        for addr in (0x4000_0020, 0x4001_0000):
+        native, clint = 0x4000_0020, 0x4001_0000
+        for addr, other in ((native, clint), (clint, native)):
             await b.write(addr, 0x0101, strb=2)
             assert await b.read(addr) == 0
             await b.write(addr, 1, size=0)
             assert await b.read(addr) == 1
-            await b.write(addr, 0)
+
+            # Use all four strobes. Bits 31:1 must read zero, including
+            # through the other window, and only bit 0 drives the hart.
+            for word in (0xFFFF_FFFE, 0xFFFF_FFFF, 0):
+                await b.write(addr, word)
+                pending = word & 1
+                assert await b.read(other) == pending, (hex(addr), hex(word))
+                # MSIP is bit 0 in the packed CPU interrupt port. Allow
+                # for synchronization when the CPU has a different clock.
+                for _ in range(16):
+                    await b.step()
+                    if int(dut.o_cpu_interrupts.value) & 1 == pending:
+                        break
+                else:
+                    raise AssertionError(f"MSIP from {addr:#x} did not reach {pending}")
 
         for addr in (0x4000_0008, 0x4000_000C):
             await b.write(addr, 0x75, size=0, replicate=True)

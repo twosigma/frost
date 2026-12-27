@@ -52,7 +52,10 @@ Mode. The bench also checks the no-reset case and runs both cases with an
 asynchronous CPU clock in `soc_axil_async_7000`. A common-clock case changes
 Debug Mode in both directions while AWVALID is stalled. The mode on the
 first AWVALID cycle determines whether the store pushes a mirror and
-updates the instruction copy. Its common-clock
+updates the instruction copy. On common and independent clocks, the
+bench writes every bit of the 32-bit MSIP word through each alias. It
+checks that the other alias returns only bit 0 and that the same bit
+reaches the hart. Its common-clock
 `timer_alias_atomic_rollover` case holds R and B over low-word carries,
 compares loads with the value at read capture, counts timer write pulses
 and checks half writes at carry and a high/low/high retry. Both `soc_axil` and
