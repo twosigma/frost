@@ -5838,6 +5838,10 @@ Yosys 0.70 can also reject a multidimensional packed local in an unnamed
 procedural block. The integer executor declares its three multiply operand
 views at module scope. The wide crypto bypass uses an unpacked array of
 three-bit selectors and assigns and reads each selector by index.
+Fast Python Tests runs `test_yosys_native_read.py` in the project image.
+It uses `read_verilog -sv -DSYNTHESIS` to read the two vector executors,
+their direct execution units and selected SoC modules outside the default
+platform hierarchy.
 
 `test_vec_engine_byte_enables` and `test_axi_bridge_read_ids`, also marked
 `synthesis`, evaluate two selects of the design whose index is computed from
