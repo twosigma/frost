@@ -15,7 +15,7 @@
  */
 
 // Compare all three result slices against a full polynomial product, for the
-// three-stage unit and, with TWO_STAGE=1, the two-stage unit.
+// one-stage unit and, with TWO_STAGE=1, the two-stage unit.
 module cl_multiplier_formal #(
     parameter bit TWO_STAGE = 1'b0
 ) (
@@ -27,7 +27,7 @@ module cl_multiplier_formal #(
     input logic i_reverse,
     input logic i_high
 );
-  localparam int unsigned Depth = TWO_STAGE ? 2 : 3;
+  localparam int unsigned Depth = TWO_STAGE ? 2 : 1;
   logic [63:0] result;
   logic valid;
   cl_multiplier #(

@@ -3103,10 +3103,9 @@ package riscv_pkg;
   localparam int unsigned FetchPaHoldCopies = 4;
   localparam int unsigned MulPipeDepth = 1 + dsp_tiled_stages(MulAWidth, MulAWidth, 27, 35) + 1;
 
-  // Carry-less multiply depth: 0 registers the operands first and takes three
-  // stages, 1 forms the partial products from the station's operands and
-  // takes two. int_muldiv_shim's CL_TWO_STAGE defaults to this value.
-  localparam bit ClMulTwoStage = 1'b1;
+  // The carry-less multiplier registers the result in one cycle. Setting
+  // ClMulTwoStage also registers the partial products, for two cycles.
+  localparam bit ClMulTwoStage = 1'b0;
 
   // 64-bit CTZ from byte counts, scanning from LSB to MSB; returns 0-64.
   function automatic [6:0] ctz64(input logic [63:0] val);

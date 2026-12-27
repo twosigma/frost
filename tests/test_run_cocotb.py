@@ -10624,7 +10624,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="tomasulo_wrapper",
         description=(
             "Tomasulo integration with contended SC and FP results, single-bus dispatch, "
-            "dispatch done repair, MEM and FP issue checks and in-order dual retirement"
+            "mixed product reservations, dispatch repair, MEM and FP issue and dual retirement"
         ),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),

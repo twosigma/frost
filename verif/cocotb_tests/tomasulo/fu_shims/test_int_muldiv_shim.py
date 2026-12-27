@@ -17,7 +17,7 @@
 Full-width MULH/MULHSU/MULHU take 6 cycles. 64-bit MUL takes 4 cycles when the
 shim's MUL_LOW_EARLY defaults to 1 (6 when 0), the word multiplier takes 1 when
 MULW_TWO_STAGE defaults to 1 (3 when 0), and the carry-less multiplier takes 2
-when riscv_pkg::ClMulTwoStage is set (3 when 0). The radix-8 divider has three
+when riscv_pkg::ClMulTwoStage is set (1 when 0). The radix-8 divider has three
 setup cycles, sizes its recurrence to the quotient bit length, short-circuits
 trivial operands, power-of-two divisors and single-entry memo hits, and holds
 its result until accepted. Issue a divide only while o_div_busy is low, as
@@ -1476,7 +1476,7 @@ async def test_word_completion_slot_collision(dut: Any) -> None:
             # The result FIFO adds a cycle after the product. The squashed
             # multiply is the younger of the two.
             expected = [(gap + wait + MUL_LATENCIES[second] + 1, 2, second)]
-            # A word may have already reached the FIFO by the flush edge.
+            # A short product may have reached the FIFO by the flush edge.
             # We sample its head before applying this cycle's flush.
             first_due = MUL_LATENCIES[first] + 1
             if squash is None or first_due <= gap + squash:
@@ -1934,7 +1934,7 @@ async def test_exceptional_completion_races(dut: Any) -> None:
         if cold_latency > 1 and div_latency == 1:
             memo_hits += 1
         mul_latency = MUL_LATENCIES[mul]
-        # A one-cycle divide and a word multiply can have equal latency.
+        # A one-cycle divide and a short multiply can have equal latency.
         # With one issue port, start the divide first and hold its result
         # for the extra cycle. The multiply still reaches the FIFO at due.
         due = max(div_latency, mul_latency) + int(div_latency == mul_latency)

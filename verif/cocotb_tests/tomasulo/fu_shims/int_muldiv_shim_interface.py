@@ -35,7 +35,7 @@ def carryless_latency() -> int:
     )
     if match is None:
         raise RuntimeError("Could not find ClMulTwoStage in riscv_pkg.sv")
-    return 2 if match[1] == "1" else 3
+    return 2 if match[1] == "1" else 1
 
 
 def word_multiply_latency() -> int:

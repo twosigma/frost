@@ -578,7 +578,7 @@ With `CL_PRODUCT_WAKEUP=1` and `EARLY_LOAD_WAKEUP=1`, any completing multiply re
 `MULW`, `CLMUL`, `CLMULH`, or `CLMULR`) wakes its INT_RS dependents in the
 cycle the CDB arbiter grants it, one cycle before the registered broadcast. A
 dependent ALU operation resident in INT_RS is then eligible to issue one cycle
-sooner. With the defaults this is two cycles after a `MULW`, three after a
+sooner. With the defaults this is two cycles after a `MULW` or a
 carry-less multiply, five after a `MUL` and seven after a high product.
 With `MULW_TWO_STAGE=0` the interval is four cycles for `MULW`.
 With `MUL_LOW_EARLY=0` it is seven for `MUL`. Whether it issues
@@ -600,9 +600,9 @@ Otherwise its dependents wait for the registered broadcast. The lane's issue tag
 must already be in a register. In the cycle before, the shim's
 `o_mul_next_tag` takes the place of the LQ's staged tag when the LQ holds no
 result, and a registered flag records that the LQ neither held nor took one.
-The penultimate tracker entry supplies the tag if live. Otherwise the
-only possible next completion is a one-cycle MULW, whose issue tag is
-already in the station. The CDB grant still passes through one gate per tag bit.
+The penultimate tracker entry supplies the tag if live. Otherwise only a
+one-cycle word or carry-less multiply can complete next, and its issue tag
+is in the station. The CDB grant passes through one gate per tag bit.
 
 This is safe because:
 

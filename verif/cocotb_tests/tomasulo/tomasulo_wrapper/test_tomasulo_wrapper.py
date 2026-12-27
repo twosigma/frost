@@ -9526,3 +9526,102 @@ async def test_direct_mul_full_pipe_and_cdb_contention(dut: Any) -> None:
             hex(all_vals[tag]),
         )
     assert dut_if.rob_empty
+
+
+@cocotb.test()
+async def test_mixed_products_with_both_integer_adapters_blocked(dut: Any) -> None:
+    """Reserve mixed completion slots, fill ALU2, then drain in program order."""
+    iface, _ = await setup_test(dut)
+    iface.set_commit_hold(True)
+    iface.set_fu_ready(RS_INT, False)
+    iface.set_fu_ready(RS_MUL, True)
+    products = [
+        ("MULH", 6, 1 << 62, 12, 3),
+        ("MUL", 4, 9, 7, 63),
+        ("MULW", 1, 5, 7, 35),
+        ("CLMUL", 1, 7, 3, 9),
+        ("MULW", 1, 0x8000_0000, 1, 0xFFFF_FFFF_8000_0000),
+        ("CLMUL", 1, 13, 3, 23),
+    ]
+    tags = [await iface.dispatch(make_int_req(rd=i + 1)) for i in range(15)]
+    mul, alu, mem = tags[:6], tags[6:9], tags[9:]
+    expected = {t: p[4] for t, p in zip(mul, products, strict=True)}
+    expected.update(zip(alu, (12, 23, 14), strict=True))
+    expected.update({t: 0x100 + t for t in mem})
+    for i, op in enumerate(("ADD", "SH1ADD", "ADD")):
+        iface.drive_rs_dispatch(
+            RS_INT,
+            rob_tag=alu[i],
+            op=_INSTR_OPS[op],
+            src1_ready=True,
+            src1_value=10 + i,
+            src2_ready=True,
+            src2_value=1 if i == 1 else 2,
+            src3_ready=True,
+        )
+        await iface.step()
+    iface.clear_rs_dispatch()
+
+    due: dict[int, int] = {}
+    issued: set[int] = set()
+    seen: set[int] = set()
+    observed_full = False
+    blocked = False
+    mem_sent = 0
+    for cycle in range(30):
+        if cycle < len(mul):
+            name, _, a, b, _ = products[cycle]
+            iface.drive_rs_dispatch(
+                RS_MUL,
+                rob_tag=mul[cycle],
+                op=_INSTR_OPS[name],
+                src1_ready=True,
+                src1_value=a,
+                src2_ready=True,
+                src2_value=b,
+                src3_ready=True,
+            )
+        if cycle in due:
+            # Only a real product can take lane zero. Occupy the other lane
+            # with a different live memory tag on each such cycle.
+            tag = mem[mem_sent]
+            iface.drive_fu_complete(FU_MEM, tag, expected[tag])
+            mem_sent += 1
+        await Timer(1, unit="ps")
+        issue = iface.read_rs_issue_for(RS_MUL)
+        if issue["valid"]:
+            tag = issue["rob_tag"]
+            assert tag not in issued
+            issued.add(tag)
+            target = cycle + products[mul.index(tag)][1]
+            assert target not in due, (cycle, target, due)
+            due[target] = tag
+            if tag == mul[2]:
+                # The two oldest integer rows present with the first word product.
+                iface.set_fu_ready(RS_INT, True)
+                await Timer(1, unit="ps")
+        blocked |= bool(dut.muldiv_busy.value)
+        observed_full |= bool(dut.alu2_adapter_full.value)
+        lane0, lane1 = _read_cdb_lanes(dut)
+        if cycle in due:
+            assert lane0.valid and lane0.tag == due[cycle] and lane0.fu_type == FU_MUL
+            assert lane1.valid and lane1.tag == mem[mem_sent - 1]
+            if due[cycle] == mul[2]:
+                # The older ADD takes port 0 before the younger SH1ADD.
+                assert iface.read_rs_issue()["rob_tag"] == alu[0]
+                assert iface.read_int_rs_issue_2()["rob_tag"] == alu[1]
+        for lane in (lane0, lane1):
+            if lane.valid:
+                assert lane.tag not in seen and not lane.exception
+                assert lane.value == expected[lane.tag], (cycle, lane, expected)
+                seen.add(lane.tag)
+        await iface.step()
+        iface.clear_rs_dispatch()
+        iface.clear_all_fu_completes()
+    assert issued == set(mul) and seen == set(tags)
+    assert blocked and observed_full, (blocked, observed_full)
+    iface.set_commit_hold(False)
+    for tag in tags:
+        commit = await wait_for_commit(iface)
+        assert (commit["tag"], commit["value"]) == (tag, expected[tag])
+    assert iface.rob_empty
