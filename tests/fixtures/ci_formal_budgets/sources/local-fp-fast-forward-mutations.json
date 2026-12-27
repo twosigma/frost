@@ -1,0 +1,5 @@
+{
+  "local-fp-fast-forward-mutations": {
+    "description": "One passing run per fast forward mutation in the project image (a02697a10cea). Each run uses its own container. Wall seconds include pytest and exclude container startup. Peak bytes are the container memory high-water mark."
+  }
+}

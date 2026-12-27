@@ -19,7 +19,7 @@ read_slang --top fp_forward_service_formal --single-unit -DSYNTHESIS -DLIVE_SERV
 hierarchy -top fp_forward_service_formal
 script free_undefined.ys
 prep -top fp_forward_service_formal
-select -assert-count 15 t:$check r:FLAVOR=assert %i
+select -assert-count 16 t:$check r:FLAVOR=assert %i
 select -assert-count 4 t:$check r:FLAVOR=cover %i
 select -assert-count 0 t:$check r:FLAVOR=assume %i
 service_live_cover: memory_map -keepdc

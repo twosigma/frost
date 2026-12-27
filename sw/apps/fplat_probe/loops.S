@@ -164,6 +164,23 @@ fmadd_thr_\prec:
     LDK \prec, ft9, K_C07
     LDK \prec, ft10, K_HALF
     TIMED16 fmadd.\prec, "ft8, ft9, ft10"
+
+    /* Dependent fast-pipe sign injection: +1.0 -> -1.0 -> +1.0. */
+    .global fsgnj_dep_\prec
+fsgnj_dep_\prec:
+    PROLOGUE
+    LDK \prec, f0, K_ONE
+    LDK \prec, f1, K_M07
+    TIMED2 "fsgnjn.\prec f0, f0, f0", "fsgnjx.\prec f0, f0, f1"
+
+    /* Dependent fast-pipe min/max (src1 then src2): 1.0 -> 0.7 -> 1.0. */
+    .global fmin_dep_\prec
+fmin_dep_\prec:
+    PROLOGUE
+    LDK \prec, f0, K_ONE
+    LDK \prec, f1, K_C07
+    LDK \prec, f2, K_ONE
+    TIMED2 "fmin.\prec f0, f0, f1", "fmax.\prec f0, f2, f0"
 .endm
 
     DEFS d

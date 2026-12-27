@@ -1,7 +1,7 @@
 {
   "tests/test_fp_forward_wake_mutations.py::test_fp_forward_wake_rejects_fault[wrapper_no_reallocation]": {
-    "seconds": 136.525,
-    "source": "local-vector-fp-owner-admission",
+    "seconds": 207.327,
+    "source": "local-scalar-regression-cpu",
     "memory_peak_bytes": 7608331879,
     "memory_source": "ci-50661477473",
     "observations": [

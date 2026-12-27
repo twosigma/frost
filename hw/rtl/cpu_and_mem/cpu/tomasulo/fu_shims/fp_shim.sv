@@ -75,9 +75,15 @@
  *
  * Forward wake: in the cycle before an operation's result reaches the tail
  * register, o_fwd_wake_valid and o_fwd_wake_tag name it (unflushed), and in
- * the next cycle o_fwd_value is its result. FP_RS uses the pair to issue a
- * dependent operation so that it reads the result straight from the tail
- * register. The CDB broadcast still follows through the FIFO.
+ * the next cycle o_fwd_value is its result. An unflushed FMA entry in
+ * PipeDepth - 2 has priority; otherwise an unflushed fast-pipe entry in
+ * FastDepth - 2 is offered whenever the fast skid FIFO is empty and no
+ * simultaneous live FMA/fast tail collision will push into it on this edge,
+ * which guarantees that any surviving fast offer bypasses the skid FIFO
+ * directly into the result FIFO next cycle. FP_RS uses the pair to issue a
+ * dependent operation so that it reads the result straight from the selected
+ * tail register (7 cycles for FMA, 2 cycles for a direct-path fast operation).
+ * The CDB broadcast still follows through the FIFO.
  */
 module fp_shim #(
     parameter bit LAUNCH_SQUASH = 1'b0,
@@ -1046,12 +1052,6 @@ module fp_shim #(
     assign fast_flags  = fast_s2_flags;
 `endif
 
-    // Forward wake from the second-to-last FMA entry; its result is the tail
-    // register on the next cycle.
-    assign o_fwd_wake_valid = trk_valid[PipeDepth-2] && !trk_flushed[PipeDepth-2];
-    assign o_fwd_wake_tag   = trk_tag[PipeDepth-2];
-    assign o_fwd_value      = pipe_result;
-
     // --- Tail arbitration & 8-entry fast skid FIFO (merges onto FIFO write port) ---
     logic fma_tail_live, fma_tail_flush_young;
     assign fma_tail_live = trk_valid[PipeDepth-1] && !trk_flushed[PipeDepth-1];
@@ -1085,6 +1085,30 @@ module fp_shim #(
     assign fast_skid_push = fast_tail_live && !fast_direct_push;
     assign fast_skid_drain_live = fast_skid_nonempty && !fast_skid_head_flushed && !fma_tail_live;
     assign fast_skid_pop = fast_skid_nonempty && (fast_skid_head_flushed || !fma_tail_live);
+
+    // --- Forward wake: FMA priority, else direct-path fast tail ---
+    // Eligibility is derived solely from registered state. Blocking fast_offer
+    // while the fast skid FIFO is nonempty or a live tail collision will push
+    // into it this edge guarantees every surviving fast offer enters the result
+    // FIFO directly next cycle. Selecting o_fwd_wake_tag with (!fma_offer &&
+    // fast_trk_valid[FastDepth-2]) qualifies the FMA offer before the tag mux
+    // (1 LUT level on data-tag inputs, 2 on FMA valid/flushed in mapped
+    // LUT2+LUT4 logic) while preserving the FMA default when fast pipe is idle.
+    logic fma_offer, fast_offer, fwd_from_fast_q;
+    assign fma_offer = trk_valid[PipeDepth-2] && !trk_flushed[PipeDepth-2];
+    assign fast_offer = fast_trk_valid[FastDepth-2] && !fast_trk_flushed[FastDepth-2] &&
+        !fma_offer && !fast_skid_nonempty && !(fast_tail_live && fma_tail_live);
+
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n) fwd_from_fast_q <= 1'b0;
+      else fwd_from_fast_q <= fast_offer;
+    end
+
+    assign o_fwd_wake_valid = fma_offer || fast_offer;
+    assign o_fwd_wake_tag =
+        (!fma_offer && fast_trk_valid[FastDepth-2]) ?
+        fast_trk_tag[FastDepth-2] : trk_tag[PipeDepth-2];
+    assign o_fwd_value = fwd_from_fast_q ? fast_result : pipe_result;
 
     sdp_dist_ram #(
         .ADDR_WIDTH(FastSkidAw),
@@ -1410,7 +1434,10 @@ module fp_shim #(
       end
     end
 
-    // The wake names the entry that reaches the tail next cycle.
+    // The wake names the entry that reaches the selected tail next cycle, and
+    // any surviving fast offer enters the result FIFO directly. (64-bit value
+    // identity is proved in fp_forward_fifo_formal and fp_shim_fast_pipe_equiv
+    // so fp_shim_pipe stays a pure control/tag proof without payload bits.)
     always @(posedge i_clk) begin
       if (f_past_valid && i_rst_n && $past(
               i_rst_n
@@ -1420,7 +1447,20 @@ module fp_shim #(
               i_flush
           )) begin
         p_wake_then_tail :
-        assert (trk_valid[PipeDepth-1] && trk_tag[PipeDepth-1] == $past(o_fwd_wake_tag));
+        assert (fwd_from_fast_q == $past(
+            fast_offer
+        ) && (fwd_from_fast_q ?
+            (fast_trk_valid[FastDepth-1] && fast_trk_tag[FastDepth-1] == $past(
+                o_fwd_wake_tag
+            ) && !fma_tail_live && !fast_skid_nonempty &&
+             (!fast_tail_live || (fast_direct_push && fifo_push && fifo_wr_tag == $past(
+                 o_fwd_wake_tag
+             )))) :
+            (trk_valid[PipeDepth-1] && trk_tag[PipeDepth-1] == $past(
+                o_fwd_wake_tag
+            ) && (!fma_tail_live || (fifo_push && fifo_wr_tag == $past(
+                o_fwd_wake_tag
+            ))))));
       end
     end
 
@@ -1532,12 +1572,19 @@ module fp_shim #(
       if (i_rst_n) begin
         cover_pipe_complete : cover (o_pipe_complete.valid && i_pipe_accepted);
 `ifndef FP_SHIM_REAL_ENGINES
-        // Full 16-deep FIFO saturation takes 17 post-reset cycles and is
-        // witnessed in the unbounded abstract pipe tasks (prove/cover); the
-        // real-engine BMC/cover tasks match at depth 16.
+        // The 16-entry FIFO fills in 17 cycles after reset. The abstract
+        // cover reaches that state. The real-engine cover stops at depth 16.
+        // Both safety proofs use induction.
         cover_pipe_busy : cover (pipe_busy_q);
 `endif
         cover_pipe_wake : cover (o_fwd_wake_valid);
+        cover_fast_fwd_wake : cover (fast_offer);
+        cover_fast_fwd_data : cover (fwd_from_fast_q && fast_direct_push);
+        cover_fast_fwd_fma_collision :
+        cover (fma_offer && fast_trk_valid[FastDepth-2] && !fast_trk_flushed[FastDepth-2]);
+        cover_fast_fwd_skid_suppress :
+        cover (fast_trk_valid[FastDepth-2] && !fast_trk_flushed[FastDepth-2] &&
+               !fma_offer && !fast_offer);
         cover_pipe_once : cover (f_pwatch_done == 2'd1);
         cover_pipe_flushed_head : cover (fifo_nonempty && fifo_head_flushed);
         cover_fast_direct_push : cover (fast_direct_push);

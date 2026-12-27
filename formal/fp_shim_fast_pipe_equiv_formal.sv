@@ -94,6 +94,9 @@ module fp_shim_fast_pipe_equiv_formal (
 
   fu_complete_t shim_fu_complete, shim_pipe_complete;
   logic shim_fu_busy;
+  logic shim_fwd_wake_valid;
+  logic [ReorderBufferTagWidth-1:0] shim_fwd_wake_tag;
+  logic [FLEN-1:0] shim_fwd_value;
 
   fp_shim #(
       .LAUNCH_SQUASH(1'b1),
@@ -108,9 +111,9 @@ module fp_shim_fast_pipe_equiv_formal (
       .i_pipe_accepted(1'b1),
       .o_pipe_busy(),
       .o_pipe_active(),
-      .o_fwd_wake_valid(),
-      .o_fwd_wake_tag(),
-      .o_fwd_value(),
+      .o_fwd_wake_valid(shim_fwd_wake_valid),
+      .o_fwd_wake_tag(shim_fwd_wake_tag),
+      .o_fwd_value(shim_fwd_value),
       .i_flush(1'b0),
       .i_flush_en(1'b0),
       .i_flush_tag('0),
@@ -168,11 +171,15 @@ module fp_shim_fast_pipe_equiv_formal (
         p_fast_classified :
         assert (u_shim.is_fast_op && u_shim.is_pipe_op && !u_shim.is_fma_op && !u_shim.eng_issue);
       end
+      if (step == 3'd2) begin
+        p_fast_fwd_wake : assert (shim_fwd_wake_valid && shim_fwd_wake_tag == launch_tag_q);
+      end
       if (step == 3'd3) begin
         p_ref_done : assert (ref_done);
         p_fast_tail_direct :
         assert (u_shim.g_pipe.fast_tail_live && u_shim.g_pipe.fast_direct_push);
         p_fast_result_equiv : assert (u_shim.g_pipe.fast_result == ref_result);
+        p_fast_fwd_value_equiv : assert (shim_fwd_value == ref_result);
         p_fast_flags_equiv : assert (u_shim.g_pipe.fast_flags == ref_flags);
       end
       if (step == 3'd4) begin
@@ -187,7 +194,8 @@ module fp_shim_fast_pipe_equiv_formal (
         cover (launch_op_q == FMINM_S && launch_half_q &&
                shim_pipe_complete.value == 64'hFFFF_FFFF_FFFF_7E00);
         c_cmp_quiet_nan :
-        cover (launch_op_q == FLTQ_S && !launch_half_q && !shim_pipe_complete.fp_flags.nv &&
+        cover (launch_op_q == FLTQ_S && !launch_half_q &&
+               launch_src1_q == 64'hFFFF_FFFF_7FC0_0000 && !shim_pipe_complete.fp_flags.nv &&
                shim_pipe_complete.value == 64'd0);
         c_fclass_subnormal :
         cover (launch_op_q == FCLASS_D && shim_pipe_complete.value == 64'h0000_0000_0000_0020);

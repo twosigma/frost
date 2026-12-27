@@ -24,7 +24,7 @@ import pytest
 
 from sby_config import stage_proof
 
-MUTATION_TIMEOUT_S = 360
+MUTATION_TIMEOUT_S = 540
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -162,11 +162,41 @@ MUTATIONS: dict[str, Mutation] = {
         "fp_forward_wake",
         "fifo_prove",
         "fp_shim.sv",
-        "o_fwd_wake_tag   = trk_tag[PipeDepth-2];",
-        "o_fwd_wake_tag   = trk_tag[PipeDepth-2] ^ 5'd1;",
+        "fast_trk_tag[FastDepth-2] : trk_tag[PipeDepth-2];",
+        "fast_trk_tag[FastDepth-2] : (trk_tag[PipeDepth-2] ^ 5'd1);",
         "p_tail_progress",
         selector="fifo",
         bmc_depth=23,
+    ),
+    "fifo_fast_wake_tag": Mutation(
+        "fp_forward_wake",
+        "fifo_prove",
+        "fp_shim.sv",
+        "fast_trk_tag[FastDepth-2] : trk_tag[PipeDepth-2];",
+        "(fast_trk_tag[FastDepth-2] ^ 5'd1) : trk_tag[PipeDepth-2];",
+        "p_fast_tail_progress",
+        selector="fifo",
+        bmc_depth=10,
+    ),
+    "fifo_fast_fwd_source": Mutation(
+        "fp_forward_wake",
+        "fifo_prove",
+        "fp_shim.sv",
+        "else fwd_from_fast_q <= fast_offer;",
+        "else fwd_from_fast_q <= 1'b0;",
+        "p_fast_tail_progress",
+        selector="fifo",
+        bmc_depth=10,
+    ),
+    "fifo_fast_fwd_value": Mutation(
+        "fp_forward_wake",
+        "fifo_prove",
+        "fp_shim.sv",
+        "assign o_fwd_value = fwd_from_fast_q ? fast_result : pipe_result;",
+        "assign o_fwd_value = fwd_from_fast_q ? (fast_result ^ 64'd1) : pipe_result;",
+        "p_fifo_keeps_word",
+        selector="fifo",
+        bmc_depth=10,
     ),
     "fifo_slot_rank": Mutation(
         "fp_forward_wake",
@@ -275,8 +305,8 @@ MUTATIONS: dict[str, Mutation] = {
         "fp_forward_wake",
         "cover",
         "fp_shim.sv",
-        "assign o_fwd_value      = pipe_result;",
-        "assign o_fwd_value      = pipe_result ^ 64'd1;",
+        "assign o_fwd_value = fwd_from_fast_q ? fast_result : pipe_result;",
+        "assign o_fwd_value = fwd_from_fast_q ? fast_result : (pipe_result ^ 64'd1);",
         "p_forward_word_lane0",
         selector="cover",
         bmc_depth=16,
@@ -286,8 +316,8 @@ MUTATIONS: dict[str, Mutation] = {
         "fp_forward_wake",
         "cover",
         "fp_shim.sv",
-        "assign o_fwd_value      = pipe_result;",
-        "assign o_fwd_value      = pipe_result ^ 64'd1;",
+        "assign o_fwd_value = fwd_from_fast_q ? fast_result : pipe_result;",
+        "assign o_fwd_value = fwd_from_fast_q ? fast_result : (pipe_result ^ 64'd1);",
         "p_forward_word_lane1",
         selector="cover",
         bmc_depth=16,

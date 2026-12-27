@@ -4587,7 +4587,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Check FP results, retirement and timing, with cycle ceilings on add, "
-            "multiply, FMA, divide and double FP load-to-use"
+            "multiply, FMA, fast-pipe sign/min/max, divide and double FP load-to-use"
         ),
         extra_env=(
             ("EXTRA_CFLAGS", "-DFPLAT_LIMITS"),
@@ -10802,8 +10802,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper_split_rs",
         hdl_toplevel_module="tomasulo_wrapper",
         description=(
-            "Tomasulo split-RS payloads, live counters, done repair, a held FP result "
-            "feeding a slot-two store across row reuse, and serialized fence/store retirement"
+            "Tomasulo split-RS payloads, fast wake and recovery, live counters, done repair, "
+            "a held FP result feeding a slot-two store across row reuse, and fence retirement"
         ),
         verilator_extra_args=(
             "-GSPLIT_RS_DISPATCH=1",

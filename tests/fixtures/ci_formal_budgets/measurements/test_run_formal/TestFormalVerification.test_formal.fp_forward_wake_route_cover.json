@@ -1,15 +1,21 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_route_cover]": {
-    "seconds": 24.71,
-    "source": "recorded-merged-fetch-cache",
+    "seconds": 30.984,
+    "source": "local-scalar-regression-cpu",
     "memory_peak_bytes": 7598149223,
     "memory_source": "ci-50307577876",
+    "peak_bytes": 673107968,
     "observations": [
       {
         "seconds": 8.45,
         "source": "ci-46807564232"
+      },
+      {
+        "seconds": 24.71,
+        "source": "recorded-merged-fetch-cache",
+        "memory_peak_bytes": 7598149223,
+        "memory_source": "ci-50307577876"
       }
-    ],
-    "peak_bytes": 673107968
+    ]
   }
 }

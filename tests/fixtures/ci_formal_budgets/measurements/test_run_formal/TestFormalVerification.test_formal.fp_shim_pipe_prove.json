@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_shim_pipe_prove]": {
-    "seconds": 108.72,
-    "source": "local-vector-fp-owner-admission",
+    "seconds": 472.137,
+    "source": "local-scalar-regression-cpu",
     "memory_peak_bytes": 7608331879,
     "memory_source": "ci-50661477473",
     "observations": [

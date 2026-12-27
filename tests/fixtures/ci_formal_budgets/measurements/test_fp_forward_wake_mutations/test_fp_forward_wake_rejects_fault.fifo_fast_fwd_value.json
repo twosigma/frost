@@ -1,0 +1,7 @@
+{
+  "tests/test_fp_forward_wake_mutations.py::test_fp_forward_wake_rejects_fault[fifo_fast_fwd_value]": {
+    "seconds": 2.055,
+    "source": "local-fp-fast-forward-mutations",
+    "memory_peak_bytes": 77611008
+  }
+}

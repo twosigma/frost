@@ -1,13 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_service_prove]": {
-    "seconds": 4.91,
-    "source": "recorded-merged-fetch-cache",
+    "seconds": 11.764,
+    "source": "local-fast-forward-cpu",
     "memory_peak_bytes": 7598149223,
     "memory_source": "ci-50307577876",
     "observations": [
       {
         "seconds": 1.58,
         "source": "ci-46749865194"
+      },
+      {
+        "seconds": 4.91,
+        "source": "recorded-merged-fetch-cache",
+        "memory_peak_bytes": 7598149223,
+        "memory_source": "ci-50307577876"
       }
     ]
   }
