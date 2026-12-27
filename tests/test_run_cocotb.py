@@ -5597,7 +5597,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"vec_matrix_dual_unit_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_matrix_unit",
             hdl_toplevel_module="vec_unit",
-            description=f"Zvvm dual INT+BF16 matrix head service, traps, flags, hazards and memory ordering in vec_unit at VLEN {vlen}",
+            description=f"Zvvm dual INT+BF16 matrix head service, traps, flags, hazards, memory ordering and vector handoffs in vec_unit at VLEN {vlen}",
             verilator_extra_args=(
                 "--assert",
                 f"-GVLEN={vlen}",
@@ -5605,6 +5605,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             required_cases=(
                 "vec_unit_matrix_flow_and_hazards",
                 "vec_unit_matrix_memory_order",
+                "vec_unit_matrix_handoffs",
             ),
             unit_shard="e",
         )
@@ -9536,8 +9537,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"cpu_top_debug_zvvm_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.debug.test_debug_zvvm",
             hdl_toplevel_module="cpu_top",
-            description=f"Zvvm interrupts, debug halts and vector context restore at VLEN {vlen} with the available datapaths enabled; CLI-only",
-            required_cases=("zvvm_redirects",),
+            description=f"Zvvm interrupts, debug halts, vector context restore and scalar/BF16 handoffs at VLEN {vlen} with the available datapaths enabled; CLI-only",
+            required_cases=("zvvm_redirects", "zvvm_scalar_and_bf16_handoffs"),
             include_in_pytest=False,
             extra_env=(("ZVVM_DEBUG_VLEN", str(vlen)),),
             verilator_extra_args=(

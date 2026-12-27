@@ -866,3 +866,136 @@ async def vec_unit_matrix_memory_order(dut: Any) -> None:
         assert h.events.get("matrix") == 12
         if h.early_load:
             assert h.events.get("early") and h.events.get("concurrent")
+
+
+@cocotb.test()
+async def vec_unit_matrix_handoffs(dut: Any) -> None:
+    """Exercise both sides of a matrix grant with real producers and consumers."""
+    from .test_vec_unit_memorder import BASE, FpDivide, Harness, Op, initial_memory
+
+    e = dut.u_engine
+    vlen = len(e.o_xr_data)
+    profile = ZvvmProfile.from_runner(
+        os.environ,
+        os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""),
+        vector=True,
+        vlen=vlen,
+    )
+    if not (profile.integer and profile.bf16):
+        return
+    rows, width = vlen // 32, vlen // 8
+    high = 8 + rows - 1
+    c_mask = ((1 << rows) - 1) << 8
+    ab_mask = (1 << 4) | 1
+    full = (1 << width) - 1
+    lo = (1 << (width // 2)) - 1
+    feed: list[int] = []
+    writes: list[tuple[int, int]] = []
+
+    class Mixed(Harness):
+        def observe(self) -> None:
+            fp = e.u_fp_exec
+            fx = e.u_int_exec
+            self.note("split_divide", int(fp.iter_done_q.value) in (1, 2))
+            self.note("four_lanes", int(fp.lane_launch.value) == 15)
+            if fx.fx_valid_q.value:
+                self.note("packed", int(fx.fx_be_q.value).bit_count() > 4)
+            if dut.pop_mx_exec.value:
+                assert dut.eng_idle.value and not dut.pair_fp_q.value
+                self.note("matrix", True)
+            if int(e.u_crypto_exec.valid_q.value) & 1:
+                feed.append(self.cycle)
+            if dut.o_fp_flags_valid.value:
+                assert int(dut.o_csr_pending.value) & 2
+                self.note("inexact", bool(int(dut.o_fp_flags.value) & 1))
+            if dut.o_vxsat_set.value:
+                assert int(dut.o_csr_pending.value) & 1
+                self.note("saturated", True)
+            if not e.mx_busy_q.value:
+                return
+            # Neither dot overlap nor a forwarding tap may release A or B.
+            assert not (dut.pop.value or dut.pair_fp_q.value or dut.dot_owned_q.value)
+            assert int(dut.arith_res_rd.value) & ab_mask == ab_mask
+            assert int(dut.arith_res_wr.value) & c_mask == c_mask
+            assert e.fp_idle.value and e.crypto_idle.value and e.int_exec_idle.value
+            assert int(e.rf_we.value) & 1 == int(e.mx_we.value)
+            if e.mx_we.value:
+                writes.append((int(e.rf_waddr.value) & 31, int(e.rf_wbe.value) & full))
+            if dut.vmu_xw_en.value:
+                assert not ((1 << int(dut.vmu_xw_addr.value)) & (ab_mask | c_mask))
+
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for bf16 in (False, True):
+        rng = random.Random(0xA8B4 + int(bf16))
+        mem = initial_memory(rng)
+        for lane in range(rows):
+            divisor = 0x40400000 if lane % 2 else 0x40000000
+            mem.update(enumerate(divisor.to_bytes(4, "little"), BASE + 4 * lane))
+        h = Mixed(dut, rng, mem)
+        fmt = 3 if bf16 else 0
+        h.bench.state["i_altfmt"] = fmt
+        await h.bench.reset()
+        feed.clear()
+        writes.clear()
+        mx = Op("vfwmmacc.vv" if bf16 else "vqmmacc.vv", 8, 0, 4, scalar=fmt)
+        # Keep every source and destination defined, including old C. Store
+        # snapshots before reusing registers so later writers cannot hide loss.
+        program = [Op("vle", r, addr=BASE + 64 * r) for r in range(32)]
+        if bf16:
+            program += [
+                Op("vmv", 2, scalar=0x3F800000),
+                Op("vmv", 4, scalar=0x3F803F80),
+                *(Op("vmv", r, scalar=0) for r in range(8, high + 1)),
+                # Exact and inexact lanes return at different times. Consume
+                # the last lane as well as the first, then overwrite A.
+                FpDivide("vfdiv_mixed", vd=0, vs2=2, vs1=0),
+                mx,
+                Op("vfadd", 0, 2, high),
+                Op("vfmacc", 8, 0, 2),
+                mx,
+                Op("vfadd", 4, 2, 8),
+                Op("vse", 4, addr=BASE + 0x1800),
+            ]
+        else:
+            program += [
+                Op("vmul", 0, 1, 2),
+                mx,
+                Op("vmacc", 4, high, 2),
+                Op("vdot4a", 8, 4, 0),
+                mx,
+                Op("vsaddu", 0, vs2=8, scalar=0xFFFFFFFF),
+                mx,
+                Op("vadd", 4, vs2=high, scalar=17),
+                Op("vse", 4, addr=BASE + 0x1800),
+            ]
+        # Queue dependent element groups behind a complete tile. Only the
+        # AES and GHASH/SHA producers can supply the S=2 and S=4 taps.
+        program += [
+            mx,
+            Op("vaesem.vv", 8, vs2=high),
+            Op("vaesem.vv", 8, vs2=16),
+            Op("vghsh", 4, 8, 18),
+            Op("vaesem.vv", 0, vs2=4),
+            mx,
+            Op("vsha2cl", 8, 18, 16),
+            Op("vaesem.vv", 4, vs2=8),
+            mx,
+            Op("vle", 0, addr=BASE + 0x1000),
+            Op("vle", 4, addr=BASE + 0x1100),
+            Op("vse", high, addr=BASE + 0x1900),
+        ]
+        program += [Op("vse", r, addr=BASE + 0x2000 + 64 * r) for r in range(32)]
+        await h.run(program)
+        grants = program.count(mx)
+        masks = [lo, full ^ lo] if bf16 else [full]
+        gaps = [b - a for a, b in zip(feed, feed[1:])]
+        dut._log.info("Matrix handoff %s gaps %s events %s", mx.kind, gaps, h.events)
+        assert h.events["matrix"] == grants
+        assert writes == [(r, m) for r in range(8, high + 1) for m in masks] * grants
+        if bf16:
+            assert h.events["inexact"] and h.events["split_divide"]
+            if len(e.u_fp_exec.lane_launch) == 4:
+                assert h.events["four_lanes"]
+        else:
+            assert h.events["saturated"] and h.events["packed"]
+        assert gaps[:3] == [2, 2, 4] and gaps[4:] == [4], gaps

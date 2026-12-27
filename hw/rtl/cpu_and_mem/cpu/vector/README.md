@@ -875,6 +875,21 @@ Each row pair has four DSP results. `vec_matrix_int_reduce` splits packed
 products and corrects borrows before forming the two 32-bit dot sums.
 The executor registers the pair sums and the dot sums separately.
 
+### Handoffs between matrix and vector work
+
+| Shared resource | Invariant | Directed sequence |
+|---|---|---|
+| Register reads | Matrix issue requires an idle engine, including both FP contexts and any paired dot. While busy, the matrix unit selects ports 0 through 2. FP read-ahead cannot install the next group across this boundary. | Narrow two FP32 registers into each BF16 input, multiply, then narrow two result columns. |
+| Writeback and flags | Only the matrix owner writes arithmetic port 0 during its grant. An integer beat replaces a column. Two BF16 beats write disjoint halves. FP flags and saturation retain their respective CSR reservations through their last pulses. | Divide exact and inexact lanes, consume the result in BF16, then add. Run saturating addition between two integer products. |
+| Operand lifetime | Keep both inputs and every accumulator reserved to drain, even after the last input read. Port 1 can write unrelated loads. A subsequent scalar read or store of C must see the final bytes. | Reload A and B and store the last column immediately after a product. |
+| Multipliers | The vector and matrix multipliers are separate. They share the auxiliary register ports. A streaming dot or packed fixed-point operation cannot join the matrix owner. | Feed a multiply into a matrix product, reuse its last column in a vector multiply-add, then feed a dot back into the next product. |
+| Element groups | AES, GHASH and SHA forwarding applies only within the crypto stream. A matrix grant starts after that stream drains and does not release operands to a forwarding tap. | Queue dependent AES, GHASH and SHA groups between products. Check the two- and four-cycle handoffs. |
+| Scalar results | The second ALU holds up to two scalar results on CDB input 7. Matrix head service competes for broadcast via input 6. Matrix execution writes the VRF after retirement. | Produce tile base and stride in adjacent integer operations under multiply pressure. Check the scalar results and the entire stored tile. |
+
+The dual-unit simulation checks issue, ownership, byte enables, return
+spacing and a full register dump. The CPU simulation checks tile
+addresses and values through real scalar dispatch and retirement.
+
 ### BF16 matrix multiply-accumulate
 
 With BF16 products enabled, unmasked (`vm = 1`) `vfwmmacc.vv`

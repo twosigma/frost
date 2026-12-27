@@ -6372,7 +6372,7 @@
     }
   },
   "zvvm_measurements": {
-    "description": "Complete local runs with one simulator thread. RSS includes compilation. The parallel plan applies the serial to four-worker factor and reserves the larger top-level allowance.",
+    "description": "Complete local runs with one simulator thread. RSS includes compilation. The parallel plan applies the serial to four-worker factor and reserves the larger top-level allowance. The two matrix unit allowances retain the longer cold builds measured before the handoff cases were added.",
     "cases": {
       "vec_head_mmu_zvvm_tile_stride_span_v256": {
         "seconds": 90.26,
@@ -6407,12 +6407,12 @@
         "peak_rss_bytes": 238522368
       },
       "vec_matrix_dual_unit_v128": {
-        "seconds": 170.58,
-        "peak_rss_bytes": 573591552
+        "seconds": 73.04,
+        "peak_rss_bytes": 410468352
       },
       "vec_matrix_dual_unit_v256": {
-        "seconds": 186.51,
-        "peak_rss_bytes": 647774208
+        "seconds": 110.9,
+        "peak_rss_bytes": 590528512
       },
       "vec_matrix_engine_off_v256": {
         "seconds": 181.98,
