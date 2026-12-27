@@ -1530,3 +1530,46 @@ async def test_rv64_extension_status_fields(dut: Any) -> None:
             vector = base | (vs << 9) | (int(fs == 3 or vs == 3) << 63)
             assert await s.access(address) == scalar, (source, address, fs, vs)
             assert int(dut.o_vector.value) == vector, (source, address, fs, vs)
+
+
+@cocotb.test()
+async def test_sscofpmf_wrap_during_write(dut: Any) -> None:
+    """Check the pending bit and both OF shadows after a write on the wrapping edge."""
+    s = await setup(dut)
+    # Counts 5 and 6 can sample a single event each on the same edge.
+    # Flip OF on 5 in both directions while 6 independently requests or
+    # suppresses an interrupt. Also replace count 5 instead of its event.
+    for old5 in (0, OF):
+        for old6 in (0, OF):
+            for replace_count in (False, True):
+                context = (old5, old6, replace_count)
+                await s.access(0x325, old5 | 5, 1)
+                await s.access(0x326, old6 | 6, 1)
+                await s.access(0xB05, MASK64, 1)
+                await s.access(0xB06, MASK64, 1)
+                await s.access(MIP, LCOF, 3)
+                new5 = old5 if replace_count else old5 ^ OF
+                # Raw writes take one cycle to reach the CSR file. The two
+                # event inputs also take one cycle to reach the adders.
+                await s.step(
+                    raw_valid=1,
+                    raw_is_csr=1,
+                    raw_address=0xB05 if replace_count else 0x325,
+                    raw_op=1,
+                    raw_value=17 if replace_count else new5 | 5,
+                    hpm_events=3,
+                )
+                await s.idle(1, hpm_events=0)
+                assert not int(dut.o_lcof_pending.value), context
+                await s.idle()
+                request5 = not replace_count and not old5
+                pending = request5 or not old6
+                assert int(dut.o_lcof_pending.value) == pending, context
+                assert await s.access(0xB05) == (17 if replace_count else 0), context
+                assert await s.access(0xB06) == 0, context
+                assert await s.access(0x325) == new5 | 5, context
+                assert await s.access(0x326) == OF | 6, context
+                assert await s.access(SCOUNTOVF) == (1 << 6) | (bool(new5) << 5), (
+                    context
+                )
+                assert bool(await s.access(MIP) & LCOF) == pending, context

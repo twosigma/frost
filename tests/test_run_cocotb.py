@@ -10735,7 +10735,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "RV64 CSR reset values, WARL masks, status views and zero-only counters, "
             "performance CSR half reads and misa.X, HPM cache selector changes and "
-            "inhibition, Sscofpmf overflow/filtering, SRET attribution, privilege masks, "
+            "inhibition, Sscofpmf filtering and concurrent writes on overflow, "
+            "SRET attribution, privilege masks, "
             "snapshot carries and CSR writeback around retiring FP flags"
         ),
     ),
