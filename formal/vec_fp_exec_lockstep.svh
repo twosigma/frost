@@ -387,6 +387,12 @@ always_comb begin
       assert (gold.o_ready && !gold.o_we && !gold.o_flags_valid &&
               gold.o_wr_mask == 32'd0 && gold.o_rw_mask == 32'd0);
     assert (gold.tag_count_q <= 32 && gold.tag_tail_q == 5'(gold.tag_head_q + gold.tag_count_q));
+    assert (gold.tag_present_q == (gold.tag_count_q != 0) &&
+            dut.tag_present_q == (dut.tag_count_q != 0));
+    assert (gold.tag_room_q == (gold.tag_count_q < 6'd32) &&
+            dut.tag_room_q == (dut.tag_count_q < 6'd32));
+    assert (gold.tag_forward_q == ({2{gold.tag_present_q}} & gold.forwardable_q) &&
+            dut.tag_forward_q == ({2{dut.tag_present_q}} & dut.forwardable_q));
     assert ({gold.stream_we_q, gold.broadcast_pending_q, gold.ordered_more_q,
              gold.feedback_q, gold.feedback_active_q, gold.prefetch_age_q,
              gold.prepare_forward_q, gold.query_valid_q, gold.prefetch_insn_q,
@@ -973,6 +979,9 @@ always_comb begin
     assert (dst <= 5'd15 && !(dst inside {5'd9, 5'd10, 5'd11, 5'd12, 5'd13, 5'd14}));
     if (!REG_DATA) assert (dst != 5'd2 && dst != 5'd6);
     assert (dut.tag_count_q <= 6'd32 && dut.tag_tail_q == 5'(dut.tag_head_q + dut.tag_count_q));
+    assert (dut.tag_present_q == (dut.tag_count_q != 0));
+    assert (dut.tag_room_q == (dut.tag_count_q < 6'd32));
+    assert (dut.tag_forward_q == ({2{dut.tag_present_q}} & dut.forwardable_q));
     assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q && !dut.mask_skip_q &&
             !dut.broadcast_pending_q && !dut.serial_we_q &&
             !dut.ordered_more_q && !dut.feedback_q && !dut.feedback_active_q &&
@@ -1099,6 +1108,7 @@ always_comb begin
             !dut.redminmax_q && !dut.mm_active_q && !dut.mm_prod_done_q &&
             dut.mm_flt_q == 4'd0 && !dut.mask_skip_q && !dut.stream_we_q &&
             !dut.broadcast_pending_q && dut.tag_count_q == 6'd0 &&
+            !dut.tag_present_q && dut.tag_room_q && dut.tag_forward_q == 2'b00 &&
             dut.return_remaining_q == 5'd0 && dut.lane_launch == 2'b00);
     assert (dut.idle_port_q == (dut.state == 5'd0) &&
             dut.bc_port_q == (dut.state == 5'd16) &&

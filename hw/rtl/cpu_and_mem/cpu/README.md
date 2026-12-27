@@ -2383,8 +2383,15 @@ RAW, WAW and WAR against both contexts through each context's conflict with the
 VIQ head. Each live owner registers its conflict on allocation, on FP issue
 and on insertion into an empty queue. All other issue paths require an idle
 FP executor, so the integer group's final read cannot affect the FP check.
-Stream launches read lane readiness and the in-order return check registered a
-cycle ahead. Qualified unmasked FP32/64 arithmetic can also consume rounded
+Stream launches read lane readiness, tag space and the in-order return check
+registered a cycle ahead. The return join uses a registered nonempty flag.
+Both tag flags include simultaneous launches and returns. Each context
+also registers whether it can forward with the new occupancy, including
+the forwarding class of a new owner on allocation. A returning beat
+selects that flag by head context. Direct snapshot and capture compute the
+next byte offsets while checking forwarding. A retry selects the current
+offsets for extraction.
+Qualified unmasked FP32/64 arithmetic can also consume rounded
 beats from a finished producer before its writes drain. Both instructions must
 start at element zero, write one register, and use the same element width; the
 consumer cannot require more active elements than the producer supplies. Other

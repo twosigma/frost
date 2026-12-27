@@ -338,7 +338,9 @@ module vec_fp_exec #(
   localparam int unsigned W2BeatBits = (BeatIdxBits > 1) ? (BeatIdxBits - 1) : 1;
   localparam int unsigned W3BeatBits = (BeatIdxBits > 2) ? (BeatIdxBits - 2) : 1;
   logic [4:0] tag_head_q, tag_tail_q, tag_head_next;
-  logic [5:0] tag_count_q;
+  logic [5:0] tag_count_q, tag_count_d;
+  logic tag_present_q, tag_room_q;
+  logic [1:0] tag_forward_q;
   logic [MaskBits-1:0] head_idx_q;
   logic [HeadByteBits-1:0] head_byte_q;
   logic [4:0] head_waddr_q;
@@ -427,7 +429,7 @@ module vec_fp_exec #(
   end
   wire iter_slot = iter_ready_q && !(|(iter_owned_q & stream_active_q[IterLanes-1:0]));
   assign stream_launch = issue_q && !redminmax_q && !stall_beat && (|stream_active_q) &&
-      lane_ready && tag_count_q < 6'(TagDepth) && order_ok_q &&
+      lane_ready && tag_room_q && order_ok_q &&
       (lane_kind_q == 3'd2 ? iter_slot : !iter_flight_q);
   assign stream_step = (issue_q && !redminmax_q && !stall_beat &&
       (!(|stream_active_q) || stream_launch)) || sum_step || mm_step;
@@ -452,8 +454,9 @@ module vec_fp_exec #(
   end
   assign tag_head_next = tag_head_q + 5'd1;
   // A fully saved younger beat can retire without another return pulse.
-  assign stream_result = tag_count_q != 0 && (iter_flight_q ?
-      (joined_returns & head_active_q) == head_active_q : |lane_returns);
+  wire beat_return = iter_flight_q ?
+      (joined_returns & head_active_q) == head_active_q : |lane_returns;
+  assign stream_result = tag_present_q && beat_return;
   assign o_waddr = dot_pair_q ? pair_waddr_q : stream_we_q ? stream_waddr_q : serial_waddr_q;
   assign o_wdata = dot_pair_q ? pair_q_data : stream_we_q ? stream_wdata_q : serial_wdata_q;
   assign o_wbe = dot_pair_q ? '1 : stream_we_q ? stream_wbe_q : serial_wbe_q;
@@ -549,6 +552,14 @@ module vec_fp_exec #(
       (forward_shape && incoming_sum && i_insn[31:30] == 2'b00);
   for (genvar k = 0; k < 2; k++) begin : g_forward_owner
     assign forward_allowed[k] = prepare_match_q[k];
+    // Qualify each owner with next cycle's tag presence before the
+    // returning beat chooses its forwarding path.
+    always_ff @(posedge i_clk) begin
+      if (i_rst) tag_forward_q[k] <= 1'b0;
+      else if (accept_instruction && context_id == 1'(k))
+        tag_forward_q[k] <= tag_count_d != 0 && incoming_forward;
+      else tag_forward_q[k] <= tag_count_d != 0 && forwardable_q[k];
+    end
     always_ff @(posedge i_clk) begin
       if (i_rst || accept_instruction || !i_prepare) prepare_match_q[k] <= 1'b0;
       else
@@ -613,6 +624,7 @@ module vec_fp_exec #(
     query_vstart_q <= i_vstart;
     query_overlap_q <= incoming_overlap;
   end
+  wire forward_return = beat_return && (head_context_q ? tag_forward_q[1] : tag_forward_q[0]);
   vec_fp_forward #(
       .VLEN (VLEN),
       .LANES(LANES)
@@ -621,7 +633,7 @@ module vec_fp_exec #(
       .i_rst(i_rst),
       .i_allocate(accept_instruction),
       .i_allocate_id(context_id),
-      .i_return(stream_result && forwardable_q[head_context_q]),
+      .i_return(forward_return),
       .i_return_id(head_context_q),
       .i_return_beat(ForwardBits'(head_idx_q / LANES)),
       .i_data(lane_results),
@@ -894,8 +906,9 @@ module vec_fp_exec #(
   end
   assign {read_b_found, read_b_pos} = tzcnt_beats(read_grp_beats);
   assign read_first_elem = beat_to_elem(cur_grp_q, read_b_pos);
-  assign snap_to_stream = (state == SNAP) && stream_q && !broadcast_q && first_snapshot_q &&
-      operands_ready && !(roll_q && roll_short) && (!mask_skip || snap_b0_active);
+  wire snap_direct = (state == SNAP) && stream_q && !broadcast_q && first_snapshot_q &&
+      !(roll_q && roll_short) && (!mask_skip || snap_b0_active);
+  assign snap_to_stream = snap_direct && operands_ready;
   assign capture_to_stream = (state == CAPTURE) && stream_q && operands_ready;
   assign eff_following_idx = mask_skip ? (skip_next_final_q ? limit_q : 16'(skip_next_idx_q)) :
       following_idx;
@@ -2050,7 +2063,7 @@ module vec_fp_exec #(
   // Streamed FP compare mask-bit accumulation and single final write trigger.
   // Emitting one cycle after the last returning beat keeps mask_accum_q updates
   // purely registered and strictly disjoint from stream_result.
-  assign cmp_emit_write = cmp_q && cmp_prod_done_q && tag_count_q == 0 && !stream_result;
+  assign cmp_emit_write = cmp_q && cmp_prod_done_q && !tag_present_q && !stream_result;
   if (LANES == 4) begin : g_cmp_accum4
     always_ff @(posedge i_clk) begin
       if (state == SNAP && cmp_q) begin
@@ -2100,6 +2113,19 @@ module vec_fp_exec #(
     end
   end
 
+  // Decode occupancy for the next cycle alongside the tag pointers. The
+  // return join and launch both see the count after this edge, including a
+  // simultaneous return and launch that replaces the only outstanding tag.
+  always_comb begin
+    case ({
+      stream_launch, stream_result
+    })
+      2'b10:   tag_count_d = tag_count_q + 1'b1;
+      2'b01:   tag_count_d = tag_count_q - 1'b1;
+      default: tag_count_d = tag_count_q;
+    endcase
+  end
+
   // Each accepted beat owns one destination and a mask until its results return.
   // The producer may release its snapshots while older tagged writes remain live.
   always_ff @(posedge i_clk) begin
@@ -2107,6 +2133,8 @@ module vec_fp_exec #(
       tag_head_q <= '0;
       tag_tail_q <= '0;
       tag_count_q <= '0;
+      tag_present_q <= 1'b0;
+      tag_room_q <= 1'b1;
       iter_flight_q <= 1'b0;
       iter_done_q <= '0;
       stream_we_q <= 1'b0;
@@ -2121,13 +2149,9 @@ module vec_fp_exec #(
       if (broadcast_enqueue) broadcast_pending_q <= 1'b1;
       if (stream_launch) return_remaining_q <= lane_latency;
       else if (return_remaining_q != 0) return_remaining_q <= return_remaining_q - 1'b1;
-      case ({
-        stream_launch, stream_result
-      })
-        2'b10:   tag_count_q <= tag_count_q + 1'b1;
-        2'b01:   tag_count_q <= tag_count_q - 1'b1;
-        default: ;
-      endcase
+      tag_count_q <= tag_count_d;
+      tag_present_q <= tag_count_d != 0;
+      tag_room_q <= tag_count_d < 6'(TagDepth);
       if (stream_launch) tag_tail_q <= tag_tail_q + 1'b1;
       // A pop retires just the head, even on a simultaneous launch.
       if (stream_launch && lane_kind_q == 3'd2) iter_flight_q <= 1'b1;
@@ -2241,19 +2265,28 @@ module vec_fp_exec #(
   // beat_idx offsets ahead of SNAP/CAPTURE so direct extraction reads
   // registered offsets.
   logic [LANES-1:0][3*ByteBits-1:0] stream_offsets_q;
+  // Calculate the candidate byte offsets in parallel with forwarding. Only
+  // a direct transfer can be denied here. A masked SNAP that skips beat
+  // zero takes its lookahead even if a forwarded operand is unavailable.
+  logic retry_offsets;
   logic [15:0] capture_next_idx;
   always_comb begin
+    retry_offsets = 1'b0;
     if (state == READ) begin
       capture_next_idx = (mask_skip && read_b_found && read_b_pos > beat_in_grp) ?
           read_first_elem : beat_idx;
     end else if (state == READ2) capture_next_idx = beat_idx;
     else if (state == SNAP) begin
-      if (snap_to_stream) capture_next_idx = mask_skip ? snap_la_elem : following_idx;
-      else if (mask_skip && first_snapshot_q && snap_group_active[0] && !snap_b0_active)
+      if (snap_direct) begin
+        capture_next_idx = mask_skip ? snap_la_elem : following_idx;
+        if (operands_ready) retry_offsets = 1'b0;
+        else retry_offsets = 1'b1;
+      end else if (mask_skip && first_snapshot_q && snap_group_active[0] && !snap_b0_active)
         capture_next_idx = snap_la_elem;
       else capture_next_idx = beat_idx;
     end else if (state == CAPTURE) begin
-      capture_next_idx = capture_to_stream ? (mask_skip ? la_beat_elem : following_idx) : beat_idx;
+      capture_next_idx = mask_skip ? la_beat_elem : following_idx;
+      retry_offsets = !capture_to_stream;
     end else if (state == WAIT_RESULT) capture_next_idx = following_idx & ~(beat_width - 16'd1);
     else if (state == EXTRACT) capture_next_idx = mask_skip ? la_beat_elem : following_idx;
     else capture_next_idx = mask_skip ? la_beat_elem : (following_idx + beat_width);
@@ -2286,7 +2319,8 @@ module vec_fp_exec #(
                  (state == EXTRACT && (!stream_q || operands_ready)) ||
                  (state == STREAM && stream_step && operands_ready)) begin
       for (int l = 0; l < LANES; l++) begin
-        stream_offsets_q[l] <= element_offsets_lane(capture_next_idx, l);
+        stream_offsets_q[l] <= retry_offsets ? element_offsets_lane(beat_idx, l) :
+            element_offsets_lane(capture_next_idx, l);
       end
     end
     // When operands_ready is low, SNAP/CAPTURE enter EXTRACT, EXTRACT stays in
@@ -2680,6 +2714,11 @@ module vec_fp_exec #(
       end
       assert (!(state == WRITE && (stream_we_q || broadcast_pending_q)));
       assert (tag_count_q <= 6'(TagDepth));
+      assert (tag_present_q == (tag_count_q != 0));
+      assert (tag_room_q == (tag_count_q < 6'(TagDepth)));
+      // A context that has never been allocated can have an unknown
+      // forwarding class. Match it exactly when a tag is present.
+      assert (tag_forward_q === ({2{tag_present_q}} & forwardable_q));
       if (tag_count_q != 0) begin
         assert (head_idx_q == tags_q[tag_head_q][MaskBits-1:0]);
         assert (head_byte_q == HeadByteBits'(tags_q[tag_head_q] << tag_dw_q[tag_head_q]));

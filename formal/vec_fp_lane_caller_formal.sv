@@ -375,6 +375,8 @@ vec_fp_exec #(
       if (st != 0 && dut.ordered_more_q) assert (st != 1 && dut.ordered_sum_q);
       assert (head == tail ? owners[0] == owners[1] : owners == (2'b01 << head));
       assert (tags <= 32 && dut.tag_tail_q == 5'(dut.tag_head_q + tags));
+      assert (dut.tag_present_q == (tags != 0) && dut.tag_room_q == (tags < 32));
+      assert (dut.tag_forward_q == ({2{dut.tag_present_q}} & dut.forwardable_q));
       if (tags != 0) begin
         assert (|owners);
         assert (dut.head_context_q == dut.tag_context_q[dut.tag_head_q]);
