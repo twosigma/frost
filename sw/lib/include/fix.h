@@ -45,7 +45,7 @@ typedef struct __attribute__((packed)) {
 #define TARGET_SCALE 8
 
 /* Parse FIX protocol timestamp string to nanoseconds
- * Format: YYYYMMDD-HH:MM:SS.mmm
+ * Pass exactly YYYYMMDD-HH:MM:SS.mmm followed by the string terminator.
  * Counts from 1970-01-01 using 30-day months and 365-day years. This is an
  * approximation, not Unix time. Short, malformed, out-of-range and
  * unrepresentable inputs return 0. Days 1 through 31 are accepted.

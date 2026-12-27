@@ -15,8 +15,8 @@
  */
 
 // Compare the decoded RTL legality with the installed reference implementation.
-// Calling each reference instruction's entry point exercises its own checks;
-// no reference overlap or EMUL formula is transcribed into this comparator.
+// Reference instruction entry points exercise Spike's own checks. The
+// additional register checks below use the vector specification directly.
 #include <riscv/processor.h>
 #include <riscv/simif.h>
 #include <riscv/trap.h>
@@ -107,6 +107,71 @@ bool source_width_reserved(const char *label, uint32_t bits, unsigned sew, float
     return false;
 }
 
+// V, Vector Operands and Vector Register Gather. Even with no body, the
+// instruction must pass FROST's register checks. Use physical intervals
+// and EMUL in eighths of a register, independent of Spike's execution.
+static bool check_empty_groups(Vvec_legality_reference &rtl)
+{
+    constexpr unsigned eighths[] = {8, 16, 32, 64, 0, 1, 2, 4};
+    constexpr uint32_t operations[] = {
+        MATCH_VRGATHEREI16_VV, MATCH_VWADDU_VV, MATCH_VWMACCU_VV, MATCH_VNSRL_WV, MATCH_VMSEQ_VV};
+    rtl.i_vl = 0;
+    rtl.i_vstart = 0;
+    for (auto op : operations) {
+        unsigned checked = 0, accepted = 0;
+        for (unsigned type = 0; type < 32; ++type) {
+            unsigned sew = 8U << (type >> 3), lm = eighths[type & 7];
+            if (sew > 8 * lm)
+                continue;
+            rtl.i_vtype = type;
+            const bool gather = op == MATCH_VRGATHEREI16_VV;
+            const bool narrow = op == MATCH_VNSRL_WV;
+            const bool mask = op == MATCH_VMSEQ_VV;
+            const bool widen = op == MATCH_VWADDU_VV || op == MATCH_VWMACCU_VV;
+            unsigned index = gather ? lm * 16 / sew : lm;
+            unsigned data_regs = std::max(1U, lm / 8);
+            unsigned wide_regs = std::max(1U, lm * 2 / 8);
+            unsigned dn = mask ? 1 : widen ? wide_regs : data_regs;
+            unsigned an = narrow ? wide_regs : data_regs;
+            unsigned bn = std::max(1U, index / 8);
+            for (unsigned fields = 0; fields < (1U << 16); ++fields) {
+                unsigned d = fields & 31, a = (fields >> 5) & 31, b = (fields >> 10) & 31;
+                bool vm = fields >> 15;
+                bool bad = index > 64 || ((widen || narrow) && (sew == 64 || lm > 32));
+                bad |= d % dn || a % an || b % bn;
+                bad |= !vm && ((!mask && d == 0) || a == 0 || b == 0);
+                // The two sources can share a register only at equal EEW.
+                if (narrow || (gather && sew != 16))
+                    bad |= a < b + bn && b < a + an;
+                auto conflicts = [&](unsigned src, unsigned count) {
+                    if (d >= src + count || src >= d + dn)
+                        return false;
+                    if (gather || op == MATCH_VWMACCU_VV)
+                        return true; // The wide accumulator is also a source.
+                    if (widen)
+                        return lm < 8 || d + dn != src + count;
+                    return d != src; // Narrowing or mask result at the low end.
+                };
+                bad |= conflicts(a, an) || conflicts(b, bn);
+                rtl.i_insn = op | (vm << 25) | (a << 20) | (b << 15) | (d << 7);
+                rtl.eval();
+                if (rtl.o_illegal != bad) {
+                    std::cerr << "MISMATCH vl=0 type=" << type << " insn=" << std::hex << rtl.i_insn
+                              << std::dec << " expected illegal=" << bad << '\n';
+                    return false;
+                }
+                ++checked;
+                accepted += !bad;
+            }
+        }
+        std::cout << "EMPTY op=" << std::hex << op << std::dec << " checked=" << checked
+                  << " accepted=" << accepted << '\n';
+        if (checked != 22 * 65536 || !accepted || accepted == checked)
+            return false;
+    }
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
@@ -118,6 +183,9 @@ int main(int argc, char **argv)
         std::cerr << "VLEN mismatch: elaborated=" << rtl.o_vlen << " requested=" << vlen << '\n';
         return 2;
     }
+    for (const Form &form : forms)
+        if (form.match == MATCH_VRGATHEREI16_VV && !check_empty_groups(rtl))
+            return 1;
     bool negative = argc > 2;
     std::string isa = std::string("rv64gcv") + isa_extensions + "_zvl" + std::to_string(vlen) + "b";
     ReferenceHost host;
