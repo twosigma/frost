@@ -4055,6 +4055,10 @@ priority between stall reasons and the packed dot subset. At LMUL 8,
 loads with immediate replies target the last two source registers of a
 packed add with carry and a sign extension. The stores after each load
 must preserve the arithmetic result computed from the older operands.
+The ordinary and tile drivers also retire a single `vmv.v.x` into an
+idle unit. The pre-edge idle indication does not include the commit on
+that edge. Both drivers wait for the broadcast to drain and check the
+value with `vmv.x.s`.
 In both drivers a table release on the last edge of a program must
 remain available to the next program. The tests check all four vector
 memory table entries after drain.

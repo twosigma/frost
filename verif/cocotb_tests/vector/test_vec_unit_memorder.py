@@ -877,6 +877,9 @@ class Harness:
                 next_op == len(program)
                 and not rob
                 and not commit
+                # Idle was sampled before the edge. The current commit
+                # can still put the last instruction in the push register.
+                and not pulses.get("i_commit_valid")
                 and not self.pending
                 and s["idle"]
                 and len(self.free_vmt) == 4
@@ -1811,6 +1814,17 @@ async def test_memory_beside_older_arithmetic(dut: Any) -> None:
     events = await check_program(dut, 0x2A3 + vlen, program)
     dut._log.info(f"VLEN={vlen} overlap events {events}")
     assert events.get("memory_beside_arith", 0) > 0, events
+
+
+@cocotb.test()
+async def test_single_arithmetic_drain(dut: Any) -> None:
+    """A lone broadcast must finish even if the unit was idle at commit."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    h = Harness(dut, random.Random(17), {})
+    await h.bench.reset()
+    await h.run([Op("vmv", vd=1, scalar=0x1122_3344)])
+    value = await h.bench.run_vtox_expect(enc_vmv_xs(1), sew=32, vl=1)
+    assert value == 0x1122_3344
 
 
 @cocotb.test()
@@ -3481,6 +3495,7 @@ async def test_zvvm_tile_memorder(dut: Any) -> None:
                 next_op == len(ops)
                 and not rob
                 and not commit
+                and not pulses.get("i_commit_valid")
                 and not h.pending
                 and unc_due is None
                 and s["idle"]
@@ -3661,3 +3676,15 @@ async def test_zvvm_tile_memorder(dut: Any) -> None:
         assert h.mem[BASE + off] == arch_mem[BASE + off], (
             f"Stream 2 mem mismatch at +{off:#x}: {h.mem[BASE + off]:#x} != {arch_mem[BASE + off]:#x}"
         )
+
+    # The tile driver has its own retirement loop. A final arithmetic
+    # commit in an otherwise idle unit must also drain here.
+    await exec_stream(
+        [{"kind": "arith", "insn": enc_vmv_vx(1), "scalar": 0x1122_3344}],
+        lmul=1,
+        vl=epr32,
+    )
+    quiet = await h.step({})
+    assert quiet["idle"] and not quiet["comp"]["valid"]
+    value = await b.run_vtox_expect(enc_vmv_xs(1), sew=32, vl=1)
+    assert value == 0x1122_3344
