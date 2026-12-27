@@ -84,12 +84,14 @@ and for `vec_state_test` with nonzero `VEC_VLEN`; use
 
 Cocotb supplies `VEC_VLEN` to `vec_smoke`, `vec_vsetvl_test` and
 `vec_device_shield_test` as an independent width expectation. The FPGA loader
-also supplies the selected width for `vec_vsetvl_test`. Without the macro,
+supplies the selected width to the programs in
+[`VEC_VLEN_APPS`](../fpga/load_software/load_software.py), including
+`vec_vsetvl_test`, `vec_matrix_test` and `vec_tile_lsu_test`. Without the macro,
 a direct FROST build of `vec_smoke` checks the exact Makefile `VLEN` (default 128),
 while Spike reference portability builds (`-DVT_SPIKE`) check `vlenb >= VLEN/8`
 and adapt to the runtime `vlenb`. Use `make VLEN=256` or `make VLEN=512` for
-wider FROST units. The other two programs use the runtime `vlenb` in direct
-builds without the macro.
+wider FROST units. In direct builds without the macro, `vec_vsetvl_test` and
+`vec_device_shield_test` use the runtime `vlenb`.
 
 The [vector profile checks](../tests/README.md#vector-profile-checks) build
 `vec_crypto_irq_test` with `ARCH_VLEN` set to 128 or 256. The firmware also

@@ -18,7 +18,8 @@
  * Shared helpers for the vector bring-up programs.
  *
  * Most programs read vlenb at run time and check a scalar model.
- * vec_integer_test, vec_fp_test and vec_crypto_exec_test select register images with VEC_VLEN.
+ * Programs such as vec_integer_test, vec_fp_test, vec_crypto_exec_test
+ * and vec_matrix_test size register images with VEC_VLEN.
  * The programs print <<PASS>> or <<FAIL>> as the other self-checking apps do.
  * Output goes to the UART, or to the Spike HTIF console when built with
  * -DVT_SPIKE (the reference run that proves a program correct before RTL

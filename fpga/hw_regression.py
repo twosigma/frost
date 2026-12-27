@@ -4286,9 +4286,12 @@ def unavailable_matrix_tests(
     vlen: int | None, metadata: dict[str, Any] | None
 ) -> frozenset[str]:
     """Use the loader's effective width and installed datapaths."""
+    if vlen is None:
+        vlen = int(metadata["vlen"]) if metadata else 256
+    if vlen == 0:
+        return MATRIX_TEST_APPS
     switches = zvvm.recorded_switches(metadata) if metadata else {}
-    width = vlen or (int(metadata["vlen"]) if metadata else 256)
-    profile = zvvm.Profile.from_env(switches or os.environ, True, width)
+    profile = zvvm.Profile.from_env(switches or os.environ, True, vlen)
     return MATRIX_TEST_APPS - enabled_matrix_tests(profile)
 
 

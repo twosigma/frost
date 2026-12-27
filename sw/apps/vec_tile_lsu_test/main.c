@@ -560,7 +560,8 @@ static void test_named_cases(void)
     {
         register unsigned long a0_ __asm__("a0") = DDR_SRC;
         register unsigned long a1_ __asm__("a1") = 8ul;
-        __asm__ volatile(".word 0x10b57007" : : "r"(a0_), "r"(a1_) : "memory");
+        /* This load traps. The synchronous handler uses t1 and t2. */
+        __asm__ volatile(".word 0x10b57007" : : "r"(a0_), "r"(a1_) : "t1", "t2", "memory");
     }
     VT_EQ(g_traps, 1ul, "case4 masked v0 load traps");
     VT_EQ(g_cause, CAUSE_ILLEGAL, "case4 masked v0 load cause");

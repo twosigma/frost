@@ -57,24 +57,25 @@ measurements and the workloads behind them.
 
 ## Resource use
 
-The comparison uses VLEN 256, the common board default. Yosys 0.70 reads
-the synthesis sources for `vec_unit` with the default vector options.
-Only `VECTOR_FP_LANES` varies. Both runs use
+The two VLEN 256 configurations below include tile transfers, integer
+matrix products and BF16 matrix products. Only `VECTOR_FP_LANES`
+changes. Other vector options keep their defaults. Yosys 0.70
+reads the sources with `read_slang --single-unit -D SYNTHESIS`
+and maps the full vector unit with
 `synth_xilinx -flatten -top vec_unit -family xcup -noiopad -noclkbuf`.
 
 | FP lanes | LUTs | Flip-flops | DSP blocks | Logic levels |
 | ---: | ---: | ---: | ---: | ---: |
-| 2 | 163,944 | 62,958 | 124 | 56 |
-| 4 | 182,566 | 69,569 | 152 | 56 |
+| 2 | 176,770 | 72,720 | 144 | 56 |
+| 4 | 195,729 | 79,331 | 172 | 56 |
 
-At this width, selecting two lanes saves 18,622 LUTs, 6,611 flip-flops
-and 28 DSP blocks. The longest chain in each case contains one LUT and
-55 carry cells.
+At this width, selecting two lanes saves 18,959 LUTs, 6,611 flip-flops
+and 28 DSP blocks.
 
-The counts include the whole vector unit. LUTs count LUT1 through LUT6,
-flip-flops count FD cells, and DSP blocks count DSP48E2 cells. Logic levels
-count the longest chain of LUTs, carry cells, multiplexers and inverters.
-Each carry cell counts as one level. Registers, RAM, shift registers and
-DSP blocks bound the paths. The figures apply to generic
-synthesis of the vector unit. Only a full build can show how much space
-the complete design occupies on a particular device.
+LUTs count LUT1 through LUT6, flip-flops count FD cells, and DSP
+blocks count DSP48E2 cells. Logic levels count the longest chain of
+LUTs, carry cells, multiplexers and inverters. Each carry cell counts
+as one level. Registers, RAM, shift registers and DSP blocks bound
+the paths. These generic synthesis results exclude placement and
+routing. Only a full build can show how much space the complete
+design occupies on a particular device.
