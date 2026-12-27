@@ -38,7 +38,6 @@ DEFAULT_USERS = {
 }
 REVIEWED = dict.fromkeys(DEFAULT_USERS, 1)
 KNOWN_OPEN = {
-    "vec_fp_pair",
     "vec_pair_bf16",
     "vec_pair_walk",
     "vec_fp_roll",
@@ -46,7 +45,6 @@ KNOWN_OPEN = {
     "vec_fp_roll_lanes",
     "vec_fp_roll_lanes4",
     "vec_fp_roll_sum",
-    "vec_fp_roll_unit",
 }
 
 

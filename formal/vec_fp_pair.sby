@@ -6,6 +6,13 @@ rolling_bmc bmc_mode rolled
 convert_cover cover_mode wait0
 accumulate_cover cover_mode wait1
 widen_cover cover_mode wait2
+lanes2_convert_bmc bmc_mode two_shape0
+lanes2_accumulate_bmc bmc_mode two_shape1
+lanes2_widen_bmc bmc_mode two_shape2
+lanes2_rolling_bmc bmc_mode two_rolled
+lanes2_convert_cover cover_mode two_wait0
+lanes2_accumulate_cover cover_mode two_wait1
+lanes2_widen_cover cover_mode two_wait2
 
 [options]
 bmc_mode: mode bmc
@@ -18,19 +25,33 @@ rolling_bmc: depth 76
 convert_cover: depth 92
 accumulate_cover: depth 92
 widen_cover: depth 102
+lanes2_convert_bmc: depth 76
+lanes2_accumulate_bmc: depth 76
+lanes2_widen_bmc: depth 84
+lanes2_rolling_bmc: depth 76
+lanes2_convert_cover: depth 92
+lanes2_accumulate_cover: depth 92
+lanes2_widen_cover: depth 102
 timeout 3600
 
 [engines]
 btor btormc
 
 [script]
-shape0: read_slang --top vec_fp_pair_formal -GSHAPE=0 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
-wait0: read_slang --top vec_fp_pair_formal -GSHAPE=0 -GWriteStalls=28 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
-shape1: read_slang --top vec_fp_pair_formal -GSHAPE=1 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
-wait1: read_slang --top vec_fp_pair_formal -GSHAPE=1 -GWriteStalls=28 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
-shape2: read_slang --top vec_fp_pair_formal -GSHAPE=2 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
-wait2: read_slang --top vec_fp_pair_formal -GSHAPE=2 -GWriteStalls=28 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
-rolled: read_slang --top vec_fp_pair_formal -GSHAPE=1 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+shape0: read_slang -GLANES=4 --top vec_fp_pair_formal -GSHAPE=0 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+two_shape0: read_slang -GLANES=2 --top vec_fp_pair_formal -GSHAPE=0 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+wait0: read_slang -GLANES=4 --top vec_fp_pair_formal -GSHAPE=0 -GWriteStalls=28 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+two_wait0: read_slang -GLANES=2 --top vec_fp_pair_formal -GSHAPE=0 -GWriteStalls=28 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+shape1: read_slang -GLANES=4 --top vec_fp_pair_formal -GSHAPE=1 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+two_shape1: read_slang -GLANES=2 --top vec_fp_pair_formal -GSHAPE=1 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+wait1: read_slang -GLANES=4 --top vec_fp_pair_formal -GSHAPE=1 -GWriteStalls=28 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+two_wait1: read_slang -GLANES=2 --top vec_fp_pair_formal -GSHAPE=1 -GWriteStalls=28 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+shape2: read_slang -GLANES=4 --top vec_fp_pair_formal -GSHAPE=2 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+two_shape2: read_slang -GLANES=2 --top vec_fp_pair_formal -GSHAPE=2 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+wait2: read_slang -GLANES=4 --top vec_fp_pair_formal -GSHAPE=2 -GWriteStalls=28 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+two_wait2: read_slang -GLANES=2 --top vec_fp_pair_formal -GSHAPE=2 -GWriteStalls=28 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+rolled: read_slang -GLANES=4 --top vec_fp_pair_formal -GSHAPE=1 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+two_rolled: read_slang -GLANES=2 --top vec_fp_pair_formal -GSHAPE=1 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_pair_formal.sv
 hierarchy -top vec_fp_pair_formal
 script free_undefined.ys
 prep -top vec_fp_pair_formal -flatten
@@ -38,6 +59,7 @@ memory_map -keepdc
 opt -fast -keepdc
 select -assert-min 2 t:$check r:FLAVOR=assume %i
 select -assert-count 9 t:$check r:FLAVOR=cover %i
+
 
 [files]
 vec_fp_service_latency.svh

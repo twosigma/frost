@@ -188,12 +188,22 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_roll_sum", "original_prove"): 600,
     ("vec_fp_roll_sum", "original_bmc"): 600,
     ("vec_fp_roll_sum", "original_cover"): 600,
+    ("vec_fp_roll_unit", "zero_bmc"): 1800,
+    ("vec_fp_roll_unit", "original_zero_bmc"): 1800,
+    ("vec_fp_roll_unit", "lanes2_zero_bmc"): 1800,
+    ("vec_fp_roll_unit", "lanes2_original_zero_bmc"): 1800,
     ("vec_fp_roll_unit", "prove"): 3600,
     ("vec_fp_roll_unit", "bmc"): 7200,
     ("vec_fp_roll_unit", "cover"): 7200,
     ("vec_fp_roll_unit", "original_prove"): 3600,
     ("vec_fp_roll_unit", "original_bmc"): 7200,
     ("vec_fp_roll_unit", "original_cover"): 7200,
+    ("vec_fp_roll_unit", "lanes2_prove"): 3600,
+    ("vec_fp_roll_unit", "lanes2_bmc"): 7200,
+    ("vec_fp_roll_unit", "lanes2_cover"): 7200,
+    ("vec_fp_roll_unit", "lanes2_original_prove"): 3600,
+    ("vec_fp_roll_unit", "lanes2_original_bmc"): 7200,
+    ("vec_fp_roll_unit", "lanes2_original_cover"): 7200,
     ("vec_fp_pair_queue", "prove"): 600,
     ("vec_fp_pair_queue", "registered_prove"): 600,
     ("vec_fp_pair_queue", "cover"): 600,
@@ -246,6 +256,13 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_pair", "convert_cover"): 3600,
     ("vec_fp_pair", "accumulate_cover"): 3600,
     ("vec_fp_pair", "widen_cover"): 3600,
+    ("vec_fp_pair", "lanes2_convert_bmc"): 3600,
+    ("vec_fp_pair", "lanes2_accumulate_bmc"): 3600,
+    ("vec_fp_pair", "lanes2_widen_bmc"): 3600,
+    ("vec_fp_pair", "lanes2_rolling_bmc"): 3600,
+    ("vec_fp_pair", "lanes2_convert_cover"): 3600,
+    ("vec_fp_pair", "lanes2_accumulate_cover"): 3600,
+    ("vec_fp_pair", "lanes2_widen_cover"): 3600,
     ("vec_pair_walk", "bmc"): 7200,
     ("vec_pair_walk", "accumulate_bmc"): 7200,
     ("vec_pair_walk", "widen_bmc"): 7200,
@@ -335,12 +352,20 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_refill_identity", "original_prove"): 600,
     ("vec_fp_refill_identity", "original_bmc"): 600,
     ("vec_fp_refill_identity", "original_cover"): 600,
+    ("vec_fp_cut", "general_bmc"): 1380,
+    ("vec_fp_cut", "lanes2_general_bmc"): 1380,
     ("vec_fp_cut", "prove"): 600,
     ("vec_fp_cut", "bmc"): 600,
     ("vec_fp_cut", "cover"): 600,
     ("vec_fp_cut", "original_prove"): 600,
     ("vec_fp_cut", "original_bmc"): 600,
     ("vec_fp_cut", "original_cover"): 600,
+    ("vec_fp_cut", "lanes2_prove"): 600,
+    ("vec_fp_cut", "lanes2_bmc"): 600,
+    ("vec_fp_cut", "lanes2_cover"): 600,
+    ("vec_fp_cut", "lanes2_original_prove"): 600,
+    ("vec_fp_cut", "lanes2_original_bmc"): 600,
+    ("vec_fp_cut", "lanes2_original_cover"): 600,
     ("wfi_commit_guard", "cover"): 240,
     ("wfi_commit_guard", "armed_prove"): 180,
     ("wfi_commit_guard", "armed_cover"): 540,
@@ -1558,18 +1583,6 @@ LOCAL_FORMAL_TARGETS.extend(
             ),
         ),
         FormalTarget(
-            "vec_fp_roll_unit.sby",
-            "Committed FP read and write ownership across redirects",
-            tasks=(
-                "prove",
-                "bmc",
-                "cover",
-                "original_prove",
-                "original_bmc",
-                "original_cover",
-            ),
-        ),
-        FormalTarget(
             "vec_fp_pair_queue.sby",
             "Deferred FP register writes keep their order, data, count and once-only delivery",
             tasks=("prove", "registered_prove", "cover", "registered_cover"),
@@ -1578,19 +1591,6 @@ LOCAL_FORMAL_TARGETS.extend(
             "vec_int_slot.sby",
             "Every packed dot operand read is announced a clock ahead and uses no other response",
             tasks=("prove", "cover"),
-        ),
-        FormalTarget(
-            "vec_fp_pair.sby",
-            "Paired FP reads, lane return dates, ordered writes and completion under bounded stalls",
-            tasks=(
-                "convert_bmc",
-                "accumulate_bmc",
-                "widen_bmc",
-                "rolling_bmc",
-                "convert_cover",
-                "accumulate_cover",
-                "widen_cover",
-            ),
         ),
         FormalTarget(
             "vec_pair_walk.sby",
@@ -1644,18 +1644,6 @@ LOCAL_FORMAL_TARGETS.extend(
         FormalTarget(
             "vec_fp_refill_identity.sby",
             "Actual vector FP response identity and retry at the transfer deadline",
-            tasks=(
-                "prove",
-                "bmc",
-                "cover",
-                "original_prove",
-                "original_bmc",
-                "original_cover",
-            ),
-        ),
-        FormalTarget(
-            "vec_fp_cut.sby",
-            "FP phase predicates, current transfer and owner selection match the original exit equations",
             tasks=(
                 "prove",
                 "bmc",
@@ -6228,6 +6216,68 @@ FORMAL_TARGETS = [
             "bf16_ports_bmc",
             "bf16_ports_prove",
             "bf16_ports_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_fp_cut.sby",
+        "FP phase predicates, current transfer and owner selection match the original exit equations with two or four lanes",
+        tasks=("lanes2_general_bmc",),
+        local_tasks=(
+            "prove",
+            "bmc",
+            "cover",
+            "original_prove",
+            "original_bmc",
+            "original_cover",
+            "lanes2_prove",
+            "lanes2_bmc",
+            "lanes2_cover",
+            "lanes2_original_prove",
+            "lanes2_original_bmc",
+            "lanes2_original_cover",
+            "general_bmc",
+        ),
+    ),
+    FormalTarget(
+        "vec_fp_pair.sby",
+        "Paired FP reads, lane return dates, ordered writes and completion under bounded stalls with two or four lanes",
+        tasks=("lanes2_accumulate_bmc",),
+        local_tasks=(
+            "convert_bmc",
+            "accumulate_bmc",
+            "widen_bmc",
+            "rolling_bmc",
+            "convert_cover",
+            "accumulate_cover",
+            "widen_cover",
+            "lanes2_convert_bmc",
+            "lanes2_widen_bmc",
+            "lanes2_rolling_bmc",
+            "lanes2_convert_cover",
+            "lanes2_accumulate_cover",
+            "lanes2_widen_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_fp_roll_unit.sby",
+        "Committed FP read and write ownership across redirects with two or four lanes",
+        tasks=("lanes2_zero_bmc",),
+        local_tasks=(
+            "prove",
+            "bmc",
+            "cover",
+            "original_prove",
+            "original_bmc",
+            "original_cover",
+            "lanes2_prove",
+            "lanes2_bmc",
+            "lanes2_cover",
+            "lanes2_original_prove",
+            "lanes2_original_bmc",
+            "lanes2_original_cover",
+            "zero_bmc",
+            "original_zero_bmc",
+            "lanes2_original_zero_bmc",
         ),
     ),
     FormalTarget(
@@ -11925,8 +11975,25 @@ SBY_TASKS = [
         "Unordered sum operand value and XOR-conservation induction",
     ),
     ("unordered_ports_prove", "Unordered sum port contract induction"),
-    ("lanes2_prove", "Two-lane FP mode induction"),
-    ("lanes2_cover", "Two-lane FP mode reachability"),
+    ("general_bmc", "Arbitrary FP instruction bounded check"),
+    ("lanes2_general_bmc", "Arbitrary FP instruction bounded check with two lanes"),
+    ("zero_bmc", "Committed FP operations with zero input data"),
+    ("original_zero_bmc", "Committed FP operations with zero data and no read-ahead"),
+    ("lanes2_zero_bmc", "Committed FP operations with zero input data and two lanes"),
+    ("lanes2_original_zero_bmc", "Two lanes with zero data and no read-ahead"),
+    ("lanes2_prove", "Two-lane FP induction"),
+    ("lanes2_convert_bmc", "Two-lane FP convert bounded check"),
+    ("lanes2_accumulate_bmc", "Two-lane FP accumulate bounded check"),
+    ("lanes2_widen_bmc", "Two-lane FP widen bounded check"),
+    ("lanes2_rolling_bmc", "Two-lane FP rolling bounded check"),
+    ("lanes2_convert_cover", "Two-lane FP convert cover"),
+    ("lanes2_accumulate_cover", "Two-lane FP accumulate cover"),
+    ("lanes2_widen_cover", "Two-lane FP widen cover"),
+    ("lanes2_bmc", "Two-lane FP bounded check"),
+    ("lanes2_original_prove", "Two-lane FP original prove"),
+    ("lanes2_original_bmc", "Two-lane FP original bounded check"),
+    ("lanes2_original_cover", "Two-lane FP original cover"),
+    ("lanes2_cover", "Two-lane FP reachability"),
     ("lanes4_prove", "Four-lane FP induction"),
     ("lanes4_cover", "Four-lane FP reachability"),
     ("lanes4_registered_prove", "Four-lane registered output induction"),
@@ -16499,8 +16566,12 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         },
     ),
     "vec_fp_roll_unit": (
-        "Choose one power-up image for the two unmasked widening cover traces.",
-        {"cover original_cover": ["setundef -zero -init"]},
+        "Choose one power-up image for the unmasked witnesses and zero-data checks.",
+        {
+            "cover original_cover lanes2_cover lanes2_original_cover zero_bmc original_zero_bmc lanes2_zero_bmc lanes2_original_zero_bmc": [
+                "setundef -zero -init"
+            ]
+        },
     ),
 }
 
@@ -18363,6 +18434,35 @@ def test_pm_mode_select_ddr36_define_value(tmp_path: Path) -> None:
         match=r"pm_mode_select:bmc_ddr36: define inputs differ.*BYTES=36.*BYTES=35",
     ):
         runner.run_formal(target, task)
+
+
+@pytest.mark.parametrize("name", ["vec_fp_pair", "vec_fp_roll_unit", "vec_fp_cut"])
+def test_vector_fp_lane_variants(name: str) -> None:
+    """Check both lane counts against the same schedules and properties."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / f"{name}.sby")
+    four_lane = {k for k in source.tasks if not k.startswith("lanes2_")}
+    assert set(source.tasks) == four_lane | {"lanes2_" + k for k in four_lane}
+    for key in four_lane:
+        four = source.task(key)
+        two = source.task("lanes2_" + key)
+        assert four.options == two.options
+        assert four.engines == two.engines and four.files == two.files
+        commands = four.commands(directory)
+        (reader,) = [cmd for cmd in commands if cmd[0] == "read_slang"]
+        reader[reader.index("-GLANES=4")] = "-GLANES=2"
+        if name == "vec_fp_cut" and not key.startswith("original_"):
+            # One extra assertion for at least two beats per rolling group.
+            (count,) = [
+                cmd for cmd in commands if cmd[:3] == ["select", "-assert-count", "20"]
+            ]
+            count[2] = "21"
+            # Only the two-lane reader installs a dedicated BF16 snapshot.
+            (goal,) = [
+                cmd for cmd in commands if cmd[:3] == ["select", "-assert-count", "7"]
+            ]
+            goal[2] = "8"
+        assert commands == two.commands(directory)
 
 
 def test_zvkt_two_lane_tasks() -> None:
@@ -32882,7 +32982,7 @@ def test_vector_memory_measured_allowances() -> None:
             for cmd in readers[key].parsed(root / "formal")
         )
     }
-    # Every task of these connected FP checks reads the units.
+    # Every local task of these connected FP checks reads the units.
     connected = {
         (target.name, task)
         for target in all_formal_targets()
@@ -32893,7 +32993,8 @@ def test_vector_memory_measured_allowances() -> None:
             "vec_pair_walk",
         }
         for task in target.tasks
-        if (target.name, task) != ("vec_fp_roll_csr", "prove")
+        if (target.name, task)
+        not in {("vec_fp_roll_csr", "prove"), ("vec_fp_roll_unit", "lanes2_zero_bmc")}
     }
     connected |= {("vec_pair_bf16", f"pair_{order}_bmc") for order in ("first", "last")}
     # Only the head comparisons in zvvm_off_equiv elaborate the MMU.

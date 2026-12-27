@@ -147,6 +147,7 @@ module vec_ordered_sum (
 endmodule
 
 module vec_fp_pair_formal #(
+    parameter int unsigned LANES = 4,
     // 0: vfcvt.f.x.v, 1: vfmacc.vv, 2: vfwmul.vf
     parameter int SHAPE = 0,
     // Clocks for which writes may be withheld in total.
@@ -159,10 +160,14 @@ module vec_fp_pair_formal #(
     input logic [2:0] i_vs1,
     input logic [3:0] i_vs2
 );
-  // Predict both lane returns from the instruction, independently of
+  // Predict the lane returns from the instruction, independently of
   // the executor's decoded widths, tag queue and service model.
   localparam int Latency = SHAPE == 0 ? 10 : riscv_pkg::FpPipeDepth + (SHAPE == 1 ? 2 : 4);
-  logic [Latency-1:0][3:0] due_q;
+  // Conversion uses the two general lanes even in a four-lane executor.
+  // The other shapes can also use the extra multiply-add lanes.
+  localparam int unsigned ActiveLanes = SHAPE == 0 ? 2 : LANES;
+  localparam int unsigned LaunchesPerWord = 8 / ActiveLanes;
+  logic [Latency-1:0][LANES-1:0] due_q;
   localparam logic [15:0] Scalar = 16'h3c51, Poison = 16'hdead;
   logic [7:0] t = 8'd0;
   wire rst = t == 8'd0;
@@ -228,6 +233,7 @@ module vec_fp_pair_formal #(
 
   vec_fp_exec #(
       .VLEN(256),
+      .LANES(LANES),
       .VRF_REG_DATA(1),
       .PREDECODED_OVERLAP(1),
       .REGISTERED_HAZARD(1),
@@ -274,8 +280,11 @@ module vec_fp_pair_formal #(
   logic [7:0] denied_q;
   logic done_q, flagged_q;
   wire returned = dut.lane_returns[0];
-  wire [4:0] beat_flags = dut.lane_exceptions[0] | dut.lane_exceptions[1] |
-      ((SHAPE != 0) ? (dut.lane_exceptions[2] | dut.lane_exceptions[3]) : 5'd0);
+  logic [4:0] beat_flags;
+  always_comb begin
+    beat_flags = '0;
+    for (int lane = 0; lane < ActiveLanes; lane++) beat_flags |= dut.lane_exceptions[lane];
+  end
   always_ff @(posedge i_clk) begin
     if (rst) begin
       grants_q <= '0;
@@ -310,7 +319,7 @@ module vec_fp_pair_formal #(
     end
   end
   wire capture = dut.state == 5'd7 || dut.state == 5'd3;
-  wire [2:0] reserved = (SHAPE == 0) ? 3'(launches_q[4:2]) : 3'(launches_q[3:1]);
+  wire [2:0] reserved = 3'(launches_q >> $clog2(LaunchesPerWord));
   always_ff @(posedge i_clk) begin
     // An m2 source may only overlap the upper half of its m4 destination.
     if (!rst && SHAPE == 2) a_overlap : assume (vs2[4:2] != vd[4:2] || vs2[1]);
