@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_owner_v512_prove]": {
+    "memory_peak_bytes": 9350340608,
+    "memory_source": "local-vector-carry-extension",
+    "observations": [
+      {
+        "memory_peak_bytes": 9350340608,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 40.128801,
+        "source": "local-vector-carry-extension"
+      }
+    ],
     "seconds": 41.75,
-    "source": "local-vector-packed-fixed",
-    "memory_peak_bytes": 628875264,
-    "memory_source": "local-vector-packed-fixed"
+    "source": "local-vector-packed-fixed"
   }
 }

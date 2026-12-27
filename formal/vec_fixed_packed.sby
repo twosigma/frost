@@ -28,17 +28,20 @@ v512_prove: read_slang --single-unit --top vec_fixed_stream_formal -GVLEN=512 -D
 stream: hierarchy -top vec_fixed_stream_formal
 product_bmc: read_slang --single-unit --top vec_fixed_product_formal -DSYNTHESIS riscv_pkg.sv vec_pkg.sv vec_mul_lane.sv vec_fixed_product_formal.sv
 product_bmc: hierarchy -top vec_fixed_product_formal
-w8_bmc: read_slang --single-unit --top vec_fixed_packed_formal -GW=8 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_packed_formal.sv
-w16_bmc: read_slang --single-unit --top vec_fixed_packed_formal -GW=16 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_packed_formal.sv
-w32_bmc: read_slang --single-unit --top vec_fixed_packed_formal -GW=32 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_packed_formal.sv
-w64_bmc: read_slang --single-unit --top vec_fixed_packed_formal -GW=64 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_packed_formal.sv
+w8_bmc: read_slang --single-unit --top vec_fixed_packed_formal -GW=8 -DSYNTHESIS --blackboxed-module vec_div_lane --blackboxed-module vec_mask_bit --blackboxed-module vec_mask_unit --blackboxed-module vec_red_unit --blackboxed-module vec_mul_lane riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_packed_formal.sv
+w16_bmc: read_slang --single-unit --top vec_fixed_packed_formal -GW=16 -DSYNTHESIS --blackboxed-module vec_div_lane --blackboxed-module vec_mask_bit --blackboxed-module vec_mask_unit --blackboxed-module vec_red_unit --blackboxed-module vec_mul_lane riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_packed_formal.sv
+w32_bmc: read_slang --single-unit --top vec_fixed_packed_formal -GW=32 -DSYNTHESIS --blackboxed-module vec_div_lane --blackboxed-module vec_mask_bit --blackboxed-module vec_mask_unit --blackboxed-module vec_red_unit --blackboxed-module vec_mul_lane riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_packed_formal.sv
+w64_bmc: read_slang --single-unit --top vec_fixed_packed_formal -GW=64 -DSYNTHESIS --blackboxed-module vec_div_lane --blackboxed-module vec_mask_bit --blackboxed-module vec_mask_unit --blackboxed-module vec_red_unit --blackboxed-module vec_mul_lane riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_packed_formal.sv
 arithmetic: hierarchy -top vec_fixed_packed_formal
 script free_undefined.ys
 stream: cutpoint -blackbox
+# The leaf consumes arbitrary multiplier returns. Keep all other units
+# outside the arithmetic cone unconstrained as in the stream proof.
+arithmetic: cutpoint -blackbox
 # Leave multiplier pins visible. Product formation and fixed arithmetic
 # are independent checks. All return buses can vary on every edge.
-stream: cutpoint w:dut.*u_mul.o_wide w:dut.*u_mul.o_result w:dut.fx_result w:dut.fx_sat
-stream: cutpoint w:dut.perm_wdata_d w:dut.perm_wbe_d w:dut.perm_waddr_d w:dut.gm_wdata_next w:dut.ml_merged w:dut.fixed_result w:dut.div_result
+stream: cutpoint w:dut.*u_mul.o_wide w:dut.*u_mul.o_result w:dut.fx_result w:dut.fx_overflow w:dut.fx_hi_mid_q
+stream: cutpoint w:dut.perm_wdata_d w:dut.perm_wbe_d w:dut.perm_waddr_d w:dut.gm_wdata_next w:dut.ml_merged w:dut.div_result
 product_bmc: select -assert-count 2 w:dut.m_comb w:dut.p8_comb
 product_bmc: cutpoint w:dut.m_comb w:dut.p8_comb
 # Transaction checks drive these boundaries in the opposite direction.
@@ -46,6 +49,9 @@ product_bmc: cutpoint w:dut.m_comb w:dut.p8_comb
 arithmetic: connect -nomap -set \g_vlen[0].dut.insn_q word
 arithmetic: connect -nomap -set \g_vlen[0].dut.sew_q size
 arithmetic: connect -nomap -set \g_vlen[0].dut.rm_q rm
+arithmetic: connect -nomap -set \g_vlen[0].dut.fx_cin carry_in[15:0]
+arithmetic: connect -nomap -set \g_vlen[0].dut.operands registers[383:0]
+arithmetic: connect -nomap -set \g_vlen[0].dut.ext_slot_ex_q portion[2:0]
 arithmetic: connect -nomap -set \g_vlen[0].dut.fx_src source[255:0]
 arithmetic: connect -nomap -set \g_vlen[0].dut.beat_a left[127:0]
 arithmetic: connect -nomap -set \g_vlen[0].dut.beat_b right[127:0]
@@ -53,6 +59,9 @@ arithmetic: connect -nomap -set \g_vlen[0].dut.fx_products products[255:0]
 arithmetic: connect -nomap -set \g_vlen[1].dut.insn_q word
 arithmetic: connect -nomap -set \g_vlen[1].dut.sew_q size
 arithmetic: connect -nomap -set \g_vlen[1].dut.rm_q rm
+arithmetic: connect -nomap -set \g_vlen[1].dut.fx_cin carry_in[31:0]
+arithmetic: connect -nomap -set \g_vlen[1].dut.operands registers[767:0]
+arithmetic: connect -nomap -set \g_vlen[1].dut.ext_slot_ex_q portion[2:0]
 arithmetic: connect -nomap -set \g_vlen[1].dut.fx_src source[511:0]
 arithmetic: connect -nomap -set \g_vlen[1].dut.beat_a left[255:0]
 arithmetic: connect -nomap -set \g_vlen[1].dut.beat_b right[255:0]
@@ -60,6 +69,9 @@ arithmetic: connect -nomap -set \g_vlen[1].dut.fx_products products[511:0]
 arithmetic: connect -nomap -set \g_vlen[2].dut.insn_q word
 arithmetic: connect -nomap -set \g_vlen[2].dut.sew_q size
 arithmetic: connect -nomap -set \g_vlen[2].dut.rm_q rm
+arithmetic: connect -nomap -set \g_vlen[2].dut.fx_cin carry_in[31:0]
+arithmetic: connect -nomap -set \g_vlen[2].dut.operands registers[1535:0]
+arithmetic: connect -nomap -set \g_vlen[2].dut.ext_slot_ex_q portion[3:0]
 arithmetic: connect -nomap -set \g_vlen[2].dut.fx_src source[511:0]
 arithmetic: connect -nomap -set \g_vlen[2].dut.beat_a left[255:0]
 arithmetic: connect -nomap -set \g_vlen[2].dut.beat_b right[255:0]

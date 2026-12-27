@@ -79,12 +79,12 @@ w64_bmc: connect -nomap -set fixed_case.dut.gen_mul[1].u_mul.m_comb signed_quad
 w64_bmc: connect -nomap -set fixed_case.dut.gen_mul[1].u_mul.p8_comb arbitrary_bytes
 products: select -assert-count 4 w:dut.*u_mul.m_comb w:dut.*u_mul.p8_comb
 products: cutpoint w:dut.*u_mul.m_comb w:dut.*u_mul.p8_comb
-products: cutpoint w:dut.fx_result w:dut.fx_sat w:dut.fixed_result w:dut.div_result w:dut.red_result w:dut.perm_wdata_d w:dut.mask_result w:dut.ml_merged
+products: cutpoint w:dut.fx_result w:dut.fx_sat w:dut.div_result w:dut.red_result w:dut.perm_wdata_d w:dut.mask_result w:dut.ml_merged
 # The 64-bit lane serves all four element sizes. Drive its output
 # independently of the checked request at every admissible latency.
 div_bmc: connect -nomap -set dut.u_div.o_valid due
 div_bmc: connect -nomap -set dut.u_div.o_result answer
-div_bmc: cutpoint w:dut.fx_result w:dut.fx_sat w:dut.fixed_result w:dut.gm_wdata_next w:dut.red_result w:dut.perm_wdata_d w:dut.mask_result w:dut.ml_merged
+div_bmc: cutpoint w:dut.fx_result w:dut.fx_sat w:dut.gm_wdata_next w:dut.red_result w:dut.perm_wdata_d w:dut.mask_result w:dut.ml_merged
 setattr -unset keep
 opt_clean -purge
 w64_bmc: prep -top vec_fixed_64_cases -flatten

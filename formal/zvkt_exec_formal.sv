@@ -15,7 +15,7 @@
  */
 
 // Unit-level relational proof, including the production arithmetic children.
-// Only execution masks, gather indices and variable slide amounts are shared.
+// Only non-packed execution masks, gather indices and variable slide amounts are shared.
 // Carry-in masks remain independent data. No result/operand equality is assumed.
 module zvkt_exec_formal #(
     parameter int unsigned KIND = 0,
@@ -56,6 +56,7 @@ module zvkt_exec_formal #(
   assign mv = insn[14:12] inside {3'd2, 3'd6};
   assign carry_data = KIND == 0 && (running_insn[14:12] inside {3'd0,3'd3,3'd4}) &&
       (running_insn[31:26] inside {6'h10,6'h11,6'h12,6'h13});
+  wire extend_data = KIND == 0 && running_insn[14:12] == 2 && running_insn[31:26] == 18;
   assign gather_vector = KIND == 0 && running_insn[14:12] == 0 &&
       (running_insn[31:26] inside {6'h0c,6'h0e});
   assign scalar_control = KIND == 0 && insn[14:12] == 4 && (f6 inside {6'h0c, 6'h0e, 6'h0f});
@@ -278,7 +279,8 @@ module zvkt_exec_formal #(
     scalar_data  = scalar;
     if (scalar_control) scalar_data[1] = scalar[0];
     if (gather_vector) operand_data[1][1] = data[0][1];
-    if (!carry_data) operand_data[1][3] = data[0][3];
+    // Even an all-masked extension reserves the same write slots.
+    if (!carry_data && !extend_data) operand_data[1][3] = data[0][3];
   end
   for (genvar c = 0; c < 2; c++) begin : gen_copy
     if (KIND == 0) begin : gen_int
@@ -366,6 +368,16 @@ module zvkt_exec_formal #(
   // Preserve the layout of long hierarchical assertion expressions.
   // verilog_format: off
   if (KIND == 0) begin : gen_relation_0
+    // Short packed beats and their last tags. A last beat leaves
+    // no younger work when ownership returns to the issue port.
+    wire [5:0] busy = {gen_copy[0].gen_int.dut.fx_valid_q,
+        gen_copy[0].gen_int.dut.fx_pipe_q[4:0]};
+    wire [1:0][5:0] last;
+    for (genvar c = 0; c < 2; c++) begin : gen_packed
+      assign last[c] = {gen_copy[c].gen_int.dut.fx_last_q,
+          gen_copy[c].gen_int.dut.fx_last_pipe_q[2:0],
+          gen_copy[c].gen_int.dut.ex_q.last, gen_copy[c].gen_int.dut.r1_q.last};
+    end
     always_comb begin
       if (started && !rst) begin
         assert (gen_copy[0].gen_int.dut.state == gen_copy[1].gen_int.dut.state);
@@ -373,12 +385,51 @@ module zvkt_exec_formal #(
           assert (gen_copy[0].gen_int.dut.state == 0 && gen_copy[1].gen_int.dut.state == 0);
         assert (gen_copy[0].gen_int.dut.mul_lane_ovalid == gen_copy[1].gen_int.dut.mul_lane_ovalid);
         assert (gen_copy[0].gen_int.dut.mask_valid == gen_copy[1].gen_int.dut.mask_valid);
-        assert (gen_copy[0].gen_int.dut.fixed_valid == gen_copy[1].gen_int.dut.fixed_valid);
         assert (gen_copy[0].gen_int.dut.div_valid == gen_copy[1].gen_int.dut.div_valid);
-        assert (gen_copy[0].gen_int.dut.elem_valid_q == gen_copy[1].gen_int.dut.elem_valid_q);
-        assert (!gen_copy[0].gen_int.dut.fx_pipe_q && !gen_copy[1].gen_int.dut.fx_pipe_q);
-        assert (!gen_copy[0].gen_int.dut.fx_valid_q && !gen_copy[1].gen_int.dut.fx_valid_q);
-        assert (!gen_copy[0].gen_int.dut.fx_read && !gen_copy[1].gen_int.dut.fx_read);
+        assert (gen_copy[0].gen_int.dut.fx_pipe_q == gen_copy[1].gen_int.dut.fx_pipe_q);
+        assert (gen_copy[0].gen_int.dut.fx_valid_q == gen_copy[1].gen_int.dut.fx_valid_q);
+        assert (gen_copy[0].gen_int.dut.fx_read == gen_copy[1].gen_int.dut.fx_read);
+        assert (gen_copy[0].gen_int.dut.fx_pipe_q[8:5] == 0);
+        if (|busy) assert (gen_copy[0].gen_int.dut.state inside {37, 38});
+        assert ((last[0] & busy) == (last[1] & busy));
+        for (int k = 0; k < 6; k++)
+          if (busy[k] && last[0][k]) begin
+            assert (gen_copy[0].gen_int.dut.state == 38);
+            assert ((busy & ((6'd1 << k) - 1)) == 0);
+          end
+        if (gen_copy[0].gen_int.dut.state inside {37, 38}) begin
+          assert (carry_data || extend_data);
+          assert (gen_copy[0].gen_int.dut.rd_beat_q == gen_copy[1].gen_int.dut.rd_beat_q);
+          assert (gen_copy[0].gen_int.dut.rd_last_q == gen_copy[1].gen_int.dut.rd_last_q);
+        end
+        // Carry consumes v0 as data. Only position controls its byte enables.
+        if (carry_data) begin
+          if (busy[0]) begin
+            assert (gen_copy[0].gen_int.dut.r1_q.vm && gen_copy[1].gen_int.dut.r1_q.vm);
+            assert (gen_copy[0].gen_int.dut.r1_q.sew == gen_copy[1].gen_int.dut.r1_q.sew);
+            assert (gen_copy[0].gen_int.dut.r1_q.wide == gen_copy[1].gen_int.dut.r1_q.wide);
+            assert (gen_copy[0].gen_int.dut.r1_q.vl == gen_copy[1].gen_int.dut.r1_q.vl);
+            assert (gen_copy[0].gen_int.dut.r1_q.start == gen_copy[1].gen_int.dut.r1_q.start);
+            assert (gen_copy[0].gen_int.dut.r1_q.base == gen_copy[1].gen_int.dut.r1_q.base);
+          end
+          if (busy[1]) begin
+            assert (gen_copy[0].gen_int.dut.ex_q.vm && gen_copy[1].gen_int.dut.ex_q.vm);
+            assert (gen_copy[0].gen_int.dut.ex_q.sew == gen_copy[1].gen_int.dut.ex_q.sew);
+            assert (gen_copy[0].gen_int.dut.ex_q.wide == gen_copy[1].gen_int.dut.ex_q.wide);
+            assert (gen_copy[0].gen_int.dut.ex_q.vl == gen_copy[1].gen_int.dut.ex_q.vl);
+            assert (gen_copy[0].gen_int.dut.ex_q.start == gen_copy[1].gen_int.dut.ex_q.start);
+            assert (gen_copy[0].gen_int.dut.ex_q.base == gen_copy[1].gen_int.dut.ex_q.base);
+          end
+          if (busy[2]) begin
+            assert (gen_copy[0].gen_int.dut.first_tag.sew == gen_copy[1].gen_int.dut.first_tag.sew);
+            assert (gen_copy[0].gen_int.dut.first_tag.wide ==
+                    gen_copy[1].gen_int.dut.first_tag.wide);
+          end
+          if (busy[2]) assert (gen_copy[0].gen_int.dut.act_q == gen_copy[1].gen_int.dut.act_q);
+          if (busy[3]) assert (gen_copy[0].gen_int.dut.be_q[1] == gen_copy[1].gen_int.dut.be_q[1]);
+          if (busy[4]) assert (gen_copy[0].gen_int.dut.be_q[2] == gen_copy[1].gen_int.dut.be_q[2]);
+          if (busy[5]) assert (gen_copy[0].gen_int.dut.fx_be_q == gen_copy[1].gen_int.dut.fx_be_q);
+        end
         assert (gen_copy[0].gen_int.dut.u_mask.s0_valid == gen_copy[1].gen_int.dut.u_mask.s0_valid);
         assert (gen_copy[0].gen_int.dut.u_mask.s1_valid == gen_copy[1].gen_int.dut.u_mask.s1_valid);
         assert (gen_copy[0].gen_int.dut.u_mul.s0_valid == gen_copy[1].gen_int.dut.u_mul.s0_valid);
@@ -409,7 +460,7 @@ module zvkt_exec_formal #(
         assert (!gen_copy[0].gen_int.dut.red_read_q && !gen_copy[1].gen_int.dut.red_read_q);
         assert (!gen_copy[0].gen_int.dut.red_last_sr_q && !gen_copy[1].gen_int.dut.red_last_sr_q);
         assert (gen_copy[0].gen_int.dut.state <= 25 ||
-            gen_copy[0].gen_int.dut.state == 29);
+            gen_copy[0].gen_int.dut.state inside {29, 37, 38});
         if (gen_copy[0].gen_int.dut.state == 5'd22)
           assert (gen_copy[0].gen_int.dut.slide_op);
         if (gen_copy[0].gen_int.dut.state == 5'd23)
@@ -426,7 +477,7 @@ module zvkt_exec_formal #(
           assert (gen_copy[0].gen_int.dut.limit_q == gen_copy[1].gen_int.dut.limit_q);
           assert (gen_copy[0].gen_int.dut.insn_q == running_insn);
           assert (
-              !gen_copy[0].gen_int.dut.fx_op
+              (gen_copy[0].gen_int.dut.fx_op == (carry_data || extend_data))
               && !gen_copy[0].gen_int.dut.divide_op
               && !gen_copy[0].gen_int.dut.compress
               && !gen_copy[0].gen_int.dut.reduce_op
@@ -538,21 +589,6 @@ module zvkt_exec_formal #(
                 == gen_copy[1].gen_int.dut.ml_last_beat_q
             );
             assert (gen_copy[0].gen_int.dut.ml_last_bit_q == gen_copy[1].gen_int.dut.ml_last_bit_q);
-          end
-          if (gen_copy[0].gen_int.dut.state >= 9 && gen_copy[0].gen_int.dut.state <= 21) begin
-            // INDEX through ADVANCE: active and write enables are initialized.
-            assert (gen_copy[0].gen_int.dut.active_q == gen_copy[1].gen_int.dut.active_q);
-          end
-          if (gen_copy[0].gen_int.dut.state >= 10 && gen_copy[0].gen_int.dut.state <= 21) begin
-            assert (
-                gen_copy[0].gen_int.dut.write_element_q
-                == gen_copy[1].gen_int.dut.write_element_q
-            );
-          end
-          if (!carry_data &&
-              gen_copy[0].gen_int.dut.state >= 4 &&
-              gen_copy[0].gen_int.dut.state <= 21) begin
-            assert (gen_copy[0].gen_int.dut.mask0_q == gen_copy[1].gen_int.dut.mask0_q);
           end
           if (running_insn[14:12] == 3 || (running_insn[14:12] == 4 &&
               (running_insn[31:26] inside {6'h0c,6'h0e,6'h0f}))) begin

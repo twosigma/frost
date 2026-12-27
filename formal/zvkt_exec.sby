@@ -29,7 +29,7 @@ int128_cover: vcd off
 int256_cover: vcd off
 int512_cover: vcd off
 prove: timeout 180
-int256_prove: timeout 360
+int256_prove: timeout 480
 int512_prove: timeout 780
 cover: timeout 600
 int128_cover: timeout 1440
@@ -62,10 +62,10 @@ script free_undefined.ys
 # The timing comparison observes enables and activity. Write data
 # may change independently on each side on every edge.
 integer: cutpoint w:*.gen_int.dut.fx_result w:*.gen_int.dut.fx_sat w:*.gen_int.dut.perm_wdata_d w:*.gen_int.dut.gm_wdata_next w:*.gen_int.dut.ml_merged
-# Division, compression, the mask unit and packed fixed point cannot be
+# Division, compression and the mask unit cannot be
 # launched by the selected operations. Check the invariant even with
 # arbitrary payload enables and divider outcomes on those paths.
-integer: cutpoint w:*.gen_int.dut.fx_be_q w:*.gen_int.dut.div_snap_pending w:*.gen_int.dut.div_run_done w:*.gen_int.dut.cp_full w:*.gen_int.dut.cp_next_be w:*.gen_int.dut.ms_wb_byte_be
+integer: cutpoint w:*.gen_int.dut.div_snap_pending w:*.gen_int.dut.div_run_done w:*.gen_int.dut.cp_full w:*.gen_int.dut.cp_next_be w:*.gen_int.dut.ms_wb_byte_be
 integer: setattr -unset keep
 integer: opt_clean -purge
 # The large cover generates witnesses from the uncut unit. Prune

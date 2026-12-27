@@ -280,7 +280,7 @@ module vec_fixed_mul_div_equiv_formal #(
     // use opcode restrictions as premises.
     if (PRODUCTS) begin
       assert ((wide && W < 64 && f != 57) || (dot && W == 32 && !f[0] && (f != 46 || vx)));
-      if (!rst) assert (!dut.div_valid && !dut.fx_valid_q && !dut.fixed_valid && !sat);
+      if (!rst) assert (!dut.div_valid && !dut.fx_valid_q && !sat);
     end else if (FIXED64) begin
       assert (integer_form && (f inside {32, 33, 34, 35, 39, 42, 43}));
       if (!rst) assert (!dut.div_valid);

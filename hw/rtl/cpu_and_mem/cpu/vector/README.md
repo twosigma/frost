@@ -526,14 +526,15 @@ atomically into a `tail_wr_q` reservation slot through its final write
 SHA-512). Other crypto instructions keep their source and destination
 reservations until the engine is idle.
 
-## Integer fixed point
+## Integer fixed point, carry, borrow and extension
 
 After setup, the executor reads one destination beat each cycle for
 saturating add/subtract, averaging add/subtract, scaling shifts, narrowing
-clips and fractional multiply. Each beat holds 128 bits at VLEN 128 and
-256 bits at VLEN 256 or 512. At VLEN 512 the two beats write disjoint halves
-of a register. The executor retains the instruction until the last result
-drains. Fixed-point instructions do not use the early stream handoff.
+clips, fractional multiply, carry, borrow and extension. Each beat holds
+128 bits at VLEN 128 and 256 bits at VLEN 256 or 512. At VLEN 512 the two
+data beats write disjoint halves of a register. The executor retains the
+instruction until the last result drains. These instructions do not use
+the early stream handoff.
 
 For `vnclip[u]`, ports 0 and 2 read adjacent wide source registers at
 VLEN 128 and 256. At VLEN 512 port 0 supplies a whole wide register per
@@ -543,8 +544,22 @@ accumulate discarded low bits for all four `vxrm` modes. `vsmul` reuses the
 packed multiply lanes and bypasses the MAC forwarding ring. Only enabled
 bytes contribute to the saturation pulse, so prestart, masked and tail
 elements retain their old values and cannot set `vxsat`. The integer PMU
-counts a beat with any active element. Carry, borrow and extension step
-through individual elements.
+counts a beat with any active element.
+
+`vadc` and `vsbc` take carry or borrow from v0 as data. The mask-producing
+`vmadc` and `vmsbc` forms can also omit this input. All body elements
+participate. Each element starts with its own carry or inverted borrow.
+The mask forms update a snapshot of old vd and write once after the last
+source read. This preserves partial bytes across restart and tail boundaries,
+even if vd is v0 or the low register of a source group. CPU dispatch traps a
+nonzero `vstart` for these instructions, so only the standalone executor sees
+a restart.
+
+`vzext` and `vsext` consume one source register for every two, four or eight
+destination registers. Low destination beat bits select the source portion.
+Ascending reads consume the source before writing an overlapping high part
+of vd. Fully masked beats retain their write slot with zero byte enables.
+Only scalar insert still takes the single-element path.
 
 The `vec_fixed_bench` application checks results and saturation with a
 scalar reference and reports cycles for each operation and element width.

@@ -1,9 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_mul_div_equiv_div_bmc]": {
-    "seconds": 84.557702,
-    "source": "local-vector-integrated-tasks",
-    "memory_peak_bytes": 2041475072,
-    "memory_source": "local-vec-fixed-split",
+    "memory_peak_bytes": 11077222400,
+    "memory_source": "local-vector-carry-extension",
     "observations": [
       {
         "seconds": 152.359,
@@ -17,7 +15,15 @@
         "source": "local-vector-packed-fixed",
         "memory_peak_bytes": 2041475072,
         "memory_source": "local-vec-fixed-split"
+      },
+      {
+        "seconds": 84.557702,
+        "source": "local-vector-integrated-tasks",
+        "memory_peak_bytes": 2041475072,
+        "memory_source": "local-vec-fixed-split"
       }
-    ]
+    ],
+    "seconds": 92.810406,
+    "source": "local-vector-carry-extension"
   }
 }

@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_packed_w8_bmc]": {
+    "memory_peak_bytes": 9350340608,
+    "memory_source": "local-vector-carry-extension",
+    "observations": [
+      {
+        "memory_peak_bytes": 9350340608,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 107.566729,
+        "source": "local-vector-carry-extension"
+      }
+    ],
     "seconds": 116.488,
-    "source": "local-vector-packed-fixed",
-    "memory_peak_bytes": 891355136,
-    "memory_source": "local-vector-packed-fixed"
+    "source": "local-vector-packed-fixed"
   }
 }

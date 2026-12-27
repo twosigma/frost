@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_pmu_prove]": {
-    "seconds": 9,
-    "source": "local-vector-pmu",
-    "memory_peak_bytes": 1641615360,
-    "memory_source": "ci-51040281951"
+    "memory_peak_bytes": 9350340608,
+    "memory_source": "local-vector-carry-extension",
+    "observations": [
+      {
+        "seconds": 9,
+        "source": "local-vector-pmu",
+        "memory_peak_bytes": 1641615360,
+        "memory_source": "ci-51040281951"
+      }
+    ],
+    "seconds": 11.780025,
+    "source": "local-vector-carry-extension"
   }
 }

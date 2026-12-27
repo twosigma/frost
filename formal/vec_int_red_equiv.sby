@@ -6,8 +6,8 @@ gold256_prove v256 gold prove
 dut256_prove v256 dut_m4 dut prove
 v256_cover v256 both_m4 both cover
 gold512_prove v512 gold prove
-dut512_prove v512 dut_m4 dut prove
-v512_cover v512 both_m4 both cover
+dut512_prove v512 dut_m4 dut prove extended
+v512_cover v512 both_m4 both cover extended
 
 [options]
 prove: mode prove
@@ -15,7 +15,9 @@ prove: depth 1
 cover: mode cover
 cover: depth 16
 cover: vcd_sim on
-timeout 600
+~extended: timeout 600
+v512_cover: timeout 840
+dut512_prove: timeout 780
 
 [engines]
 prove: smtbmc --nopresat boolector -- --noincr
@@ -62,7 +64,6 @@ dut_m4: connect -nomap -set \g_dut.dut.gen_mul[2].u_mul.o_wide dead_mul_extra_d[
 dut_m4: connect -nomap -set \g_dut.dut.gen_mul[3].u_mul.o_result dead_mul_extra_d[447:384]
 dut_m4: connect -nomap -set \g_dut.dut.gen_mul[3].u_mul.o_wide dead_mul_extra_d[575:448]
 dut: connect -nomap -set g_dut.dut.u_mask.o_result dead_mask_d
-dut: connect -nomap -set g_dut.dut.fixed_result dead_fix_d[63:0]
 dut: connect -nomap -set g_dut.dut.u_div.o_result dead_div_d
 dut: connect -nomap -set \g_dut.dut.gen_div[1].u_div.o_result dead_div_extra_d[63:0]
 dut: connect -nomap -set \g_dut.dut.gen_div[2].u_div.o_result dead_div_extra_d[127:64]
@@ -76,9 +77,6 @@ dut: connect -nomap -set g_dut.dut.mul_act_in dead_mul_act_d
 dut: connect -nomap -set g_dut.dut.beat_be dead_beat_be_d
 dut: connect -nomap -set g_dut.dut.gm_wdata_next dead_gmwdata_d
 dut: connect -nomap -set g_dut.dut.gm_wbe_next dead_gmwbe_d
-dut: connect -nomap -set g_dut.dut.abyte dead_misc_d[31:16]
-dut: connect -nomap -set g_dut.dut.bbyte dead_misc_d[47:32]
-dut: connect -nomap -set g_dut.dut.dbyte dead_misc_d[63:48]
 both: connect -nomap -set g_gold.gold.u_mul.o_result dead_mul_g[63:0]
 both: connect -nomap -set g_gold.gold.u_mul.o_wide dead_mul_g[191:64]
 both: connect -nomap -set g_gold.gold.u_mask.o_result dead_mask_g
@@ -104,7 +102,6 @@ both_m4: connect -nomap -set \g_dut.dut.gen_mul[2].u_mul.o_wide dead_mul_extra_d
 both_m4: connect -nomap -set \g_dut.dut.gen_mul[3].u_mul.o_result dead_mul_extra_d[447:384]
 both_m4: connect -nomap -set \g_dut.dut.gen_mul[3].u_mul.o_wide dead_mul_extra_d[575:448]
 both: connect -nomap -set g_dut.dut.u_mask.o_result dead_mask_d
-both: connect -nomap -set g_dut.dut.fixed_result dead_fix_d[63:0]
 both: connect -nomap -set g_dut.dut.u_div.o_result dead_div_d
 both: connect -nomap -set \g_dut.dut.gen_div[1].u_div.o_result dead_div_extra_d[63:0]
 both: connect -nomap -set \g_dut.dut.gen_div[2].u_div.o_result dead_div_extra_d[127:64]
@@ -118,9 +115,6 @@ both: connect -nomap -set g_dut.dut.mul_act_in dead_mul_act_d
 both: connect -nomap -set g_dut.dut.beat_be dead_beat_be_d
 both: connect -nomap -set g_dut.dut.gm_wdata_next dead_gmwdata_d
 both: connect -nomap -set g_dut.dut.gm_wbe_next dead_gmwbe_d
-both: connect -nomap -set g_dut.dut.abyte dead_misc_d[31:16]
-both: connect -nomap -set g_dut.dut.bbyte dead_misc_d[47:32]
-both: connect -nomap -set g_dut.dut.dbyte dead_misc_d[63:48]
 # Reduction must keep every fixed-point slot empty. Check this even
 # with arbitrary data, byte enables and saturation on the idle path.
 dut512_prove: cutpoint w:g_dut.dut.fx_result w:g_dut.dut.fx_sat w:g_dut.dut.fx_be_q

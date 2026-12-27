@@ -32,8 +32,10 @@ their own operand-independent latency requirement and are included here.
 The integer executor proof uses standalone issue. It compares both copies
 in the current frame and proves the relation across one arbitrary step.
 The relation includes the first-read flag, widening selector, predicate
-capture, beat index, product strobes and final-read history. Both copies
-must keep the packed fixed-point pipe empty for this instruction set.
+capture, beat index, product strobes and final-read history. Carry, borrow
+and extension occupy the short packed pipe. The proof pairs every read and
+last tag through the final write. Carry data cannot disable an element.
+For extensions even an entirely masked beat retains its write slot.
 The proof frees write data and unused byte enables, divider completion
 decisions and compression results independently in each copy. All
 selected operations must preserve the observed timing for every value
@@ -88,8 +90,9 @@ the rounding inputs for the covered operations. The executor proofs leave all
 operand read-data bits free, including inactive elements and old destination
 values, except for these explicit architectural control exemptions:
 
-- A mask used to enable execution is equal between copies. Carry/borrow input
-  masks remain independent data. The integer lane and group scheduling proofs
+- Execution masks are shared except for extensions in the integer executor,
+  where predicates are independent. Carry and borrow inputs also vary
+  independently. The integer lane and group scheduling proofs
   also allow independent masks used by merge.
 - Vector gather indices in the vs1 read port are equal for VRGATHER.VV and
   VRGATHEREI16.VV. Their source vector data remain independent.
@@ -194,7 +197,9 @@ one destination beat per clock, starting at the register containing
 (eleven for `vsmul`). Predication controls byte enables and may suppress
 the entire write. The final slot allows handoff whether it writes or
 not. Empty bodies release after preparation. These predictions use
-the instruction, SEW, length, restart and mask. Scalar and vector data,
+the instruction, SEW, length, restart and mask. The same check covers carry,
+borrow and extension. A mask result writes once, on the last beat. Neither
+v0 nor any other data changes those three families' timing. Scalar and vector data,
 including shift amounts and saturation, cannot move any slot. The
 proof allows both pair controls to change on every edge. It covers
 executor timing, without fixing stalls upstream of acceptance.
@@ -211,12 +216,13 @@ The integer proofs preserve the initial state and every transition by
 one-step induction. The other induction tasks retain four frames.
 Covers use 90 frames for the integer executor.
 
-Times include elaboration and round up to whole seconds. Integer
-covers, crypto proofs and the VLEN 256 and 512 slide proofs use CPU
-seconds for the entire runner command. Integer and group proofs use
-elapsed time for the packed fixed-point executor. The CI budget files
-list each measurement and its source. The SBY and runner limits allow
-at least 2.2 times the recorded cost including two-worker contention.
+Times include elaboration and round up to whole seconds. The integer
+executor and group rows retain the larger of earlier costs and the CPU
+seconds for the full proof or cover command with packed carry and extension.
+Crypto proofs and the VLEN 256 and 512 slide proofs also use CPU seconds.
+The CI budget files list each measurement and its source. The SBY and
+runner limits allow at least 2.2 times the recorded cost including
+two-worker contention. The VLEN 256 integer proof allows 480 seconds.
 The scalar proofs use PDR and the other proofs use induction over
 arbitrary execution length.
 Covers are separate bounded reachability checks.
@@ -235,15 +241,15 @@ Covers are separate bounded reachability checks.
 | `zvkt_exec` `crypto128` | 22 | 57 |
 | `zvkt_exec` `crypto256` | 29 | 54 |
 | `zvkt_exec` `crypto512` | 26 | 64 |
-| `zvkt_exec` `int128` | 33 | 240 |
-| `zvkt_exec` `int256` | 51 | 422 |
-| `zvkt_exec` `int512` | 59 | 789 |
+| `zvkt_exec` `int128` | 41 | 240 |
+| `zvkt_exec` `int256` | 148 | 422 |
+| `zvkt_exec` `int512` | 161 | 789 |
 | `zvkt_exec` `slide128` | 92 | 122 |
 | `zvkt_exec` `slide256` | 199 | 129 |
 | `zvkt_exec` `slide512` | 259 | 164 |
-| `zvkt_group` `group128` | 77 | 106 |
-| `zvkt_group` `group256` | 102 | 182 |
-| `zvkt_group` `group512` | 161 | 318 |
+| `zvkt_group` `group128` | 100 | 122 |
+| `zvkt_group` `group256` | 131 | 196 |
+| `zvkt_group` `group512` | 174 | 330 |
 | `zvkt_vtox` `move128` | 7 | 8 |
 | `zvkt_vtox` `move256` | 8 | 14 |
 | `zvkt_vtox` `move512` | 10 | 32 |

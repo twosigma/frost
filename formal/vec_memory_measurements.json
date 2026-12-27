@@ -86,14 +86,14 @@
     {
       "target": "vec_fixed_owner",
       "task": "v128_prove",
-      "seconds": 22.688,
-      "source": "local-vector-packed-fixed"
+      "seconds": 23.714548,
+      "source": "local-vector-carry-extension"
     },
     {
       "target": "vec_fixed_owner",
       "task": "v256_prove",
-      "seconds": 32.816,
-      "source": "local-vector-packed-fixed"
+      "seconds": 32.8401,
+      "source": "local-vector-carry-extension"
     },
     {
       "target": "vec_fixed_owner",
@@ -104,14 +104,14 @@
     {
       "target": "vec_fp_exclusive",
       "task": "prove",
-      "seconds": 10.98,
-      "source": "local-vec-fp-options"
+      "seconds": 41.91789,
+      "source": "local-vector-carry-extension"
     },
     {
       "target": "vec_fp_exclusive",
       "task": "cover",
-      "seconds": 18.84,
-      "source": "local-vec-fp-options"
+      "seconds": 89.358323,
+      "source": "local-vector-carry-extension"
     },
     {
       "target": "vec_sector",
@@ -914,7 +914,8 @@
     {
       "target": "vec_pmu",
       "task": "prove",
-      "seconds": 9.322
+      "seconds": 11.780025,
+      "source": "local-vector-carry-extension"
     },
     {
       "target": "vec_csr_ring",

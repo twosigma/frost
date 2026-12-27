@@ -24,6 +24,9 @@ module vec_fixed_packed_formal #(
     input logic clk,
     input logic [31:0] instruction,
     input logic [1:0] rounding,
+    input logic [31:0] incoming,
+    input logic [3:0] portion,
+    input logic [1535:0] registers,
     input logic [255:0] left,
     right,
     input logic [511:0] source,
@@ -49,12 +52,21 @@ module vec_fixed_packed_formal #(
       (op inside {32,33,34,35} || frac || scale || (clip && W < 64)) &&
       (form == 0 || form == 4 || (form == 3 && (op == 32 || op == 33 || scale || clip)));
 
+  // The stream proof supplies each carry from the original v0 or
+  // zero, and selects the scalar, sign-extended immediate or vs1.
+  // Allow every bit of both operands and every carry to vary here.
+  wire carry = op >= 16 && op <= 19 && (form == 0 || form == 4 || (form == 3 && op < 18));
+  wire extend_op = op == 18 && form == 2;
+  (* keep *) wire [31:0] carry_in = carry ? incoming : 0;
+  logic [31:0] cin;
+  logic [3:0] chunk;
   logic [255:0] a, rhs;
   (* keep *) wire [511:0] products;
-  logic [511:0] src, captured;
+  logic [511:0] src, captured, narrow_in;
   always @(posedge clk) begin
     age <= age + 1;
     if (age == 0) {saved, saved_rm, a, rhs, src} <= {instruction, rounding, left, right, source};
+    if (age == 0) {cin, chunk, narrow_in} <= {incoming, portion, registers[511:0]};
     if (age == 3) captured <= products;
   end
 
@@ -128,10 +140,43 @@ module vec_fixed_packed_formal #(
         .i_vxrm('0),
         .i_rdata('0)
     );
-    always_comb
-      if (age == 4 && supported) begin
-        assert (dut.fx_result == expected[Bits-1:0]);
-        assert (dut.fx_sat == overflow[Bits/8-1:0]);
+    // One extra unsigned bit gives the carry out of addition or the
+    // borrow out of subtraction. Check every boundary before the mask
+    // accumulator and every data element in the actual return frame.
+    for (genvar e = 0; e < Bits / W; e++) begin : g_carry
+      wire [W:0] x = {1'b0, a[e*W+:W]};
+      wire [W:0] y = {1'b0, rhs[e*W+:W]};
+      wire [W:0] value = op >= 18 ? x - y - cin[e] : x + y + cin[e];
+      always_comb begin
+        if (age == 2 && carry) assert (dut.fx_hi_mid_q[(e+1)*(W/8)-1] == value[W]);
+        if (age == 4 && carry) assert (dut.fx_result[e*W+:W] == value[W-1:0]);
       end
+    end
+    // Map the destination position to a source element number modulo
+    // the register length. This includes every odd half at VLEN 512.
+    for (genvar d = 1; d <= 3; d++) begin : g_ratio
+      localparam int S = W >> d;
+      if (S >= 8) begin : g_legal
+        for (genvar e = 0; e < Bits / W; e++) begin : g_extend
+          wire [ 31:0] index = (int'(chunk) * (Bits / W) + e) % ((128 << v) / S);
+          wire [S-1:0] x = narrow_in[S*index+:S];
+          wire [W-1:0] value = word[15] ? W'($signed(x)) : W'(x);
+          always_comb
+            if (age == 4 && extend_op && word[19:16] == 4 - d)
+              assert (dut.fx_result[e*W+:W] == value);
+        end
+      end
+    end
+    always_comb if (age == 4 && (carry || extend_op)) assert (dut.fx_sat == 0);
+    // Separate queries keep the solver local to one element without
+    // assuming that a carry cannot cross an element boundary.
+    for (genvar e = 0; e < Bits / W; e++) begin : g_fixed
+      localparam int B = W / 8;
+      always_comb
+        if (age == 4 && supported) begin
+          assert (dut.fx_result[e*W+:W] == expected[e*W+:W]);
+          assert (dut.fx_sat[e*B+:B] == overflow[e*B+:B]);
+        end
+    end
   end
 endmodule

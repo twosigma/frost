@@ -118,7 +118,7 @@ module vec_int_idle_formal #(
       p_no_red_collide :
       assert (!(last_reduction && (expected_stages == 3 ? due_q[6] :
           expected_stages == 4 ? due_q[7] : expected_stages == 5 ? due_q[8] : 1'b0)));
-      // No younger beat may survive the final fixed-point write.
+      // No younger beat may survive the final packed arithmetic write.
       if (!fixed_feed && !fixed_wait) assert (fixed_tags == 0 && !fixed_valid);
       if (!fractional) assert (fixed_tags[8:5] == 0);
       for (int k = 0; k < 9; k++)

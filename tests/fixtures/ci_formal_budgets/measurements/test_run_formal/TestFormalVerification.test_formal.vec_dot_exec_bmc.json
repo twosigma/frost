@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_dot_exec_bmc]": {
-    "seconds": 45.178448,
-    "source": "local-dot-rob",
-    "memory_peak_bytes": 2017166132,
-    "memory_source": "ci-50897768355"
+    "memory_peak_bytes": 11077222400,
+    "memory_source": "local-vector-carry-extension",
+    "observations": [
+      {
+        "seconds": 45.178448,
+        "source": "local-dot-rob",
+        "memory_peak_bytes": 2017166132,
+        "memory_source": "ci-50897768355"
+      }
+    ],
+    "seconds": 167.759107,
+    "source": "local-vector-carry-extension"
   }
 }

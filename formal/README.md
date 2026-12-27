@@ -106,7 +106,7 @@ All eight operations (`vmandn`, `vmand`, `vmor`, `vmxor`, `vmorn`, `vmnand`,
 `vmnor`, `vmxnor`) and the equal-source aliases (`vmmv`, `vmclr`, `vmset`,
 `vmnot`) are included. This checks the executor's use of `vstart`; the
 architectural CSR clear belongs to its caller. The 24 cover goals
-produce Yosys witnesses. Waveform formatting is disabled for that task.
+use BTOR and replay the resulting witnesses in Yosys.
 
 The harness issues one instruction after reset. Register addresses and all
 32 initial register images are symbolic. A byte-write register file with
@@ -5254,7 +5254,7 @@ two owners. Induction allows 600 seconds and cover allows 300 seconds.
 - `fp_leaf_ieee_equiv` — Independent normalized integer, ratio, root bracket and midpoint table checks for all production formats.
 - `vec_opve_head_bounds` — Check OP-VE fast and waited bounds against the saved head, including stalls, flushes and retries.
 - `vec_fixed_mul_div_equiv` checks widening products, packed byte dots, division and remainder through integer writeback and proves the divider service and result.
-- `vec_fixed_packed` checks every fixed-point beat from issue through writeback, signed product assembly, rounding and per-byte saturation.
+- `vec_fixed_packed` checks packed fixed point, carry, borrow and extension from issue through writeback, signed product assembly, rounding and per-byte saturation.
 - `vec_fixed_owner` checks the queued integer handoff condition at the live executor inputs.
 - `vec_mixed_mac` — Check signed and unsigned widening multiply-accumulate operands, returns and masked writes for vwmaccus.vx and vwmaccsu.vv/vx.
 - `vec_crypto_bypass` — Check dependent crypto issue timing, registered sources, youngest-wins WAW+RAW bypass and architectural byte retirement through drain.
@@ -5405,7 +5405,7 @@ a scalar cannot witness the vector form. The six tasks run in Core and
 vector serial 1. Each 180-second limit exceeds 2.2 × 1.10 times the
 longest measured run of 34.272 CPU seconds including the runner.
 
-### Integer writeback and packed fixed point
+### Integer writeback and packed arithmetic
 
 `vec_fixed_mul_div_equiv` retains 140 clocks for each executor transaction.
 The 8-, 16- and 32-bit safety tasks select widening multiplies and MACs.
@@ -5451,7 +5451,12 @@ alignment, 32 digit steps and sign restoration precede the response.
    buses against the returning read ports, the saved low-beat snapshot
    for upper halves, and the architecturally extended scalar or immediate.
    The read tags carry independently calculated byte masks and positions.
-   Fixed-point result and saturation inputs to writeback are arbitrary.
+   Arithmetic result bits, carry outputs and overflow inputs are free.
+   For carry and borrow, the checker uses v0 as data and checks each
+   boundary input, including the no-carry forms. For extension it checks
+   the narrow register number and the portion index on both read stages.
+   For mask destinations it accumulates an independent bit vector in
+   element order from old vd and checks the final dirty bytes and data.
    Every registered write, including its data, destination register, half
    and saturation pulse, must follow this calendar through idle. Empty
    intervals, masked beats, any restart, arbitrary resets and back-to-back
@@ -5471,6 +5476,11 @@ alignment, 32 digit steps and sign restoration precede the response.
    and a range comparison. Fractional multiply uses the product arriving
    one edge before this comparison. Signed W-bit products lie between
    −2^(2W−2) and +2^(2W−2) inclusive. The checker spans the entire interval.
+   For carry and borrow the checker uses unsigned arithmetic one bit
+   wider than each element. It checks the extra bit at age two and the
+   data at age four. For each legal extension width and ratio it indexes
+   the narrow element by position modulo the source register size and
+   compares the signed or unsigned result. Neither family may saturate.
    These five- and eight-frame windows cover the full dependency of a
    beat, with fresh surrounding inputs. They can start at any clock.
 
@@ -5479,7 +5489,7 @@ are free on every clock. `vec_fixed_owner` checks the issue rule through
 the queue and engine for every history since reset within the queue
 capacity checked by `vec_unit`. `vec_int_idle` proves that no old read or
 write tag remains on idle or finishing. The idle induction allows
-arbitrary unrelated byte masks, element write qualification and divider
+arbitrary unrelated byte masks and divider
 readiness. Its covers retain the concrete decisions. Neither check
 requires a gap.
 See [operand independence](operand_independence.md) for the timing scope.
@@ -5742,11 +5752,13 @@ compress data paths. `vec_mask_bit_equiv` checks standalone packed
 `vec_mask_unit` arithmetic across all SEWs and carries.
 `vec_int_mask_vstart` exercises concrete restart and reseed sequences.
 `vec_int_red_equiv` discharges the shared `u_red.o_acc` reduction cut.
-The integer limits use the larger whole-runner CPU cost for the existing
-and packed schedules, with factors of 1.10 for two workers and 2.2 for
-timeout headroom, rounded up to the next minute. The integer checker compares matching schedules cycle by
-cycle. For packed multiply and fixed point it checks the beat schedule,
-pipeline occupancy and write qualification separately from arithmetic.
+The integer limits cover at least 2.2 times the larger recorded cost,
+including a factor of 1.10 for two workers. For tasks near the limit,
+allow three times that cost, rounded up to a minute. The integer checker
+compares matching schedules cycle by cycle. For packed multiply, fixed point, carry, borrow and extension it
+checks beat scheduling, pipeline occupancy and write qualification
+separately from arithmetic. Mask payload and byte accumulation are
+checked by the streaming transaction proof.
 For division the serial executor and the four-lane pool may sample
 different data. Either can finish first. The comparison checks both
 ranges through joint release with abstract divider results, masks and
@@ -5773,7 +5785,9 @@ gathers and the 16-bit indices of `vrgatherei16.vv` at acceptance.
 For integer reductions the checker verifies control, addressing,
 byte enables, destination tags and local `vec_red_unit` arithmetic.
 `vec_int_red_equiv` (`{gold,dut}{128,256,512}_prove` and
-`v{128,256,512}_cover`, 600 seconds, `vec_int_red_equiv_formal.sv`)
+`v{128,256,512}_cover`, 600 seconds except 780 for `dut512_prove` and
+840 for `v512_cover`,
+`vec_int_red_equiv_formal.sv`)
 keeps `gold.u_red`, `dut.u_red`, `gold.o_wdata`, and `dut.o_wdata` completely
 concrete and uncut over the same legal integer reduction input domain and a
 common architectural VRF snapshot indexed by the two-cycle registered
@@ -5810,7 +5824,7 @@ two-lane option at all three widths. Four-lane execution has separate
 [FP checks](#local-fp-lane-checks). The `vec_crypto_bypass` proof
 covers streamed crypto pairs through the production queue, and
 the separate `vec_fixed_packed` induction checks the `STREAM_ISSUE=1`
-fixed-point transaction boundary.
+packed arithmetic transaction boundary.
 
 The 164-frame lane covers use concrete arithmetic. One program fills
 the widening slots, resets, exercises signaling NaNs and wide B,

@@ -4972,6 +4972,10 @@ and unsigned clip limits and the saturation contribution to `vxsat` for every
 `vxrm`. A one-bit shift admits only remainders zero and one. Saturating
 addition and subtraction cover both sides of the limit through SEW 64,
 including the width that cannot be a narrowing destination.
+The `packed_carry_and_extension` test checks all 84 combinations of
+encoding, mask mode and legal element width at each VLEN. It checks exact
+write and idle cycles, byte enables and all registers, including a mask
+result in v0 and a narrow input overlapping the high end of the result.
 The `fixed_beat_stream` test compares the ordered writes, active bytes,
 per-beat saturation and final register contents for packed operations.
 It includes empty and restarted bodies, source overlap, masked saturation

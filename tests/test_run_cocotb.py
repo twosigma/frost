@@ -5977,7 +5977,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 "Integer, fixed-point ties and saturation, masked register aliases, permutation results, packed mask logic "
                 "with first reads, overlap and vstart boundaries, whole-register bursts, mixed-width groups "
-                "and continuous multiply, MAC, packed dot and reduction beats with byte enables "
+                "and continuous multiply, MAC, packed dot and reduction beats with byte enables, "
+                "packed carry, borrow and extension with exact write slots and byte enables "
                 "plus simultaneous divider returns, element routing and Zvkt operand-independent latency"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),

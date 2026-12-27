@@ -107,11 +107,11 @@ engine256_prove: timeout 720
 engine512_prove: timeout 1320
 engine128_cover: timeout 2400
 engine256_cover: timeout 2400
-# Each limit covers 2.2 times the completed duration with a 1.10
-# contention factor for two workers, rounded up to the next minute.
-int_exec128_prove: timeout 1320
-int_exec256_prove: timeout 2880
-int_exec512_prove: timeout 7380
+# Integer limits include at least 2.2 times the recorded cost with a
+# 1.10 factor for two workers. Allow three times the cost on tight tasks.
+int_exec128_prove: timeout 1680
+int_exec256_prove: timeout 3540
+int_exec512_prove: timeout 9120
 t600: timeout 600
 engine512_cover: timeout 2760
 
@@ -335,7 +335,7 @@ engine_prove: connect -nomap -set g_integration.g_engine.dut.e0_gmask_full g_int
 engine_prove: connect -nomap -set g_integration.g_engine.gold.mres_q g_integration.g_engine.g_contracts.mres_gold
 engine_prove: connect -nomap -set g_integration.g_engine.dut.mres_q g_integration.g_engine.g_contracts.mres_dut
 # Standalone integer control and data checks (see vec_int_exec_lockstep.svh).
-int_exec_prove: cutpoint w:g_integration.g_int_exec.dut.fx_result w:g_integration.g_int_exec.dut.fx_sat
+int_exec_prove: cutpoint w:g_integration.g_int_exec.dut.fx_result w:g_integration.g_int_exec.dut.fx_overflow
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_mul.o_result g_integration.g_int_exec.g_contracts.int_mul_gold[63:0]
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_mul.o_wide g_integration.g_int_exec.g_contracts.int_mul_gold[191:64]
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_mul.o_result g_integration.g_int_exec.g_contracts.int_mul_dut[63:0]
