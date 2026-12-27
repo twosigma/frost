@@ -1432,6 +1432,7 @@ async def _uncached_case(
     stride: int = 0,
     rs2_zero: bool = False,
     vstart: int = 0,
+    vill: bool = False,
     vlmul: int = 0,
     vsew_log2: int | None = None,
     mask: int | None = None,
@@ -1486,7 +1487,7 @@ async def _uncached_case(
         sq_committed_empty=0,
         int_take_armed=0,
         vl=vl,
-        vtype=(sew_code << 3) | vlmul,
+        vtype=0x100 if vill else (sew_code << 3) | vlmul,
         vstart=vstart,
         rf_read_data=0,
         vrf_read_data=vregs[0],
@@ -1968,6 +1969,43 @@ async def test_uncached_all_forms_and_widths(dut: Any) -> None:
         dut, insn=vs1r, base=0x18041, vl=0, eew_log2=0, store=1
     )
     assert res_ws["exc"] is None and len(res_ws["unc_beats"]) == vlenb
+
+    # Under vill, vl is zero. Whole-register transfers use the encoded EEW
+    # and register count even at the last element. At and beyond the reserved
+    # restart limit FROST completes without issuing a walk or data access.
+    for nr, log2_bytes, store in ((1, 2, 0), (2, 0, 1), (4, 1, 0), (8, 3, 0)):
+        size = 1 << log2_bytes
+        evl = nr * vlenb // size
+        width = (0, 5, 6, 7)[log2_bytes]
+        # vl<n>re<eew>.v v8, (a0) or vs2r.v v8, (a0)
+        insn = ((nr - 1) << 29) | 0x02850407 | (width << 12) | (store << 5)
+        for start in (evl, evl + 1, evl - 1):
+            empty = start >= evl
+            res = await _uncached_case(
+                dut,
+                insn=insn,
+                base=0x400000 if empty else 0x18000,
+                vl=0,
+                vill=True,
+                vstart=start,
+                eew_log2=log2_bytes,
+                store=store,
+                translate=int(empty),
+            )
+            where = (hex(insn), vlen, start, evl)
+            assert not res["walks"] and not res["cached_descs"], where
+            assert res["exc"] is None and res["freed"], where
+            assert res["vl_trim"] is None, where
+            beats = res["unc_beats"]
+            writes = res["vrf_writes"]
+            if empty:
+                assert not beats and not writes and not res["dirty"], where
+                continue
+            assert len(beats) == 1 and beats[0]["size"] == log2_bytes, where
+            assert beats[0]["addr"] == 0x18000 + nr * vlenb - size, where
+            if not store:
+                assert len(writes) == 1 and writes[0]["addr"] == 8 + nr - 1, where
+                assert writes[0]["be"] == ((1 << size) - 1) << (vlenb - size), where
 
     # 3. Mask vlm.v and vsm.v on low BRAM.
     vlm = (1 << 25) | (0x0B << 20) | (10 << 15) | (0 << 12) | (8 << 7) | 0x07
