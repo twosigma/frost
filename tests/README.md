@@ -328,7 +328,7 @@ whitespace fixers skip the board UART captures in `tests/fixtures/*.log`,
 which must keep their exact bytes. To run only the fast Python tests:
 
 ```bash
-./scripts/frost.py run pytest tests -m "not cocotb and not synthesis and not formal and not slow" -v
+./scripts/frost.py run pytest tests fpga/ooc/tests -m "not cocotb and not synthesis and not formal and not slow" -v
 ```
 
 `test_combinational_reset.py` reads the synthesized view of `hw/rtl` and fails
@@ -7677,7 +7677,8 @@ of the bounded simulation jobs. `amo_irq_torture` runs 24,000 bursts of
 `tick_torture` needs at least 589,824 timer periods of 8,192 clocks per boot.
 Regular CI runs `amo_irq_torture_sim` and `tick_torture_sim` instead.
 
-The audit also checks slow and Cocotb pytest discovery against these jobs
+The audit also checks slow and Cocotb pytest discovery under both
+`tests/` and `fpga/ooc/tests/` against these jobs
 and standalone runners. Some developer checks stay local.
 `test_primitive_pin_fault` injects LUT or clock-enable
 faults into private copies of the [primitive comparisons](../formal/README.md#primitive-twins).
