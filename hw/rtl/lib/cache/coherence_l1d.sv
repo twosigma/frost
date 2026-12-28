@@ -4329,11 +4329,11 @@ module coherence_l1d #(
 `endif
 `endif
 
-  // Prepare the complete acquisition-endpoint update for each grant-presence
-  // value. The grant arbitration result selects data after phase and operation
-  // decoding, rather than entering their priority chain or a register enable.
-  // An owed zero twin or credited read turn holds the acquisition endpoint;
-  // TwinOp also leaves it unchanged when its lookup returns.
+  // Only Lookup selects a direct load. The ordinary endpoint changes
+  // require Idle, LookupWait or LocalCheck, so both choices hold in
+  // Lookup. Apply the adjacent read veto and grant in the final LUT.
+  (* keep = "true" *) logic direct_eligible;
+  wire direct_choice = active && direct_eligible;
   (* keep = "true" *) logic [EpBits-1:0] acq_ep_choice[2];
   wire [EpBits-1:0] acq_ep_next;
   wire acq_op_read = (operation_q == ReadOp) || (operation_q > TwinOp);
@@ -4360,7 +4360,7 @@ module coherence_l1d #(
         !acquisition_block && !same_line;
     wire acq_set_zero = (!GrantPresent && acq_idle_base && atomic_sc_selected) ||
         acq_lw_store_zero || acq_lw_read_zero || acq_lc_zero;
-    wire acq_set_load = (active && direct_shadow) || acq_lw_store_borrow ||
+    wire acq_set_load = acq_lw_store_borrow ||
         (!GrantPresent && acq_idle_base && !atomic_sc_selected && !store_head_ready &&
          look_ready) ||
         (acq_lw_read_miss && (selected_kind_q != ReadLR) && load_ep_free && !load_block &&
@@ -4378,15 +4378,15 @@ module coherence_l1d #(
   end
   for (genvar bit_index = 0; bit_index < EpBits; bit_index++) begin : gen_acq_ep_select
 `ifdef FROST_XILINX_PRIMS
-    (* dont_touch = "true" *) LUT3 #(.INIT(8'hca)) u_select (
-        .I0(acq_ep_choice[0][bit_index]),
-        .I1(acq_ep_choice[1][bit_index]),
-        .I2(grant_valid),
+    (* dont_touch = "true" *) LUT6 #(.INIT(64'hcacacacaff00caca)) u_select (
+        .I0(acq_ep_choice[0][bit_index]), .I1(acq_ep_choice[1][bit_index]),
+        .I2(grant_valid), .I3(load_ep_index[bit_index]),
+        .I4(direct_choice), .I5(Multi && i_read_valid),
         .O(acq_ep_next[bit_index])
     );
 `else
-    assign acq_ep_next[bit_index] = grant_valid ? acq_ep_choice[1][bit_index] :
-        acq_ep_choice[0][bit_index];
+    assign acq_ep_next[bit_index] = direct_choice && !i_read_valid ? load_ep_index[bit_index] :
+        grant_valid ? acq_ep_choice[1][bit_index] : acq_ep_choice[0][bit_index];
 `endif
   end
   always_ff @(posedge i_clk) begin
@@ -9069,11 +9069,12 @@ end
   // pipeline answers and store, probe, atomic and maintenance conflicts.
   // Normally the tag reply follows one cycle later. Keep the owner until
   // that reply even when the array response timing is unconstrained.
-  assign direct_shadow = Multi && first_lookup && s2_valid_q && s2_slot_q == selected_read_q &&
+  assign direct_eligible = Multi && first_lookup && s2_valid_q && s2_slot_q == selected_read_q &&
       s2_line_q == lookup_addr_q[ADDR_WIDTH-1:5] && load_ep_free && !load_block &&
       !pending_q && !store_push && !grant_retry_q && !i_p_valid && !i_sc_valid &&
       !maint_q && !i_maint_valid && !amo_waiting && rd_kind_q[selected_read_q] == ReadLoad &&
-      !s3_valid_q && !s4_valid_q && !path_req_q && !i_read_valid;
+      !s3_valid_q && !s4_valid_q && !path_req_q;
+  assign direct_shadow = direct_eligible && !i_read_valid;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       direct_shadow_q <= 1'b0;
@@ -9107,6 +9108,8 @@ end
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst && active) begin
       p_direct_phase : assert (f_direct_phase);
+      if (first_lookup)
+        p_direct_choice : assert (acq_ep_next == (direct_shadow ? load_ep_index : acq_ep_q));
       if (direct_get)
         p_direct_admission : assert (s3_valid_q && !path_hit && !same_line &&
             !store_push && !i_p_valid && !i_sc_valid && !i_maint_valid &&
