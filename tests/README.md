@@ -3216,7 +3216,10 @@ stop in `debug_openocd_test`, whose program raises no memory error, so no
 OpenOCD run covers the unavailable state.
 `debug_test` drives the JTAG debug module directly. It checks the first park
 fetch with the programming port stalled, deactivation and core reset during run
-control, and completion of a program-buffer SYSRESET on re-park. When a program
+control, and completion of a program-buffer SYSRESET on re-park. For a reset
+in the JTAG scan immediately after resume, it follows GO, DRET and the resume
+acknowledgement. The DM reports the hart unavailable once it requests reset and
+keeps the acknowledgement after the hart becomes available again. When a program
 that a deactivation left running returns by its own `dret` while a resume waits
 for the slice, the resume is acknowledged, no GO follows and a later halt stays
 halted. It also checks precise halt and resume with a cached store, AMO or
