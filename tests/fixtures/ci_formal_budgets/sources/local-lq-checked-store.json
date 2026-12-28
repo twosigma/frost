@@ -1,0 +1,5 @@
+{
+  "local-lq-checked-store": {
+    "description": "Single-task wall seconds through tests/test_run_formal.py in the pinned image. Each memory allowance uses the container memory.peak through that task, including any preceding tasks in the same container, plus ten percent."
+  }
+}
