@@ -19,7 +19,11 @@ proc oq::dispatch {cpu} {
     set packet [pin $head CE]
     set shadow [pin [bank $queue/out_shadow_q] D]
     set copies {}
-    for {set g 0} {$g < 13} {incr g} {
+    # Match decoded_bundle_queue's per-group occupancy copies, including
+    # the short group at the top of the two-packet bus.
+    set packetBits 1588
+    set groupBits 64
+    for {set g 0} {$g * $groupBits < $packetBits} {incr g} {
         set c [reg [format {%s/gen_head_mirror\[%d\][./]nonempty_copy_q} $queue $g]]
         set d [pin $c D]
         any dispatch.mirror.$g $d
@@ -27,8 +31,8 @@ proc oq::dispatch {cpu} {
         set group {}
         foreach ep $packet {
             if {![regexp {head_packet_q_reg\[([0-9]+)\]} [get_property NAME $ep] -> b] ||
-                $b >= 1588} {error "packet index $ep"}
-            if {$b/128 == $g} {lappend group $ep}
+                $b >= $packetBits} {error "packet index $ep"}
+            if {$b/$groupBits == $g} {lappend group $ep}
         }
         any dispatch.packet.$g $group
         q dispatch.copyToEnable.$g $c $group

@@ -39,7 +39,7 @@ remaining parameters have module defaults `WIDTH = 32`, `SHADOW_WIDTH = 1`,
 `SPLIT_SHADOW_STALL = 0`, and `STALL_LATE_COPIES = 1`
 (`decoded_bundle_queue.sv`); `cpu_ooo.sv` overrides all four
 (`WIDTH = 2 * $bits(decoded_packet)`,
-`SHADOW_WIDTH = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 3`, plus 5
+`SHADOW_WIDTH = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 4`, plus 5
 with `MOV_LOAD_STEER`,
 `SPLIT_SHADOW_STALL = 1`, and
 `STALL_LATE_COPIES = riscv_pkg::FetchPaHoldCopies`). A nonzero depth must be a power of two of at least 2. Depth 0 removes the
@@ -57,6 +57,12 @@ case.
 | Queue full | `o_full` comes from registered occupancy, so dispatch has no combinational ready path back to fetch. A full queue refuses a new bundle even in a cycle when dispatch pops one, and the front end stalls on a full queue rather than on dispatch back-pressure |
 | Dispatch | Pops a whole bundle when slot 1 allocates its ROB entry (`rob_alloc_req.alloc_valid`); slot 2, if present, fires in the same cycle |
 | Flush | Any pipeline flush (trap, xRET, FENCE-class, or misprediction recovery, early or at commit) empties the queue, as does reset |
+
+The head packet register has a separate nonempty bit for each group of up
+to 64 bits. An empty queue or a pop enables every group. The load data
+comes from the second row when there are at least two rows and from ID
+otherwise. The 1,588-bit packet uses 25 groups. The final group has 52
+bits. All copies load the same next occupancy on the same edge.
 
 ID's output register can hold one bundle for several cycles while an
 unrelated front-end stall keeps ID from advancing. A consumed bit records that
