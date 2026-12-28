@@ -1,0 +1,9 @@
+{
+  "local-walk-past-registered-replay": {
+    "description": "Successful registered walk-past replay in the pinned frost image with two workers.",
+    "revision": "594d1f1813bc7ae61a3fbb04bee71cea05492d03",
+    "sby_sha256": {
+      "if_prediction_walk_past": "29ad7afdc86ce0012fb520528aa19087b60f0a9f8381cade5dd8e7fa7f6b3ca2"
+    }
+  }
+}

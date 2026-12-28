@@ -1,10 +1,26 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_continuity]": {
-    "seconds": 506.65,
-    "source": "recorded-local",
-    "memory_peak_bytes": 717539328,
-    "memory_source": "ci-51040281951",
+    "seconds": 752.981,
+    "source": "local-walk-past-registered-replay",
+    "parallel_workers": 2,
+    "as_run_allowance_seconds": 1680,
+    "memory_peak_bytes": 979841024,
+    "memory_source": "local-walk-past-proof-partitions",
     "observations": [
+      {
+        "seconds": 692.598,
+        "source": "local-walk-past-proof-partitions",
+        "parallel_workers": 2,
+        "memory_peak_bytes": 979841024,
+        "memory_source": "local-walk-past-proof-partitions",
+        "as_run_allowance_seconds": 1620
+      },
+      {
+        "seconds": 506.65,
+        "source": "recorded-local",
+        "memory_peak_bytes": 717539328,
+        "memory_source": "ci-51040281951"
+      },
       {
         "seconds": 415.0,
         "source": "recorded-fetch-pc-validation",

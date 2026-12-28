@@ -2728,6 +2728,47 @@ jobs:
               or test_formal[coherence_replay_
               or test_formal[coherence_store_boundary_bmc_four_value_0_w2]
               or test_formal[coherence_store_home_bmc_free_pressure]
+          - shard: Frontend and fetch
+            memory_index: 23
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[backing_
+              or test_formal[branch_
+              or test_formal[btb_
+              or test_formal[decode_
+              or test_formal[decoded_
+              or test_formal[early_redirect_
+              or test_formal[fetch_accepted_
+              or test_formal[fetch_error_
+              or test_formal[fetch_parcel_
+              or test_formal[fetch_shadow_capture_cover]
+              or test_formal[fetch_shadow_capture_cover_
+              or test_formal[fetch_shadow_capture_prove]
+              or test_formal[fetch_shadow_capture_prove_pair]
+              or test_formal[fetch_shadow_capture_prove_pair_
+              or test_formal[fetch_shadow_capture_prove_victim0]
+              or test_formal[fetch_shadow_capture_prove_victim1]
+              or test_formal[fetch_sideband_
+              or test_formal[id_
+              or test_formal[if_direction_
+              or test_formal[if_fault_
+              or test_formal[if_prediction_
+              or test_formal[if_slot2_precompute_if_slot2_bimodal_
+              or test_formal[if_slot2_precompute_if_slot2_halfword_
+              or test_formal[if_slot2_precompute_if_slot2_precompute_cover]
+              or test_formal[instr_
+              or test_formal[ittage_
+              or test_formal[line_align_
+              or test_formal[low_
+              or test_formal[mispredict_
+              or test_formal[pc_
+              or test_formal[predictor_
+              or test_formal[ras_
+              or test_formal[rvc_predecode_bmc]
+              or test_formal[tage_
+              or test_predictor_mutations
           - shard: Vector and floating-point 1
             memory_index: 29
             workers: 2
@@ -2915,47 +2956,6 @@ jobs:
               or test_formal[tomasulo_wbuf_wbuf_cover]
               or test_formal[tomasulo_wbuf_wbuf_cover_
               or test_lq_port1_amo_mutations
-          - shard: Frontend and fetch
-            memory_index: 23
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[backing_
-              or test_formal[branch_
-              or test_formal[btb_
-              or test_formal[decode_
-              or test_formal[decoded_
-              or test_formal[early_redirect_
-              or test_formal[fetch_accepted_
-              or test_formal[fetch_error_
-              or test_formal[fetch_parcel_
-              or test_formal[fetch_shadow_capture_cover]
-              or test_formal[fetch_shadow_capture_cover_
-              or test_formal[fetch_shadow_capture_prove]
-              or test_formal[fetch_shadow_capture_prove_pair]
-              or test_formal[fetch_shadow_capture_prove_pair_
-              or test_formal[fetch_shadow_capture_prove_victim0]
-              or test_formal[fetch_shadow_capture_prove_victim1]
-              or test_formal[fetch_sideband_
-              or test_formal[id_
-              or test_formal[if_direction_
-              or test_formal[if_fault_
-              or test_formal[if_prediction_
-              or test_formal[if_slot2_precompute_if_slot2_bimodal_
-              or test_formal[if_slot2_precompute_if_slot2_halfword_
-              or test_formal[if_slot2_precompute_if_slot2_precompute_cover]
-              or test_formal[instr_
-              or test_formal[ittage_
-              or test_formal[line_align_
-              or test_formal[low_
-              or test_formal[mispredict_
-              or test_formal[pc_
-              or test_formal[predictor_
-              or test_formal[ras_
-              or test_formal[rvc_predecode_bmc]
-              or test_formal[tage_
-              or test_predictor_mutations
           - shard: Core and vector serial 4
             memory_index: 70
             workers: 2
