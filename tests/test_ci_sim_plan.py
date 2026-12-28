@@ -670,6 +670,33 @@ def test_tier3_unit_filter_rewriting_retains_all_scalar_unit_tests() -> None:
     )
 
 
+def test_registry_keyword_selects_a_marker_on_a_real_program(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A keyword can select a program by an additional marker."""
+    monkeypatch.setattr(
+        ci_sim_plan,
+        "REAL_PROGRAM_TEST_PARAMS",
+        [
+            pytest.param(
+                "hello_world",
+                id="hello_world",
+                marks=(
+                    pytest.mark.skip,
+                    pytest.mark.xfail,
+                ),
+            ),
+            pytest.param("coremark", id="coremark", marks=pytest.mark.skip),
+        ],
+    )
+    monkeypatch.setattr(ci_sim_plan, "UNIT_TEST_PARAMS", [])
+    row = {
+        "mem_config": "bram",
+        "shard": {"pytest_mark": "skip", "pytest_filter": "xfail"},
+    }
+    assert ci_sim_plan.registry_tests(row) == ["hello_world"]
+
+
 def test_tier3_matrix_drops_empty_unit_shards_in_both_vector_modes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

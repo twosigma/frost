@@ -34,8 +34,8 @@ Line numbers refer to RTL revision `9787f7463`. CPU sources live under
 [`hw/rtl/cpu_and_mem/cpu`](../../hw/rtl/cpu_and_mem/cpu/).
 `test_scalar_replay_matches_elaborated_cpu` in
 [`test_perf_model.py`](../../tests/test_perf_model.py) elaborates
-`frost_hart` in Verilator. The test harness sets `CACHE_NORMAL_MEMORY=1`
-explicitly at the hart boundary. The test follows the hart's CPU to the
+`platform_top` in Verilator with the cached DDR tier disabled. The test
+reads the platform's Normal-memory setting and follows its hart to the
 fetch, decoded queue, dispatch, scheduler, retirement,
 multiply and memory instances. It compares resolved depths, port counts
 and selected parameters with the CI configuration and the rules below.
@@ -44,9 +44,9 @@ wakeup and preparation, carryless multiplication and local store handling.
 The integer station must track writeback hints, and the multiply and
 memory result adapters must have direct grants.
 The hart overrides the decoded queue depth, so the test checks the bare
-CPU default separately. It does not inspect the enclosing SoC, prove
-arbitration logic or measure pipeline delays. Directed replay tests
-exercise those timing assumptions against the model.
+CPU default separately. The elaboration check reads the selected parameters
+and interfaces. Directed replay tests exercise the timing assumptions
+against the model.
 
 | Operation | Execution depth | Selection to registered broadcast without contention |
 |---|---:|---:|
