@@ -2650,6 +2650,27 @@ module reservation_station #(
           (issue_valid_case[0] ? win_bypass_choice[3] : win_bypass_choice[2]) :
           (issue_valid_case[0] ? win_bypass_choice[1] : win_bypass_choice[0]);
 
+`ifdef COHERENT_RS_CONTROL_LOCAL_PROOF
+      if (AGE_BRANCH_SCHED) begin : gen_primary_forwarding_proof
+        // Scan the live grant outside the prepared group reductions. A
+        // missing winner must still select row zero for both halves.
+        wire [3:0] f_b2b = {
+          src2_b2b_1[issue_idx_scan], src2_b2b_0[issue_idx_scan],
+          src1_b2b_1[issue_idx_scan], src1_b2b_0[issue_idx_scan]
+        };
+        wire [3:0] f_bypass = {
+          src2_cdb_bypass_l1[issue_idx_scan], src2_cdb_bypass[issue_idx_scan],
+          src1_cdb_bypass_l1[issue_idx_scan], src1_cdb_bypass[issue_idx_scan]
+        };
+        always_comb begin
+          p_primary_index_exact : assert (issue_idx == issue_idx_scan);
+          p_primary_b2b_exact : assert (issue_b2b_lo == f_b2b && issue_b2b_hi == f_b2b);
+          p_primary_bypass_exact :
+          assert (issue_bypass_lo == f_bypass && issue_bypass_hi == f_bypass);
+        end
+      end
+`endif
+
       for (genvar g = 0; g < NumGroupSlots; g++) begin : gen_group_pick
         wire [1:0] pick_0 = pick_choice[0][2*g+:2];
         wire [1:0] pick_1 = pick_choice[1][2*g+:2];
@@ -3557,7 +3578,7 @@ module reservation_station #(
         if (AGE_BRANCH_SCHED) begin : gen_formal_age_ref
           logic [AgeIdxWidth-1:0] f_age_idx;
           logic [DEPTH-1:0] f_age_oh;
-          logic [DEPTH-1:0] f_age_p0_oh_unused;
+          logic [DEPTH-1:0] f_age_p0_oh;
           logic f_age_p0_valid_unused;
           logic [AgeNumGroups*2-1:0] f_age_p0_pick_unused;
           logic [AgeGroupIdxWidth-1:0] f_age_p0_gidx_unused;
@@ -3578,7 +3599,7 @@ module reservation_station #(
               .i_r_alu0_pre(entry_ready_unranked & ~rs_is_branch_class),
               .i_branch_class(rs_is_branch_class),
               .i_age_tri(age_tri),
-              .o_p0_oh(f_age_p0_oh_unused),
+              .o_p0_oh(f_age_p0_oh),
               .o_p0_valid(f_age_p0_valid_unused),
               .o_p0_group_pick(f_age_p0_pick_unused),
               .o_p0_group_idx(f_age_p0_gidx_unused),
@@ -3586,6 +3607,9 @@ module reservation_station #(
               .o_p1_idx(f_age_idx),
               .o_p1_oh(f_age_oh)
           );
+          always_comb begin
+            p_primary_grant_exact : assert (age_p0_oh_live == f_age_p0_oh);
+          end
           assign f_index  = $clog2(Issue2Window)'(f_age_idx);
           assign f_onehot = f_age_oh[Issue2Window-1:0];
         end else begin : gen_formal_lowest_ref
