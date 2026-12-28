@@ -2534,6 +2534,50 @@ jobs:
               or test_formal[coherence_l1d_coh_l1d_stream_path_slots_prove]
               or test_formal[coherence_l1d_coh_l1d_withdraw_full_stores_bmc]
               or test_formal[coherence_l1d_link_s3_routing_prove]
+          - shard: Vector and floating-point 4
+            memory_index: 32
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[bf16_mac_
+              or test_formal[vec_dot_
+              or test_formal[vec_fixed_owner_
+              or test_formal[vec_crypto_bypass_v256_waw_bmc]
+              or test_formal[vec_fp_ordered_
+              or test_formal[fp_forward_wake_bmc]
+              or test_formal[vec_ordered_sum_equiv_
+              or test_formal[vec_pmu_prove]
+              or test_formal[vec_unit_csr_
+              or test_formal[vec_unit_prepare_admit_metadata_prove]
+              or test_formal[vec_unit_prepare_admit_owner_prove]
+              or test_formal[vec_unit_prepare_admit_queue_prove]
+              or test_formal[vec_unit_prepare_arith_
+              or test_formal[vec_unit_prepare_store_walk_assert_cover]
+              or test_formal[vec_unit_prepare_store_walk_bmc]
+              or test_formal[vec_unit_prepare_store_walk_inputs_prove]
+              or test_formal[vec_unit_prepare_store_walk_serial_inputs_prove]
+              or test_formal[vec_unit_prepare_store_walk_uncached_cover]
+              or test_formal[vec_unit_prepare_store_walk_uncached_inputs_prove]
+              or test_formal[vec_unit_prepare_write_port_cover]
+              or test_formal[vec_vmt_
+              or test_formal[vec_vmu_ctx_ctx_fast_bmc]
+              or test_formal[vec_vmu_ctx_ctx_cover]
+              or test_formal[vec_vmu_ctx_early_bmc]
+              or test_formal[vec_vmu_ctx_early_cover]
+              or test_formal[vec_vmu_ctx_err_fast_bmc]
+              or test_formal[vec_vmu_ctx_err_cover]
+              or test_formal[vec_vmu_ctx_v512_cover]
+              or test_formal[vec_vmu_fwd_
+              or test_formal[vec_vrf_read_arbiter_port4_bmc_v128]
+              or test_formal[vec_vrf_read_arbiter_port4_bmc_v256]
+              or test_formal[vec_vrf_read_arbiter_port4_control_prove]
+              or test_formal[vec_vrf_read_arbiter_port4_cover_
+              or test_formal[vec_vtype_
+              or test_formal[vmu_
+              or test_formal[zkt_
+              or (test_formal[zvkt_ and not test_formal[zvkt_exec_int512_
+              and not test_formal[zvkt_group_)
           - shard: Coherence L1D 2
             memory_index: 1
             workers: 2
@@ -2794,50 +2838,6 @@ jobs:
               test_formal[coherence_l1d_coh_l1d_withdraw_zero_bmc]
               or test_formal[coherence_l1d_coh_l1d_stream_free_data_bmc]
               or test_formal[coherence_l1d_coh_l1d_zero_stream_bmc]
-          - shard: Vector and floating-point 4
-            memory_index: 32
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[bf16_mac_
-              or test_formal[vec_dot_
-              or test_formal[vec_fixed_owner_
-              or test_formal[vec_crypto_bypass_v256_waw_bmc]
-              or test_formal[vec_fp_ordered_
-              or test_formal[fp_forward_wake_bmc]
-              or test_formal[vec_ordered_sum_equiv_
-              or test_formal[vec_pmu_prove]
-              or test_formal[vec_unit_csr_
-              or test_formal[vec_unit_prepare_admit_metadata_prove]
-              or test_formal[vec_unit_prepare_admit_owner_prove]
-              or test_formal[vec_unit_prepare_admit_queue_prove]
-              or test_formal[vec_unit_prepare_arith_
-              or test_formal[vec_unit_prepare_store_walk_assert_cover]
-              or test_formal[vec_unit_prepare_store_walk_bmc]
-              or test_formal[vec_unit_prepare_store_walk_inputs_prove]
-              or test_formal[vec_unit_prepare_store_walk_serial_inputs_prove]
-              or test_formal[vec_unit_prepare_store_walk_uncached_cover]
-              or test_formal[vec_unit_prepare_store_walk_uncached_inputs_prove]
-              or test_formal[vec_unit_prepare_write_port_cover]
-              or test_formal[vec_vmt_
-              or test_formal[vec_vmu_ctx_ctx_fast_bmc]
-              or test_formal[vec_vmu_ctx_ctx_cover]
-              or test_formal[vec_vmu_ctx_early_bmc]
-              or test_formal[vec_vmu_ctx_early_cover]
-              or test_formal[vec_vmu_ctx_err_fast_bmc]
-              or test_formal[vec_vmu_ctx_err_cover]
-              or test_formal[vec_vmu_ctx_v512_cover]
-              or test_formal[vec_vmu_fwd_
-              or test_formal[vec_vrf_read_arbiter_port4_bmc_v128]
-              or test_formal[vec_vrf_read_arbiter_port4_bmc_v256]
-              or test_formal[vec_vrf_read_arbiter_port4_control_prove]
-              or test_formal[vec_vrf_read_arbiter_port4_cover_
-              or test_formal[vec_vtype_
-              or test_formal[vmu_
-              or test_formal[zkt_
-              or (test_formal[zvkt_ and not test_formal[zvkt_exec_int512_
-              and not test_formal[zvkt_group_)
           - shard: Coherence system serial 4
             memory_index: 53
             workers: 2
