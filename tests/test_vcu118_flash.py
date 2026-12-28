@@ -997,7 +997,8 @@ def test_dtb_reselects_matrix_groups(tmp_path: Path) -> None:
 
     check(names)
     check(names, "VLEN=128")
-    check(set(), "VLEN=512")
+    check(names, "VLEN=512")
+    check(set(), "VLEN=512", "FROST_LINUX_ZVVM=0")
     check(set(), "VLEN=128", "FROST_LINUX_ZVVM=0")
     check(set(), "FROST_LINUX_ZVVM=0")
     check(
@@ -1017,8 +1018,9 @@ def test_matrix_profile_in_image_metadata() -> None:
     metadata["fp_switches"] = bits
     bits["FROST_VECTOR_ZVVM_BF16"] = 1
     assert recorded_switches(metadata) == {k: str(v) for k, v in bits.items()}
+    assert recorded_switches({**metadata, "vlen": 512}) == recorded_switches(metadata)
     with pytest.raises(ValueError, match="VLEN"):
-        recorded_switches({**metadata, "vlen": 512})
+        recorded_switches({**metadata, "vlen": 1024})
     with pytest.raises(ValueError, match="VECTOR"):
         recorded_switches({**metadata, "vector": False})
     del bits["FROST_VECTOR_ZVVM_STATE"]

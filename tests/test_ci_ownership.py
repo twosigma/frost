@@ -95,6 +95,7 @@ LOCAL_GROUPS = {
     "Board matrix arithmetic replay with timer interrupts": [
         "vec_matrix_test_v128",
         "vec_matrix_test_v256",
+        "vec_matrix_test_v512",
     ],
     "Isolated matrix state, redirect and disabled leaf configurations": [
         "vec_vsetvl_test_zvvm_v128",
@@ -103,7 +104,11 @@ LOCAL_GROUPS = {
         "vec_cfg_unit_zvvm_v256",
         "cpu_top_debug_zvvm_v128",
         "cpu_top_debug_zvvm_v256",
+        "cpu_top_debug_zvvm_v512",
         "vec_matrix_exec_off_v256",
+    ],
+    "Maximum-width tile program with long interrupt and translation sweeps": [
+        "vec_tile_lsu_test_v512",
     ],
     "Single-datapath alternatives to the combined executor and issue tests": [
         *(

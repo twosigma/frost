@@ -483,7 +483,9 @@ module vec_head_mmu #(
   logic dec_seg, dec_unit_seg, dec_ff, dec_tile;
   logic tile_mode, tile_trans, tile_span_ok;
   logic dec_tile_q;
-  logic [7:0] tile_desc_elem;
+  // A full e8,m8 transfer can name element 511 at VLEN 512.
+  localparam int unsigned TileIndexW = (VLEN == 512) ? 9 : 8;
+  logic [TileIndexW-1:0] tile_desc_elem;
   logic [XLEN-1:0] tile_next_addr;
   logic dec_needs_mask, vrf_read_d1_q;
   logic [4:0] dec_vd_vs3, dec_rs1, dec_umop;
@@ -900,7 +902,7 @@ module vec_head_mmu #(
   logic [VLEN-1:0] unc_load_wdata;
   logic [VlenBytes-1:0] unc_load_wbe;
 
-  assign elem_byte = (tile_mode ? {8'd0, tile_desc_elem} : run_elem_q) << eew_log2_q;
+  assign elem_byte = (tile_mode ? 16'(tile_desc_elem) : run_elem_q) << eew_log2_q;
   assign elem_vrf_reg = field_vd_q + {2'b00, elem_byte[Log2VlenBytes+:3]};
   assign elem_vrf_byte = elem_byte[Log2VlenBytes-1:0];
   assign unc_field_pa = {field_off[12] ? ppn1_q : ppn0_q, field_off[11:0]};
@@ -2459,30 +2461,32 @@ module vec_head_mmu #(
     if ((state_q == HM_RUN_IDX_CAP) && !idx_vrf_cap_q) idx_group_q <= idx_group;
   end
 
-  // Zvvm 0.9.0 tile load/store state, single-adder walk recurrence, and
+  // Zvvm 0.9.0 tile load/store state, walk recurrence, and
   // register-flat coordinate permutation. All tile registers live inside this
   // generate block so ZvvmTileEnabled = 0 adds zero state or logic.
   if (ZvvmEnabled[0]) begin : gen_zvvm_tile
-    logic            tile_q;
-    logic            tile_trans_q;
-    logic            tile_span_ok_q;
-    logic [     4:0] tile_e_q;
-    logic [     2:0] tile_line_q;
-    logic [XLEN-1:0] tile_line_addr_q;
-    logic [XLEN-1:0] tile_elem_step_q;
-    logic [XLEN-1:0] tile_line_step_q;
-    logic [     4:0] run_next_e_q;
-    logic [     2:0] run_next_line_q;
-    logic [XLEN-1:0] run_next_line_addr_q;
-    logic [     7:0] desc_elem_q;
+    logic       tile_q;
+    logic       tile_trans_q;
+    logic       tile_span_ok_q;
+    logic [4:0] tile_e_q;
+    localparam int unsigned RowBits = $clog2(VLEN / 32);
+    localparam int unsigned LineW   = (VLEN == 512) ? 4 : 3;
+    logic [     LineW-1:0] tile_line_q;
+    logic [      XLEN-1:0] tile_line_addr_q;
+    logic [      XLEN-1:0] tile_elem_step_q;
+    logic [      XLEN-1:0] tile_line_step_q;
+    logic [           4:0] run_next_e_q;
+    logic [     LineW-1:0] run_next_line_q;
+    logic [      XLEN-1:0] run_next_line_addr_q;
+    logic [TileIndexW-1:0] desc_elem_q;
 
     // Derived tile geometry from registered eew_log2_q, emul_regs_log2_q, tile_trans_q
-    logic [     1:0] tile_lam_log2;
+    logic [           1:0] tile_lam_log2;
     logic [2:0] tile_lam, tile_ls_log2;
     logic [5:0] tile_linesize, tile_nat_ld;
     logic [4:0] tile_ls_m1;
-    logic [3:0] tile_m;
-    logic [8:0] tile_epr, tile_vlmax, tile_span_bytes;
+    logic [4:0] tile_m;
+    logic [TileIndexW:0] tile_epr, tile_vlmax, tile_span_bytes;
     logic [12:0] tile_span_page_end;
 
     assign tile_lam_log2 = (eew_log2_q == 2'd0) ? 2'd2 : (eew_log2_q == 2'd1) ? 2'd1 : 2'd0;
@@ -2490,11 +2494,10 @@ module vec_head_mmu #(
     assign tile_ls_log2 = {1'b0, tile_lam_log2} + {1'b0, emul_regs_log2_q};
     assign tile_linesize = 6'd1 << tile_ls_log2;
     assign tile_ls_m1 = 5'(tile_linesize - 6'd1);
-    assign tile_m        = (VLEN == 128) ? ((eew_log2_q == 2'd3) ? 4'd2 : 4'd4) :
-                                           ((eew_log2_q == 2'd3) ? 4'd4 : 4'd8);
-    assign tile_epr = 9'(VlenBytes >> eew_log2_q);
+    assign tile_m = (eew_log2_q == 2'd3) ? 5'(VLEN / 64) : 5'(VLEN / 32);
+    assign tile_epr = (TileIndexW + 1)'(VlenBytes >> eew_log2_q);
     assign tile_vlmax = tile_epr << emul_regs_log2_q;
-    assign tile_nat_ld = tile_trans_q ? {2'b00, tile_m} : tile_linesize;
+    assign tile_nat_ld = tile_trans_q ? {1'b0, tile_m} : tile_linesize;
 
     // Test raw unsigned 64-bit rs2 value for zero before scaling to bytes.
     logic tile_ld_is_zero;
@@ -2511,49 +2514,47 @@ module vec_head_mmu #(
     // Linear-span eligibility & wrap guard (catches 64-bit wrap and Ssnpm PMM7/PMM16 tag carry).
     logic tile_span_wraps, tile_ld_is_lam, tile_ld_is_m, tile_shape_linear, tile_span_ok_d;
 
-    assign tile_span_bytes = vl_q[8:0] << eew_log2_q;
-    assign tile_span_page_end = {1'b0, rs1_q[11:0]} + {4'b0, tile_span_bytes};
+    assign tile_span_bytes = vl_q[TileIndexW:0] << eew_log2_q;
+    assign tile_span_page_end = {1'b0, rs1_q[11:0]} + 13'(tile_span_bytes);
     assign tile_span_wraps = (&rs1_q[47:12]) && tile_span_page_end[12];
     assign tile_ld_is_lam = (tile_ld_eff == XLEN'(tile_lam));
     assign tile_ld_is_m = (tile_ld_eff == XLEN'(tile_m));
     assign tile_shape_linear  = tile_trans_q
         ? ((tile_lam_log2 == 2'd0) &&
-           ((emul_regs_log2_q == 2'd0) || (tile_ld_is_m && (vl_q == {7'd0, tile_vlmax}))))
+           ((emul_regs_log2_q == 2'd0) || (tile_ld_is_m && (vl_q == 16'(tile_vlmax)))))
         : ((emul_regs_log2_q == 2'd0) && tile_ld_is_lam);
     assign tile_span_ok_d     = preparing_q && vm_q && (vstart_q == 16'd0) && (vl_q != 16'd0) &&
                                 !tile_span_wraps && tile_shape_linear;
 
-    // Single-adder TileWalk recurrence
-    logic            tile_end_of_line;
-    logic [     4:0] tile_next_e;
-    logic [     2:0] tile_next_line;
-    logic [XLEN-1:0] tile_next_line_addr;
+    // At VLEN 512 compute both possible addresses in parallel. The row
+    // boundary then selects a result without driving either carry chain.
+    logic             tile_end_of_line;
+    logic [      4:0] tile_next_e;
+    logic [LineW-1:0] tile_next_line;
+    logic [ XLEN-1:0] tile_next_line_addr;
 
     assign tile_end_of_line = (tile_e_q == tile_ls_m1);
     assign tile_next_e = tile_end_of_line ? 5'd0 : (tile_e_q + 5'd1);
-    assign tile_next_line = tile_end_of_line ? (tile_line_q + 3'd1) : tile_line_q;
-    assign tile_next_addr      = (tile_end_of_line ? tile_line_addr_q : run_addr_q) +
-                                 (tile_end_of_line ? tile_line_step_q : tile_elem_step_q);
+    assign tile_next_line = tile_end_of_line ? (tile_line_q + 1'b1) : tile_line_q;
+    if (VLEN == 512) begin : gen_wide_addr
+      assign tile_next_addr = tile_end_of_line ? (tile_line_addr_q + tile_line_step_q) :
+                              (run_addr_q + tile_elem_step_q);
+    end else begin : gen_shared_addr
+      assign tile_next_addr = (tile_end_of_line ? tile_line_addr_q : run_addr_q) +
+                              (tile_end_of_line ? tile_line_step_q : tile_elem_step_q);
+    end
     assign tile_next_line_addr = tile_end_of_line ? tile_next_addr : tile_line_addr_q;
 
     // Register-flat element coordinate {e_hi, line, e_lo}
-    logic [7:0] tile_reg_elem_d;
+    logic [TileIndexW-1:0] tile_reg_elem_d;
     always_comb begin
-      if (VLEN == 128) begin
-        unique case (eew_log2_q)
-          2'd0:    tile_reg_elem_d = {1'b0, tile_e_q[4:2], tile_line_q[1:0], tile_e_q[1:0]};
-          2'd1:    tile_reg_elem_d = {2'b0, tile_e_q[3:1], tile_line_q[1:0], tile_e_q[0]};
-          2'd2:    tile_reg_elem_d = {3'b0, tile_e_q[2:0], tile_line_q[1:0]};
-          default: tile_reg_elem_d = {4'b0, tile_e_q[2:0], tile_line_q[0]};
-        endcase
-      end else begin
-        unique case (eew_log2_q)
-          2'd0:    tile_reg_elem_d = {tile_e_q[4:2], tile_line_q[2:0], tile_e_q[1:0]};
-          2'd1:    tile_reg_elem_d = {1'b0, tile_e_q[3:1], tile_line_q[2:0], tile_e_q[0]};
-          2'd2:    tile_reg_elem_d = {2'b0, tile_e_q[2:0], tile_line_q[2:0]};
-          default: tile_reg_elem_d = {3'b0, tile_e_q[2:0], tile_line_q[1:0]};
-        endcase
-      end
+      unique case (eew_log2_q)
+        2'd0:
+        tile_reg_elem_d = TileIndexW'({tile_e_q[4:2], tile_line_q[RowBits-1:0], tile_e_q[1:0]});
+        2'd1: tile_reg_elem_d = TileIndexW'({tile_e_q[3:1], tile_line_q[RowBits-1:0], tile_e_q[0]});
+        2'd2: tile_reg_elem_d = TileIndexW'({tile_e_q[2:0], tile_line_q[RowBits-1:0]});
+        default: tile_reg_elem_d = TileIndexW'({tile_e_q[2:0], tile_line_q[RowBits-2:0]});
+      endcase
     end
 
     always_ff @(posedge i_clk) begin
@@ -2587,7 +2588,7 @@ module vec_head_mmu #(
             end
             HM_TILE_RESTART: begin
               tile_e_q         <= 5'd0;
-              tile_line_q      <= 3'd0;
+              tile_line_q      <= '0;
               tile_line_addr_q <= rs1_q;
               tile_span_ok_q   <= 1'b0;
             end
@@ -2647,7 +2648,7 @@ module vec_head_mmu #(
     assign tile_mode      = 1'b0;
     assign tile_trans     = 1'b0;
     assign tile_span_ok   = 1'b0;
-    assign tile_desc_elem = 8'd0;
+    assign tile_desc_elem = '0;
     assign tile_next_addr = '0;
   end
 
@@ -2787,10 +2788,10 @@ module vec_head_mmu #(
   assign o_desc_ppn0 = (run_q && field_off[12]) ? ppn1_q : ppn0_q;
   assign o_desc_ppn1 = ppn1_q;
   assign o_desc_page_offset = run_q ? field_off[11:0] : va_first_q[11:0];
-  assign o_desc_first_elem = (tile_mode && run_q) ? {8'd0, tile_desc_elem} : first_p0_elem_q;
+  assign o_desc_first_elem = (tile_mode && run_q) ? 16'(tile_desc_elem) : first_p0_elem_q;
   // Selected by state alone: a descriptor is valid in HM_PARTIAL_SETTLE only
   // for the partial launch, so the field needs none of the launch terms.
-  assign o_desc_last_elem = run_q ? (tile_mode ? {8'd0, tile_desc_elem} : run_last_q) :
+  assign o_desc_last_elem = run_q ? (tile_mode ? 16'(tile_desc_elem) : run_last_q) :
                             (state_q == HM_PARTIAL_SETTLE) ? last_p0_only_elem_q :
                             last_active_elem_q;
   assign o_desc_eew_log2 = eew_log2_q;
@@ -2818,6 +2819,19 @@ module vec_head_mmu #(
             dec_lmul_log2 + $signed({3'b000, dec_weew_log2}) - $signed({3'b000, dec_vsew[1:0]});
         p_decoded_data_group :
         assert (dec_emul_regs_log2 == ((group_log2 > 0) ? group_log2[1:0] : 2'd0));
+        // At VLEN 512 a tile transfer still uses at most eight registers.
+        // Its sixteen rows are independent of the ordinary segment count.
+        if (dec_tile) begin
+          p_tile_bounds :
+          assert (!dec_seg && !dec_ordinary_span && !use_cached_decode &&
+                  (dec_evl == vl_q) && (dec_eew_log2 == vtype_q[4:3]) &&
+                  (dec_illegal == riscv_pkg::vector_tile_illegal(
+              vtype_q, insn_q, VLEN, vl_q
+          )));
+          if (!dec_illegal) begin
+            p_tile_data_group : assert (dec_emul_regs_log2 == vtype_q[1:0]);
+          end
+        end
       end
       assert (!use_cached_decode || (!dec_illegal &&
           cached_desc == {dec_eew_log2, dec_emul_regs_log2}));

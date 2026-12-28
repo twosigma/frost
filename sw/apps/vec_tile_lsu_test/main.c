@@ -16,7 +16,7 @@
 
 /*
  * Directed bare-metal ISA test for Zvvm 0.9.0 tile load/store instructions
- * (vmtl.v, vmts.v, vmttl.v, vmtts.v; Zvvmtls & Zvvmttls) at VLEN 128 and 256:
+ * (vmtl.v, vmts.v, vmttl.v, vmtts.v; Zvvmtls & Zvvmttls) at VLEN 128, 256 and 512.
  *   1. Five directed reference cases (raw encoding 0x12b57107, non-natural
  *      e32/m2/VL4/LD5 walk, LD=2^62 zero-test before shift, masked v0 store
  *      legal vs masked v0 load trap, and split-page vmttl.v faulting at i=3
@@ -87,6 +87,10 @@ static unsigned g_vlenb;
 static volatile unsigned long g_cause, g_epc, g_tval, g_vstart_trap, g_traps;
 static volatile unsigned long g_irq_count, g_irq_vstart, g_irq_epc;
 
+/* Reserve 48 bytes for scalar state and 8 x 64 bytes for v8 through v15
+ * at the largest VLEN. The program also runs without a compile-time VLEN. */
+#define TILE_IRQ_FRAME "560"
+
 /* Unified trap handler: handles synchronous exceptions (clears MPRV, records
  * state, skips 4-byte instruction or jumps to mscratch) and M-mode timer IRQs
  * (disarms MTIMECMP and returns to the interrupted instruction with vstart). */
@@ -122,7 +126,7 @@ __attribute__((naked, aligned(4))) static void tile_trap_handler(void)
                      "mret\n"
                      /* Asynchronous M-mode timer interrupt: disarm and resume. */
                      "2:\n"
-                     "addi sp, sp, -304\n"
+                     "addi sp, sp, -" TILE_IRQ_FRAME "\n"
                      "sd t1, 0(sp)\n"
                      "sd t2, 8(sp)\n"
                      "sd t3, 16(sp)\n"
@@ -161,7 +165,7 @@ __attribute__((naked, aligned(4))) static void tile_trap_handler(void)
                      "ld t1, 0(sp)\n"
                      "ld t2, 8(sp)\n"
                      "ld t3, 16(sp)\n"
-                     "addi sp, sp, 304\n"
+                     "addi sp, sp, " TILE_IRQ_FRAME "\n"
                      "csrr t0, sscratch\n"
                      "mret\n");
 }
@@ -355,12 +359,13 @@ static uint8_t pat_byte(unsigned i)
 
 static uint8_t seed_byte(unsigned i)
 {
-    return (uint8_t) (0xC3u ^ (uint8_t) (i * 19u + 5u));
+    /* Distinguish offsets that differ only in bit 8 of the byte index. */
+    return (uint8_t) (0xC3u ^ (uint8_t) (i * 19u + 5u + 11u * (i >> 8u)));
 }
 
-static uint8_t g_vref[256];
-static uint8_t g_vdump[256];
-static uint8_t g_v0_buf[32];
+static uint8_t g_vref[512];
+static uint8_t g_vdump[512];
+static uint8_t g_v0_buf[64];
 static uint8_t g_mem_ref[4096];
 
 /* Run one tile load or store in DDR/BRAM and compare against tile_walk_ref. */
@@ -531,7 +536,7 @@ static void test_named_cases(void)
         "case3 LD=2^62 vmttl m2", 0, 1, 0u, 1, 4u, 2u, 4u, 0u, 1ull << 62u, 11u, DDR_SRC, 256u);
 
     /* Case 4: masked v0 store 0x10b57027 legal vs masked v0 load 0x10b57007 trap. */
-    for (unsigned i = 0u; i < 256u; i++) {
+    for (unsigned i = 0u; i < 512u; i++) {
         dst[i] = 0xEEu;
         g_mem_ref[i] = 0xEEu;
     }
@@ -550,7 +555,7 @@ static void test_named_cases(void)
     tile_walk_ref(1, 0, 4u, 1u, epr32, 0u, 0, g_v0_buf, 8ull, g_mem_ref, g_v0_buf);
     {
         unsigned bad = 0u;
-        for (unsigned i = 0u; i < 256u; i++)
+        for (unsigned i = 0u; i < 512u; i++)
             bad += (dst[i] != g_mem_ref[i]);
         VT_EQ(bad, 0u, "case4 masked v0 store bytes");
     }
@@ -644,22 +649,35 @@ static void test_geometries_and_linear_spans(void)
         "lin vmttl e32 m1 ld=8", 0, 1, 0u, 1, 4u, 1u, epr32, 0u, 8ull, 11u, DDR_SRC, 256u);
     check_tile_op(
         "lin vmtts e32 m1 ld=8", 1, 1, 0u, 1, 4u, 1u, epr32, 0u, 8ull, 11u, DDR_DST, 256u);
-    /* Full m x m transposed square (4x4 @ VLEN128, 8x8 @ VLEN256) across a page boundary. */
-    check_tile_op("lin vmttl mxm 2pg",
+    /* Transpose a full tile across a page boundary. At VLEN 512 a
+     * line has eight words and the tile has sixteen lines. */
+    unsigned columns = epr32 < 8u ? epr32 : 8u;
+    check_tile_op("lin vmttl full 2pg",
                   0,
                   1,
                   0u,
                   1,
                   4u,
-                  epr32,
-                  epr32 * epr32,
+                  columns,
+                  epr32 * columns,
                   0u,
                   (uint64_t) epr32,
                   11u,
                   DDR_PAGE_BASE + 0xFE0ul,
                   512u);
-    check_tile_op(
-        "lin vmtts mxm x0", 1, 1, 0u, 1, 4u, epr32, epr32 * epr32, 0u, 0ull, 0u, DDR_DST, 512u);
+    check_tile_op("lin vmtts full x0",
+                  1,
+                  1,
+                  0u,
+                  1,
+                  4u,
+                  columns,
+                  epr32 * columns,
+                  0u,
+                  0ull,
+                  0u,
+                  DDR_DST,
+                  512u);
 
     /* Non-linear element runs across SEW 8/16/32/64, LMUL 1/2/4/8, colliding rs2={x0,x8,x11,x16}.
      */
@@ -671,7 +689,14 @@ static void test_geometries_and_linear_spans(void)
     check_tile_op("run vmtts e16 m2 ld=7", 1, 1, 2u, 1, 2u, 2u, 16u, 0u, 7ull, 11u, DDR_DST, 512u);
     check_tile_op("run vmtl e32 m4 ld=3", 0, 0, 0u, 1, 4u, 4u, 16u, 0u, 3ull, 8u, DDR_SRC, 512u);
     check_tile_op("run vmtts e64 m4 ld=9", 1, 1, 1u, 1, 8u, 4u, 8u, 0u, 9ull, 16u, DDR_DST, 512u);
-    if (g_vlenb == 32u) {
+    if (g_vlenb == 64u) {
+        /* The first and last bytes exercise both halves of the nine-bit
+         * register coordinate. Resume across byte 255 in the store. */
+        check_tile_op("run vmttl e8 m8", 0, 1, 0u, 1, 1u, 8u, 512u, 0u, 17ull, 11u, DDR_SRC, 544u);
+        check_tile_op("run vmts e8 m8", 1, 0, 0u, 1, 1u, 8u, 512u, 255u, 35ull, 11u, DDR_DST, 560u);
+        check_tile_op(
+            "last byte e8 m8", 0, 0, 0u, 1, 1u, 8u, 512u, 511u, 35ull, 11u, DDR_SRC, 560u);
+    } else if (g_vlenb == 32u) {
         check_tile_op(
             "run vmtl e32 m8 ld=11", 0, 0, 0u, 1, 4u, 8u, 32u, 0u, 11ull, 11u, DDR_SRC, 1024u);
     } else {
@@ -929,7 +954,7 @@ int main(void)
 #ifdef VEC_VLEN
     VT_EQ(g_vlenb, (unsigned) (VEC_VLEN / 8u), "configured VLEN");
 #endif
-    VT_EQ(g_vlenb == 16u || g_vlenb == 32u, 1, "VLEN 128 or 256");
+    VT_EQ(g_vlenb == 16u || g_vlenb == 32u || g_vlenb == 64u, 1, "VLEN 128/256/512");
 
     /* Confirm Zvvm vtype lambda field is active (implied by FROST_VECTOR_ZVVM_TILE=1). */
     setvl(4u, 0x10ul);

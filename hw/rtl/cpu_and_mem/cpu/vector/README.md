@@ -915,26 +915,25 @@ misa bit.
 Four numeric compilation switches control the Integrated Matrix Extension
 (`Zvvm` 0.9.0) across the RTL build. Each switch accepts only the literal `0`
 or `1`. The three datapaths default to `1` when the vector unit is present
-and VLEN is 128 or 256. They default to `0` in scalar builds and at VLEN 512.
+at VLEN 128, 256 or 512. They default to `0` in scalar builds.
 The state switch adds the upper fields independently. Any enabled datapath
 also needs those fields, even with the state switch at zero.
 
 | Switch | Default | Effect |
 | --- | --- | --- |
 | `FROST_VECTOR_ZVVM_STATE` | 0 | Requests the upper `vtype` fields (`lambda`, `bs`, `altfmt_A`, `altfmt_B`) even with all datapaths disabled |
-| `FROST_VECTOR_ZVVM_TILE` | By geometry | Tile load and store instructions (`Zvvmtls` and `Zvvmttls`) through the vector memory path |
-| `FROST_VECTOR_ZVVM_INT` | By geometry | Enables integer matrix multiply-accumulate (`Zvvi16i32mm`, `Zvvi8i32mm`, `Zvvi4i32mm`: `vwmmacc.vv`, `vqmmacc.vv`, `v8wmmacc.vv`) on `vec_matrix_exec` |
-| `FROST_VECTOR_ZVVM_BF16` | By geometry | Enables BF16-to-FP32 matrix multiply-accumulate (`Zvvbf16fp32mm`: `vfwmmacc.vv`) on `vec_matrix_exec` and `vec_matrix_bf16_pair` |
+| `FROST_VECTOR_ZVVM_TILE` | 1 with vectors | Tile load and store instructions (`Zvvmtls` and `Zvvmttls`) through the vector memory path |
+| `FROST_VECTOR_ZVVM_INT` | 1 with vectors | Enables integer matrix multiply-accumulate (`Zvvi16i32mm`, `Zvvi8i32mm`, `Zvvi4i32mm`: `vwmmacc.vv`, `vqmmacc.vv`, `v8wmmacc.vv`) on `vec_matrix_exec` |
+| `FROST_VECTOR_ZVVM_BF16` | 1 with vectors | Enables BF16-to-FP32 matrix multiply-accumulate (`Zvvbf16fp32mm`: `vfwmmacc.vv`) on `vec_matrix_exec` and `vec_matrix_bf16_pair` |
 
 Elaboration of `cpu_ooo` fails if a switch is neither `0` nor `1`, if any
-switch is `1` with `VECTOR=0` or a `VLEN` other than `128` or `256`, or if a
+switch is `1` with `VECTOR=0` or an unsupported `VLEN`, or if a
 datapath switch is `1` while its `riscv_pkg::ZvvmLanded` bit is `0`. Set
 all four switches to `0` to restore ordinary vector state and reject all
 eight instruction forms. Set only STATE to `1` in that configuration to
 exercise the fields alone. The selection is independent of packed dots,
 scalar and vector BF16 and the number of FP lanes. VLEN 128 uses two
-lanes. Both two and four lanes support Zvvm at VLEN 256. Neither lane
-count enables it at VLEN 512. `misa` has no separate matrix bit. See
+lanes. Both two and four lanes support Zvvm at VLEN 256 and 512. `misa` has no separate matrix bit. See
 [Linux discovery](../../../../../linux/README.md#integrated-matrix-extension)
 for the device tree names and the execution probe.
 
@@ -955,13 +954,20 @@ With tile transfers enabled, `instr_decoder` accepts `vmtl.v`, `vmts.v`,
 `vmttl.v`, and `vmtts.v` as `VLOAD`/`VSTORE` operations. The vector head
 coordinates the memory tracker and register file. It computes ordinary
 segment bounds in parallel with tile legality. Tile descriptors take their
-data group size directly from LMUL. Cached transfers use
+data group size directly from LMUL. At VLEN 512 the 16 rows of an e8
+tile still occupy at most eight transfer registers. The separate matrix
+product reserves sixteen destination registers. Simulation checks that
+tile decode bypasses ordinary segment and cached span bounds and that
+the transfer group matches LMUL. Cached transfers use
 `vec_vmu`. Uncached beats use the head's own port. `vec_head_mmu` checks tile
 legality (`riscv_pkg::vector_tile_illegal`), captures `rs1` and unsigned `rs2`
 (testing raw 64-bit `rs2` for zero before scaling to bytes, substituting the
 natural leading dimension `linesize = lambda * LMUL` for order-preserving tiles
 or `M = (VLEN / SEW) / lambda` for transposing tiles), and classifies each
-non-empty tile.
+non-empty tile. At VLEN 512, e8 with LMUL 8 can address all 512
+elements of v8–v15 in one instruction. The element index needs nine
+bits while the length needs ten. The resulting vector memory requests
+still transfer 32-byte sectors.
 
 - Unmasked, `vstart = 0`, non-wrapping cached-DDR
   transfers whose memory-to-register mapping is an exact linear bijection
@@ -975,8 +981,10 @@ non-empty tile.
   already-retired linear tile span raises the hart's fatal error, matching the
   policy for unit-stride spans.
 - All other active tiles, including masked or restarted transfers, enter `HM_TILE_RESTART` and run in ascending
-  sequential index `i` using a single shared 64-bit walk adder while mapping
-  each element directly to its register-flat coordinate `{e_hi, line, e_lo}`
+  sequential index `i`. At VLEN 512 the walk computes the next line and
+  element addresses in parallel and selects the result at the line boundary.
+  VLEN 128 and 256 share one adder. Each element maps directly to its
+  register-flat coordinate `{e_hi, line, e_lo}`
   with no staging transpose buffer. Translation, permission, PMA, alignment,
   and checked element bus errors report exact `vstart = i`; tail, prestart, and
   masked-off bytes remain undisturbed. Stride-8 span and sector shortcuts are
@@ -994,9 +1002,18 @@ station), and execute after retirement in `vec_matrix_exec` using existing VRF
 read ports `0..2` (`vs2` B, `vs1` A, `vd + j` C) and write port `0`. All four
 signedness combinations (`altfmt_A`, `altfmt_B` in `{0, 1}` for
 signed/unsigned) are supported across `LMUL` 1, 2, 4, and 8 at `VLEN` 128
-(`M = 4`) and 256 (`M = 8`). Tail columns `j >= vl / LMUL` remain undisturbed,
+(`M = 4`), 256 (`M = 8`) and 512 (`M = 16`). Tail columns `j >= vl / LMUL` remain undisturbed,
 and `vl = 0` consumes no operands and writes no VRF bytes. The synchronous
 read ports still sample their default addresses in the empty state.
+
+At VLEN 512 the accumulator group occupies v0–v15 or v16–v31.
+A and B must fit in the opposite half of the file. They may overlap each
+other. A full int4 tile at LMUL 8 uses eight nibbles per word, 16 rows,
+64 products per output and up to 16 output columns. Two passes per
+source register consume the low and high four nibbles. The group mask
+covers all sixteen destination registers even for one active column.
+The off-head scalar reader keeps the half-file dependency through
+commit, when the arithmetic queue takes over the same mask.
 
 At issue the matrix operation waits for all older execution owners to drain,
 including a paired dot and FP instruction. The arithmetic queue reserves both
@@ -1058,7 +1075,7 @@ disjoint half-register byte enables `o_wbe`, C read at `t6`, `vec_ordered_add`
 `CBf16Interval = 7`). A pass takes at least seven issue slots. With two
 passes and one active column, slots 0 and 1 carry the first pass and
 slots 7 and 8 carry the next. All four `(FROST_VECTOR_ZVVM_INT, FROST_VECTOR_ZVVM_BF16)`
-combinations elaborate cleanly at `VLEN` 128 and 256; when both are `0`,
+combinations work at each supported `VLEN`. When both are `0`,
 `vec_matrix_exec` is absent and all four compute instructions trap. Tile transfers
 remain independently selectable.
 

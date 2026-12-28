@@ -3325,8 +3325,6 @@ async def test_retired_span_after_sector_cancel(dut: Any) -> None:
 
 def _zvvm_tile_enabled(vlen: int) -> bool:
     """Return True when FROST_VECTOR_ZVVM_TILE=1 is active in this build."""
-    if vlen not in (128, 256):
-        return False
     return ZvvmProfile.from_runner(
         os.environ,
         os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""),

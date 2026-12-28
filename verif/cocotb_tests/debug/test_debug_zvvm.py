@@ -63,6 +63,7 @@ SRC = DDR + 0x10000
 DST = DDR + 0x12000
 IRQ = 0x3000
 ROWS = int(os.environ.get("ZVVM_DEBUG_VLEN", "256")) // 32
+C_BASE = max(8, ROWS)
 
 
 def vsetvl(rs1: int, rs2: int) -> int:
@@ -123,7 +124,10 @@ def setup(bench: Bench, op: str) -> tuple[Code, dict[int, int]]:
         if uncached:
             c.put("flush", FENCE)
         else:
-            c.put("flush", FENCE, cbo_flush(11), addi(11, 11, 64), cbo_flush(11), FENCE)
+            flush = [FENCE, cbo_flush(11)]
+            for _ in range((ROWS * step * 4 - 1) // 64):
+                flush.extend((addi(11, 11, 64), cbo_flush(11)))
+            c.put("flush", *flush, FENCE)
 
     else:
         # Each nonzero addend distinguishes a lost or repeated execution.
@@ -133,12 +137,12 @@ def setup(bench: Bench, op: str) -> tuple[Code, dict[int, int]]:
             a, b, old = 0x3E3D41C3, 0x3B014030, 0xBE5FEB97
             value = 0x4285A039
             expect[0x38] = 1
-        for r, word in ((0, a), (2, b), *((8 + j, old) for j in range(ROWS))):
+        for r, word in ((0, a), (2, b), *((C_BASE + j, old) for j in range(ROWS))):
             c.put(f"v{r}", *li(10, word), enc_vmv_vx(r, 10))
-        c.put("compute", matrix_word(op, 8, 0, 2))
+        c.put("compute", matrix_word(op, C_BASE, 0, 2))
         delay_restore(c, op)
         for j in reversed(range(ROWS)):
-            c.put(f"result{j}", enc_vmv_xs(8 + j, 4), store(4, 1, 0x40 + 8 * j, 3))
+            c.put(f"result{j}", enc_vmv_xs(C_BASE + j, 4), store(4, 1, 0x40 + 8 * j, 3))
             expect[0x40 + 8 * j] = value
 
     c.put(
@@ -191,7 +195,7 @@ def observe(bench: Bench, op: str) -> str | None:
 def delay_restore(c: Code, op: str) -> None:
     """Reissue with zero VL after the fast head service and check it is inert."""
     c.put("empty_vl", addi(7, 0, 0), vsetvl(7, 6))
-    c.put("empty", FENCE, matrix_word(op, 8, 0, 2))
+    c.put("empty", FENCE, matrix_word(op, C_BASE, 0, 2))
     c.put("restore", vsetvl(5, 6))
 
 
@@ -340,16 +344,17 @@ async def zvvm_scalar_and_bf16_handoffs(dut: Any) -> None:
         0x4A8E9057,  # vfncvtbf16.f.f.w v0, v8
         0x4A8E9057 | (4 << 7),
         vsetvli(3, 0, 19),  # e32, m8
-        enc_vmv_vx(8, 0),
+        enc_vmv_vx(C_BASE, 0),
+        *([enc_vmv_vx(C_BASE + 8, 0)] if ROWS == 16 else []),
         vsetvl(5, 6),
     )
     c.put(
         "multiply",
-        matrix_word("vfwmmacc.vv", 8, 0, 4),
+        matrix_word("vfwmmacc.vv", C_BASE, 0, 4),
         *pressure(11, 0),
-        tile_word(True, False, 0, 1, 12, 10, 8),
+        tile_word(True, False, 0, 1, 12, 10, C_BASE),
         vsetvli(3, 0, 8),
-        0x4A8E9057 | (16 << 7),  # v16 consumes the first two columns.
+        0x4A0E9057 | (C_BASE << 20) | (6 << 7),  # Narrow the first two columns.
         vsetvli(3, 0, 16),
     )
     for i in range(1, ROWS + 1):
@@ -357,7 +362,7 @@ async def zvvm_scalar_and_bf16_handoffs(dut: Any) -> None:
             f"write{i}",
             FENCE,
             *pressure(11, i * width),
-            tile_word(True, False, 0, 1, 12, 10, 16 if i == ROWS else 8 + i),
+            tile_word(True, False, 0, 1, 12, 10, 6 if i == ROWS else C_BASE + i),
             FENCE,
             cbo_flush(10),
         )
@@ -404,3 +409,75 @@ async def zvvm_scalar_and_bf16_handoffs(dut: Any) -> None:
     for i, want in enumerate(data):
         assert bench.s.memory.get(DST + i) == want, (i, want)
     assert grants == 1 and pending and full
+
+
+@cocotb.test()
+async def zvvm_full_int4_tiles(dut: Any) -> None:
+    """Read both ends of an LMUL 8 result immediately after each product."""
+    # A and B occupy eight registers each. The largest tile at VLEN 512
+    # writes the other sixteen. Both aligned placements must work.
+    for c_base, a, b in ((0, 16, 24), (16, 0, 8)):
+        bench = Bench(dut)
+        c = Code(bench.s.boot)
+        c.put(
+            "enter",
+            *li(1, MMIO),
+            *li(2, 0x6600),
+            csrw(CSR_MSTATUS, 2),
+            csrwi(CSR_FFLAGS, 0),
+            addi(5, 0, ROWS * 8),
+            vsetvli(3, 0, 19),
+        )
+        # Both halves use high-bit-set nibbles. Unsigned and signed
+        # interpretations and the two operands all give distinct sums.
+        x = 0x8F63D510
+        y = 0xAE217B4F
+        c.put("operands", *li(6, x), enc_vmv_vx(a, 6), *li(7, y), enc_vmv_vx(b, 7))
+        expect: dict[int, int] = {}
+
+        def nibble(word: int, k: int, unsigned: int) -> int:
+            value = (word >> (4 * k)) & 15
+            return value if unsigned or value < 8 else value - 16
+
+        for fmt in range(4):
+            c.put(
+                f"format{fmt}",
+                addi(6, 0, fmt),
+                slli(6, 6, 57),
+                addi(6, 6, 19),
+                addi(7, 0, 37 + fmt),
+                vsetvl(5, 6),
+                enc_vmv_vx(c_base, 7),
+            )
+            if ROWS == 16:
+                c.put(f"upper{fmt}", enc_vmv_vx(c_base + 8, 7))
+            c.put(
+                f"product{fmt}",
+                matrix_word("v8wmmacc.vv", c_base, a, b),
+                enc_vmv_xs(c_base + ROWS - 1, 8),
+                enc_vmv_xs(c_base, 9),
+            )
+            value = (
+                37
+                + fmt
+                + 8
+                * sum(nibble(x, k, fmt & 2) * nibble(y, k, fmt & 1) for k in range(8))
+            )
+            offset = 0x40 + 16 * fmt
+            c.put(f"read{fmt}", store(8, 1, offset, 3), store(9, 1, offset + 8, 3))
+            expect[offset] = expect[offset + 8] = value & ((1 << 64) - 1)
+        c.put("done", addi(7, 0, 1), store(7, 1, 8, 3), SPIN)
+        bench.s.program(c.words, c.base)
+        await bench.start()
+        grants = 0
+        for _ in range(20000):
+            grants += int(bench.unit.pop_mx_exec.value)
+            await bench.step()
+            if any(a == DONE for _, a, _ in bench.s.effects):
+                break
+        else:
+            raise AssertionError((c_base, bench.retired[-12:]))
+        assert grants == 4
+        for offset, value in expect.items():
+            got = [v for _, addr, v in bench.s.effects if addr == MMIO + offset]
+            assert got == [value], (c_base, offset, got, value)

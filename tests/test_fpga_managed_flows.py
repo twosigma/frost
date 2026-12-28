@@ -3330,13 +3330,17 @@ def test_loader_vector_options_build_expected_make_vars(
         loader, "select_target", lambda *a, **k: pytest.fail("cable touched")
     )
     loader.main()
-    if app in {
-        "vec_mem_reserved_forms_test",
-        "vec_vsetvl_test",
-        "vec_state_test",
-        "vec_vstart_reload_test",
-        "vec_vtype_handoff_test",
-    } and ("-DVEC_VLEN=128" in expected_cflags or "-DVEC_VLEN=256" in expected_cflags):
+    if (
+        app
+        in {
+            "vec_mem_reserved_forms_test",
+            "vec_vsetvl_test",
+            "vec_state_test",
+            "vec_vstart_reload_test",
+            "vec_vtype_handoff_test",
+        }
+        and "-DVEC_VLEN=0" not in expected_cflags
+    ):
         expected_cflags += MATRIX_DEFAULT_FLAGS
     assert builds == [{"EXTRA_CFLAGS": expected_cflags}]
 
@@ -4777,7 +4781,10 @@ def test_upper_vcu118_ddr_needs_an_image() -> None:
 
 
 @pytest.mark.parametrize("mask", range(8))
-def test_matrix_app_profile_selects_firmware(tmp_path: Path, mask: int) -> None:
+@pytest.mark.parametrize("vlen", [128, 256, 512])
+def test_matrix_app_profile_selects_firmware(
+    tmp_path: Path, mask: int, vlen: int
+) -> None:
     """Check compile defines for tile-only, single-compute and combined images."""
     _write_vector_board_repo(tmp_path, x3_vlen=256, x3_advertise=True)
     settings = {
@@ -4793,13 +4800,13 @@ def test_matrix_app_profile_selects_firmware(tmp_path: Path, mask: int) -> None:
         if not mask & required:
             with pytest.raises(ValueError, match="requires its Zvvm datapath"):
                 loader.vector_app_make_vars(
-                    app, "x3", environment=settings, project_root=tmp_path
+                    app, "x3", vlen=vlen, environment=settings, project_root=tmp_path
                 )
             continue
         flags = loader.vector_app_make_vars(
-            app, "x3", environment=settings, project_root=tmp_path
+            app, "x3", vlen=vlen, environment=settings, project_root=tmp_path
         )["EXTRA_CFLAGS"].split()
-        assert "-DVEC_VLEN=256" in flags
+        assert f"-DVEC_VLEN={vlen}" in flags
         for key, value in settings.items():
             assert (f"-D{key}=1" in flags) == (value == "1")
 
@@ -4824,9 +4831,10 @@ def test_loader_matrix_profiles(tmp_path: Path) -> None:
         "-DVEC_VLEN=256 -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
     )
     assert flags({}) != flags({"FROST_VECTOR_ZVVM_TILE": "0"})
-    assert flags({}, 512) == "-DVEC_VLEN=512"
-    with pytest.raises(ValueError, match="VLEN 128 or 256"):
-        flags({"FROST_VECTOR_ZVVM_INT": "1"}, 512)
+    assert flags({}, 512) == "-DVEC_VLEN=512" + MATRIX_DEFAULT_FLAGS
+    assert flags({**zero, "FROST_VECTOR_ZVVM_INT": "1"}, 512) == (
+        "-DVEC_VLEN=512 -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_INT=1"
+    )
     with pytest.raises(ValueError, match="conflicts"):
         flags({"EXTRA_CFLAGS": "-DFROST_VECTOR_ZVVM_TILE=0"})
 

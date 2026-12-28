@@ -20,7 +20,7 @@ VL divisibility and vstart != 0 head traps, VL = 0 no-op, i_frm propagation
 through VIQ to vec_engine, o_fp_flags_valid / o_fp_flags pulsing with
 o_csr_pending[1] held high (and suppressed on exact / VL = 0 ops), and full
 EMUL_C C-tile reservation hazard against an immediately following off-head
-vmv.x.s on the highest C column register across VLEN 128 and 256.
+vmv.x.s on the highest C column register across VLEN 128, 256 and 512.
 """
 
 import os
@@ -349,6 +349,68 @@ class MatrixUnitBench:
         return comp["value"] & 0xFFFFFFFF
 
 
+async def check_delayed_commit(bench: MatrixUnitBench) -> None:
+    """Hold the v31 read until commit and allow the v15 read to pass."""
+    dut = bench.dut
+    vt = make_vtype(32, 0)
+    for r in range(16, 32):
+        await bench.init_reg_via_vmv(r, 11)
+    for r, value in ((0, 0x11111111), (1, 0x22222222), (15, 19)):
+        await bench.init_reg_via_vmv(r, value)
+    await bench.wait_idle()
+    for src in (15, 31):
+        mx, read = bench.next_tag(), bench.next_tag()
+        await bench.tick(
+            i_alloc=1,
+            i_alloc_tag=mx,
+            i_alloc_is_varith=1,
+            i_alloc_vtype=vt,
+            i_alloc_insn=matrix_word("v8wmmacc.vv", 16, 0, 1),
+            i_rob_empty=1,
+            i_head_tag=mx,
+            i_vl=16,
+            i_altfmt=0,
+            i_vtype=vt,
+        )
+        for _ in range(30):
+            done = (await bench.tick(i_rob_empty=0))["comp"]
+            if done["valid"]:
+                break
+        assert done["valid"] and done["tag"] == mx and not done["exception"]
+        await bench.tick(
+            i_alloc=1,
+            i_alloc_tag=read,
+            i_alloc_is_vtox=1,
+            i_alloc_vtype=vt,
+            i_alloc_insn=enc_vmv_xs(src),
+        )
+        assert not (int(dut.head_mx_q.value) & (1 << mx))
+        blocked = False
+        early: list[int] = []
+        for _ in range(16):
+            packet = (await bench.tick())["comp"]
+            if int(dut.ov_tag_q.value) == read and int(dut.ov_vs2.value) == src:
+                blocked |= bool(int(dut.ov_rob_blk.value) & (1 << mx))
+            if packet["valid"]:
+                assert packet["tag"] == read and not packet["exception"]
+                early.append(packet["value"])
+        assert early == ([19] if src == 15 else [])
+        assert blocked == (src == 31)
+        await bench.tick(i_commit_valid=1, i_commit_tag=mx, i_commit_value=0)
+        bench.state["i_head_tag"] = read
+        if src == 31:
+            for _ in range(100):
+                packet = (await bench.tick())["comp"]
+                if packet["valid"]:
+                    break
+            assert packet["valid"] and packet["tag"] == read and not packet["exception"]
+            # Two updates, each with eight 1 x 2 products.
+            assert packet["value"] == 11 + 2 * 8 * 2
+        await bench.tick(i_commit_valid=1, i_commit_tag=read)
+        bench.state["i_rob_empty"] = 1
+        await bench.wait_idle()
+
+
 async def check_fast_head(bench: MatrixUnitBench, op: str) -> None:
     """Preallocate a matrix behind a retiring move and observe X_OUT at +1."""
     m = bench.m_rows
@@ -371,7 +433,7 @@ async def check_fast_head(bench: MatrixUnitBench, op: str) -> None:
             i_alloc_tag=old,
             i_alloc_is_varith=1,
             i_alloc_vtype=vt,
-            i_alloc_insn=enc_vmv_vx(24),
+            i_alloc_insn=enc_vmv_vx(8 if m == 16 else 24),
             i_head_tag=old,
             i_rob_empty=1,
             i_vtype=vt,
@@ -536,6 +598,8 @@ async def vec_unit_matrix_flow_and_hazards(dut: Any) -> None:
 
     if zvvm_int:
         await check_fast_head(bench, "vqmmacc.vv")
+        if vlen == 512:
+            await check_delayed_commit(bench)
     if zvvm_bf16:
         await check_fast_head(bench, "vfwmmacc.vv")
     rng = random.Random(9041 + vlen)
@@ -546,7 +610,7 @@ async def vec_unit_matrix_flow_and_hazards(dut: Any) -> None:
         ref[r] = make_word_pattern(vlen, w)
     await bench.wait_idle()
 
-    vd = m_rows  # v8 at VLEN=256, v4 at VLEN=128
+    vd = m_rows  # Select the second aligned accumulator group.
     high_c = vd + m_rows - 1
 
     if zvvm_int:
@@ -806,6 +870,10 @@ async def vec_unit_matrix_memory_order(dut: Any) -> None:
     """Keep all of A, B and C reserved through asynchronous memory traffic."""
     from .test_vec_unit_memorder import BASE, Harness, Op, initial_memory
 
+    rows = len(dut.u_engine.o_xr_data) // 32
+    vd = max(8, rows)
+    other = 12 if rows == 16 else 20
+
     class MatrixTraffic(Harness):
         def observe(self) -> None:
             busy = bool(dut.u_engine.mx_busy_q.value)
@@ -817,11 +885,14 @@ async def vec_unit_matrix_memory_order(dut: Any) -> None:
             if busy:
                 assert not dut.pop.value
                 if dut.vmu_xw_en.value:
-                    assert int(dut.vmu_xw_addr.value) >= 16
+                    assert (
+                        8 <= int(dut.vmu_xw_addr.value) < vd
+                        or int(dut.vmu_xw_addr.value) >= vd + rows
+                    )
                 if dut.vmu_accept.value and dut.vmem_desc_is_store_q.value:
                     # Stores may read A or B. Only C is being written.
                     src = int(dut.vmem_desc_vd_vs3_q.value)
-                    assert src < 8 or src >= 8 + self.vlen // 32
+                    assert src < vd or src >= vd + rows
 
     Clock(dut.i_clk, 10, unit="ns").start()
     forms: list[tuple[str, int]] = []
@@ -841,12 +912,13 @@ async def vec_unit_matrix_memory_order(dut: Any) -> None:
         h = MatrixTraffic(dut, rng, initial_memory(rng))
         h.bench.state["i_altfmt"] = fmt
         await h.bench.reset()
-        # LMUL 4. A occupies v0..3, B v4..7 and C starts at v8.
-        # Touch both ends of C. Independent loads into v20 may pass.
-        high = 8 + h.vlen // 32 - 4
-        mx = Op(kind, 8, 0, 4, scalar=fmt)
-        ops = [Op("vmv", r, scalar=0x3F803F80) for r in range(0, 16, 4)]
-        for i, reg in enumerate((0, 4, 8, high)):
+        # LMUL 4. A occupies v0..3, B v4..7. Touch both ends of C.
+        # Independent loads outside all three groups may pass.
+        high = vd + rows - 4
+        mx = Op(kind, vd, 0, 4, scalar=fmt)
+        groups = [0, 4, *range(vd, vd + rows, 4)]
+        ops = [Op("vmv", r, scalar=0x3F803F80) for r in groups]
+        for i, reg in enumerate((0, 4, vd, high)):
             ops.extend(
                 (
                     Op("vle", reg, addr=BASE + 256 * i),
@@ -856,11 +928,11 @@ async def vec_unit_matrix_memory_order(dut: Any) -> None:
                     Op("vle", reg, addr=BASE + 0x400 + 256 * i),
                     Op("vse", reg, addr=BASE + 0x1400 + 256 * i),
                     mx,
-                    Op("vle", 20, addr=BASE + 0x800 + 256 * i),
-                    Op("vse", 20, addr=BASE + 0x1800 + 256 * i),
+                    Op("vle", other, addr=BASE + 0x800 + 256 * i),
+                    Op("vse", other, addr=BASE + 0x1800 + 256 * i),
                 )
             )
-        ops.extend(Op("vse", r, addr=BASE + 0x2000 + 64 * r) for r in range(0, 16, 4))
+        ops.extend(Op("vse", r, addr=BASE + 0x2000 + 64 * r) for r in groups)
         await h.run(ops, lmul=4)
         dut._log.info("Matrix memory order %s VLEN %d %s", kind, h.vlen, h.events)
         assert h.events.get("matrix") == 12
@@ -884,8 +956,9 @@ async def vec_unit_matrix_handoffs(dut: Any) -> None:
     if not (profile.integer and profile.bf16):
         return
     rows, width = vlen // 32, vlen // 8
-    high = 8 + rows - 1
-    c_mask = ((1 << rows) - 1) << 8
+    vd = max(8, rows)
+    high = vd + rows - 1
+    c_mask = ((1 << rows) - 1) << vd
     ab_mask = (1 << 4) | 1
     full = (1 << width) - 1
     lo = (1 << (width // 2)) - 1
@@ -937,7 +1010,7 @@ async def vec_unit_matrix_handoffs(dut: Any) -> None:
         await h.bench.reset()
         feed.clear()
         writes.clear()
-        mx = Op("vfwmmacc.vv" if bf16 else "vqmmacc.vv", 8, 0, 4, scalar=fmt)
+        mx = Op("vfwmmacc.vv" if bf16 else "vqmmacc.vv", vd, 0, 4, scalar=fmt)
         # Keep every source and destination defined, including old C. Store
         # snapshots before reusing registers so later writers cannot hide loss.
         program = [Op("vle", r, addr=BASE + 64 * r) for r in range(32)]
@@ -945,15 +1018,15 @@ async def vec_unit_matrix_handoffs(dut: Any) -> None:
             program += [
                 Op("vmv", 2, scalar=0x3F800000),
                 Op("vmv", 4, scalar=0x3F803F80),
-                *(Op("vmv", r, scalar=0) for r in range(8, high + 1)),
+                *(Op("vmv", r, scalar=0) for r in range(vd, high + 1)),
                 # Exact and inexact lanes return at different times. Consume
                 # the last lane as well as the first, then overwrite A.
                 FpDivide("vfdiv_mixed", vd=0, vs2=2, vs1=0),
                 mx,
                 Op("vfadd", 0, 2, high),
-                Op("vfmacc", 8, 0, 2),
+                Op("vfmacc", vd, 0, 2),
                 mx,
-                Op("vfadd", 4, 2, 8),
+                Op("vfadd", 4, 2, vd),
                 Op("vse", 4, addr=BASE + 0x1800),
             ]
         else:
@@ -961,9 +1034,9 @@ async def vec_unit_matrix_handoffs(dut: Any) -> None:
                 Op("vmul", 0, 1, 2),
                 mx,
                 Op("vmacc", 4, high, 2),
-                Op("vdot4a", 8, 4, 0),
+                Op("vdot4a", vd, 4, 0),
                 mx,
-                Op("vsaddu", 0, vs2=8, scalar=0xFFFFFFFF),
+                Op("vsaddu", 0, vs2=vd, scalar=0xFFFFFFFF),
                 mx,
                 Op("vadd", 4, vs2=high, scalar=17),
                 Op("vse", 4, addr=BASE + 0x1800),
@@ -972,13 +1045,13 @@ async def vec_unit_matrix_handoffs(dut: Any) -> None:
         # AES and GHASH/SHA producers can supply the S=2 and S=4 taps.
         program += [
             mx,
-            Op("vaesem.vv", 8, vs2=high),
-            Op("vaesem.vv", 8, vs2=16),
-            Op("vghsh", 4, 8, 18),
+            Op("vaesem.vv", vd, vs2=high),
+            Op("vaesem.vv", vd, vs2=6),
+            Op("vghsh", 4, vd, 7),
             Op("vaesem.vv", 0, vs2=4),
             mx,
-            Op("vsha2cl", 8, 18, 16),
-            Op("vaesem.vv", 4, vs2=8),
+            Op("vsha2cl", vd, 7, 6),
+            Op("vaesem.vv", 4, vs2=vd),
             mx,
             Op("vle", 0, addr=BASE + 0x1000),
             Op("vle", 4, addr=BASE + 0x1100),
@@ -991,11 +1064,16 @@ async def vec_unit_matrix_handoffs(dut: Any) -> None:
         gaps = [b - a for a, b in zip(feed, feed[1:])]
         dut._log.info("Matrix handoff %s gaps %s events %s", mx.kind, gaps, h.events)
         assert h.events["matrix"] == grants
-        assert writes == [(r, m) for r in range(8, high + 1) for m in masks] * grants
+        assert writes == [(r, m) for r in range(vd, high + 1) for m in masks] * grants
         if bf16:
             assert h.events["inexact"] and h.events["split_divide"]
             if len(e.u_fp_exec.lane_launch) == 4:
                 assert h.events["four_lanes"]
         else:
             assert h.events["saturated"] and h.events["packed"]
+        if vlen == 512:
+            # Four element groups span two crypto beats per instruction.
+            assert len(feed) == 12 and gaps[::2] == [1] * 6, feed
+            # Measure from first beat to first beat for each operation.
+            gaps = [b - a for a, b in zip(feed[::2], feed[2::2])]
         assert gaps[:3] == [2, 2, 4] and gaps[4:] == [4], gaps

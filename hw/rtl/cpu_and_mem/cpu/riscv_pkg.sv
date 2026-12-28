@@ -2792,7 +2792,7 @@ package riscv_pkg;
   localparam bit ZvvmRequired = VectorZvvmState || (|ZvvmExplicitOn);
 
   function automatic bit zvvm_supported(input bit vector_enabled, input int unsigned vlen);
-    zvvm_supported = vector_enabled && (vlen == 128 || vlen == 256);
+    zvvm_supported = vector_enabled && (vlen == 128 || vlen == 256 || vlen == 512);
   endfunction
 
   function automatic logic [2:0] zvvm_datapaths(input bit vector_enabled, input int unsigned vlen);
@@ -2851,8 +2851,8 @@ package riscv_pkg;
         ((insn[14:12] == 3'b001) && (altfmt != 2'b11));
   endfunction
 
-  // Matrix compute dispatch legality reference (independent of VL): VLEN 128
-  // or 256, !vill, SEW 32, integer LMUL, aligned A/B (LMUL) and C (VLEN/32),
+  // Matrix compute dispatch legality reference (independent of VL): VLEN 128,
+  // 256 or 512, !vill, SEW 32, integer LMUL, aligned A/B (LMUL) and C (VLEN/32),
   // C disjoint from A and B (using max(EMUL_C, LMUL)), and vstart = 0.
   function automatic logic vector_matrix_illegal(input logic [8:0] vt, input logic [31:0] insn,
                                                  input int unsigned vlen,
@@ -2860,7 +2860,7 @@ package riscv_pkg;
     int unsigned ec, p0, ov;
     logic [4:0] vd, vs1, vs2;
     logic [4:0] ec_mask, p0_mask;
-    ec = (vlen == 128) ? 2 : 3;
+    ec = (vlen == 128) ? 2 : ((vlen == 512) ? 4 : 3);
     p0 = int'(vt[1:0]);
     ov = (ec > p0) ? ec : p0;
     vd = insn[11:7];
@@ -2868,13 +2868,12 @@ package riscv_pkg;
     vs2 = insn[24:20];
     ec_mask = 5'((1 << ec) - 1);
     p0_mask = 5'((1 << p0) - 1);
-    vector_matrix_illegal = (vlen != 128 && vlen != 256) ||
-        vt[8] || (vt[5:3] != 3'd2) || vt[2] || start_nonzero ||
-        (|(vd & ec_mask)) || (|(vs1 & p0_mask)) || (|(vs2 & p0_mask)) ||
+    vector_matrix_illegal = !zvvm_supported(1'b1, vlen) || vt[8] || (vt[5:3] != 3'd2) || vt[2] ||
+        start_nonzero || (|(vd & ec_mask)) || (|(vs1 & p0_mask)) || (|(vs2 & p0_mask)) ||
         ((vd >> ov) == (vs1 >> ov)) || ((vd >> ov) == (vs2 >> ov));
   endfunction
 
-  // Tile load/store legality reference: VLEN 128 or 256, !vill, SEW 8..64,
+  // Tile load/store legality reference: VLEN 128, 256 or 512, !vill, SEW 8..64,
   // integer LMUL, lambda override 0 or supported code, VL a multiple of
   // lambda * LMUL, aligned vd/vs3, and no masked load targeting v0 (masked
   // stores from v0 are legal).
@@ -2898,10 +2897,9 @@ package riscv_pkg;
     ls_mask = 16'((17'd1 << group_log2) - 17'd1);
     is_load = insn[6:0] == 7'h07;
     vm = insn[25];
-    vector_tile_illegal = (vlen != 128 && vlen != 256) ||
-        vt[8] || vsew[2] || vlmul[2] ||
-        ((override_code != 3'd0) && (override_code != lam_code)) ||
-        (|(vl & ls_mask)) || (|(vd & p0_mask)) || (is_load && !vm && (vd == 5'd0));
+    vector_tile_illegal = !zvvm_supported(1'b1, vlen) || vt[8] || vsew[2] || vlmul[2] ||
+        ((override_code != 3'd0) && (override_code != lam_code)) || (|(vl & ls_mask)) ||
+        (|(vd & p0_mask)) || (is_load && !vm && (vd == 5'd0));
   endfunction
 
   // Instruction-only vector exception classes used by the equivalence checks.

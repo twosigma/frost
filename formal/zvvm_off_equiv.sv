@@ -1404,7 +1404,7 @@ module zvvm_vhead_off_equiv #(
       ) == 3'b000) && (ZvvmLanded == 3'b111));
       assert (!u_dut.head_is_tile && !u_dut.prepare_tile && !u_dut.dec_tile);
       assert (!u_dut.tile_mode && !u_dut.tile_trans && !u_dut.tile_span_ok);
-      assert ((u_dut.tile_desc_elem == 8'd0) && (u_dut.tile_next_addr == '0));
+      assert ((u_dut.tile_desc_elem == '0) && (u_dut.tile_next_addr == '0));
     end
   end
 

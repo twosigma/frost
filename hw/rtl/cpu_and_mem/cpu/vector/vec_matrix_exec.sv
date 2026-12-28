@@ -27,17 +27,16 @@
   Integer matrix multiply (INT_EN = 1) executes vwmmacc.vv (int16),
   vqmmacc.vv (int8), and v8wmmacc.vv (int4) across all four {altfmt_B, altfmt_A}
   signedness combinations at one full C column per active cycle:
-    - int8 / int4: 2 products per 27x18 signed pre-add DSP (32 MACs/cycle at
-      VLEN=256, 16 MACs/cycle at VLEN=128) with carry-folded borrow correction.
-    - int16: 1 17x17 signed product per DSP (16 MACs/cycle at VLEN=256,
-      8 MACs/cycle at VLEN=128), reusing the same pair adders with no
+    - int8 / int4: 2 products per 27x18 signed pre-add DSP (64, 32 or 16
+      MACs/cycle at VLEN 512, 256 or 128 respectively) with carry-folded borrow correction.
+    - int16: 1 17x17 signed product per DSP (32, 16 or 8 MACs/cycle
+      at VLEN 512, 256 or 128 respectively), reusing the same pair adders with no
       inter-pair crossbar.
 
   BF16 matrix multiply (BF16_EN = 1) executes vfwmmacc.vv (Zvvbf16fp32mm)
-  under (G=1, psm=0, RTO) at one half-column per active cycle (8 MACs/cycle
-  at VLEN=256 using 2 vec_matrix_bf16_pair / 4 DSPs and 4 vec_ordered_add;
-  4 MACs/cycle at VLEN=128 using 1 vec_matrix_bf16_pair / 2 DSPs and
-  2 vec_ordered_add). Within each step s, beats (j, half=0) and (j, half=1)
+  under (G=1, psm=0, RTO) at one half-column per active cycle (16, 8 or 4
+  MACs/cycle at VLEN 512, 256 or 128 respectively, using one pair of DSPs
+  and two ordered adders per four rows). Within each step s, beats (j, half=0) and (j, half=1)
   write disjoint VRF byte halves. C reads occur at t6, vec_ordered_add runs
   t8..t11, writes commit at t12, nonzero accumulated fflags pulse at t13,
   and o_idle returns on t14 (CBf16Interval = 7).
@@ -279,11 +278,11 @@ module vec_matrix_exec #(
       w_waddr_q <= t6_vd_q;
     end
 
-    // Selected 32-bit B column word at t0 (4:1 mux at VLEN=128, 8:1 at VLEN=256).
+    // Selected 32-bit B column word at t0 (one input per column).
     logic [31:0] b_word;
     assign b_word = i_rdata[0][32*t0_j+:32];
 
-    // Row-pair DSP array (Pairs x 4 DSP48E2: 16 at VLEN=256, 8 at VLEN=128)
+    // Row-pair DSP array (four DSP48E2 per row pair)
     // and carry-folded t4..t6 row reduction/accumulation.
     logic [VLEN-1:0] c_next_comb;
     for (genvar p = 0; p < Pairs; p++) begin : gen_pair
@@ -511,7 +510,7 @@ module vec_matrix_exec #(
     logic [12:1] half_q;
     logic [ 4:0] vd_pipe_q [1:12];
 
-    // BF16 two-product sum pairs (2 pairs / 4 DSPs at VLEN=256; 1 pair / 2 DSPs at VLEN=128).
+    // BF16 two-product sum pairs (two DSPs per four rows).
     logic [31:0] b_word_t0;
     assign b_word_t0 = i_rdata[0][32*t0_j+:32];
 

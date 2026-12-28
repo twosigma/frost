@@ -374,7 +374,7 @@ The defaults include
 hardware [misaligned access](fpga/README.md#misaligned-accesses) on the VCU118
 and the RTL setting `FROST_VECTOR_DOT4=1` for packed dot products.
 The draft dot products and the [Integrated Matrix Extension](hw/rtl/cpu_and_mem/cpu/vector/README.md#integrated-matrix-extension-switches-and-vtype-state)
-are outside these compiler strings. Vector builds at VLEN 128 and 256
+are outside these compiler strings. Vector builds at VLEN 128, 256 and 512
 enable all six Zvvm 0.9.0 extensions by default. Setting
 `FROST_VECTOR_ZVFH` or a BF16 switch to zero removes the corresponding
 extension from the strings below. Vector builds with `FROST_ZFBFMIN=0`

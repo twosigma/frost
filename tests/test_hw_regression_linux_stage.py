@@ -3033,17 +3033,18 @@ def test_vcu118_accepts_explicit_bootrom_stage(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.parametrize("mask", range(8))
-def test_matrix_stages_follow_datapaths(mask: int) -> None:
+@pytest.mark.parametrize("vlen", [128, 256, 512])
+def test_matrix_stages_follow_datapaths(mask: int, vlen: int) -> None:
     """State alone must not select tile or arithmetic instructions."""
     settings = dict(
         zip(hw.zvvm.SWITCHES, (1, mask & 1, (mask >> 1) & 1, mask >> 2), strict=True)
     )
-    metadata = {"vector": True, "vlen": 256, "fp_switches": settings}
+    metadata = {"vector": True, "vlen": vlen, "fp_switches": settings}
     missing = hw.unavailable_matrix_tests(None, metadata)
     assert ("vec_tile_lsu_test" not in missing) == bool(mask & 1)
     assert ("vec_matrix_test" not in missing) == bool(mask & 6)
     for app in ("vec_matrix_test", "vec_tile_lsu_test"):
-        assert hw.stage_loader_extra(app, [], vlen=128) == ["--vlen", "128"]
+        assert hw.stage_loader_extra(app, [], vlen=vlen) == ["--vlen", str(vlen)]
 
 
 def test_scalar_width_disables_both_matrix_stages() -> None:
@@ -3120,7 +3121,13 @@ def test_stage_loader_extra_forwards_vector_options_selectively() -> None:
             ["vec_integer_test", "vec_state_test"],
             {
                 "vec_integer_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=512"},
-                "vec_state_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=512 -DVEC_ADVERTISE=0"},
+                "vec_state_test": {
+                    "EXTRA_CFLAGS": (
+                        "-DVEC_VLEN=512 -DVEC_ADVERTISE=0"
+                        " -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
+                        " -DFROST_VECTOR_ZVVM_INT=1 -DFROST_VECTOR_ZVVM_BF16=1"
+                    )
+                },
             },
         ),
         (
@@ -6826,7 +6833,7 @@ def test_frost_isa_probe_dot4_encoding(tmp_path: Path) -> None:
             | 4 << 20
             | 2 << 15
             | int(op == "vfw") << 12
-            | 8 << 7
+            | 16 << 7
             | 0x57
         )
     for label, expected in words.items():

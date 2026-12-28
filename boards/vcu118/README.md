@@ -102,11 +102,11 @@ uses dedicated BF16 read-ahead. Four lanes use general FP read-ahead for
 eligible streams. Both settings advertise the same extensions, even if
 read-ahead is disabled.
 
-At VLEN 128 and 256 the generated trees also list the enabled
+At every vector width the generated trees also list the enabled
 [Zvvm 0.9.0 groups](../../linux/README.md#integrated-matrix-extension)
 for tile transfers (Zvvmtls and Zvvmttls), integer products (Zvvi4i32mm,
 Zvvi8i32mm and Zvvi16i32mm) and BF16 products (Zvvbf16fp32mm).
-VLEN 512 omits them. The BF16 matrix extension is independent of rolling.
+The BF16 matrix extension is independent of rolling.
 
 ### Cluster memory in SLR1
 
@@ -445,8 +445,8 @@ Component overrides on the packer are `--fsbl`, `--opensbi`, `--dtb`, and
 `--uboot`.
 
 Use the FPGA configuration's ISA switches when building the vector DTB.
-At VLEN 128 and 256 the tree lists all six matrix extensions by default.
-Use `FROST_LINUX_ZVVM=0` to omit them. VLEN 512 omits them automatically.
+The vector tree lists all six matrix extensions by default.
+Use `FROST_LINUX_ZVVM=0` to omit them.
 Setting `FROST_VECTOR_DOT4=0` omits both `zvdot4a8i` and `zvqdotq` from
 `riscv,isa` and `riscv,isa-extensions`. The programmer checks vector presence
 and length in the packed device tree against the configuration record

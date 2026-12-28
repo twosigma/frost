@@ -1888,8 +1888,6 @@ def test_vcu118_vector_device_tree_names_zvl_up_to_vlen(vlen: int) -> None:
         if not re.fullmatch(r"zvl\d+b", ext)
     ]
     assert set(packer.BF16_EXTENSIONS) <= set(plain)
-    if vlen == 512:
-        base = [ext for ext in base if ext not in packer.ZVVM_EXTENSIONS]
     assert plain == base
     if vlen == 256:
         assert isa == packer.X3_ISA_STRING

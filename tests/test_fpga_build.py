@@ -4916,7 +4916,7 @@ def test_recorded_fp_switches_are_the_ones_synthesis_uses(
 def test_matrix_switch_stamp(tmp_path: Path, vector: int, vlen: int) -> None:
     """The fileset and the checkpoint select the same matrix groups."""
     env = {"FROST_VECTOR": str(vector), "FROST_VLEN": str(vlen)}
-    supported = bool(vector and vlen in (128, 256))
+    supported = bool(vector)
     for key in fpga_build.FP_SWITCHES:
         if not key.startswith("FROST_VECTOR_ZVVM_"):
             continue

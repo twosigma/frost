@@ -252,7 +252,7 @@ general FP read-ahead for eligible operations. Setting
 `FROST_VECTOR_BF16_ROLLING=0` keeps the same ISA.
 Use matching RTL switches when packaging.
 
-VLEN 128 and 256 also support Zvvmtls, Zvvmttls, Zvvi4i32mm,
+All three vector widths also support Zvvmtls, Zvvmttls, Zvvi4i32mm,
 Zvvi8i32mm, Zvvi16i32mm and Zvvbf16fp32mm. The
 [matrix switches](#integrated-matrix-extension) select those names
 independently of the vector BF16 pipeline.
@@ -310,9 +310,9 @@ execution. A trap with either advertised name fails in every mode with
 
 ### Integrated Matrix Extension
 
-Vector trees at VLEN 128 and 256 advertise the enabled groups of Zvvm
+Vector trees at VLEN 128, 256 and 512 advertise the enabled groups of Zvvm
 0.9.0 in both `riscv,isa` and `riscv,isa-extensions`. All three groups
-are enabled by default. Scalar and VLEN 512 trees omit them.
+are enabled by default. Scalar trees omit them.
 
 | Group | Device tree names | Probe mask |
 | --- | --- | --- |

@@ -391,8 +391,6 @@ class Profile:
             raise ValueError(f"landed_mask must be in 0..7, got {self.landed_mask}")
         if self.has_state and not self.vector:
             raise ValueError("FROST_VECTOR_ZVVM_* requires VECTOR=1")
-        if self.has_state and self.vlen not in (128, 256):
-            raise ValueError("FROST_VECTOR_ZVVM_* requires VLEN 128 or 256")
         if self.tile and not (self.landed_mask & 1):
             raise ValueError(
                 "FROST_VECTOR_ZVVM_TILE=1 requires the tile load/store datapath"
@@ -420,7 +418,7 @@ class Profile:
         landed_mask: int = LANDED_MASK,
     ) -> "Profile":
         """Resolve omitted datapaths for this instance. STATE alone defaults off."""
-        defaults = landed_mask if vector and vlen in (128, 256) else 0
+        defaults = landed_mask if vector else 0
         bits = [env.get(SWITCHES[0], "0")]
         bits.extend(
             env.get(name, str((defaults >> index) & 1))
@@ -510,7 +508,7 @@ class Profile:
     def advertised(self, policy: bool | None) -> tuple[str, ...]:
         """Select automatic, forced or suppressed device-tree discovery."""
         if policy and self.mask != LANDED_MASK:
-            raise ValueError("--zvvm requires all three datapaths at VLEN 128 or 256")
+            raise ValueError("--zvvm requires all three matrix datapaths")
         return () if policy is False else self.published
 
     def check_isa(
@@ -618,7 +616,7 @@ def elaboration_oracle(
         return reject("unsupported VLEN")
     if not 0 <= landed_mask <= 7:
         return reject("landed_mask must be in 0..7")
-    defaults = landed_mask if vector and vlen in (128, 256) else 0
+    defaults = landed_mask if vector else 0
     if zvvm_tile is None:
         zvvm_tile = defaults & 1
     if zvvm_int is None:
@@ -660,8 +658,6 @@ def elaboration_oracle(
     has_state = bool(zvvm_state or zvvm_tile or zvvm_int or zvvm_bf16)
     if has_state and not vector:
         return reject("FROST_VECTOR_ZVVM_* requires VECTOR=1")
-    if has_state and vlen not in (128, 256):
-        return reject("FROST_VECTOR_ZVVM_* requires VLEN 128 or 256")
     if zvvm_tile and not (landed_mask & 1):
         return reject("FROST_VECTOR_ZVVM_TILE=1 requires the tile load/store datapath")
     if zvvm_int and not (landed_mask & 2):

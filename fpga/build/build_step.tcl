@@ -1213,7 +1213,7 @@ if {$step eq "synth"} {
     set matrix_supported [expr {
         ($board_name eq "x3" && [getenv_default FROST_VECTOR 1] eq "1") ||
         ($board_name eq "vcu118" && [vcu118_vector_enabled] eq "1" &&
-         [getenv_default FROST_VLEN 256] in {128 256})
+         [getenv_default FROST_VLEN 256] in {128 256 512})
     }]
     # Apply the same package options to every compilation unit. Each takes 0 or 1
     # from the environment, or its default when unset, as build.py records it. A
@@ -1239,7 +1239,7 @@ if {$step eq "synth"} {
         }
         if {$value ni {0 1}} {error "$name must be 0 or 1"}
         if {$matrix && !$matrix_supported && $value eq "1"} {
-            error "$name requires a vector unit at VLEN 128 or 256"
+            error "$name requires a vector unit at VLEN 128, 256 or 512"
         }
         foreach old $current_verilog_defines {
             if {[lindex [split $old =] 0] eq $name && $old ne "$name=$value"} {

@@ -180,6 +180,18 @@ async def integer_matrix_sweep(dut: Any) -> None:
                         (op, w, altfmt, lmul_code, lmul, n_cols, vd, vs1, "random")
                     )
 
+    # Every int4 shape in both outer C groups. Use distinct sources and
+    # alternate high and low nibbles. At VLEN 512,m8 this uses all 32
+    # registers, including the last column in each half of the file.
+    for fmt in range(4):
+        for code in range(4):
+            lm = 1 << code
+            for cols in range(m_rows + 1):
+                for dst, src in ((0, 16), (32 - m_rows, 0)):
+                    cases.append(
+                        ("v8wmmacc.vv", 8, fmt, code, lm, cols, dst, src, "banks")
+                    )
+
     # Directed corner cases: vd == v0, vs1 == vs2, overflow wrap extremes.
     for op, w in INT_OPS:
         for altfmt in range(4):
@@ -202,6 +214,15 @@ async def integer_matrix_sweep(dut: Any) -> None:
         if same_ab:
             vs2 = vs1
             regs = fill_pattern(rng, vlen, "random")
+        elif mode == "banks":
+            vs2 = vs1 + lmul
+            regs = fill_pattern(rng, vlen, "random")
+            for offset in range(lmul):
+                for base, word in ((vs1, 0x8F7E10C3), (vs2, 0x19FA78B5)):
+                    regs[base + offset] = sum(
+                        (word ^ (row << 8) ^ offset) << (32 * row)
+                        for row in range(m_rows)
+                    )
         elif mode == "random":
             _, vs1, vs2 = choose_registers(
                 rng, m_rows, lmul, vd_fixed=vd, same_ab=False
@@ -267,6 +288,7 @@ async def integer_matrix_sweep(dut: Any) -> None:
             assert len(writes) == passes * n_cols, (
                 f"write count {len(writes)} != {passes * n_cols}"
             )
+            assert [addr for addr, _ in writes] == list(range(vd, vd + n_cols)) * passes
             for addr, be in writes:
                 assert vd <= addr < vd + n_cols, (
                     f"write to v{addr} outside [{vd}, {vd + n_cols})"

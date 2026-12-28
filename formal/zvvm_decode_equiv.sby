@@ -16,9 +16,13 @@ zvvm_state_v128_prove state_prove state_v128
 zvvm_default_v128_cover state_cover default_v128
 zvvm_state_v128_cover state_cover state_v128
 zvvm_default_v256_prove state_prove default_v256
+zvvm_default_v512_prove state_prove default_v512
 zvvm_state_v256_prove state_prove state_v256
+zvvm_state_v512_prove state_prove state_v512
 zvvm_default_v256_cover state_cover default_v256
+zvvm_default_v512_cover state_cover default_v512
 zvvm_state_v256_cover state_cover state_v256
+zvvm_state_v512_cover state_cover state_v512
 
 [options]
 decode_prove: mode prove
@@ -49,7 +53,9 @@ all_cfg: read_slang --single-unit --top zvvm_decode_equiv -DSYNTHESIS riscv_pkg.
 default_v128: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -GVLEN=128 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
 state_v128: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=0 -DFROST_VECTOR_ZVVM_INT=0 -DFROST_VECTOR_ZVVM_BF16=0 -GEXPECT_PATHS=0 -GVLEN=128 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
 default_v256: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -GVLEN=256 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
+default_v512: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -GVLEN=512 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
 state_v256: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=0 -DFROST_VECTOR_ZVVM_INT=0 -DFROST_VECTOR_ZVVM_BF16=0 -GEXPECT_PATHS=0 -GVLEN=256 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
+state_v512: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=0 -DFROST_VECTOR_ZVVM_INT=0 -DFROST_VECTOR_ZVVM_BF16=0 -GEXPECT_PATHS=0 -GVLEN=512 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
 off_cfg: hierarchy -top zvvm_decode_equiv
 on_cfg: hierarchy -top zvvm_decode_equiv
 tile_cfg: hierarchy -top zvvm_decode_equiv
@@ -59,7 +65,9 @@ all_cfg: hierarchy -top zvvm_decode_equiv
 default_v128: hierarchy -top zvvm_state_equiv
 state_v128: hierarchy -top zvvm_state_equiv
 default_v256: hierarchy -top zvvm_state_equiv
+default_v512: hierarchy -top zvvm_state_equiv
 state_v256: hierarchy -top zvvm_state_equiv
+state_v512: hierarchy -top zvvm_state_equiv
 script free_undefined.ys
 off_cfg: prep -top zvvm_decode_equiv -flatten
 on_cfg: prep -top zvvm_decode_equiv -flatten
@@ -70,7 +78,9 @@ all_cfg: prep -top zvvm_decode_equiv -flatten
 default_v128: prep -top zvvm_state_equiv -flatten
 state_v128: prep -top zvvm_state_equiv -flatten
 default_v256: prep -top zvvm_state_equiv -flatten
+default_v512: prep -top zvvm_state_equiv -flatten
 state_v256: prep -top zvvm_state_equiv -flatten
+state_v512: prep -top zvvm_state_equiv -flatten
 select -assert-min 1 t:$check r:FLAVOR=assert %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i
 state_prove: memory_map -keepdc

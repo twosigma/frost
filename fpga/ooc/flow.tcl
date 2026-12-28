@@ -102,8 +102,7 @@ proc validate_case_projection {fields approval} {
     foreach key [dict keys $::matrix_options] {
         if {![dict exists $cfg $key]} {continue}
         set value [dict get $cfg $key]
-        if {$h < 2 || $h > 7 || $value ni {0 1} ||
-            ($value && [dict get $cfg width] == 512)} {error "unsupported $key"}
+        if {$h < 2 || $h > 7 || $value ni {0 1}} {error "unsupported $key"}
     }
     return $cfg
 }

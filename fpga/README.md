@@ -286,9 +286,9 @@ accept `0` or `1`. An unset variable uses its default.
 | `FROST_VEC_FAST_TURN` | `1` |
 | `FROST_VEC_SUM_UNIT` | `1` |
 | `FROST_VECTOR_ZVVM_STATE` | `0` |
-| `FROST_VECTOR_ZVVM_TILE` | `1` with vectors at VLEN 128 or 256, otherwise `0` |
-| `FROST_VECTOR_ZVVM_INT` | `1` with vectors at VLEN 128 or 256, otherwise `0` |
-| `FROST_VECTOR_ZVVM_BF16` | `1` with vectors at VLEN 128 or 256, otherwise `0` |
+| `FROST_VECTOR_ZVVM_TILE` | `1` with vectors, otherwise `0` |
+| `FROST_VECTOR_ZVVM_INT` | `1` with vectors, otherwise `0` |
+| `FROST_VECTOR_ZVVM_BF16` | `1` with vectors, otherwise `0` |
 
 An override needs a matching directive in the checked-out CPU or vector
 package. Examples inside comments or strings do not make a switch available.
@@ -306,12 +306,13 @@ X3 defaults to four lanes. VCU118 defaults to two. Both support four
 lanes at VLEN 256 and VCU118 supports four at VLEN 512.
 Use the same switches for the build and packaging.
 
-Vector builds at VLEN 128 and 256 enable all three matrix datapaths and
-the upper `vtype` fields by default. Each enabled datapath requests those
-fields. Set `FROST_VECTOR_ZVVM_STATE=1` to request the fields with the three
-datapaths off. Set all four `FROST_VECTOR_ZVVM_*` switches to `0` for the
-base vector configuration. An explicit `1` requires vectors at VLEN 128
-or 256. See [Linux discovery](../linux/README.md#integrated-matrix-extension)
+Vector builds at VLEN 128, 256 and 512 enable all three matrix datapaths
+by default and publish all six matrix extensions. `Zvvbf16fp32mm` is
+independent of BF16 read-ahead. Each enabled datapath requests the upper
+`vtype` fields. Set `FROST_VECTOR_ZVVM_STATE=1` to request those fields
+with the three datapaths off. Set all four `FROST_VECTOR_ZVVM_*` switches
+to `0` for the base vector configuration. An explicit `1` requires a vector
+unit. See [Linux discovery](../linux/README.md#integrated-matrix-extension)
 for the device tree names, packaging override and ISA probe.
 
 The Python loader and regression CLI offer `vec_bf16_test` on
