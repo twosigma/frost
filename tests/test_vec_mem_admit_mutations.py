@@ -158,7 +158,7 @@ def test_admission_dependency_graph() -> None:
     }
     expected = {
         "admit_metadata_prove": (set(), 5),
-        "admit_shape_prove": (metadata, 1),
+        "admit_shape_prove": (metadata, 9),
         "admit_queue_prove": (set(), 14),
         "admit_owner_prove": (queue, 17),
         "admit_cover": (set(), 14),
@@ -180,6 +180,14 @@ def test_admission_dependency_graph() -> None:
             if cmd[:2] == ("select", "-assert-count") and "r:FLAVOR=assert" in cmd
         ]
         assert counts[-1] == count, task
+        if task == "admit_shape_prove":
+            assert cfg.options["depth"] == "2"
+            assert tuple(map(tuple, cfg.engines)) == (("smtbmc", "boolector"),)
+            assert any(
+                cmd[:3] == ("chformal", "-assert", "-remove")
+                and cmd[-4:] == ("c:*p_head_shape", "%d", "c:*p_decode_*", "%d")
+                for cmd in commands
+            )
         substitutions[task] = [
             cmd for cmd in commands if cmd[0] in ("connect", "delete")
         ]

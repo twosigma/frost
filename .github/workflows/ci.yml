@@ -2970,18 +2970,6 @@ jobs:
               or test_formal[coherent_hart_cache_coh_hart_maint_four_free_bmc]
               or test_formal[coherence_home_late_
               or test_formal[vec_crypto_bypass_v512_cover]
-          - shard: Coherence system serial 9
-            memory_index: 58
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[coherence_store_boundary_bmc_four_control]
-              or test_formal[coherence_store_boundary_bmc_intervening_other_value_w0a1b]
-              or test_formal[coherent_local_atomic_sc_bmc]
-              or test_formal[vec_unit_prepare_admit_shape_prove]
-              or test_formal[vec_unit_prepare_store_walk_cover]
-              or test_formal[vec_head_mmu_uncached_cover]
           - shard: Scheduling and commit 2
             memory_index: 27
             workers: 2
@@ -3389,6 +3377,18 @@ jobs:
               or test_formal[coherence_l1d_link_s1_mirror_prove]
               or test_formal[coherence_l1d_link_s1_ordinary_cover]
               or test_formal[coherence_l1d_link_s1_other_cover]
+          - shard: Coherence system serial 9
+            memory_index: 58
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[coherence_store_boundary_bmc_four_control]
+              or test_formal[coherence_store_boundary_bmc_intervening_other_value_w0a1b]
+              or test_formal[coherent_local_atomic_sc_bmc]
+              or test_formal[vec_unit_prepare_admit_shape_prove]
+              or test_formal[vec_unit_prepare_store_walk_cover]
+              or test_formal[vec_head_mmu_uncached_cover]
           - shard: Coherence L1D 10
             memory_index: 9
             workers: 2

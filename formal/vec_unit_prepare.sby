@@ -24,11 +24,11 @@ admit_cover admit full cover
 [options]
 prove: mode prove
 admit_metadata_prove: depth 1
-admit_shape_prove: depth 1
+admit_shape_prove: depth 2
 admit_queue_prove: depth 1
 admit_owner_prove: depth 12
 admit_metadata_prove: timeout 180
-admit_shape_prove: timeout 2640
+admit_shape_prove: timeout 60
 admit_queue_prove: timeout 900
 admit_owner_prove: timeout 180
 bmc: mode bmc
@@ -70,7 +70,7 @@ store_inputs: abc pdr
 arith_bmc: abc bmc3
 arith_early_bmc: abc bmc3
 admit_metadata_prove: abc pdr
-admit_shape_prove: abc pdr
+admit_shape_prove: smtbmc boolector
 admit_queue_prove: abc pdr
 admit_owner_prove: smtbmc boolector
 cover: smtbmc boolector
@@ -121,14 +121,16 @@ serial: select -assert-count 6 t:$check r:FLAVOR=cover %i
 unbound: chformal -cover -remove c:c_write_port_exclusive_trigger c:c_read_grant_exclusive_trigger c:c_read_grant_owned_trigger c:c_walk_after_vector_ack_trigger
 unbound: select -assert-count 2 t:$check r:FLAVOR=cover %i
 full: select -assert-count 14 t:$check r:FLAVOR=assert %i
-contract: select -assert-count 20 t:$check r:FLAVOR=assert %i
+contract: select -assert-count 28 t:$check r:FLAVOR=assert %i
 queue: select -assert-count 23 t:$check r:FLAVOR=assert %i
 owner: select -assert-count 37 t:$check r:FLAVOR=assert %i
 meta: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_h_* %d
 meta: select -assert-count 5 t:$check r:FLAVOR=assert %i
+# Prove the decode invariants jointly with the shape. Only the five
+# metadata facts proved on the concrete machine become premises.
 shape: chformal -assert2assume c:*p_h_alloc_limit c:*p_h_no_nonmem c:*p_h_idle_arithmetic c:*p_h_cdb_source c:*p_h_metadata
-shape: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_head_shape %d
-shape: select -assert-count 1 t:$check r:FLAVOR=assert %i
+shape: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_head_shape %d c:*p_decode_* %d
+shape: select -assert-count 9 t:$check r:FLAVOR=assert %i
 abstract: chformal -assert -remove c:*p_h_* c:*p_head_shape
 queue: select -assert-count 17 t:$check r:FLAVOR=assert %i
 owner: select -assert-count 31 t:$check r:FLAVOR=assert %i
