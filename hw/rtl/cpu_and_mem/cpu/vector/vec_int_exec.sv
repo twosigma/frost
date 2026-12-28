@@ -616,7 +616,24 @@ module vec_int_exec #(
   assign max_g = lmul_q[2] ? 4'd0 : ((4'd1 << lmul_q[1:0]) - 4'd1);
   // The CSR file keeps vl at or below VLMAX, so a start below vl falls inside
   // the register group and body alone decides whether PRE has work.
-  assign body = vstart_q < vl_q;
+  // Compare each byte in parallel. Two or three bits per comparison
+  // fit one LUT, including equality for propagating a lower result.
+  (* keep = "true" *)logic [5:0] start_less;
+  (* keep = "true" *)logic [5:1] start_equal;
+  (* keep = "true" *) logic start_low_less, start_high_less;
+  assign start_less[0] = vstart_q[1:0] < vl_q[1:0];
+  for (genvar d = 1; d < 5; d++) begin : gen_start_compare
+    localparam int unsigned Lo = 3 * d - 1;
+    assign start_less[d]  = vstart_q[Lo+:3] < vl_q[Lo+:3];
+    assign start_equal[d] = vstart_q[Lo+:3] == vl_q[Lo+:3];
+  end
+  assign start_less[5] = vstart_q[15:14] < vl_q[15:14];
+  assign start_equal[5] = vstart_q[15:14] == vl_q[15:14];
+  assign start_low_less = start_less[2] || (start_equal[2] &&
+      (start_less[1] || (start_equal[1] && start_less[0])));
+  assign start_high_less = start_less[5] || (start_equal[5] &&
+      (start_less[4] || (start_equal[4] && start_less[3])));
+  assign body = start_high_less || ((&start_equal[5:3]) && start_low_less);
   assign offset_start = first_g_raw != 16'd0;
   assign red_last_beat = 7'(red_last_lane_raw);
   assign red_last_sat = (|red_last_beat[6:3]) ? 4'd7 : {1'b0, red_last_beat[2:0]};
