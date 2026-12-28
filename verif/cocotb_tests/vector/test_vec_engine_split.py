@@ -899,7 +899,7 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
     ) -> int:
         """Issue int ops with (spec, extra_wait_cycles, wait_idle_before)."""
         byp_hits = 0
-        for idx, (spec, extra_gap, wait_idle) in enumerate(seq):
+        for spec, extra_gap, wait_idle in seq:
             f6, f3, sew, lm_code, vl, vm, vd, vs2, vs1, rs1, insn = spec
             waited = 0
             while True:
@@ -931,9 +931,6 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
             dut.i_int_valid.value = 0
             if int(dut.u_int_exec.mul_late_z_en.value):
                 byp_hits += 1
-            # One mandatory cycle between stream issues (mirrors vec_unit issued_non_grp_q)
-            if idx + 1 < len(seq) and extra_gap == 0 and not seq[idx + 1][2]:
-                pass
         for _ in range(400):
             if int(dut.u_int_exec.mul_late_z_en.value):
                 byp_hits += 1
@@ -953,7 +950,7 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
 
     epr32 = vlen // 32
     epr16 = vlen // 16
-    total_byp = 0
+    mac_bypass = dot_bypass = 0
 
     # 1. Exact m1 short-chain distances (gaps 0..11):
     #    - Narrow m1: d=2..13 at VLEN=128/256/512 (one-beat PRE cannot hand off).
@@ -966,7 +963,7 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
             (enc_opm(0x2D, 2, 32, 0, epr32, 1, 8, 17, 25), gap, False),
             (enc_opm(0x2F, 2, 32, 0, epr32, 1, 8, 18, 26), gap, False),
         ]
-        total_byp += await run_stream(seq_macc, f"m1_vmacc_gap{gap}")
+        mac_bypass += await run_stream(seq_macc, f"m1_vmacc_gap{gap}")
         # Non-widening vdot4 m1
         seq_dot = [
             (enc_opm(0x2C, 2, 32, 0, epr32, 1, 8, 16, 24), 0, True),
@@ -977,18 +974,17 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
             ),
             (enc_opm(0x28, 2, 32, 0, epr32, 1, 8, 18, 26), gap, False),
         ]
-        total_byp += await run_stream(seq_dot, f"m1_vdot4_gap{gap}")
+        dot_bypass += await run_stream(seq_dot, f"m1_vdot4_gap{gap}")
         # Widening vwmul -> vwmacc -> vwmaccsu (mf2/m1)
         seq_wide = [
             (enc_opm(0x3B, 2, 16, 0, epr16, 1, 8, 16, 24), 0, True),
             (enc_opm(0x3D, 2, 16, 0, epr16, 1, 8, 17, 25), gap, False),
             (enc_opm(0x3F, 2, 16, 0, epr16, 1, 8, 18, 26), gap, False),
         ]
-        await run_stream(seq_wide, f"m1_vwmacc_gap{gap}")
+        assert await run_stream(seq_wide, f"m1_vwmacc_gap{gap}") == 0
 
-    assert total_byp > 0, (
-        "expected Stage-5 late-z bypass activations across short m1 chains"
-    )
+    assert mac_bypass > 0, "no late-z bypass in the MAC distance sweep"
+    assert dot_bypass > 0, "no late-z bypass in the packed dot distance sweep"
 
     # 2. Back-to-back m1/m2/m4/m8 chains (2-deep and 3-deep vmul->vmacc->vmacc & vwmul->vwmacc->vwmacc)
     for lm_code, lm in ((0, 1), (1, 2), (2, 4), (3, 8)):
@@ -1070,9 +1066,10 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
     await run_stream(seq_poison, "red_and_vsmul_non_poison")
 
     dut._log.info(
-        "test_mul_4x_late_z_bypass VLEN=%d PASSED (late_z_en active cycles=%d)",
+        "VLEN=%d late-z bypass enabled on %d MAC clocks and %d packed dot clocks",
         vlen,
-        total_byp,
+        mac_bypass,
+        dot_bypass,
     )
 
 

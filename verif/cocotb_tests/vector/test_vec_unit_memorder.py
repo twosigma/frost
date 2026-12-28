@@ -1686,7 +1686,16 @@ async def test_continuous_integer_issue(dut: Any) -> None:
         if lm == 4:
             assert h.feed == list(range(h.feed[0], h.feed[0] + expected)), h.feed
         else:
-            assert all(a < b for a, b in zip(h.feed, h.feed[1:])), h.feed
+            # The first reduction waits for a free write clock after the MAC.
+            # A single-beat reduction then leaves one issue clock between
+            # instructions. At VLEN 512 the two read beats can hand off.
+            transition = {128: 4, 256: 3, 512: 2}[h.vlen]
+            first_reduction = h.feed[prod_beats - 1] + transition
+            assert h.feed[prod_beats:] == [
+                first_reduction + 2 * i + beat
+                for i in range(len(reductions))
+                for beat in range(red_beats)
+            ], h.feed
         assert h.writes == [r for r in range(12, 32) for _ in range(beats)] + [
             op.vd for op in reductions
         ]

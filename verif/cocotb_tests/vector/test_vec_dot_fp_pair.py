@@ -902,7 +902,7 @@ async def random_programs(dut: Any) -> None:
 
 @cocotb.test()
 async def late_z_bypass_unit_chains(dut: Any) -> None:
-    """Exercise vec_unit STREAM_ISSUE=1 late-z bypass across d=1..11, multi-deep chains and DotFpPair."""
+    """Exercise late-z bypass with varied scalar gaps, dependent chains and DotFpPair."""
     start(dut)
     rng = random.Random(0x1A7E2)
     dot_a = PairOp("dot_ss", vd=24, vs2=20, scalar=0x80817F01)
@@ -914,7 +914,8 @@ async def late_z_bypass_unit_chains(dut: Any) -> None:
     cvt4 = PairOp("cvt", vd=4, vs2=4)
     mac8 = PairOp("vfmacc", vd=8, vs1=4, vs2=12)
 
-    # 1. Exact d=1..11 spacing (0..10 scalar NOPs between producers & consumers)
+    # 1. Sweep 0..10 scalar NOPs. Vector dispatch and the producer's
+    # register reads determine when its consumer can read.
     for gap in range(11):
         prog: list[Op] = [
             vmul0,
