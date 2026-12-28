@@ -5377,8 +5377,11 @@ for one cycle. The expected value comes from a separate read by the lowest
 numbered port in the subset. A final one-byte collision checks visibility
 on the write edge and the next edge while all other bytes remain unwritten.
 
-The `vec_engine_split_v*` tests overlap the next instruction's setup with
-compare writeback and check both old-destination and mask dependencies.
+The `vec_engine_split_v*` tests check a stream of eight independent
+one-register compares. One starts every four clocks. The next setup
+can coincide with the final group in E1, then the new mask takes its
+seed on the old mask's write edge. Separate bursts check that the
+intervening reads wait for either source, old destination or v0.
 `reduction_handoffs` issues a reduction on the last read of an older
 reduction for all 16 pairs of element widths, or of a multiply for
 each new width. It checks the exact write cycles, enabled bytes and

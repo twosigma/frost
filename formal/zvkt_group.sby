@@ -18,11 +18,11 @@ cover: vcd off
 prove: timeout 600
 group256_prove: timeout 660
 group256_lanes2_prove: timeout 660
-group512_prove: timeout 840
+group512_prove: timeout 1020
 group512_lanes2_prove: timeout 960
 cover: timeout 600
-group512_cover: timeout 1080
-group256_cover: timeout 720
+group512_cover: timeout 1200
+group256_cover: timeout 840
 
 [engines]
 prove: smtbmc boolector
@@ -59,7 +59,7 @@ prove: opt_clean -purge
 prep -top zvkt_group_formal -flatten
 prove: opt -fast -keepdc -purge
 select -assert-min 4 t:$check r:FLAVOR=assert %i
-select -assert-count 11 t:$check r:FLAVOR=cover %i
+select -assert-count 14 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

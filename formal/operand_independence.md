@@ -26,7 +26,7 @@ their own operand-independent latency requirement and are included here.
 | `zkt_products` | Actual 64-bit signed-correction multiplier, 32-bit word multiplier and carry-less multiplier, the last with one stage and, in the `*_cl2` tasks, with two. Compares result-valid and completion preview between copies and against the exact pipeline delay, including resets and consecutive launches. |
 | `zvkt_lane` | All 32 integer lane operation selectors and SEW 8/16/32/64. Compares valid and proves the three-cycle pipeline delay with independent operands and merge-mask bits. |
 | `zvkt_exec` | Production integer, crypto and floating-point slide-one executors, at VLEN 128/256/512. Compares idle/completion and the register-file write strobe; result values, register addresses and byte masks are outside this latency contract. Uses the registered VRF-read setting used by `vec_engine`. The FP slide tasks issue an instruction only while the executor is ready, as `vec_engine` does. The proof tracks a single slide context in each copy and excludes the lane-result and broadcast states. It checks entry, selection and return strobes on both full lanes and, at VLEN 256 and 512, both reduced lanes. It proves that every FP lane, the beat FIFO and the separate sum unit stay empty from reset. No sum can reserve a write or return flags, and the ordered adder remains idle. Slide covers use idle stand-ins for the lanes and adder (`zvkt_fp_idle_units.sv`). The slide proofs use the real units. |
-| `zvkt_group` | Production group sequencer, dependency masks and integer lanes, at VLEN 128/256/512. Compares idle, group-ready, pending destination register masks, VRF write strobes and unsupported indication, including overlapping group instructions. Registered VRF read responses are cut to independent unconstrained values, overapproximating all stored data. Auxiliary execution units are quiescent; their active contracts are checked separately. The proofs also keep the idle FP executor's contexts, beats and lane entries empty, so the cover tasks replace the FP lanes and the ordered-sum adder with the same idle stand-ins. |
+| `zvkt_group` | Production group sequencer, dependency masks and integer lanes, at VLEN 128/256/512. Compares idle, group-ready, pending destination register masks, VRF write strobes and unsupported indication, including overlapping group instructions. Also checks compare ownership, the mask write port and the merge of an arbitrary bit. Registered VRF read responses are cut to independent unconstrained values, overapproximating all stored data. Auxiliary execution units are quiescent; their active contracts are checked separately. The proofs also keep the idle FP executor's contexts, beats and lane entries empty, so the cover tasks replace the FP lanes and the ordered-sum adder with the same idle stand-ins. |
 | `zvkt_vtox` | Off-head VMV.X.S at VLEN 128/256/512: oldest-tag selection, older-ROB/backend hazards, the production port-4 arbiter, data capture and CDB grant. Compares state, acceptance, port-4 request/grant, read enable, active read address, completion valid/tag, grant completion and local idle. Independent port-4 data can change every cycle. |
 
 The integer executor proof uses standalone issue. It compares both copies
@@ -238,7 +238,8 @@ Covers use 90 frames for the integer executor.
 Times include elaboration and round up to whole seconds. The integer
 executor and group rows retain the larger of earlier costs and the CPU
 seconds for the complete proof or cover command. Integer executor
-measurements include the direct scalar insert path.
+measurements include the direct scalar insert path. Group measurements
+include the early setup after a comparison and the mask merge checks.
 Crypto proofs and the VLEN 256 and 512 slide proofs also use CPU seconds.
 The CI budget files list each measurement and its source. The SBY and
 runner limits allow at least 2.2 times the recorded cost including
@@ -268,9 +269,9 @@ Covers are separate bounded reachability checks.
 | `zvkt_exec` `slide128` | 92 | 122 |
 | `zvkt_exec` `slide256` | 199 | 129 |
 | `zvkt_exec` `slide512` | 259 | 164 |
-| `zvkt_group` `group128` | 100 | 122 |
-| `zvkt_group` `group256` | 131 | 196 |
-| `zvkt_group` `group512` | 174 | 330 |
+| `zvkt_group` `group128` | 163 | 178 |
+| `zvkt_group` `group256` | 267 | 326 |
+| `zvkt_group` `group512` | 409 | 488 |
 | `zvkt_vtox` `move128` | 7 | 8 |
 | `zvkt_vtox` `move256` | 8 | 14 |
 | `zvkt_vtox` `move512` | 10 | 32 |
@@ -297,16 +298,21 @@ strobes. They separately reach ordinary writes, compare-mask writes, active
 overlap, RAW stalls and recovery, multiple register groups, and four accepted
 instructions completing. The recovery cover follows the stalled sequencer
 entry through issue and the pipeline to that entry's own final writeback,
-including the extra compare-mask write cycle. Additional covers track the
-final writes of whole moves, widening arithmetic, narrowing shifts and
+including the extra compare-mask write cycle. Three more covers reach
+an independent issue at the old compare's final E2, a dependent read
+blocked there and a new compare seed while the old result is written.
+The seed witness requires a different value at the watched bit. That
+bit's index is sampled at reset and held fixed. Its reference starts
+with the VRF response, takes the lane bit for each active write and
+keeps the previous bit elsewhere. This checks the merge and timing
+given the lane results. Additional covers track the final writes of whole moves, widening arithmetic, narrowing shifts and
 widening shifts. The witness requires differing register operands at E0
 after half selection and a nonzero byte enable at writeback. Register
 moves use operand B and arithmetic uses operand A.
 
-The three RAW recovery traces issue the previously stalled instruction at
-step 8 and write its own destination at step 13; the differing source bits
-overlap active elements. Both ALU buffer traces capture at step 1, stall at
-step 2 and drain on a grant at step 3, retaining the original differing
+The RAW recovery witnesses require different lane inputs at E0
+and at least one enabled byte on the final write. Both ALU buffer
+traces capture at step 1, stall at step 2 and drain on a grant at step 3, retaining the original differing
 payload. These steps exclude the VCD's final clock-only frame.
 
 The crypto proof compares the read and destination tags, valid bits,

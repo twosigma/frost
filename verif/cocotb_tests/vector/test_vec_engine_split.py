@@ -634,7 +634,30 @@ async def test_vec_engine_split_directed(dut: Any) -> None:
     )
     await run_burst(dut, model, v0_ops, "v0_and_compare_hazards")
 
-    # The next setup can coincide with the previous compare's last W.
+    # Independent one-register compares start four cycles apart. At
+    # steady state the next compare seeds its mask on the older MWR.
+    stream = [
+        encode_grp_op("mslt", "vv", 32, 0, epr32 - 1, 0, 1, r, 8, 12)
+        for r in (1, 2, 3, 4, 1, 2, 3, 4)
+    ]
+    ov, stalls, _ = await run_burst(dut, model, stream, "compare_interval")
+    assert ov == len(stream) - 1
+    assert stalls == 3 * (len(stream) - 1), stalls
+
+    # The two earlier read opportunities still wait on a compare if
+    # either source, the mask or a partially overwritten vd needs it.
+    raw = [
+        encode_grp_op("mseq", "vv", 32, 0, epr32, 0, 1, 1, 8, 8),
+        encode_grp_op("mslt", "vv", 32, 0, epr32, 1, 1, 1, 8, 12),
+        encode_grp_op("xor", "vv", 32, 0, epr32, 0, 1, 16, 1, 8),
+        encode_grp_op("mseq", "vv", 32, 0, epr32, 0, 1, 2, 16, 8),
+        encode_grp_op("xor", "vv", 32, 0, epr32, 0, 1, 17, 8, 2),
+        encode_grp_op("mseq", "vv", 32, 0, epr32, 0, 1, 0, 17, 17),
+        encode_grp_op("xor", "vv", 32, 0, epr32, 0, 0, 18, 12, 8),
+    ]
+    await run_burst(dut, model, raw, "compare_early_raw")
+
+    # The next setup can coincide with the previous compare's last E1.
     # Read old vd again with a short masked body, then read the new v0.
     cmps = [
         encode_grp_op("mslt", "vv", 32, 2, 4 * epr32, 0, 1, r, 8, 12)

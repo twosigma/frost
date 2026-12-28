@@ -3696,6 +3696,24 @@
         "vec_ordered_sum": 11719364608,
         "vec_ordered_add32": 11719364608
       }
+    },
+    {
+      "base_commit": "185ca62b8ef99b669f2fb0f88a8afce8d9788659",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Complete registered split-issue group simulations with clean builds in frost. CPU seconds include runner and children. Keep larger existing or measured costs. Memory is the shared container peak at completion.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_engine_split.py": "2f2228e5b02b97367075da1b28631323fa1c1a7db7e9b73f05dedeb3136bd759"
+      },
+      "measured_seconds": {
+        "vec_engine_split_v128": 96.573,
+        "vec_engine_split_v256": 130.102,
+        "vec_engine_split_v512": 156.176
+      },
+      "container_memory_peak_bytes": {
+        "vec_engine_split_v128": 7407312896,
+        "vec_engine_split_v256": 7407312896,
+        "vec_engine_split_v512": 7407312896
+      }
     }
   ],
   "hosted_measurements": [

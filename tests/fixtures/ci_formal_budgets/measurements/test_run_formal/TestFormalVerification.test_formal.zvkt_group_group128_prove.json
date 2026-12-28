@@ -28,9 +28,15 @@
         "source": "local-vector-packed-fixed",
         "memory_peak_bytes": 2004221543,
         "memory_source": "ci-51040281951"
+      },
+      {
+        "memory_peak_bytes": 9350340608,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 99.377407,
+        "source": "local-vector-carry-extension"
       }
     ],
-    "seconds": 99.377407,
-    "source": "local-vector-carry-extension"
+    "seconds": 162.4,
+    "source": "local-vector-compare-issue"
   }
 }

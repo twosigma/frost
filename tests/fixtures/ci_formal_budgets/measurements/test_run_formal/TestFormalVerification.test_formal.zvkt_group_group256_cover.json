@@ -14,9 +14,15 @@
         "source": "local-vector-packed-cpu",
         "memory_peak_bytes": 8046587904,
         "memory_source": "local-vector-packed-cpu"
+      },
+      {
+        "memory_peak_bytes": 11077222400,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 195.987286,
+        "source": "local-vector-carry-extension"
       }
     ],
-    "seconds": 195.987286,
-    "source": "local-vector-carry-extension"
+    "seconds": 325.86,
+    "source": "local-vector-compare-issue"
   }
 }
