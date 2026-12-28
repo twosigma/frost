@@ -575,6 +575,7 @@ class Spec(Race):
         self.extra = self.overlap
         self.seen: dict[str, list[int]] = {"flush": [], "inval": [], "look": []}
         self.last = (False, False)
+        self.branch_redirect = False
         # The cycle that answers the held device read: the origin of the
         # trial's delay and of the times that measure() returns.
         self.origin = 0
@@ -591,13 +592,11 @@ class Spec(Race):
     def measure(self) -> tuple[int | None, list[int], int | None]:
         """Return the branch flush, the L0 hits up to it and the line invalidate.
 
-        A mispredicted branch flushes before it retires or as it does. A branch
-        the predictor guessed right flushes nothing, and the next flush comes
-        from the flag loop, which first has to read the device flag: the flush
-        is then None.
+        The observer records only the partial flush for the aimed branch. If
+        the predictor guessed it right, the trial has no qualifying flush.
         """
         flush = first_after(self.seen["flush"], self.origin)
-        if flush is None or flush > self.retired[self.branch][0][0] + 2:
+        if flush is None:
             return None, [], None
         hits = [c - self.origin for c in self.seen["look"] if c <= flush]
         inval = first_after(self.seen["inval"], self.origin)
@@ -610,7 +609,12 @@ class Spec(Race):
     def overlap(self) -> None:
         """One cycle: flush, SECTOR line invalidate, and a staged load's L0 hit."""
         lq, l0, ev = self.lq, self.l0, self.events
-        flush = bool(int(lq.i_flush_en.value))
+        # The back-end partial flush follows its redirect by one cycle.
+        flush = bool(int(lq.i_flush_en.value)) and self.branch_redirect
+        self.branch_redirect = (
+            bool(int(self.cpu.early_mispredict_active.value))
+            and int(self.cpu.early_mispredict_pc.value) == self.branch
+        )
         inval = bool(int(l0.i_invalidate_line_valid.value)) and self.in_sector(
             int(l0.i_invalidate_line_addr.value)
         )
@@ -628,8 +632,7 @@ class Spec(Race):
         # cycle before the invalidate.
         ev["look_flush"] += look and flush
         ev["flush_inval"] += flush and inval
-        ev["look_inval"] += look and inval
-        ev["same_cycle_triple"] += look and flush and inval
+        assert not (look and inval), ("L0 hit during line invalidate", self.cycle)
         ev["triple_race"] += was_look and flush and inval
         ev["look_flush_then_inval"] += was_look and was_flush and inval
         self.last = (look, flush)
@@ -779,7 +782,9 @@ async def speculative_l0_hit_probe_inval_branch_flush(dut: Any) -> None:
     the flush later, until a hit comes in the flush cycle. One of the four
     variants then moves the flush on, past the hits. Each DMA start is
     corrected by the invalidate that the previous trial measured. A branch that
-    the predictor guesses right is run again at a new address.
+    the predictor guesses right is run again at a new address. The sweep
+    reports the reached offsets and requires both adjacent-cycle races in
+    aggregate across trials with DMA.
 
     The wrong-path store and loads must never retire, the store must not
     reach the sector, and every load on the correct path must return the DMA
@@ -792,10 +797,11 @@ async def speculative_l0_hit_probe_inval_branch_flush(dut: Any) -> None:
     hit, invalidate and flush in one cycle cannot happen, and this test counts
     the closest ones instead: a hit one cycle before a flush that is also the
     invalidate cycle (triple_race), and a hit that shares its cycle with the
-    flush, followed by the invalidate. It asserts that the same-cycle triple
-    stays at zero.
+    flush, followed one cycle later by the invalidate. Every trial checks
+    that the hit and invalidate never share a cycle.
     """
     total: Counter[str] = Counter()
+    reached: set[int] = set()
     # Cycles from the start of a DMA write to its line invalidate at the L0,
     # measured by each aimed trial for the next.
     lag = 0
@@ -806,13 +812,14 @@ async def speculative_l0_hit_probe_inval_branch_flush(dut: Any) -> None:
         """Run trials at new branch addresses until one is predicted wrong."""
         for _ in range(ATTEMPTS):
             s = await spec_trial(dut, 0, k, m, delay)
-            total.update(s.events)
             flush, hits, inval = s.measure()
             dut._log.info(
                 "k=%d m=%d delay=%s flush=%s hits=%s inval=%s: %s",
                 *(k, m, delay, flush, hits, inval, dict(s.events)),
             )
             if flush is not None:
+                if delay is not None:
+                    total.update(s.events)
                 return flush, hits, inval
         raise AssertionError(f"the branch never mispredicted (k={k} m={m})")
 
@@ -844,13 +851,13 @@ async def speculative_l0_hit_probe_inval_branch_flush(dut: Any) -> None:
                 flush, _, inval = await mispredicted(k, m, delay)
                 assert inval is not None, (k, m, delay)
                 lag = inval - delay
+                reached.add(inval - flush)
                 if inval - flush == offset:
                     break
-    dut._log.info("all: %s", dict(total))
+    dut._log.info("DMA trials: %s; reached offsets: %s", dict(total), sorted(reached))
     assert total["look_flush"] and total["flush_inval"], dict(total)
     assert total["triple_race"] >= 1, dict(total)
     assert total["look_flush_then_inval"] >= 1, dict(total)
-    assert not total["same_cycle_triple"] and not total["look_inval"], dict(total)
 
     # Race DMA against a store queued behind two older cold-line stores.
     # The L1D store record can overlap a cut after the router beat has passed.
