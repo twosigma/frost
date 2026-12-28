@@ -49,8 +49,9 @@
   VRF writes; retired commands continue through i_cancel_run. The head owns
   run-sector VMT release, including faults and cancellation.
 
-  Each accepted command owns one of two instruction contexts until it
-  completes. One four-stage pipelined issue datapath (address A, mask M,
+  Each accepted command starts in one of two instruction contexts. A retired
+  store can free its context before completion by moving to the record below.
+  One four-stage pipelined issue datapath (address A, mask M,
   allocation L and streaming store gather G) forms, gathers and queues the
   sectors of one command at a time, in instruction order, into a two-entry
   request queue. A retired 16- or 32-byte contiguous load at element zero

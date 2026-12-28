@@ -19,9 +19,9 @@
  *
  * Each bit of i_async is synchronized independently, so a multi-bit value
  * must change one bit at a time (Gray code) or cross under a handshake. The
- * STAGES flops carry ASYNC_REG so the tools keep them adjacent. A change
- * reaches o_sync STAGES or STAGES + 1 clock edges later, depending on how the
- * first flop resolves. The reset is synchronous, to RESET_VALUE.
+ * STAGES flops carry ASYNC_REG to guide placement. In RTL, a
+ * value sampled by the first flop reaches o_sync after STAGES - 1 more clock
+ * edges. The reset is synchronous, to RESET_VALUE.
  */
 module cdc_sync #(
     parameter int unsigned WIDTH = 1,

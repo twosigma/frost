@@ -662,9 +662,10 @@ Use the [test guide](../../tests/README.md) for simulation, formal, and Yosys
 runs in the pinned container, the [FPGA guide](../../fpga/README.md) for
 native Vivado builds, and the [ASIC guide](../../asic/README.md) for the
 OpenROAD flow. `frost.f` is the system source list and
-`cpu_top/cpu_top.f` the standalone CPU's. TestRIG alone compiles
-`hw/sim/frost_rvfi_platform.sv`, which provides positional instruction injection
-and the fixed-latency pipeline test interface.
+`cpu_top/cpu_top.f` the standalone CPU's. TestRIG compiles
+`hw/sim/frost_rvfi_platform.sv` for positional instruction injection and the
+fixed-latency pipeline test interface. The `rvfi_memory` and
+`rvfi_no_cached_tier` benches also compile it.
 
 Simulation sets parameters with Verilator `-G` overrides. For the `frost`
 top, `tests/Makefile` sets the low BRAM to its 256 KiB hardware size
