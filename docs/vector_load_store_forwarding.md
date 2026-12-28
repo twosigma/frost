@@ -498,9 +498,10 @@ load is answered a cycle sooner, takes 27. From the pair model (**E**):
 On the `eec6e71ab` baseline, all three run the same `memcpy_rvv` loop
 (`vsetvli e8,m8`, `vle8.v v0`, `vse8.v v0`). `memmove_256` takes the forward
 path because its buffers are disjoint. Their vector windows differ only in
-the cycles before the first load. On main, the aligned `memcpy_256` and
-`memmove_256` paths use an e8/m8 vector prefix and a 128-byte scalar tail.
-`memcpy_m8_word_256` uses its own e64/m8 prefix with the same size scalar tail.
+the cycles before the first load. The main-tree versions at the time of
+this study used an e8/m8 prefix and a 128-byte scalar tail for aligned
+`memcpy_256` and `memmove_256`. `memcpy_m8_word_256` used an e64/m8 prefix
+with the same size scalar tail.
 
 On the baseline at VLEN 128, the loop takes two iterations of 128 bytes, with
 four sectors per command and two VRF registers per sector.

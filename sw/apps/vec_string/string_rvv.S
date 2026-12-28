@@ -15,12 +15,12 @@
 // Memory routines: memset_rvv and backward overlapping memmove_rvv use e8/m8
 // vector loops. memcpy_rvv (and forward memmove_rvv) copies 64-bit doublewords
 // for naturally aligned 8..64-byte inputs (with any 1..7-byte remainder via
-// e8/m8), overlaps an e8/m8 vector bulk pass with a 128-byte scalar doubleword
-// tail for naturally aligned copies of at least 256 bytes (and any 0..63-byte
-// remainder via e8/m8), and uses the e8/m8 vector loop for unaligned inputs
-// and all other sizes. memcpy_m8_rvv serves the aligned 256-byte word-copy
-// benchmark by pairing an e64/m8 vector first half with an aligned 64-bit
-// scalar tail (falling back to e8/m8 for other sizes or unaligned inputs).
+// e8/m8). Copies of 256 bytes and up reserve 128 bytes for a word tail and
+// round the vector prefix down to a multiple of 64 bytes. A 128-byte prefix
+// uses a single e8/m8 strip before choosing a word or byte-vector tail.
+// Larger aligned prefixes use an e8/m8 loop. The aligned tail uses scalar
+// words and can finish a subword remainder without another vector pass.
+// Other cases use the e8/m8 vector loop.
 // String entries check their first byte before vector
 // setup, probe short inputs in scalar code (with a 256-byte aligned doubleword
 // prefix in memcmp_rvv_bulk), and use bounded fault-only-first chunks for
@@ -390,6 +390,32 @@ strcpy_rvv:
     ret
     .size   strcpy_rvv, . - strcpy_rvv
 
+    .macro  copy_word_tail src, dst
+    .irp off, 0, 16, 32, 48, 64, 80, 96, 112
+    ld      a4, (\off+0)(\src)
+    ld      a5, (\off+8)(\src)
+    sd      a4, (\off+0)(\dst)
+    sd      a5, (\off+8)(\dst)
+    .endr
+    .endm
+
+    .macro  copy_with_fixed_prefix
+    // A byte strip can run before the tail alignment test.
+    li      a4, 128
+    vsetvli zero, a4, e8, m8, ta, ma
+    vle8.v  v0, (a1)
+    vse8.v  v0, (a0)
+    or      a4, a0, a1
+    andi    a4, a4, 7
+    addi    a1, a1, 128
+    addi    a3, a0, 128
+    andi    a2, a2, 63
+    bnez    a4, .Lcopy_unaligned_tail
+    copy_word_tail a1, a3
+    bnez    a2, .Lcopy_remainder
+    ret
+    .endm
+
 // void *memcpy_rvv(void *dst, const void *src, size_t n)
 #ifdef VSTR_STABLE_LAYOUT
     .section .vstr_early.mem,"ax",@progbits
@@ -401,33 +427,15 @@ memcpy_rvv:
     mv      a3, a0
     srli    a5, a2, 8
     beqz    a5, .Lcopy_small
-    or      a4, a0, a1
-    addi    a5, a2, -128
-    andi    a4, a4, 7
-    andi    a5, a5, -64
-    bnez    a4, .Lcopy_vec
-    sub     a2, a2, a5
-.Lcopy_vbulk:
-    vsetvli a4, a5, e8, m8, ta, ma
-    vle8.v  v0, (a1)
-    add     a1, a1, a4
-    sub     a5, a5, a4
-    vse8.v  v0, (a3)
-    add     a3, a3, a4
-    bnez    a5, .Lcopy_vbulk
-    // Run the 128-byte aligned scalar tail concurrently with the posted vector store.
-    .irp off, 0, 16, 32, 48, 64, 80, 96, 112
-    ld      a4, (\off+0)(a1)
-    ld      a5, (\off+8)(a1)
-    sd      a4, (\off+0)(a3)
-    sd      a5, (\off+8)(a3)
-    .endr
-    addi    a2, a2, -128
-    bnez    a2, .Lcopy_tail
-    ret
-.Lcopy_tail:
-    addi    a1, a1, 128
-    addi    a3, a3, 128
+    // Four whole blocks leave two vector blocks and two scalar blocks.
+    srli    a5, a2, 6
+    addi    a5, a5, -4
+    bnez    a5, .Lcopy_bulk
+    copy_with_fixed_prefix
+#ifdef VSTR_STABLE_LAYOUT
+    // Preserve the byte-loop and short-copy entry offsets.
+    .org    memcpy_rvv + 126
+#endif
 .Lcopy_vec:
     vsetvli a4, a2, e8, m8, ta, ma
     vle8.v  v0, (a1)
@@ -449,12 +457,12 @@ memcpy_rvv:
     ld      a5, 0(a1)
     addi    a2, a2, -8
     sd      a5, 0(a3)
-    beqz    a2, .Lcopy_small_done
+    beqz    a2, .Lcopy_done
     addi    a1, a1, 8
     addi    a3, a3, 8
     bgeu    a2, a4, .Lcopy_words
     j       .Lcopy_vec
-.Lcopy_small_done:
+.Lcopy_done:
     ret
     .size   memcpy_rvv, . - memcpy_rvv
 
@@ -481,65 +489,50 @@ memmove_rvv:
     .globl  memcpy_m8_rvv
     .type   memcpy_m8_rvv, @function
 memcpy_m8_rvv:
-    vsetivli a4, 16, e64, m8, ta, ma
-    li      t0, 256
-    bne     a2, t0, .Lm8_general
-    vle64.v v0, (a1)
-    or      t1, a0, a1
-    andi    t1, t1, 7
-    bnez    t1, .Lm8_vec
-    addi    a1, a1, 128
-    addi    a3, a0, 128
-    vse64.v v0, (a0)
-    .irp off, 0, 16, 32, 48, 64, 80, 96, 112
-    ld      a4, (\off+0)(a1)
-    ld      a5, (\off+8)(a1)
-    sd      a4, (\off+0)(a3)
-    sd      a5, (\off+8)(a3)
-    .endr
-    ret
-.Lm8_general:
-    li      t0, 256
-    bltu    a2, t0, .Lm8_vec
-    or      t1, a0, a1
-    andi    a4, t1, 7
-    bnez    a4, .Lm8_vec
-    addi    a5, a2, -128
-    andi    a5, a5, -64
-    sub     a2, a2, a5
-    mv      a3, a0
-.Lm8_vbulk:
+    srli    a5, a2, 6
+    addi    a5, a5, -4
+    bnez    a5, .Lm8_other
+    copy_with_fixed_prefix
+.Lcopy_unaligned_tail:
+    addi    a2, a2, 128
+    j       .Lcopy_vec
+.Lm8_other:
+    j       memcpy_rvv
+    .size   memcpy_m8_rvv, . - memcpy_m8_rvv
+
+.Lcopy_bulk:
+    or      a4, a0, a1
+    andi    a4, a4, 7
+    bnez    a4, .Lcopy_vec
+    // Convert the excess block count to bytes and include the first strip.
+    slli    a5, a5, 6
+    addi    a5, a5, 128
+    andi    a2, a2, 63
+.Lcopy_vbulk:
     vsetvli a4, a5, e8, m8, ta, ma
     vle8.v  v0, (a1)
+    vse8.v  v0, (a3)
     add     a1, a1, a4
     sub     a5, a5, a4
-    vse8.v  v0, (a3)
     add     a3, a3, a4
-    bnez    a5, .Lm8_vbulk
-    .irp off, 0, 16, 32, 48, 64, 80, 96, 112
-    ld      a4, (\off+0)(a1)
-    ld      a5, (\off+8)(a1)
-    sd      a4, (\off+0)(a3)
-    sd      a5, (\off+8)(a3)
-    .endr
-    addi    a2, a2, -128
-    bnez    a2, .Lm8_tail
+    bnez    a5, .Lcopy_vbulk
+    copy_word_tail a1, a3
+    bnez    a2, .Lcopy_remainder
     ret
-.Lm8_tail:
+.Lcopy_remainder:
     addi    a1, a1, 128
     addi    a3, a3, 128
-    j       .Lm8_loop
-.Lm8_vec:
-    beqz    a2, .Lm8_done
-    mv      a3, a0
-.Lm8_loop:
-    vsetvli a4, a2, e8, m8, ta, ma
-    vle8.v  v0, (a1)
-    add     a1, a1, a4
-    sub     a2, a2, a4
-    vse8.v  v0, (a3)
-    add     a3, a3, a4
-    bnez    a2, .Lm8_loop
-.Lm8_done:
+    li      a4, 8
+    bgeu    a2, a4, .Lcopy_words
+    // A short remainder can finish while the bulk store is posted.
+1:  lbu     a5, 0(a1)
+    sb      a5, 0(a3)
+    addi    a1, a1, 1
+    addi    a3, a3, 1
+    addi    a2, a2, -1
+    bnez    a2, 1b
     ret
-    .size   memcpy_m8_rvv, . - memcpy_m8_rvv
+#ifdef VSTR_STABLE_LAYOUT
+    // Keep the following benchmark callbacks at their fixed addresses.
+    .org    memcpy_m8_rvv + 264
+#endif

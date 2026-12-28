@@ -529,7 +529,7 @@ static NOINLINE void copy_word_s(void)
     for (size_t i = 0; i < B / 8; i++)
         output.u64[i] = src[i];
 }
-/* LMUL-8 64-bit-element vector copy with an aligned 64-bit scalar tail. */
+/* LMUL-8 byte-vector prefix and an aligned 64-bit scalar tail. */
 static __attribute__((noinline, section(".vstr_early.mem"))) void copy_m8_v(void)
 {
     memcpy_m8_rvv(output.bytes, text, B);
