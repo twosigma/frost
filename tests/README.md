@@ -3082,7 +3082,9 @@ reset, predecode and early recovery, and retirement restores. It covers saved
 lookup training for conditional branches and JALRs, the two-deep oldest-first
 slot-2 training hold FIFO (including same-cycle shift on drain, tail replacement
 on overflow, and per-slot FTQ reuse invalidation/compaction), and freeing JAL
-entries.
+entries. With `FROST_VERILATOR_EXTRA_ARGS=-GDUAL_HOLD=0`, the ordering case
+checks replacement in a one-entry hold and the three two-entry cases are
+marked skipped.
 The commit recovery cases drive a registered conditional or JAL miss on the
 flush edge. They check the restored histories, training for the retiring
 conditional, and training after reuse of the squashed branch's ROB tag. Both

@@ -34,6 +34,8 @@ PATH_BITS = 2
 FTQ_MASK = (1 << TAGE_FTQ_IDX_BITS) - 1
 TAGE_INDEX_BITS = 9
 TAGE_TABLE_HIST_BITS = (6, 18, 54, 128)
+SIM_TOP = getattr(cocotb, "top", None)
+DUAL_HOLD = SIM_TOP is not None and bool(int(SIM_TOP.DUAL_HOLD.value))
 
 # Bit positions in i_hist_restore_arm, which is indexed from arm 1.
 ARM_TRAP = 0
@@ -752,7 +754,7 @@ async def test_branch_without_a_lookup_or_not_conditional_does_not_train(
 
 
 @cocotb.test()
-async def test_slot2_training_waits_one_deep_and_newer_replaces_it(dut: Any) -> None:
+async def test_slot2_training_respects_configured_hold_depth(dut: Any) -> None:
     """Slot 1 trains first; deferred slot-2 branches drain oldest-first up to FIFO depth."""
     await _setup_test(dut)
     dual_hold = bool(int(dut.DUAL_HOLD.value))
@@ -876,12 +878,11 @@ async def test_held_slot2_training_is_dropped_when_its_entry_is_reused(
     assert not _train(dut)["valid"]
 
 
+@cocotb.skipif(not DUAL_HOLD, reason="requires a two-entry training hold")
 @cocotb.test()
 async def test_two_deep_hold_fifo_shifts_on_drain(dut: Any) -> None:
     """With DUAL_HOLD=1, draining held shifts held2->held while incoming slot-2 enters held2."""
     await _setup_test(dut)
-    if not int(dut.DUAL_HOLD.value):
-        return
 
     def _branch(tag: int) -> dict[str, int]:
         return {"valid": 1, "cond_branch": 1, "tag": tag}
@@ -911,12 +912,11 @@ async def test_two_deep_hold_fifo_shifts_on_drain(dut: Any) -> None:
     assert not _train(dut)["valid"]
 
 
+@cocotb.skipif(not DUAL_HOLD, reason="requires a two-entry training hold")
 @cocotb.test()
 async def test_two_deep_hold_compacts_held2_when_held_entry_is_reused(dut: Any) -> None:
     """FTQ collision on held drops held and compacts surviving held2 into held."""
     await _setup_test(dut)
-    if not int(dut.DUAL_HOLD.value):
-        return
 
     def _branch(tag: int) -> dict[str, int]:
         return {"valid": 1, "cond_branch": 1, "tag": tag}
@@ -956,12 +956,11 @@ async def test_two_deep_hold_compacts_held2_when_held_entry_is_reused(dut: Any) 
     assert not _train(dut)["valid"]
 
 
+@cocotb.skipif(not DUAL_HOLD, reason="requires a two-entry training hold")
 @cocotb.test()
 async def test_two_deep_hold_drops_held2_when_held2_entry_is_reused(dut: Any) -> None:
     """FTQ collision on held2 drops held2 while surviving held still drains."""
     await _setup_test(dut)
-    if not int(dut.DUAL_HOLD.value):
-        return
 
     def _branch(tag: int) -> dict[str, int]:
         return {"valid": 1, "cond_branch": 1, "tag": tag}
