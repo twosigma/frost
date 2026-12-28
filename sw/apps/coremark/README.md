@@ -176,14 +176,14 @@ same scale. Each run lasts at least ten seconds and passes validation.
 | Where it runs | How it is compiled | CoreMark/MHz | Validation iterations/s/MHz |
 | --- | --- | ---: | ---: |
 | Bare metal, on-chip memory | Tuned flags and a CoreMark profile | 6.91 | 6.85 |
-| Bare metal, DDR | Tuned flags and a CoreMark profile | 6.64 | 6.53 |
+| Bare metal, DDR with the MMU off | Tuned flags and a CoreMark profile | 6.64 | 6.53 |
 | Bare metal, DDR with the MMU on | Tuned flags and a CoreMark profile | 6.17 | 6.08 |
 | Bare metal, on-chip memory | Tuned flags, no profile | 6.15 | 6.13 |
-| Bare metal, DDR | Tuned flags, no profile | 6.13 | 6.09 |
+| Bare metal, DDR with the MMU off | Tuned flags, no profile | 6.13 | 6.09 |
 | Debian Linux | Tuned flags and a CoreMark profile | 5.99 | 5.91 |
 | Bare metal, DDR with the MMU on | Tuned flags, no profile | 5.86 | 5.81 |
 | Bare metal, on-chip memory | Plain `-O3` | 5.71 | 5.66 |
-| Bare metal, DDR | Plain `-O3` | 5.70 | 5.66 |
+| Bare metal, DDR with the MMU off | Plain `-O3` | 5.70 | 5.66 |
 | Debian Linux | Tuned flags, no profile | 5.69 | 5.64 |
 | Bare metal, DDR with the MMU on | Plain `-O3` | 5.46 | 5.40 |
 | Debian Linux | Plain `-O3`, compressed instructions | 5.25 | 5.23 |
@@ -207,8 +207,9 @@ the C extension for the benchmark sources.
 Where it runs. CoreMark's 2,000-byte work buffer is on the stack in every row:
 
 - **Bare metal, on-chip memory:** machine mode, with code, data and stack in BRAM.
-- **Bare metal, DDR:** machine mode, with code, data and stack in cached DDR4. The
-  MMU, which translates virtual addresses, is off.
+- **Bare metal, DDR with the MMU off:** machine mode, with code, data and stack in
+  cached DDR4. The program uses physical addresses directly. When enabled, the
+  memory management unit (MMU) translates virtual addresses to physical addresses.
 - **Bare metal, DDR with the MMU on:** the same in user mode with Sv39
   translation. The benchmark's pages are 4 KiB, and virtual and physical
   addresses are equal.
