@@ -650,10 +650,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_vmu_ctx", "route_v512_bmc"): 4740,
     ("vec_vmu_ctx", "err_bmc"): 4320,
     ("vec_vmu_ctx", "err_cover"): 300,
-    ("vec_vmu_ctx", "ctx_fast_bmc"): 19440,
+    ("vec_vmu_ctx", "ctx_fast_bmc"): 4800,
     ("vec_vmu_ctx", "ctx_fast_cover"): 2340,
-    ("vec_vmu_ctx", "err_fast_bmc"): 20040,
-    ("vec_vmu_ctx", "early_bmc"): 17340,
+    ("vec_vmu_ctx", "err_fast_bmc"): 4800,
+    ("vec_vmu_ctx", "early_bmc"): 4800,
     ("vec_vmu_ctx", "early_cover"): 1200,
     ("vec_vmu_fwd_idle", "prove"): 300,
     ("vec_vmu_fwd_idle", "cover"): 120,
@@ -4152,14 +4152,14 @@ FORMAL_TARGETS = [
             "err_cover",
             "ctx_fast_cover",
             "early_cover",
+            "early_bmc",
+            "err_fast_bmc",
+            "ctx_fast_bmc",
         ),
         local_tasks=(
             "ctx_bmc",
             "ctx_grant_bmc",
             "err_bmc",
-            "early_bmc",
-            "ctx_fast_bmc",
-            "err_fast_bmc",
         ),
     ),
     FormalTarget(
@@ -33181,20 +33181,13 @@ def test_vector_memory_measured_allowances() -> None:
         ("vec_vmu_ctx", "err_bmc"),
         ("vec_unit_prepare", "arith_bmc"),
     }
-    # These depth-18 checks use the shipped switches. Keep their full
-    # searches available without charging a hosted job for them.
-    shipped_long = {
-        ("vec_vmu_ctx", "early_bmc"),
-        ("vec_vmu_ctx", "ctx_fast_bmc"),
-        ("vec_vmu_ctx", "err_fast_bmc"),
-    }
     # The ownership harness reads the live head in both configurations.
     uncached_head = {
         ("vec_head_uncached_hold", f"v{width}_{mode}")
         for width in (128, 256)
         for mode in ("prove", "cover")
     }
-    assert local_readers == connected | ordered | shipped_long | uncached_head | {
+    assert local_readers == connected | ordered | uncached_head | {
         (target, f"bf16_{profile}_{mode}")
         for target, profile in (
             ("bf16_decode_equiv", "retire"),

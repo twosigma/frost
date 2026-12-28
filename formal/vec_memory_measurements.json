@@ -624,6 +624,27 @@
     },
     {
       "target": "vec_vmu_ctx",
+      "task": "ctx_fast_bmc",
+      "seconds": 635.418,
+      "source": "local-vmu-context-completion",
+      "memory_peak_bytes": 541913088
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "early_bmc",
+      "seconds": 587.706,
+      "source": "local-vmu-context-completion",
+      "memory_peak_bytes": 543801344
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "err_fast_bmc",
+      "seconds": 700.494,
+      "source": "local-vmu-context-completion",
+      "memory_peak_bytes": 545263616
+    },
+    {
+      "target": "vec_vmu_ctx",
       "task": "ctx_fast_cover",
       "seconds": 635.454,
       "source": "local-formal-cpu",

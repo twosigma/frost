@@ -19,6 +19,7 @@ import re
 
 import pytest
 
+import sby_config
 import vector_options as vector
 
 # A package edit changes even proofs with no command-line override. Review
@@ -103,6 +104,17 @@ def test_vector_wrappers_and_unit_overrides(rows: list[vector.Case]) -> None:
     assert unit.mode == "unit" and unit.modules["vec_vmu"]["FastTurn"] == 1
 
 
+def test_memory_completion_tasks() -> None:
+    """Keep the extra completion checks on all three full-depth production runs."""
+    proof = sby_config.source(vector.ROOT / "formal/vec_vmu_ctx.sby")
+    for name in ("early_bmc", "ctx_fast_bmc", "err_fast_bmc"):
+        task = proof.task(name)
+        assert task.engines == [["abc", "dc2;", "bmc3", "-c"]], name
+        assert task.options["depth"] == "18", name
+        script = task.commands(vector.ROOT / "formal")
+        assert any("-DVEC_VMU_CTX_COMPLETION" in args for args in script), name
+
+
 def test_memory_proof_boundaries(rows: list[vector.Case]) -> None:
     """An integrated proof cannot replace the standalone checks and vice versa."""
     defaults = vector.shipped()
@@ -154,13 +166,10 @@ def test_memory_proof_boundaries(rows: list[vector.Case]) -> None:
     assert tuple(early[key] for key in switches) == (1, 0, 0)
     fast = tasks["vec_vmu_ctx:ctx_fast_cover"].modules["vec_vmu"]
     assert all(fast[key] == defaults[key] for key in switches)
-    local = {row.name: row for row in rows if not row.ci}
     for name in ("early_bmc", "ctx_fast_bmc", "err_fast_bmc"):
-        local_case = local[f"vec_vmu_ctx:{name}"]
-        assert local_case.mode == "bmc" and not local_case.proves("vec_vmu", defaults)
-        assert all(
-            local_case.modules["vec_vmu"][key] == defaults[key] for key in switches
-        )
+        safety = tasks[f"vec_vmu_ctx:{name}"]
+        assert safety.mode == "bmc" and safety.proves("vec_vmu", defaults)
+        assert all(safety.modules["vec_vmu"][key] == defaults[key] for key in switches)
     for module, names in {
         "vec_vmu": [
             "vec_vmu:bmc",

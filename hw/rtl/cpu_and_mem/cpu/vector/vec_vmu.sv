@@ -1596,8 +1596,10 @@ module vec_vmu #(
       end
       // A held load writes nothing.
       assert (!xw_en_q || !(i_wb_hold[xw_ctx_q] || wb_after_load[xw_ctx_q]));
-      assert ($onehot0(ctx_done_q));
-      assert (!(rec_done_q && ((|ctx_done_q) || rec_valid_q)));
+      // A different context can write while the winning command completes.
+      assert (!(xw_en_q && ctx_done_q[xw_ctx_q]));
+      assert ($onehot0({ctx_done_q, rec_done_q}));
+      assert (!(rec_done_q && rec_valid_q));
       assert (rec_busy_q == (rec_valid_q || rec_done_q));
       assert (Fwd || (!rec_valid_q && !rec_done_q));
       assert ((ctx_live_q & ctx_done_q) == '0);
@@ -1647,6 +1649,16 @@ module vec_vmu #(
 `endif
 `endif
 
+
+`ifdef VEC_VMU_CTX_COMPLETION
+  // The last write lands before its own context reports completion.
+  always_ff @(posedge i_clk) begin
+    if (!i_rst) begin
+      p_write_before_done : assert (!(xw_en_q && ctx_done_q[xw_ctx_q]));
+      p_one_completion : assert ($onehot0({ctx_done_q, rec_done_q}));
+    end
+  end
+`endif
 
 `ifdef VEC_VMU_CTX_COVER
   always_ff @(posedge i_clk) begin
