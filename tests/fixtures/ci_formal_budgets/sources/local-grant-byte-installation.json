@@ -1,0 +1,5 @@
+{
+  "local-grant-byte-installation": {
+    "description": "Pinned container runs on 2026-12-28 after registering store buffer data writes. Each observation uses the larger SBY elapsed clock or process time. The scheduled installation and cover tasks also include the whole runner wall time, rounded up. The installation check uses ABC bmc3 with no proof reuse."
+  }
+}

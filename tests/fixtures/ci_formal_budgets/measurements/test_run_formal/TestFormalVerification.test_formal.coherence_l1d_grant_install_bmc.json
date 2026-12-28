@@ -13,6 +13,10 @@
       {
         "seconds": 900,
         "source": "recorded-local-grant"
+      },
+      {
+        "seconds": 214,
+        "source": "local-grant-byte-installation"
       }
     ]
   }

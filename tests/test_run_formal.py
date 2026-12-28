@@ -17551,7 +17551,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=238,
-        all_points=36025,
+        all_points=36070,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -17561,11 +17561,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=702,
+        registers=705,
         clock="i_clk",
-        paired_free=576,
-        gold_only_free=57,
-        gate_only_free=165,
+        paired_free=552,
+        gold_only_free=81,
+        gate_only_free=189,
         equiv_free=60,
         name_free=True,
         post_cut_checks=L1D_COMBINATIONAL_POINTS,
@@ -17575,7 +17575,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=243,
-        all_points=46376,
+        all_points=46421,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -17585,11 +17585,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=760,
+        registers=763,
         clock="i_clk",
-        paired_free=593,
-        gold_only_free=55,
-        gate_only_free=164,
+        paired_free=588,
+        gold_only_free=60,
+        gate_only_free=169,
         equiv_free=48,
         name_free=True,
         post_cut_checks=L1D_COMBINATIONAL_POINTS,
@@ -17599,7 +17599,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_four"): TwinComparison(
         primitive_points=245,
-        all_points=79416,
+        all_points=79461,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -17609,11 +17609,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 256 -set WAYS 4 -set TAG_BITS 5 -set MISSES 8 -set STORE_RECORDS 8 -set HOME_LINE_BYTES 64 -set GRANT_LAUNCH 1 -set WRITE_OVERLAP 1 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=944,
+        registers=947,
         clock="i_clk",
-        paired_free=981,
-        gold_only_free=57,
-        gate_only_free=166,
+        paired_free=978,
+        gold_only_free=60,
+        gate_only_free=169,
         equiv_free=7,
         name_free=True,
         post_cut_checks=L1D_COMBINATIONAL_POINTS,
@@ -17623,7 +17623,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=245,
-        all_points=71039,
+        all_points=71084,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -17633,11 +17633,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=885,
+        registers=888,
         clock="i_clk",
-        paired_free=646,
-        gold_only_free=58,
-        gate_only_free=167,
+        paired_free=645,
+        gold_only_free=59,
+        gate_only_free=168,
         equiv_free=7,
         name_free=True,
         post_cut_checks=L1D_COMBINATIONAL_POINTS,
@@ -17647,7 +17647,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
         primitive_points=245,
-        all_points=70993,
+        all_points=71038,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -17657,11 +17657,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=875,
+        registers=878,
         clock="i_clk",
-        paired_free=646,
-        gold_only_free=58,
-        gate_only_free=167,
+        paired_free=644,
+        gold_only_free=60,
+        gate_only_free=169,
         equiv_free=7,
         name_free=True,
         post_cut_checks=L1D_COMBINATIONAL_POINTS,
@@ -25937,17 +25937,15 @@ def test_l1d_grant_induction_contract() -> None:
     root = Path(__file__).resolve().parents[1]
     properties = (root / "formal/coherence_l1d_grant_properties.svh").read_text()
     assert not re.search(r"\bassume\s*\(", properties)
-    for task, measured_s in (
-        ("prove", 125),
-        ("cover", 266),
-        ("prefetch_cover", 72),
-        ("install_bmc", 900),
-    ):
-        config = formal_task_config("coherence_l1d_grant", task)
+    measurements = load_formal_budgets()["measurements"]
+    target = "coherence_l1d_grant"
+    for task in ("prove", "cover", "prefetch_cover", "install_bmc"):
+        config = formal_task_config(target, task)
+        node = f"tests/test_run_formal.py::TestFormalVerification::test_formal[{target}_{task}]"
         task_options = dict(line.split(maxsplit=1) for line in config["[options]"])
-        limit_s = formal_task_timeout_s("coherence_l1d_grant", task)
-        assert int(task_options["timeout"]) == limit_s
-        assert limit_s >= 2.2 * measured_s
+        limit_s = formal_task_timeout_s(target, task)
+        assert int(task_options["timeout"]) == limit_s, task
+        assert limit_s >= 2.2 * measurements[node]["seconds"], task
 
 
 @pytest.mark.parametrize("size", [32, 64])
@@ -26363,6 +26361,11 @@ def test_l1d_grant_installation_witness_model() -> None:
             if not assertion_command(line) and line != "delete -output w:*"
         ]
 
+    assert bounded["[engines]"] == ["abc bmc3 -g"]
+    assert "aigsmt boolector" in bounded["[options]"]
+    script = model(bounded)
+    lower = script.index("techmap")
+    assert script[lower + 1 : lower + 3] == ["opt -fast -keepdc", "setundef -anyseq"]
     assert model(cover) == model(bounded)
     for config, mode in ((cover, "cover"), (bounded, "bmc")):
         options = dict(line.split(maxsplit=1) for line in config["[options]"])
