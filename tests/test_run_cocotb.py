@@ -3154,7 +3154,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "register groups, tails, vstart traps and machine timer interrupts"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
-            extra_env=(("EXTRA_CFLAGS", f"-DVEC_VLEN={vlen}"),),
+            extra_env=(
+                ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+                ("EXTRA_CFLAGS", f"-DVEC_VLEN={vlen}"),
+            ),
             include_in_pytest=False,
         )
         for vlen in (128, 256)

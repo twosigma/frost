@@ -10041,6 +10041,9 @@ representable sums. Readback covers all 32 registers. An illegal nonzero
 `vstart` must trap at the multiply and preserve the data. Each case runs
 again with a machine timer armed, and each operation must take at least
 one interrupt within the register-load, multiply and store sequence.
+The simulations run the program from cached DDR. From BRAM the register
+groups move one byte at a time, and one run at VLEN 256 needs 10.5 million
+cycles instead of 1.6 million.
 The [FPGA runner](../fpga/README.md) selects the available groups
 and runs the separate tile test on images with the memory extension.
 
