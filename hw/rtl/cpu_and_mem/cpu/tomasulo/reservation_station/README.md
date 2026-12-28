@@ -301,7 +301,11 @@ Port 1 compares non-branches by age. It can select the oldest non-branch
 beside a branch, or use the candidate with exactly one older ready
 non-branch when port 0 takes the oldest. Triple reductions share the
 presence and population checks. Live CDB validity selects the prepared
-outputs. The simulation checks the one-hot winner against a selector
+outputs. The live one-hot grant drives both operand reads, the shift
+amount and the entry clear. Its separate `MAX_FANOUT` target of 48
+allows synthesis to replicate the grant near those consumers.
+
+The simulation checks the one-hot winner against a selector
 that ranks the two classes separately using live readiness. The local proof
 uses split inputs for its independent port 1 reference.
 
