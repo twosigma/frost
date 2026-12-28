@@ -547,6 +547,9 @@ The tagged predictor hashes a global direction history rather than the path
 history: each conditional branch shifts in one bit, its final predicted
 direction, taken or not, and each jump its predicted target's bit 2. PD forms the
 possible history bits for each slot before the fast prediction chooses between them.
+It captures the two control-flow flags and the slot-1 backing or cold-return
+choice with the packet. A flush during a stall holds the flags with the
+stalled instruction and clears the backing choice with the prediction.
 `tage_history` pushes a packet's bit when PD passes the packet to ID, from a
 register, so a lookup sees every packet PD passed up to two fetches before
 it. A jump fetched while the backing BTB clears shifts in 0 unless the fast

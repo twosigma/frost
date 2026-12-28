@@ -1282,7 +1282,9 @@ module pd_stage #(
   // Registered-packet history outputs for consumers acting the cycle after PD
   // accepts a packet (e.g. tage_history).
   logic [1:0] pd_reg_backing_bit;
-  (* keep = "true" *) logic pd_hist_backing_slot1;
+  logic pd_hist_backing_slot1;
+  logic [1:0] pd_hist_live;
+  logic pd_hist_backing_next;
   logic pd_reg_backing_target_bit2;
   logic [1:0] pd_reg_br_dir;
   logic [1:0] pd_reg_jump_dir;
@@ -1290,7 +1292,47 @@ module pd_stage #(
       o_from_pd_to_id.ras_checkpoint_top[2] : pd_backing_target_r[0][1];
   assign pd_reg_backing_bit[1] = pd_ras_target_r[1] ?
       o_from_pd_to_id.ras_checkpoint_top[2] : pd_backing_target_r[1][1];
-  assign pd_hist_backing_slot1 = pd_bc_cand_r[0] && pd_reg_live[0];
+  // Capture history selection with the packet. A flush during a stall
+  // clears backing and cold predictions but holds the packet's class.
+  assign pd_hist_live[0] = !i_from_if_to_pd.sel_nop && !i_from_if_to_pd.fetch_fault &&
+      !pd_slot1_illegal_rvc;
+  assign pd_hist_live[1] = !pd_slot2_nop && !i_from_if_to_pd_2.fetch_fault &&
+      !i_from_if_to_pd_2.decomp_illegal;
+  assign pd_hist_backing_next = pd_cold_pre[0] ||
+      (pd_jump_raw_next[0] && i_backing_hit[0] &&
+       (i_backing_compressed[0] == pd_sel_compressed) && !pd_fast_taken[0]);
+  always_ff @(posedge i_clk) begin
+    if (i_pipeline_ctrl.reset || i_pipeline_ctrl.flush) pd_hist_backing_slot1 <= 1'b0;
+    else if (!i_pipeline_ctrl.stall)
+      pd_hist_backing_slot1 <= !pd_redirect_r && pd_hist_live[0] && pd_hist_backing_next;
+    if (i_pipeline_ctrl.reset) o_q_cf <= '0;
+    else if (!i_pipeline_ctrl.stall)
+      o_q_cf <= (pd_cond_branch_raw_next | pd_jump_raw_next) & pd_hist_live &
+          {2{!i_pipeline_ctrl.flush && !pd_redirect_r}};
+  end
+
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  // Compare against the accepted packet, including stalled flushes.
+  always @(posedge i_clk) begin
+    if (pd_reset_seen_q && !i_pipeline_ctrl.reset && !$isunknown(
+            {
+              pd_hist_backing_slot1,
+              pd_bc_cand_r[0],
+              pd_reg_live,
+              o_q_cf,
+              pd_cond_branch_raw_r,
+              pd_jump_raw_r
+            }
+        )) begin
+      p_history_packet_owner :
+      assert (pd_hist_backing_slot1 == (pd_bc_cand_r[0] && pd_reg_live[0]));
+      p_history_packet_class :
+      assert (o_q_cf == ((pd_cond_branch_raw_r | pd_jump_raw_r) & pd_reg_live));
+    end
+  end
+`endif
+`endif
   assign pd_reg_backing_target_bit2 = pd_hist_backing_slot1 ?
       pd_reg_backing_bit[0] : pd_reg_backing_bit[1];
   assign pd_reg_br_dir[0] = pd_dir_taken_raw_r ||
@@ -1311,8 +1353,6 @@ module pd_stage #(
   assign o_q_jalr[1] = pd_jalr_raw_r[1] && pd_reg_live[1];
   assign o_q_itt_eligible[0] = pd_itt_eligible_raw_r[0] && pd_reg_live[0];
   assign o_q_itt_eligible[1] = pd_itt_eligible_raw_r[1] && pd_reg_live[1];
-  assign o_q_cf[0] = (pd_cond_branch_raw_r[0] || pd_jump_raw_r[0]) && pd_reg_live[0];
-  assign o_q_cf[1] = (pd_cond_branch_raw_r[1] || pd_jump_raw_r[1]) && pd_reg_live[1];
   assign o_q_pred_taken[0] = pd_jump_raw_r[0] ? pd_reg_jump_dir[0] : pd_reg_br_dir[0];
   assign o_q_pred_taken[1] = pd_jump_raw_r[1] ? pd_reg_jump_dir[1] : pd_reg_br_dir[1];
 

@@ -3161,8 +3161,12 @@ The reference keeps the payload registers from `2c162d85e`. It applies
 the later control changes between `cc822d4bc` and `eb3c2a8ef`, including
 fetch-fault decode, call replay and cold returns. The check pins the two
 resulting source hashes before adapting the ITTAGE width, target sign
-extension and comparison groups. Both designs receive the same arbitrary
-jump prediction enable.
+extension and comparison groups. The reference also captures the two
+control-flow flags and slot-1 backing choice using its own decode. Their
+current and next values are paired like the other control registers.
+Bubbles have no control-flow class and cannot own the backing prediction.
+The check proves that the next state preserves both conditions.
+Both designs receive the same arbitrary jump prediction enable.
 Both decoder configurations are checked. Negative controls require
 counterexamples for the original lost push, payload and validity mutations,
 and an unqualified output. The history twin also compares PD packets only
