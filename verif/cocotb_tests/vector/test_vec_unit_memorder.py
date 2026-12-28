@@ -1884,11 +1884,11 @@ async def test_loads_share_the_memory_unit(dut: Any) -> None:
 
 
 class DrainTogetherHarness(Harness):
-    """Finish a store in the cycle of the last register write of a load beside it.
+    """Line up both completion requests, with the store in context zero.
 
     An older store keeps the posted-store record busy, so this one stays in its
-    context. Both contexts then drain on the same edge and complete one after
-    the other, the store first.
+    context. Both contexts ask for completion together. The store wins
+    the first cycle and the load follows one cycle later.
     """
 
     def __init__(
@@ -1900,6 +1900,8 @@ class DrainTogetherHarness(Harness):
         self.record = record
         self.store = store
         self.address: dict[int, int] = {}
+        self.fast_turn = vector_option(dut, "FAST_TURN")
+        self.first_load: int | None = None
         self.last_beat = False
         self.last_write: int | None = None
         self.issued: int | None = None
@@ -1915,8 +1917,20 @@ class DrainTogetherHarness(Harness):
     def respond(self) -> dict[str, int]:
         """Hold the older store's replies, and the other one's last until it is due."""
         hold = self.record if self.issued is None else set()
+        # Allow the following command to arrive before the fast completion.
+        if self.fast_turn and self.last_write is None:
+            loads = {self.address[p["id"]] for p in self.pending}
+            loads -= self.record | self.store
+            if loads and self.first_load is None:
+                self.first_load = self.cycle
+            if self.first_load is not None and self.cycle < self.first_load + 3:
+                hold = hold | loads
         left = [p for p in self.pending if self.address[p["id"]] in self.store]
-        if len(left) == 1 and not self.last_beat:
+        # An ack clears the store identity at the next edge. In fast
+        # mode the load asks to complete on its write edge, so answer
+        # while its last beat is still in the aligner.
+        finish = self.final_load_beat() if self.fast_turn else self.last_beat
+        if len(left) == 1 and not finish:
             hold = hold | self.store
         for reply in self.pending:
             if self.address[reply["id"]] not in hold:
@@ -1927,6 +1941,23 @@ class DrainTogetherHarness(Harness):
                     "i_lc_resp_data": reply["data"],
                 }
         return {}
+
+    def final_load_beat(self) -> bool:
+        """One active load identity and its final beat in the aligner."""
+        u = self.dut.u_vmu
+        loads = int(u.buf_valid_q.value) & ~int(u.buf_store_q.value)
+        return (
+            int(u.ctx_live_q.value) == 3
+            and bool(int(u.rec_valid_q.value))
+            and bool(int(u.wb_last_beat.value))
+            and loads.bit_count() == 1
+        )
+
+    async def step(self, pulses: dict[str, int]) -> dict[str, Any]:
+        """Let the aligner settle before choosing the next response."""
+        sample = await super().step(pulses)
+        await Timer(1, unit="ns")
+        return sample
 
     def observe(self) -> None:
         """Find the load's last beat and write, and the issue that waits for it."""
@@ -1939,18 +1970,12 @@ class DrainTogetherHarness(Harness):
                 self.issued = self.cycle
             if self.accepted is None and int(self.dut.vmu_accept.value):
                 self.accepted = self.cycle, int(u.ctx_live_q.value)
-        loads = int(u.buf_valid_q.value) & ~int(u.buf_store_q.value)
-        self.last_beat = (
-            int(u.ctx_live_q.value) == 3
-            and bool(int(u.rec_valid_q.value))
-            and bool(int(u.wb_last_beat.value))
-            and loads.bit_count() == 1
-        )
-        self.note("contexts_drain_together", int(u.ctx_drained.value) == 3)
+        self.last_beat = self.final_load_beat()
+        self.note("completion_collision", int(u.ctx_can_retire.value) == 3)
 
 
 async def load_beside_store(dut: Any, program: list[Op]) -> DrainTogetherHarness:
-    """Run program behind a load of v6 that drains together with a store."""
+    """Run behind a load of v6 that competes with a store for completion."""
     vlen = len(dut.u_engine.o_xr_data)
     first, second = BASE + 4096, BASE + 4352
     offsets = range(0, stride(vlen), 32)
@@ -1973,7 +1998,7 @@ async def load_beside_store(dut: Any, program: list[Op]) -> DrainTogetherHarness
         ]
     )
     check_memory(h, h.ref)
-    assert h.events.get("contexts_drain_together", 0) == 1, h.events
+    assert h.events.get("completion_collision", 0) == 1, h.events
     return h
 
 
@@ -1994,7 +2019,7 @@ async def test_load_reuses_released_register(dut: Any) -> None:
     assert h.last_write is not None and h.accepted is not None
     cycle, live = h.accepted
     if vector_option(dut, "FAST_TURN"):
-        assert (cycle - h.last_write, live) == (2, 0b10), (h.last_write, h.accepted)
+        assert (cycle - h.last_write, live) == (1, 0b10), (h.last_write, h.accepted)
     else:
         assert cycle - h.last_write > 2 and live == 0, (h.last_write, h.accepted)
 

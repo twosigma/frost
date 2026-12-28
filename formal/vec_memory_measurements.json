@@ -1765,15 +1765,19 @@
     },
     {
       "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[record_drops_completion]",
-      "seconds": 103.76,
+      "seconds": 111.374,
       "reference_seconds": 103.76,
-      "rerun_seconds": 69.4
+      "rerun_seconds": 111.374,
+      "previous_rerun_seconds": 69.4,
+      "source": "local-vector-load-done"
     },
     {
       "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[record_first_ack]",
-      "seconds": 69.38,
+      "seconds": 100.592,
       "reference_seconds": 69.38,
-      "rerun_seconds": 41.43
+      "rerun_seconds": 100.592,
+      "previous_rerun_seconds": 41.43,
+      "source": "local-vector-load-done"
     },
     {
       "case": "tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[record_not_busy]",
@@ -1873,15 +1877,19 @@
     },
     {
       "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[completion]",
-      "seconds": 90.17,
+      "seconds": 90.345,
       "reference_seconds": 90.17,
-      "rerun_seconds": 90.17
+      "rerun_seconds": 90.345,
+      "previous_rerun_seconds": 90.17,
+      "source": "local-vector-load-done"
     },
     {
       "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[early_completion]",
-      "seconds": 56.2,
+      "seconds": 78.546,
       "reference_seconds": 56.2,
-      "rerun_seconds": 46.96
+      "rerun_seconds": 78.546,
+      "previous_rerun_seconds": 46.96,
+      "source": "local-vector-load-done"
     },
     {
       "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[memory_raw]",

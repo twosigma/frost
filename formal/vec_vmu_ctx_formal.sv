@@ -1436,7 +1436,8 @@ module vec_vmu_ctx_formal #(
         c_fast_release : cover (dut_xw_en && !dut_ctx_load_kept[dut.xw_ctx_q]);
         c_fast_reuse : cover (accept && dut.ctx_done_q[dut.alloc_ctx]);
         c_fast_wait :
-        cover ((&dut.ctx_drained) && !dut.ctx_store_q[1] && !dut.ctx_load_report_q[1]);
+        cover (dut.ctx_done_q[0] && dut.ctx_drained[1] && !dut.ctx_store_q[1] &&
+               !dut.ctx_load_report_q[1]);
       end
     end
   end

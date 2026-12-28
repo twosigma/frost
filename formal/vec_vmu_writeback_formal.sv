@@ -119,7 +119,7 @@ module vec_vmu_writeback_formal #(
   // A buffered result goes first. Break a tie by lower request ID.
   // A result consumes one slot in the aligner. The write is registered
   // once more before the byte enables reach the register file.
-  logic [1:0] aligning, writing, completing, report;
+  logic [1:0] aligning, writing, report;
   wire [1:0] eligible = ~held & ~selected & {(!shared || written[0]), 1'b1};
   wire [1:0] queued = returned & eligible;
   wire [1:0] older = queued == 2'b11 ? (ids[0] < ids[1] ? 2'b01 : 2'b10) : queued;
@@ -136,7 +136,7 @@ module vec_vmu_writeback_formal #(
       until0 <= 4'd5 + 4'(release0);
       until1 <= 4'd5 + 4'(release1);
       {accepts, sends, sent, returned, selected, written, released} <= 0;
-      {aligning, writing, completing, report} <= 0;
+      {aligning, writing, report} <= 0;
     end else begin
       p_status : assert (!fatal && !read_reg && (done == release_vmt));
       if (offer && ready) begin
@@ -159,10 +159,11 @@ module vec_vmu_writeback_formal #(
       end
       selected <= selected | take;
       aligning <= take;
-      writing <= aligning;
-      written <= written | writing;
-      completing <= writing;
-      report <= completing;
+      writing  <= aligning;
+      written  <= written | writing;
+      // A retired load enters done on the last write edge. Report
+      // the VMT index one cycle after the final enabled byte is written.
+      report   <= writing;
       if (cycle >= 7) p_wait : assert (wait_memory == waiting);
       released <= released | report;
       p_date : assert (write_reg == (|writing));

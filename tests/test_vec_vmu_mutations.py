@@ -38,16 +38,16 @@ MUTATIONS = {
     ),
     # Both contexts may complete on one edge, losing one completion.
     "completion": (
-        "assign ctx_enter_done[1] = ctx_drained[1] && !ctx_drained[0];",
-        "assign ctx_enter_done[1] = ctx_drained[1];",
+        "assign ctx_enter_done[1] = ctx_can_retire[1] && !ctx_can_retire[0];",
+        "assign ctx_enter_done[1] = ctx_can_retire[1];",
         # The lost command leaves the unit idle with a stale busy or mask output.
         ("p_idle_empty", "p_store_busy", "p_load_mask"),
     ),
     # A command may complete once its requests are issued, before their
     # responses arrive.
     "early_completion": (
-        "ctx_drained[c] = ctx_live_q[c] && !ctx_issuing_q[c] && !ctx_slot_busy[c] && !ctx_wb_busy[c];",
-        "ctx_drained[c] = ctx_live_q[c] && !ctx_issuing_q[c] && !ctx_wb_busy[c];",
+        "ctx_can_retire[c] = ctx_live_q[c] && !ctx_issuing_q[c] && !ctx_slot_busy[c] &&",
+        "ctx_can_retire[c] = ctx_live_q[c] && !ctx_issuing_q[c] &&",
         ("p_done_drained",),
     ),
     # A later load may read a sector a posted store has not finished writing.

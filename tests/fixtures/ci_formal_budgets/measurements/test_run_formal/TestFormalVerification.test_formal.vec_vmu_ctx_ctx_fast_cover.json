@@ -26,6 +26,12 @@
         "seconds": 856.865,
         "source": "local-formal-cpu",
         "memory_peak_bytes": 3373830144
+      },
+      {
+        "seconds": 480.63,
+        "source": "local-vector-load-done",
+        "memory_peak_bytes": 863977472,
+        "memory_source": "local-vector-load-done"
       }
     ]
   }

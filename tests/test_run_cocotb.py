@@ -6587,6 +6587,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"reordered line-client responses, PMU handshake timing and stall priority, "
                 f"drain after a single arithmetic commit, whole moves, mixed-width chains, "
                 f"packed source reservations during loads, "
+                f"store and load completion collisions, context reuse, "
                 f"continuous integer issue, ordered integer writes and saturation across "
                 f"configuration changes, reset during execution, whole moves and arithmetic "
                 f"at every active restart index, full-length mask counts and scalar extraction, "

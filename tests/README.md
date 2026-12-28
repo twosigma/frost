@@ -6006,12 +6006,14 @@ runs the default. These selectors cover the option at VLEN 128, 256 and 512:
 
 Three tests read the setting from the design and check in which cycle a waiting
 instruction starts. `memory_hazards` does so for an FP instruction behind a
-single load. `test_load_drains_with_store` lets a load and a store finish in
-the same cycle, so the load completes after the store. With the option on, the
+single load. `test_load_drains_with_store` makes a load and a store request
+completion on the same edge. The store wins. With the option on, the
 waiting add must still issue in the cycle after the load's last register write.
 `test_load_reuses_released_register` puts a second load of the same register
-behind that load. With the option on, it must start while the first load has
-yet to complete.
+behind that load. With the option on, the replacement must start one cycle
+after the first load writes, while the store reports completion and the
+first load is still live. The stimulus leaves the older posted-store record
+occupied and times the other store's last reply to hit the collision.
 
 ### Vector profile checks
 
@@ -8748,9 +8750,9 @@ shard checks require each unit bench to appear once.
 | --- | ---: | ---: | ---: | --- |
 | Unit Tests A | 4 | 77 | 2,426 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
-| Unit Tests C | 4 | 16 | 2,504 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
+| Unit Tests C | 4 | 16 | 2,551 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 68 | 2,406 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
-| Unit Tests E | 4 | 45 | 3,369 | Includes `dmmu_pa56`, tile and matrix tests |
+| Unit Tests E | 4 | 45 | 3,381 | Includes `dmmu_pa56`, tile and matrix tests |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,410 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
 | Unit Tests H | 4 | 128 | 2,467 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
