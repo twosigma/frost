@@ -5773,7 +5773,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fixed_owner.sby",
-        "Check the queued integer handoff condition at the live executor inputs",
+        "Require and prove the queued integer handoff assertion at the live executor inputs",
         tasks=("v128_prove", "v256_prove", "v512_prove"),
     ),
     FormalTarget(
