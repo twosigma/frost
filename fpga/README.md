@@ -756,8 +756,9 @@ vector configuration and applicable clock to enable these checks on
 VCU118 or at another X3 clock. A mismatched explicit reference is an error.
 
 A successful complete run writes `sw/apps/coremark/coremark-results-BOARD.json`,
-where `BOARD` is the loader target. It prints the ten-row summary and
-the full table of thirteen pairs in Markdown, sorted by performance score.
+where `BOARD` is the loader target. It prints two Markdown tables, each
+listing all thirteen builds in descending order of performance score. The
+first shows CoreMark/MHz. The second also shows validation throughput.
 `--coremark-json PATH` selects the output location.
 
 A subset or failed run that reaches the summary writes the sibling
@@ -859,10 +860,10 @@ and passing bus skew on both boards. X3 also requires the expected clocks,
 internal timing coverage and all expected skew constraints. The X3 CPU
 datapath has no false-path or multicycle exceptions.
 
-The VCU118 constraints do not yet define the JTAG debug clock or constrain
-every endpoint. On VCU118, failures of the clock, internal coverage and
-skew coverage checks produce warnings. The internal coverage warning lists
-missing results and every check with a nonzero count.
+The VCU118 constraints define `cpu_dtm_tck` on both debug BSCAN pins.
+On VCU118, failures of the CPU clock, internal coverage and skew coverage
+checks produce warnings. The internal coverage warning lists missing results
+and every check with a nonzero count.
 
 A resume checks the required input checkpoint and its ancestry before moving
 the current image. On X3 it checks the clock, DDR map, fetch capacity, vector
