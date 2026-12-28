@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -477,7 +478,7 @@ def test_tier1_matrix_selects_strict_scalar_and_full_ddr_rows() -> None:
         assert row["profile_env"] == {"FROST_SAIL_RISCV_SIM": "cheri_sail_riscv_sim"}
     for row in sec_scalar["tier1_testrig_matrix"]["include"]:
         assert row["profile_env"] == {"FROST_SAIL_RISCV_SIM": "cheri_sail_riscv_sim"}
-        assert "sail_config" not in row
+        assert row["sail_config"] == scalar_profile.sail_config
 
     # Step 2 (supports_vector=True): promotes RVA23 privilege properties row & tests.
     stage2 = _synthetic_stage1_profiles(supports_vector=True)
@@ -620,11 +621,14 @@ def test_tier3_unit_filter_rewriting_retains_all_scalar_unit_tests() -> None:
     assert len(t3["tier3_testrig_matrix"]["include"]) == len(
         list(expand_matrix(jobs["test-testrig"]["strategy"]["matrix"]))
     )
-    assert all("sail_config" not in r for r in t3["tier3_testrig_matrix"]["include"])
+    assert all(
+        r["sail_config"] == ci_config.DEFAULT_SAIL_CONFIG
+        for r in t3["tier3_testrig_matrix"]["include"]
+    )
     assert len(t3["tier2_weekly_matrix"]["include"]) == 1
     t2_weekly_row = t3["tier2_weekly_matrix"]["include"][0]
     assert t2_weekly_row["slang_defines"] == "FROST_RVY FROST_RVY_PURECAP"
-    assert "sail_config" not in t2_weekly_row
+    assert t2_weekly_row["sail_config"] == ci_config.DEFAULT_SAIL_CONFIG
     for key in (
         "tier3_verilator_matrix",
         "tier3_pa_width_matrix",
@@ -1226,3 +1230,42 @@ def test_real_program_lookups_leave_all_tier_selections_intact(
     assert shared[x3_keys[0]]["config"]["SIM_FAST_MAINT"] == "0"
     for key, model in push.items():
         assert (sweep | shared)[key] == model
+
+
+def test_profile_costs_follow_selected_shards(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Charge each selected row once and reject stale budget entries."""
+    for attribute, data in (
+        ("REAL_PROGRAM_BUDGET_FILE", {"shard_planned_seconds": {"ddr": {"A": 42}}}),
+        ("UNIT_BUDGET_FILE", {"shard_planned_seconds": {"Unit Tests A": 60}}),
+        (
+            "HOSTED_SECONDS_FILE",
+            {"cocotb": {"bram": {"Unit Tests A": 26}, "ddr": {"A": 17}}},
+        ),
+    ):
+        path = tmp_path / attribute
+        path.write_text(json.dumps(data))
+        monkeypatch.setattr(ci_verilator, attribute, path)
+    unit = {
+        "config_profile": "a",
+        "mem_config": "bram",
+        "shard": {"name": "Unit Tests A"},
+    }
+    program = {
+        "config_profile": "a",
+        "mem_config": "ddr",
+        "shard": {"name": "Real Programs (A)"},
+    }
+    assert ci_verilator.profile_job_costs(
+        [unit, program, {**program, "config_profile": "b"}]
+    ) == {
+        "a": {"jobs": 2, "planned_seconds": 102, "hosted_seconds": 43},
+        "b": {"jobs": 1, "planned_seconds": 42, "hosted_seconds": 17},
+    }
+    with pytest.raises(ValueError, match="duplicate profile job"):
+        ci_verilator.profile_job_costs([program, program])
+    with pytest.raises(ValueError, match="missing profile job cost"):
+        ci_verilator.profile_job_costs(
+            [{**program, "shard": {"name": "Real Programs (B)"}}]
+        )

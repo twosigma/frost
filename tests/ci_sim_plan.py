@@ -26,6 +26,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from typing import Any
 
 from _pytest.mark.expression import Expression
@@ -49,7 +50,13 @@ from ci_sim_models import (
     settings,
 )
 from ci_sim_reuse import Checkout, KeyMaker, SimulationJob, main_plan, push_context
-from ci_verilator import aperture_matrix, job_matrix, tier1_matrix, tier3_matrix
+from ci_verilator import (
+    aperture_matrix,
+    job_matrix,
+    profile_job_costs,
+    tier1_matrix,
+    tier3_matrix,
+)
 from native_benchmark_runner import (
     native_model_key,
     native_model_spec,
@@ -1303,6 +1310,7 @@ def plan_secondary(
             "verilator_extra_args": t1_extra,
             "profile_env": t1_env,
             "sail_sim": t1_sail,
+            "sail_config": t1.sail_config,
         }
         for shard in (1, 2, 3, 4)
     ]
@@ -1617,6 +1625,7 @@ def plan_tier3(
                     "verilator_extra_args": extra,
                     "profile_env": p_env,
                     "sail_sim": sail,
+                    "sail_config": profile.sail_config,
                 }
             )
             env = {
@@ -1667,6 +1676,7 @@ def plan_tier3(
             "profile_env": dict(profile.env),
             "software_abi": profile.software_abi,
             "sail_sim": dict(profile.env).get("FROST_SAIL_RISCV_SIM", ""),
+            "sail_config": profile.sail_config,
         }
         for profile in purecap_profiles
     ]
@@ -1689,6 +1699,16 @@ def plan_tier3(
         ),
         "tier3_profiles": {"include": profile_rows} if profile_rows else {},
     }
+
+
+def _report_job_costs(matrix: dict[str, Any]) -> None:
+    """Keep diagnostics separate from the workflow's key=value output."""
+    if rows := matrix.get("include"):
+        print(
+            "Ordinary simulation estimates (whole shards, alternative totals):",
+            json.dumps(profile_job_costs(rows), sort_keys=True),
+            file=sys.stderr,
+        )
 
 
 def _emit_github_outputs(values: Iterable[tuple[str, Any]]) -> None:
@@ -1756,6 +1776,7 @@ if __name__ == "__main__":
         planned_secondary = plan_secondary(
             image_root=args.image_root, max_builders=max_builders
         )
+        _report_job_costs(planned_secondary["tier1_verilator_matrix"])
         _emit_github_outputs(planned_secondary.items())
     elif args.tier3:
         planned_tier3 = plan_tier3(
@@ -1764,6 +1785,7 @@ if __name__ == "__main__":
             image_root=args.image_root,
             max_builders=max_builders,
         )
+        _report_job_costs(planned_tier3["tier3_verilator_matrix"])
         _emit_github_outputs(planned_tier3.items())
     else:
         if args.full is None:

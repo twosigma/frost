@@ -9992,9 +9992,8 @@ coverage across every architecture:
   `tests/ci_sim_plan.py --secondary --image-root /workspace` plans the scalar
   DDR program matrix (`29` strictly scalar rows when `supports_vector=False`,
   `30` when `supports_vector=True`, plain without coverage), four scalar
-  TestRIG shards (using the profile's `FROST_SAIL_RISCV_SIM` override if set;
-  custom `sail_config` paths fail closed in `validate_profiles()` until
-  `tests/test_testrig.py` wires per-profile Sail config files), optional
+  TestRIG shards (using the profile's `sail_config` base JSON and optional
+  `FROST_SAIL_RISCV_SIM` executable), optional
   config-specific unit benches (`tier1_unit_mark`), and scoped simulator
   artifacts (`sim-t1-<profile>-<key>`). Every secondary and weekly job exports
   the profile's `profile_env` via `tests/ci_config.py write-env` so build and
@@ -10044,10 +10043,27 @@ coverage across every architecture:
   `supports_vector=True`), riscv-tests/benchmarks/torture, scalar TestRIG, and
   profile-scoped coverage (`coverage-tier3-<profile>-*`).
 
+The secondary and weekly planners report ordinary simulation costs per
+selected profile on standard error. Planned seconds and hosted seconds
+are separate estimates from the default profile's job fixtures. Each
+filtered unit row counts as a whole shard. These sums exclude simulator
+builders, TestRIG, purecap elaboration and other jobs.
+
+Secondary and weekly TestRIG jobs run `tests/ci_testrig.py`. Use the same
+entry point for local profile runs and set `FROST_CI_PROFILE`. Standalone
+`tests/test_testrig.py` keeps the default configuration. The profiled
+entry point resolves the registered base JSON in `verif/testrig/` before
+applying the vector, WFI and platform overlays and setting DDR capacity.
+The workflow passes `FROST_SAIL_CONFIG` from the matrix. A mismatch with
+the registered file fails, as does a missing file. This setting belongs to
+the workflow and cannot be supplied through `profile.env`. The secondary
+identity key includes the base file's contents, path, ABI and vector
+support. The JSON does not change the compiled simulator key.
+
 #### Activating additional configurations
 
 1. **Step 1 (initial secondary and purecap activation):** Set `enabled=True`
-   and supply the profile's `verilator_extra_args`, `slang_defines`, and any
+   and supply the profile's `verilator_extra_args`, `slang_defines`, `sail_config` and any
    `FROST_SAIL_RISCV_SIM` override in `tests/ci_config.py`. Register any
    configuration-specific formal proofs in `FORMAL_TARGETS` with explicit
    defines/parameters inside each `.sby` `[script]` section and
@@ -10057,7 +10073,8 @@ coverage across every architecture:
    include vector-enabled DDR rows, vector unit tests in Tier 3, and `Zfa_H`.
 3. **Step 3 (promoting the secondary profile to Tier 0):** Swap `tier=0` and
    `tier=1` (and their `verilator_extra_args`) in `tests/ci_config.py` once the
-   RTL default changes.
+   RTL default changes. Save the old Sail settings for the demoted profile and
+   put the promoted settings in `sail_frost.json`.
 
 ## Integrated Matrix Extension (`Zvvm` 0.9.0) checks
 

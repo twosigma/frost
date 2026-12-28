@@ -1226,12 +1226,43 @@ def row_uses_vector(row: dict[str, Any]) -> bool:
     return any(test_uses_vector(TEST_REGISTRY[name]) for name in registry_tests(row))
 
 
+def profile_job_costs(rows: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Estimate ordinary simulation costs by profile, in whole-shard seconds.
+
+    These are two alternative estimates. Filtered unit rows are charged the
+    whole shard. Neither estimate includes producers, TestRIG or other jobs.
+    """
+    hosted = json.loads(HOSTED_SECONDS_FILE.read_text())["cocotb"]
+    programs = json.loads(REAL_PROGRAM_BUDGET_FILE.read_text())["shard_planned_seconds"]
+    units = json.loads(UNIT_BUDGET_FILE.read_text())["shard_planned_seconds"]
+    totals: dict[str, dict[str, int]] = {}
+    seen = set()
+    for row in rows:
+        profile, tier = row["config_profile"], row["mem_config"]
+        name = row["shard"]["name"]
+        label = (profile, tier, name)
+        if label in seen:
+            raise ValueError(f"duplicate profile job {label}")
+        seen.add(label)
+        short = name.removeprefix("Real Programs (").removesuffix(")")
+        planned = units if name.startswith("Unit Tests ") else programs[tier]
+        if short not in planned or short not in hosted[tier]:
+            raise ValueError(f"missing profile job cost for {label}")
+        total = totals.setdefault(
+            profile, {"jobs": 0, "planned_seconds": 0, "hosted_seconds": 0}
+        )
+        total["jobs"] += 1
+        total["planned_seconds"] += planned[short]
+        total["hosted_seconds"] += hosted[tier][short]
+    return totals
+
+
 def tier1_matrix(profile: ConfigProfile) -> dict[str, list[dict[str, Any]]]:
     """Select the Tier-1 scalar DDR program rows for a secondary profile.
 
     Drops dedicated vector-named DDR rows unconditionally, strips coverage and
     calibration metadata, excludes rows with any vector test when
-    ``not profile.supports_vector`` (29 rows when False, 30 when True), and
+    ``not profile.supports_vector`` and
     preserves longest-first ordering from ``job_matrix``.
     """
     excluded_shards = set(profile.tier1_exclude_shards)
