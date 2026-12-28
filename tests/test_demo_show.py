@@ -21,6 +21,7 @@ display and require a complete frame and final measurements for both programs,
 including when no picture can be drawn.
 """
 
+import ast
 import base64
 import binascii
 import fcntl
@@ -94,8 +95,30 @@ def _demo_build_copies(dockerfile: Path) -> list[tuple[Path, Path]]:
     return copies
 
 
-def test_demo_docker_stages_external_filelist_inputs() -> None:
-    """Every non-RTL filelist input must reach its expected path in the image."""
+def _repository_imports(script: Path) -> set[Path]:
+    """Return a script and every repository module it imports, at any depth."""
+    found = {script}
+    pending = [script]
+    while pending:
+        current = pending.pop()
+        names: set[str] = set()
+        for node in ast.walk(ast.parse(current.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                names.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names.add(node.module)
+                names.update(f"{node.module}.{alias.name}" for alias in node.names)
+        for name in names:
+            relative = Path(*name.split(".")).with_suffix(".py")
+            for source in (current.parent / relative, REPO_ROOT / relative):
+                if source.is_file() and source not in found:
+                    found.add(source)
+                    pending.append(source)
+    return found
+
+
+def test_demo_docker_stages_external_inputs() -> None:
+    """The image needs every non-RTL filelist input and build script module."""
     dockerfile = REPO_ROOT / "demo/Dockerfile"
     copies = _demo_build_copies(dockerfile)
     rules = []
@@ -109,11 +132,14 @@ def test_demo_docker_stages_external_filelist_inputs() -> None:
         matches = {REPO_ROOT} if pattern == "**" else set(REPO_ROOT.glob(pattern))
         rules.append((matches, include))
 
-    for source in sorted(set(_filelist_inputs(REPO_ROOT / "hw/rtl/frost.f", set()))):
+    modules = _repository_imports(REPO_ROOT / "sw/apps/compile_app.py")
+    assert REPO_ROOT / "fpga/common/zvvm.py" in modules
+    inputs = set(_filelist_inputs(REPO_ROOT / "hw/rtl/frost.f", set())) | modules
+    for source in sorted(inputs):
         relative = source.relative_to(REPO_ROOT)
         if relative.is_relative_to("hw/rtl"):
             continue
-        assert source.exists(), f"Missing filelist input {relative}"
+        assert source.exists(), f"Missing build input {relative}"
         source_and_parents = {source, *source.parents}
         # Docker applies the last matching rule for the file or an ancestor.
         assert next(

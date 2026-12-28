@@ -25,6 +25,8 @@ prep -top vec_unit -flatten
 memory_map -keepdc
 opt -fast -keepdc -purge
 select -assert-min 1 t:$check r:FLAVOR=assert %i
+# The other queue invariants remain even when the executor handoff check is missing.
+select -assert-count 1 t:$check r:FLAVOR=assert %i c:*p_fixed_owner_legal_handoff %i
 select -assert-count 0 t:$check r:FLAVOR=assume %i
 select -assert-count 0 t:$check r:FLAVOR=cover %i
 

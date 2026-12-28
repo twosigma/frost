@@ -533,15 +533,14 @@ def _calibration_config() -> tuple[dict[str, Any], Any]:
 
 
 def test_scalar_replay_matches_elaborated_cpu(tmp_path: Path) -> None:
-    """Compare BRAM replay to the normal-memory hart and its resolved children."""
+    """Follow the BRAM platform's settings through its resolved CPU instances."""
     _, config = _calibration_config()
-    # Enable normal-memory caching at the harness boundary.
     # The hart overrides the CPU's decoded depth. Check the standalone
     # default separately so that divergence at either interface is visible.
     top = tmp_path / "replay_top.sv"
     top.write_text(
         "module replay_top;\n"
-        "  frost_hart #(.CACHE_NORMAL_MEMORY(1'b1)) hart();\n"
+        "  platform_top #(.ENABLE_CACHED_TIER(0), .USE_BEHAVIORAL_DDR(0)) platform();\n"
         "  cpu_ooo standalone();\n"
         "endmodule\n"
     )
@@ -558,7 +557,7 @@ def test_scalar_replay_matches_elaborated_cpu(tmp_path: Path) -> None:
                 "--Mdir",
                 str(tmp_path),
                 "-f",
-                str(REPO_ROOT / "hw/rtl/cpu_top/cpu_top.f"),
+                str(REPO_ROOT / "hw/rtl/frost.f"),
                 str(top),
             ],
             cwd=tmp_path,
@@ -609,7 +608,10 @@ def test_scalar_replay_matches_elaborated_cpu(tmp_path: Path) -> None:
             and re.fullmatch(rf"{port}(_[0-9]+)?", node["name"])
         )
 
-    hart = cell(root, "hart")
+    platform = cell(root, "platform")
+    check(platform, CACHE_NORMAL_MEMORY=config.cache_normal_memory)
+    tile = cell(platform, "cpu")
+    hart = cell(tile, "hart")
     cpu = cell(hart, "cpu_inst")
     wrapper = cell(cpu, "u_tomasulo")
     check(
