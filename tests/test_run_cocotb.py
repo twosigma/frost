@@ -11521,6 +11521,7 @@ TEST_REGISTRY["memory_cdc_late_alias_core_reset"] = replace(
         "alias_store/reset=none",
         "alias_store/reset=active",
         "alias_store/reset=queued",
+        "alias_store/reset=queued_during",
         "stalled_ddr_ar_no_reset",
         "stalled_ddr_ar_long_reset",
     ),

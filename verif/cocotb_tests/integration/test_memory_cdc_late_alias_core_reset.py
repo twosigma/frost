@@ -43,7 +43,7 @@ BYTE = 0xA5
 STORED = 0x39
 NEIGHBOR = 0xD2
 MARKER = 0x400
-ResetPoint = Literal["none", "queued", "active"]
+ResetPoint = Literal["none", "queued", "queued_during", "active"]
 
 
 def _store_program() -> list[tuple[int, int]]:
@@ -87,14 +87,17 @@ async def _crossing(
     channel = "aw" if write else "ar"
     # Let the CPU push settle before pulsing reset while the request is queued.
     await Timer(1, unit="ps")
-    if reset == "queued":
+    queued = reset in ("queued", "queued_during")
+    held = reset == "queued"
+    if queued:
         # Let the CPU's local release chain advance before the SoC clock
         # carries the request across. The paired reset still holds the CPU
         # until the SoC runs again. The request reaches the slave before the
-        # core resets release, so hold the slave's local port busy until they
-        # do: the request is still queued at release.
+        # core resets release. Hold the local port busy for the case that
+        # starts the alias after release.
         soc_clock.stop()
-        soc.bus_slave.local_busy_q.value = 1
+        if held:
+            soc.bus_slave.local_busy_q.value = 1
         dut.i_rst.value = 1
         # The CPU reset is registered behind two synchronizer stages: it rises
         # on the third CPU edge and the AXI master samples it on the fourth.
@@ -111,7 +114,6 @@ async def _crossing(
     accepted = False
     data_accepted = False
     launched = False
-    held = reset == "queued"
     for edge in range(1, 33):
         await RisingEdge(dut.i_clk)
         assert not int(soc.soc_axi_rst.value)
@@ -135,11 +137,11 @@ async def _crossing(
         if transfer is not None:
             assert not accepted and transfer == (32, ALIAS)
             # A queued request crosses into the slave with both resets held.
-            assert core_resets == ((1, 1) if reset == "queued" else (0, 0))
-            assert stale == (reset == "queued")
+            assert core_resets == ((1, 1) if queued else (0, 0))
+            assert stale == queued
             accepted = True
         if write and int(soc.mem_wvalid.value) and int(soc.mem_wready.value):
-            assert not data_accepted and core_resets[0] == (reset == "queued")
+            assert not data_accepted and core_resets[0] == queued
             assert (
                 int(soc.mem_wstrb.value) == 1
                 and int(soc.mem_wdata.value) & 0xFF == STORED
@@ -147,16 +149,22 @@ async def _crossing(
             data_accepted = True
         if int(tier.alias_start.value):
             assert data_accepted == write
-            assert accepted and not launched and not int(soc.rst_core.value)
+            assert accepted and not launched
+            assert core_resets[0] == (reset == "queued_during")
             assert (
                 int(soc.local_addr.value) == ALIAS
                 and int(soc.local_write.value) == write
             )
-            assert stale == (reset == "queued")
+            assert stale == queued
             launched = True
         if int(tier.alias_wait.value):
-            assert launched and not int(tier.alias_aborted_q.value)
-            assert stale == (reset == "queued")
+            assert launched and stale == queued
+            if reset == "queued_during":
+                assert int(tier.alias_aborted_q.value) and int(soc.alias_done.value), (
+                    "queued alias launched under reset did not abort"
+                )
+                return
+            assert not int(tier.alias_aborted_q.value)
             if reset == "active":
                 await Timer(1, unit="ps")
                 dut.i_rst.value = 1
@@ -175,7 +183,7 @@ async def _crossing(
             assert accepted and not launched
             soc.bus_slave.local_busy_q.value = 0
             held = False
-        if reset == "queued" and edge <= 3:
+        if queued and edge <= 3:
             await Timer(1, unit="ps")
             # The SoC reset rises on the third SoC edge after the restart.
             assert int(soc.rst_core.value) == (edge == 3), edge
@@ -357,14 +365,22 @@ async def memory_cdc_late_alias_core_reset(dut: Any) -> None:
 
 
 @cocotb.test(timeout_time=20, timeout_unit="us")
-@cocotb.parametrize(reset=["none", "active", "queued"])
+@cocotb.parametrize(
+    reset=[
+        "none",
+        "active",
+        "queued",
+        cocotb.Param("queued_during", name="queued_during"),
+    ]
+)
 async def alias_store(dut: Any, reset: ResetPoint) -> None:
     """Check a cold byte store and a live readback with no second store."""
     ram, soc_clock = await _push_alias(dut, reset, write=True)
     fabric = dut.cpu.cluster_memory.memory_fabric
     master = fabric.master
     crossing = cocotb.start_soon(_crossing(dut, reset, soc_clock, write=True))
-    expected = (NEIGHBOR << 8) | (BYTE if reset == "active" else STORED)
+    aborted = reset in ("active", "queued_during")
+    expected = (NEIGHBOR << 8) | (BYTE if aborted else STORED)
     coherent: list[str] = []
     b_seen = False
     boot_id = None
@@ -449,14 +465,13 @@ async def alias_store(dut: Any, reset: ResetPoint) -> None:
                 marker_seen = True
             if publish == "load":
                 assert data == expected
-                assert coherent == (
-                    ["read"] if reset == "active" else ["write", "read"]
-                )
+                assert coherent == (["read"] if aborted else ["write", "read"])
                 assert not ram.violations and not ram.writes
                 assert [addr for _, addr, *_ in ram.reads] == {
                     "none": [0x1000, 0],
                     "active": [0x1000, 0x1000, 0],
                     "queued": [0x1000, 0, 0x1000],
+                    "queued_during": [0x1000, 0x1000, 0],
                 }[reset]
                 await crossing
                 return

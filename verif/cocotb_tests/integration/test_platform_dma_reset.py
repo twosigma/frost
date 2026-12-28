@@ -377,7 +377,7 @@ async def independent_ddr_pulse(dut: Any, write: bool) -> None:
     write=[False, True], pulse_ps=[10000, 1] if CPU_PERIOD_PS else [10000, 2]
 )
 async def reset_at_response(dut: Any, write: bool, pulse_ps: int) -> None:
-    """Cancel a due coherent reply and reuse its ID and credit after release."""
+    """Reset while a coherent reply is due, then reuse its ID and credit."""
     core_clk = dut.i_cpu_clk if CPU_PERIOD_PS else dut.i_clk
     init = CacheInitMonitor(dut, core_clk)
     bridge = dut.soc.gen_cached_tier.dma_bridge

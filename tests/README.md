@@ -7715,9 +7715,9 @@ The [original queued-read trace](fixtures/memory_cdc_late_alias_core_reset_trace
 shows how the boot fetch once blocked the cold fill. The queued read and
 store pulse CPU reset after pushing the request into the crossing, with
 the SoC clock paused. When it restarts, the request reaches the slave
-while both core resets are held. The SoC would abort an alias that starts
-then, so the test holds the slave's local port busy until the resets
-release. The SoC clears the abort before starting the alias. The read test
+while both core resets are held. The queued-at-release cases hold the
+slave's local port busy until the resets release. The SoC clears the
+abort before starting the alias. The read test
 requires a DDR fill and its `0xa5` data while ID 32 is stale. The master
 must discard the old alias reply before issuing the reboot fetch. The new
 hart must repeat the page walk and receive `0xa5` from the resident line
@@ -7743,9 +7743,12 @@ target byte and its unchanged neighbor (`0xd2`). With no reset the
 store must complete normally. Reset at the start of state 6
 aborts the store before it reaches the coherent ingress, leaving `0xa5`.
 With AW and W still queued at reset, the home must fill the line and
-merge the byte once. Only the old B response can retire stale ID 32.
-The test checks that the master discards it, the rebooted hart issues
-no write and its load returns `0xd239` without another fill of that line.
+merge the byte once if the alias starts after release. Only the old B
+response can retire stale ID 32. The test checks that the master discards
+it, the rebooted hart issues no write and its load returns `0xd239`
+without another fill of that line. A separate case lets the queued store
+start while the SoC's core reset is asserted. It requires an aborted B,
+no coherent write and a rebooted read of the original `0xd2a5`.
 
 `./scripts/frost.py cocotb memory_late_alias_core_reset` runs cold loads
 and byte stores through the DDR alias with an external DDR model and a
