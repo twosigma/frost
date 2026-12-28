@@ -1,6 +1,20 @@
 [tasks]
-bmc queue_source
-prove_queue_source queue_source
+bmc queue_checks lemmas
+bmc_drain queue_checks queue_plain
+prove_queue_source queue_checks queue_plain
+prove_walk_requests queue_checks lemmas
+bmc_queue_ports queue_checks lemmas
+prove_queue_inputs queue_checks lemmas
+bmc_pair_geometry queue_checks lemmas
+prove_queue_layout queue_checks lemmas queue_step
+prove_parcel_owners queue_checks lemmas queue_step
+prove_parcel_successors queue_checks lemmas queue_step
+prove_queue_link_state queue_checks lemmas queue_step
+prove_walk_queue_reset queue_checks lemmas queue_step
+prove_walk_queue_state queue_checks lemmas
+prove_pair_owner queue_checks lemmas
+prove_target_links queue_checks lemmas
+bmc_pair_target queue_checks lemmas
 continuity
 cover
 width_prove width
@@ -28,12 +42,49 @@ tage_start_cover: depth 6
 prove_queue_source: timeout 1320
 prove_queue_source: mode prove
 prove_queue_source: aigsmt boolector
-bmc: timeout 1920
-continuity: timeout 1620
+bmc: timeout 180
+bmc_drain: timeout 1380
+prove_walk_requests: timeout 60
+bmc_queue_ports: timeout 120
+prove_queue_inputs: timeout 60
+bmc_pair_geometry: timeout 180
+prove_queue_layout: timeout 120
+prove_parcel_owners: timeout 300
+prove_parcel_successors: timeout 180
+prove_queue_link_state: timeout 60
+prove_walk_queue_reset: timeout 60
+prove_walk_queue_state: timeout 60
+prove_pair_owner: timeout 60
+prove_target_links: timeout 60
+bmc_pair_target: timeout 60
+continuity: timeout 1860
 cover: timeout 120
 bmc: mode bmc
 bmc: depth 12
 bmc: aigsmt boolector
+bmc_drain: mode bmc
+bmc_drain: depth 12
+bmc_drain: aigsmt boolector
+prove_walk_requests: mode prove
+prove_walk_requests: depth 2
+bmc_queue_ports: mode bmc
+bmc_queue_ports: depth 12
+bmc_queue_ports: aigsmt boolector
+prove_queue_inputs: mode prove
+prove_queue_inputs: depth 2
+bmc_pair_geometry: mode bmc
+bmc_pair_geometry: depth 12
+bmc_pair_geometry: aigsmt boolector
+queue_step: mode prove
+queue_step: depth 2
+prove_walk_queue_state: mode prove
+prove_walk_queue_state: depth 2
+prove_pair_owner: mode prove
+prove_pair_owner: depth 2
+prove_target_links: mode prove
+prove_target_links: depth 2
+bmc_pair_target: mode bmc
+bmc_pair_target: depth 1
 continuity: mode bmc
 continuity: depth 8
 continuity: aigsmt boolector
@@ -47,7 +98,17 @@ protect_cover: smtbmc boolector
 tage_start_prove: smtbmc boolector
 tage_start_cover: smtbmc boolector
 cover: smtbmc boolector
-bmc: abc bmc3 -c
+bmc: abc dc2; bmc3 -c
+bmc_drain: abc dc2; bmc3 -c
+prove_walk_requests: smtbmc boolector
+bmc_queue_ports: abc dc2; bmc3 -c
+prove_queue_inputs: smtbmc boolector
+bmc_pair_geometry: abc dc2; bmc3 -c
+queue_step: smtbmc boolector
+prove_walk_queue_state: smtbmc boolector
+prove_pair_owner: smtbmc boolector
+prove_target_links: smtbmc boolector
+bmc_pair_target: smtbmc boolector
 continuity: abc bmc3 -c
 prove_queue_source: abc pdr
 
@@ -56,7 +117,8 @@ cover: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS
 width: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_FETCH_WIDTH_PROOF riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
 protect: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_ENTRY_PROTECT_COVER riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
 tage_start: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_TAGE_START_PROOF riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
-queue_source: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_WALK_PAST_PROOF -DFETCH_QUEUE_SOURCE_CHECKS riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
+queue_plain: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_WALK_PAST_PROOF -DFETCH_QUEUE_SOURCE_CHECKS riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
+lemmas: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_WALK_PAST_PROOF -DFETCH_QUEUE_SOURCE_CHECKS -DIF_WALK_PAST_LEMMAS riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
 continuity: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_WALK_PAST_PROOF -DIF_CONTINUITY_PROOF riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
 hierarchy -top if_prediction_walk_past_formal
 script free_undefined.ys
@@ -66,9 +128,9 @@ setattr -mod -unset keep_hierarchy *
 setundef -undriven -anyseq
 prep -flatten -top if_prediction_walk_past_formal
 cover: select -assert-count 9 t:$check r:FLAVOR=assert %i
-queue_source: select -assert-count 11 t:$check r:FLAVOR=assert %i
+queue_plain: select -assert-count 11 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
-queue_source: select -assert-count 7 t:$check r:FLAVOR=cover %i
+queue_checks: select -assert-count 7 t:$check r:FLAVOR=cover %i
 continuity: select -assert-count 10 t:$check r:FLAVOR=assert %i
 width: select -assert-count 27 t:$check r:FLAVOR=assert %i
 width: select -assert-count 1 t:$check r:FLAVOR=assume %i
@@ -83,18 +145,112 @@ tage_start: select -assert-count 16 t:$check r:FLAVOR=cover %i
 # solver finishes only with the queue's memories as registers.
 tage_start_prove: memory_map -keepdc
 
-# Establish the queue representation independently, then reuse it for all
-# nine walk-past assertions with their original depth and inputs.
-queue_source: select -assert-count 1 t:$check r:FLAVOR=assume %i
-queue_source: select -set queue_invariant c:p_queue_source_on_use
-queue_source: select -assert-count 1 @queue_invariant t:$check %i r:FLAVOR=assert %i
-prove_queue_source: chformal -assert -remove t:$check r:FLAVOR=assert %i @queue_invariant %d
-bmc: chformal -assert2assume @queue_invariant
-bmc: select -assert-count 2 t:$check r:FLAVOR=assume %i
-bmc: select -set obligations c:u_if_stage.p_false_btb_* c:u_if_stage.p_wp_*
-bmc: select -assert-count 9 @obligations t:$check %i r:FLAVOR=assert %i
-bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i @obligations %d
-queue_source: chformal -cover -remove
+# Partition the nine integration statements at depth 12. Each reused
+# statement is selected by the same name in its producer and consumer.
+queue_checks: select -assert-count 1 t:$check r:FLAVOR=assume %i
+queue_checks: select -set queue_source c:p_queue_source_on_use
+queue_checks: select -assert-count 1 t:$check r:FLAVOR=assert %i @queue_source %i
+queue_checks: select -set original c:u_if_stage.p_false_btb_* c:u_if_stage.p_wp_*
+queue_checks: select -assert-count 9 t:$check r:FLAVOR=assert %i @original %i
+queue_checks: select -set drain c:u_if_stage.p_wp_drain_avail_s1_exact c:u_if_stage.p_wp_drain_avail_s2_exact
+queue_checks: select -assert-count 2 @original @drain %i
+
+lemmas: select -set request c:p_walk_request_kind c:p_walk_collapsed_pc c:p_walk_request_offset c:p_walk_inflight_target c:p_walk_request_target c:p_walk_incoming_target c:p_walk_short_veto c:p_walk_span_kind c:p_walk_taken_count
+lemmas: select -set shape c:p_walk_short_veto c:p_walk_span_kind c:p_walk_taken_count
+lemmas: select -set ports c:p_walk_write_port c:p_walk_meta_even c:p_walk_push_space
+lemmas: select -set inputs c:gen_walk_push*.p_walk_push_parcel c:p_walk_pop_mask c:p_walk_safe_drain
+lemmas: select -set links c:p_walk_latest_target c:gen_walk_meta*.p_walk_link_target
+lemmas: select -set steps c:p_walk_step_layout c:p_walk_step_tag c:p_walk_step_adjacent c:p_walk_step_link c:p_walk_step_reset
+lemmas: select -assert-count 5 t:$check r:FLAVOR=assert %i @steps %i
+lemmas: select -assert-count 1 t:$check r:FLAVOR=assert %i c:p_walk_queue_state %i
+lemmas: select -assert-count 9 t:$check r:FLAVOR=assert %i @request %i
+lemmas: select -assert-count 3 @request @shape %i
+lemmas: select -assert-count 3 t:$check r:FLAVOR=assert %i @ports %i
+lemmas: select -assert-count 6 t:$check r:FLAVOR=assert %i @inputs %i
+lemmas: select -assert-count 9 t:$check r:FLAVOR=assert %i @links %i
+lemmas: select -assert-count 3 t:$check r:FLAVOR=assert %i c:p_walk_pair_geometry c:p_walk_boundary_owner c:p_walk_pair_target %u %u %i
+
+prove_queue_source: select -set goal @queue_source
+bmc_drain: chformal -assert2assume @queue_source
+bmc_drain: select -set goal @drain
+prove_walk_requests: select -set goal @request
+bmc_queue_ports: chformal -assert2assume @queue_source @shape
+bmc_queue_ports: select -set goal @ports
+prove_queue_inputs: chformal -assert2assume @queue_source @shape @drain
+prove_queue_inputs: select -set goal @inputs
+bmc_pair_geometry: chformal -assert2assume @queue_source
+bmc_pair_geometry: select -set goal c:p_walk_pair_geometry
+
+# Prove the reset and step implications with arbitrary queue transactions
+# that satisfy the independently checked interface. Every step implication
+# takes the full invariant as a condition on the preceding state.
+queue_step: select -set queue_inputs w:u_if_stage.f1_push_valid w:u_if_stage.f1_push_count_taken w:u_if_stage.f1_push_count_notaken w:u_if_stage.f1_push_taken w:u_if_stage.f1_start_off_q w:u_if_stage.f1_push_parcels w:u_if_stage.q_drain_hot_p w:u_if_stage.q_drain_hot_np w:u_if_stage.pqueue_flush
+queue_step: select -assert-count 9 @queue_inputs
+queue_step: cutpoint @queue_inputs
+queue_step: chformal -assert2assume @queue_source @inputs c:p_walk_write_port c:p_walk_push_space
+prove_queue_layout: select -set goal c:p_walk_step_layout
+prove_parcel_owners: select -set goal c:p_walk_step_tag
+prove_parcel_successors: select -set goal c:p_walk_step_adjacent
+prove_queue_link_state: select -set goal c:p_walk_step_link
+prove_walk_queue_reset: select -set goal c:p_walk_step_reset
+
+prove_walk_queue_state: chformal -assert2assume @steps
+prove_walk_queue_state: select -set goal c:p_walk_queue_state
+
+prove_pair_owner: chformal -assert2assume @queue_source @shape @inputs c:p_walk_write_port c:p_walk_push_space c:p_walk_queue_state
+prove_pair_owner: select -set goal c:p_walk_boundary_owner
+
+prove_target_links: chformal -assert2assume @shape c:p_walk_write_port c:p_walk_incoming_target
+prove_target_links: select -set goal @links
+
+# Check the output implication on arbitrary current state. The ownership,
+# transport and arrival statements supply all premises for this check.
+bmc_pair_target: chformal -assume -remove
+bmc_pair_target: chformal -assert2assume @links c:p_walk_boundary_owner c:p_walk_pair_geometry c:p_walk_meta_even c:p_walk_incoming_target
+bmc_pair_target: select -set goal c:p_walk_pair_target
+
+bmc: chformal -assert2assume @queue_source c:p_walk_pair_target
+bmc: select -set goal @original @drain %d
+
+queue_checks: chformal -assert -remove t:$check r:FLAVOR=assert %i @goal %d
+queue_checks: chformal -cover -remove
+queue_step: memory_map -keepdc
+queue_step: opt_clean
+prove_walk_queue_state: memory_map -keepdc
+prove_walk_queue_state: opt_clean
+bmc_pair_target: memory_map -keepdc
+bmc_pair_target: opt_clean
+bmc_pair_target: select -set regs t:$dff t:$dffe t:$adff t:$adffe t:$sdff t:$sdffe t:$ff
+bmc_pair_target: select -assert-min 1 @regs
+bmc_pair_target: cutpoint @regs
+bmc_pair_target: select -assert-none t:*ff* t:*FF* t:*latch*
+bmc_pair_target: setattr -unset init w:*
+bmc_pair_target: opt_clean
+
+prove_queue_source: select -assert-count 1 t:$check r:FLAVOR=assert %i
+prove_queue_source: select -assert-count 1 t:$check r:FLAVOR=assume %i
+bmc_drain: select -assert-count 2 t:$check r:FLAVOR=assert %i
+bmc_drain: select -assert-count 2 t:$check r:FLAVOR=assume %i
+prove_walk_requests: select -assert-count 9 t:$check r:FLAVOR=assert %i
+prove_walk_requests: select -assert-count 1 t:$check r:FLAVOR=assume %i
+bmc_queue_ports: select -assert-count 3 t:$check r:FLAVOR=assert %i
+bmc_queue_ports: select -assert-count 5 t:$check r:FLAVOR=assume %i
+prove_queue_inputs: select -assert-count 6 t:$check r:FLAVOR=assert %i
+prove_queue_inputs: select -assert-count 7 t:$check r:FLAVOR=assume %i
+bmc_pair_geometry: select -assert-count 1 t:$check r:FLAVOR=assert %i
+bmc_pair_geometry: select -assert-count 2 t:$check r:FLAVOR=assume %i
+queue_step: select -assert-count 1 t:$check r:FLAVOR=assert %i
+queue_step: select -assert-count 10 t:$check r:FLAVOR=assume %i
+prove_walk_queue_state: select -assert-count 1 t:$check r:FLAVOR=assert %i
+prove_walk_queue_state: select -assert-count 6 t:$check r:FLAVOR=assume %i
+prove_pair_owner: select -assert-count 1 t:$check r:FLAVOR=assert %i
+prove_pair_owner: select -assert-count 14 t:$check r:FLAVOR=assume %i
+prove_target_links: select -assert-count 9 t:$check r:FLAVOR=assert %i
+prove_target_links: select -assert-count 6 t:$check r:FLAVOR=assume %i
+bmc_pair_target: select -assert-count 1 t:$check r:FLAVOR=assert %i
+bmc_pair_target: select -assert-count 13 t:$check r:FLAVOR=assume %i
+bmc: select -assert-count 7 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 3 t:$check r:FLAVOR=assume %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

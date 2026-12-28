@@ -751,6 +751,281 @@ module if_prediction_walk_past_formal (
   end
 `endif
 
+`ifdef IF_WALK_PAST_LEMMAS
+  // Track the target of the latest accepted non-spanning taken window through
+  // the next F1 request, including a collapsed lead and a retry.
+  logic [XLEN-2:0] walk_previous_target_q;
+  logic walk_has_request;
+  assign walk_has_request = u_if_stage.f1_req_valid_q || u_if_stage.collapsed_armed_q;
+
+  always_ff @(posedge i_clk) begin
+    if (u_if_stage.f1_push_valid && u_if_stage.f1_push_taken) begin
+      walk_previous_target_q <= u_if_stage.f1_push_meta.btb_target_hi;
+    end
+  end
+
+  always_comb begin
+    if (u_if_stage.f_wp_past_valid) begin
+      p_walk_request_kind : assert (!u_if_stage.f1_req_valid_q || !u_if_stage.collapsed_armed_q);
+      if (u_if_stage.collapsed_armed_q) begin
+        p_walk_collapsed_pc : assert (u_if_stage.f1_win_pc == u_if_stage.pc);
+      end
+      if (walk_has_request) begin
+        p_walk_request_offset : assert (u_if_stage.f1_start_off == u_if_stage.f1_win_pc[1]);
+      end
+      if (u_if_stage.f1_req_valid_q && u_if_stage.f1_req_q.btb_taken &&
+          !u_if_stage.f1_req_q.btb_is_span) begin
+        p_walk_inflight_target :
+        assert (!u_if_stage.span_btb_valid_q &&
+                u_if_stage.pc[XLEN-1:1] == u_if_stage.f1_src_btb_target[XLEN-1:1]);
+      end
+      if (u_if_stage.next_is_target_q) begin
+        p_walk_request_target :
+        assert ((walk_has_request ? u_if_stage.f1_win_pc[XLEN-1:1] :
+                                    u_if_stage.pc[XLEN-1:1]) == walk_previous_target_q);
+      end
+      if (!i_reset && !u_if_stage.pqueue_flush && u_if_stage.next_is_target_q &&
+          u_if_stage.f1_push_valid) begin
+        p_walk_incoming_target :
+        assert ({u_if_stage.f1_push_meta.word0_pc, u_if_stage.f1_start_off} ==
+                walk_previous_target_q);
+      end
+
+      // A word-1 prediction in a short request needs a width certificate,
+      // and only a native instruction in the final halfword can span.
+      if (u_if_stage.f1_req_q.short_win &&
+          (u_if_stage.f1_src_btb_pos[1] ||
+           (u_if_stage.f1_src_btb_pos == 2'd1 && !u_if_stage.f1_src_btb_comp))) begin
+        p_walk_short_veto : assert (u_if_stage.f1_req_q.btb_veto || !u_if_stage.f1_req_q.btb_taken);
+      end
+      if (u_if_stage.f1_req_q.btb_taken) begin
+        p_walk_span_kind :
+        assert (u_if_stage.f1_src_btb_is_span ==
+                (u_if_stage.f1_src_btb_pos == 2'd3 && !u_if_stage.f1_src_btb_comp));
+      end
+      if (u_if_stage.f1_push_valid && u_if_stage.f1_push_taken) begin
+        p_walk_taken_count :
+        assert (u_if_stage.f1_push_count > 3'd0 &&
+                u_if_stage.f1_push_count <= u_if_stage.f1_push_count_notaken);
+      end
+    end
+  end
+
+  // The metadata record starts with the two word PCs and the predicted
+  // target. The remaining fields are the RAS checkpoint and predictor data.
+  localparam int unsigned WalkTageBits = riscv_pkg::TageLookupBits +
+      (riscv_pkg::TageHalfwordKey ? riscv_pkg::TageMatchBits : 0);
+  localparam int unsigned WalkMetaBits =
+      2 * (XLEN - 2) + (XLEN - 1) + 2 * riscv_pkg::RasPtrBits + 1 + XLEN + 2 +
+      2 * WalkTageBits +
+      2 * riscv_pkg::IttLookupBits + 2 + 2 * (riscv_pkg::IttAddrBits - 1) +
+      riscv_pkg::TageHistBits + riscv_pkg::BpDirIdxBits - 2 + 6;
+
+  logic [2:0] walk_meta_head, walk_meta_tail;
+  logic [8:0] walk_meta_count_hot;
+  logic [7:0] walk_meta_write;
+  logic [7:0] walk_link_q;
+  logic [7:0] walk_first_half_q;
+  logic [7:0][XLEN-3:0] walk_meta_word;
+  logic [7:0][XLEN-2:0] walk_meta_target;
+  logic walk_bypass_next;
+  assign walk_meta_head = u_if_stage.u_parcel_queue.meta_head_q;
+  assign walk_meta_tail = u_if_stage.u_parcel_queue.meta_tail_q;
+  assign walk_meta_count_hot = u_if_stage.u_parcel_queue.meta_count_hot_q;
+  assign walk_bypass_next = walk_meta_count_hot[0] || walk_meta_count_hot[1];
+
+  // A metadata write after a taken push links adjacent records. A write to
+  // the predecessor clears its link before that physical entry can be reused.
+  for (genvar m = 0; m < 8; m++) begin : gen_walk_meta
+    localparam int unsigned Next = (m + 1) % 8;
+    logic [WalkMetaBits-1:0] record;
+    assign record = u_if_stage.u_parcel_queue.gen_meta_bank[m%2].u_meta_ram.ram[m/2];
+    assign walk_meta_word[m] = record[WalkMetaBits-1-:(XLEN-2)];
+    assign walk_meta_target[m] = record[WalkMetaBits-1-2*(XLEN-2)-:(XLEN-1)];
+    assign walk_meta_write[m] =
+        u_if_stage.u_parcel_queue.meta_we_q[m%2] && walk_meta_tail[2:1] == 2'(m/2);
+    always_ff @(posedge i_clk) begin
+      if (walk_meta_write[m]) walk_first_half_q[m] <= u_if_stage.f1_start_off;
+      if (i_reset || u_if_stage.pqueue_flush || walk_meta_write[m]) begin
+        walk_link_q[m] <= 1'b0;
+      end else if (walk_meta_write[Next]) begin
+        walk_link_q[m] <= u_if_stage.f1_push_valid && u_if_stage.next_is_target_q;
+      end
+    end
+    always_comb begin
+      if (u_if_stage.f_wp_past_valid && walk_link_q[m]) begin
+        p_walk_link_target :
+        assert (walk_meta_target[m] == {walk_meta_word[Next], walk_first_half_q[Next]});
+      end
+    end
+  end
+
+  // Track each parcel's physical metadata owner and whether the parcel
+  // begins its window. The distance from the metadata head advances by one
+  // at an end marker, including when either ring wraps.
+  logic [7:0] walk_meta_taken_q;
+  logic [15:0][2:0] walk_tag_q;
+  logic [15:0] walk_window_first_q;
+  logic [15:0] walk_window_end;
+  logic [15:0] walk_parcel_half;
+  logic [15:0] walk_tag_ok, walk_next_tag_ok;
+  logic [7:0] walk_meta_link_ok;
+  logic walk_meta_layout_ok;
+  logic walk_tail_kind_ok;
+  logic walk_full_port_ok;
+  logic walk_all_tags_ok;
+  logic walk_step_started_q = 1'b0;
+  logic [3:0] walk_count_meta, walk_head_parcel, walk_tail_parcel;
+  logic [4:0] walk_count_parcel;
+  assign walk_count_meta   = u_if_stage.u_parcel_queue.meta_count_q;
+  assign walk_head_parcel  = u_if_stage.u_parcel_queue.head_q;
+  assign walk_tail_parcel  = u_if_stage.u_parcel_queue.tail_q;
+  assign walk_count_parcel = u_if_stage.u_parcel_queue.count_q;
+
+  for (genvar w = 0; w < 8; w++) begin : gen_walk_tagged_meta
+    wire [2:0] position_in_meta = 3'(w) - walk_meta_head;
+    always_ff @(posedge i_clk) begin
+      if (walk_meta_write[w]) walk_meta_taken_q[w] <= u_if_stage.f1_push_taken;
+    end
+    assign walk_meta_link_ok[w] = 4'(position_in_meta) + 4'd1 >= walk_count_meta ||
+        !walk_meta_taken_q[w] || walk_link_q[w];
+  end
+
+  for (genvar r = 0; r < 16; r++) begin : gen_walk_tagged_parcel
+    localparam int unsigned Next = (r + 1) % 16;
+    wire [1:0] write_offset = 2'(r) - walk_tail_parcel[1:0];
+    wire [3:0] parcel_distance = 4'(r) - walk_head_parcel;
+    wire [2:0] meta_distance = walk_tag_q[r] - walk_meta_head;
+    wire [2:0] next_meta_distance = walk_tag_q[Next] - walk_meta_head;
+    wire [FParcelBits:0] record = u_if_stage.u_parcel_queue.ring_q[r%4][r/4];
+    wire raw_comp = record[FParcelBits-16+:2] != 2'b11;
+    wire raw_taken = record[riscv_pkg::PhysAddrBits+2];
+    assign walk_window_end[r]  = record[FParcelBits];
+    assign walk_parcel_half[r] = record[FParcelBits-55];
+    always_ff @(posedge i_clk) begin
+      if (u_if_stage.u_parcel_queue.bank_we[r%4] &&
+          u_if_stage.u_parcel_queue.wr_row_q[r%4] == 2'(r/4)) begin
+        walk_tag_q[r] <= walk_meta_tail;
+        walk_window_first_q[r] <= write_offset == 0;
+      end
+    end
+    assign walk_tag_ok[r] = 5'(parcel_distance) >= walk_count_parcel ||
+        (4'(meta_distance) < walk_count_meta &&
+         (!walk_window_first_q[r] || walk_parcel_half[r] == walk_first_half_q[walk_tag_q[r]]) &&
+         (!raw_taken || walk_meta_taken_q[walk_tag_q[r]] || (!raw_comp && walk_window_end[r])));
+    assign walk_next_tag_ok[r] = 5'(parcel_distance) + 5'd1 >= walk_count_parcel ||
+        (4'(next_meta_distance) == 4'(meta_distance) + 4'(walk_window_end[r]) &&
+         walk_window_first_q[Next] == walk_window_end[r]);
+  end
+
+  assign walk_meta_layout_ok = walk_count_meta <= 4'd8 &&
+      walk_meta_count_hot == (9'd1 << walk_count_meta) &&
+      walk_meta_tail == walk_meta_head + walk_count_meta[2:0] &&
+      (walk_count_parcel == 0) == (walk_count_meta == 0) &&
+      (walk_count_parcel == 0 ||
+       (walk_window_end[walk_tail_parcel - 4'd1] &&
+        walk_tag_q[walk_head_parcel] == walk_meta_head &&
+        walk_tag_q[walk_tail_parcel - 4'd1] == walk_meta_tail - 3'd1));
+  assign walk_tail_kind_ok = walk_count_meta == 0 || !walk_meta_taken_q[walk_meta_tail - 3'd1] ||
+      u_if_stage.next_is_target_q;
+  assign walk_full_port_ok = !walk_meta_count_hot[8] || walk_meta_write == '0;
+  assign walk_all_tags_ok = walk_meta_layout_ok && walk_tail_kind_ok && walk_full_port_ok &&
+      (&walk_tag_ok) && (&walk_next_tag_ok) && (&walk_meta_link_ok);
+
+  always_comb begin
+    if (u_if_stage.f_wp_past_valid) begin
+      p_walk_queue_state : assert (walk_all_tags_ok);
+    end
+  end
+
+  always_ff @(posedge i_clk) begin
+    walk_step_started_q <= 1'b1;
+    if (walk_step_started_q && $past(i_reset || u_if_stage.pqueue_flush)) begin
+      p_walk_step_reset : assert (walk_all_tags_ok);
+    end
+    if (walk_step_started_q && $past(u_if_stage.f_wp_past_valid && walk_all_tags_ok)) begin
+      p_walk_step_layout : assert (walk_meta_layout_ok && walk_tail_kind_ok && walk_full_port_ok);
+      p_walk_step_tag : assert (&walk_tag_ok);
+      p_walk_step_adjacent : assert (&walk_next_tag_ok);
+      p_walk_step_link : assert (&walk_meta_link_ok);
+    end
+  end
+  logic walk_ring_boundary;
+  logic [2:0] walk_arrival_end;
+  assign walk_ring_boundary = u_if_stage.q_count_ge[0] && u_if_stage.s1_p.btb_taken &&
+      (u_if_stage.s1_comp ? (u_if_stage.q_ring_last[0] && u_if_stage.q_avail_ge[1]) :
+       (!u_if_stage.q_ring_last[0] && u_if_stage.q_ring_last[1] && u_if_stage.q_avail_ge[2]));
+  assign walk_arrival_end = 3'(u_if_stage.f1_start_off) + u_if_stage.f1_push_count;
+
+  // The queue-only ownership check uses the position and taken marker of
+  // each pushed parcel. A spanning prediction leaves its native start at
+  // the end of the window. A non-spanning prediction pushes its last parcel.
+  for (genvar p = 0; p < 4; p++) begin : gen_walk_push
+    wire [FParcelBits-1:0] raw = u_if_stage.f1_push_parcels[p];
+    wire compressed = raw[FParcelBits-16+:2] != 2'b11;
+    wire taken = raw[riscv_pkg::PhysAddrBits+2];
+    always_comb begin
+      if (u_if_stage.f_wp_past_valid && !i_reset && !u_if_stage.pqueue_flush &&
+          u_if_stage.f1_push_valid && 3'(p) >= 3'(u_if_stage.f1_start_off) &&
+          3'(p) < walk_arrival_end) begin
+        p_walk_push_parcel :
+        assert (raw[FParcelBits-54-:2] == 2'(p) &&
+                (!taken || (u_if_stage.f1_push_taken ?
+                  (walk_arrival_end == 3'(p + 1) + 3'(!compressed)) :
+                  (p == 3 && !compressed))));
+      end
+    end
+  end
+
+  always_comb begin
+    if (u_if_stage.f_wp_past_valid) begin
+      p_walk_write_port :
+      assert ((walk_meta_write == '0 || walk_meta_write == (8'd1 << walk_meta_tail)) &&
+              (i_reset || u_if_stage.pqueue_flush || !u_if_stage.f1_push_valid ||
+               walk_meta_write == (8'd1 << walk_meta_tail)));
+      p_walk_meta_even :
+      assert (u_if_stage.u_parcel_queue.meta_head_even_idx_q ==
+              walk_meta_head[2:1] + 2'(walk_meta_head[0]));
+      if (u_if_stage.next_is_target_q) begin
+        p_walk_latest_target :
+        assert (walk_meta_target[walk_meta_tail-3'd1] == walk_previous_target_q);
+      end
+      if (!i_reset && !u_if_stage.pqueue_flush) begin
+        p_walk_pop_mask :
+        assert ($onehot(u_if_stage.q_drain_hot_p) && $onehot(u_if_stage.q_drain_hot_np));
+        p_walk_safe_drain :
+        assert (5'(u_if_stage.q_pop_count) <=
+                5'(u_if_stage.u_parcel_queue.count_q) +
+                    (u_if_stage.f1_push_valid ? 5'(u_if_stage.f1_push_count) : 5'd0));
+        if (u_if_stage.f1_push_valid) begin
+          p_walk_push_space :
+          assert (u_if_stage.f1_push_count >= 3'd1 &&
+                  u_if_stage.f1_push_count <= (u_if_stage.f1_start_off ? 3'd3 : 3'd4) &&
+                  u_if_stage.u_parcel_queue.count_q + 5'(u_if_stage.f1_push_count) <= 5'd16);
+        end
+
+        if (walk_ring_boundary) begin
+          p_walk_boundary_owner :
+          assert (!walk_meta_count_hot[0] &&
+                  (walk_bypass_next ?
+                   (walk_meta_head == walk_meta_tail - 3'd1 && u_if_stage.next_is_target_q &&
+                    u_if_stage.f1_push_valid &&
+                    u_if_stage.s2_p.hw_in_win[0] == u_if_stage.f1_start_off) :
+                   (walk_link_q[walk_meta_head] &&
+                    u_if_stage.s2_p.hw_in_win[0] == walk_first_half_q[walk_meta_head + 3'd1])));
+        end
+      end
+      if (!i_reset && !from_if_to_pd_2.sel_nop && from_if_to_pd.btb_predicted_taken) begin
+        p_walk_pair_geometry :
+        assert (walk_ring_boundary && u_if_stage.s2_uses_meta1 && !u_if_stage.s2_p.hw_in_win[1]);
+        p_walk_pair_target :
+        assert (from_if_to_pd.btb_predicted_target ==
+                {u_if_stage.s2_m.word0_pc, u_if_stage.s2_p.hw_in_win[0], 1'b0});
+      end
+    end
+  end
+`endif
+
 `ifdef IF_ENTRY_PROTECT_COVER
   // Cover each new entry-width protection rule with PD RAS push/pop free,
   // constraining sibling disjuncts false so each cover witnesses the exact
