@@ -5176,6 +5176,8 @@ and unsigned clip limits and the saturation contribution to `vxsat` for every
 `vxrm`. A one-bit shift admits only remainders zero and one. Saturating
 addition and subtraction cover both sides of the limit through SEW 64,
 including the width that cannot be a narrowing destination.
+The `div_pool_4x` case checks signed-minimum division and remainder by −1
+with vector and scalar divisors at e64, including VLEN 128.
 The `packed_carry_and_extension` test checks all 84 combinations of
 encoding, mask mode and legal element width at each VLEN. It checks exact
 write and idle cycles, byte enables and all registers, including a mask
