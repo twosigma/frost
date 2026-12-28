@@ -2508,8 +2508,11 @@ module reservation_station #(
       (* keep = "true", dont_touch = "true" *) logic [GroupIdxWidth-1:0] group_idx_src1_hi;
       (* keep = "true", dont_touch = "true" *) logic [GroupIdxWidth-1:0] group_idx_src2_lo;
       (* keep = "true", dont_touch = "true" *) logic [GroupIdxWidth-1:0] group_idx_src2_hi;
-      (* keep = "true", dont_touch = "true" *) logic [3:0] issue_b2b_lo, issue_b2b_hi;
-      (* keep = "true", dont_touch = "true" *) logic [3:0] issue_bypass_lo, issue_bypass_hi;
+      // These two half-word selects implement the same function. Preserve
+      // the mux boundary during synthesis, but allow implementation to
+      // remove a buffer between copies or replicate the driver.
+      (* keep = "true", max_fanout = 32 *) logic [3:0] issue_b2b_lo, issue_b2b_hi;
+      (* keep = "true", max_fanout = 32 *) logic [3:0] issue_bypass_lo, issue_bypass_hi;
       (* keep = "true" *) logic [FLEN-1:0] issue_src1_non_b2b;
       (* keep = "true" *) logic [FLEN-1:0] issue_src2_non_b2b;
 
@@ -2669,6 +2672,16 @@ module reservation_station #(
           assert (issue_bypass_lo == f_bypass && issue_bypass_hi == f_bypass);
         end
       end
+`endif
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      always @(posedge i_clk) begin
+        if (reset_seen_q && i_rst_n && issue_fire) begin
+          p_forward_halves_match :
+          assert (issue_bypass_lo === issue_bypass_hi && issue_b2b_lo === issue_b2b_hi);
+        end
+      end
+`endif
 `endif
 
       for (genvar g = 0; g < NumGroupSlots; g++) begin : gen_group_pick
@@ -3539,8 +3552,10 @@ module reservation_station #(
         if (B2B_PORT1) begin : gen_coherent_issue2_b2b
           (* keep = "true" *) logic [3:0] issue2_b2b_choice[4];
           (* keep = "true" *) logic [3:0] shift_uses_imm_choice;
-          (* keep = "true", dont_touch = "true" *) logic [3:0] b2b_lo;
-          (* keep = "true", dont_touch = "true" *) logic [3:0] b2b_hi;
+          // As on port 0, allow the two halves to share a driver. The
+          // low half also selects the six shift-amount bits.
+          (* keep = "true", max_fanout = 32 *) logic [3:0] b2b_lo;
+          (* keep = "true", max_fanout = 32 *) logic [3:0] b2b_hi;
           for (genvar valids = 0; valids < 4; valids++) begin : gen_b2b_choice
             assign issue2_b2b_choice[valids] = {
               |(src2_b2b_1[Issue2Window-1:0] & onehot_choice[valids]),
@@ -3557,6 +3572,15 @@ module reservation_station #(
           assign b2b_hi = live_case[1] ?
               (live_case[0] ? issue2_b2b_choice[3] : issue2_b2b_choice[2]) :
               (live_case[0] ? issue2_b2b_choice[1] : issue2_b2b_choice[0]);
+`ifndef SYNTHESIS
+`ifndef FORMAL
+          always @(posedge i_clk) begin
+            if (reset_seen_q && i_rst_n && issue_fire_2) begin
+              p_issue2_forward_halves_match : assert (b2b_lo === b2b_hi);
+            end
+          end
+`endif
+`endif
           assign coherent_issue2_b2b_lo  = b2b_lo;
           assign coherent_issue2_b2b_hi  = b2b_hi;
           assign coherent_shift_uses_imm = shift_uses_imm_choice[live_case];
