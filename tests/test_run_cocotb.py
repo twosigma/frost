@@ -4682,7 +4682,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Zfh and Zfa half-precision results and flags against literals and "
             "double-precision arithmetic, and dependent half, single and double "
-            "operations back to back"
+            "operations back to back with every result and flag word checked"
         ),
     ),
     "fplat_probe": CocotbRunConfig(

@@ -599,20 +599,32 @@ static void check_mixed_formats(void)
          0x4005BF0A8B145769},
     };
     uint64_t dense[MIXED_RESULTS], serial[MIXED_RESULTS];
+    /* The saved values are boxed FP, canonical double results or small
+     * integers. Distinct noncanonical NaNs identify unwritten words. */
+    const uint64_t dense_poison = UINT64_C(0x7FF0000000000001);
+    const uint64_t serial_poison = UINT64_C(0x7FF0000000000002);
 
     for (int mode = 0; mode < MODES; mode++) {
         set_frm(mode);
         for (unsigned int i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+            for (int k = 0; k < MIXED_RESULTS; k++) {
+                dense[k] = dense_poison;
+                serial[k] = serial_poison;
+            }
             RUN_MIXED("", inputs[i], dense);
             RUN_MIXED("frflags t0\n", inputs[i], serial);
-            for (int k = 0; k < MIXED_RESULTS; k++)
-                if (dense[k] != serial[k] && failures++ < 16)
-                    uart_printf("[FAIL] mixed formats mode %d input %u result %d: %lx, alone %lx\n",
-                                mode,
-                                i,
-                                k,
-                                dense[k],
-                                serial[k]);
+            for (int k = 0; k < MIXED_RESULTS; k++) {
+                int unwritten = dense[k] == dense_poison || serial[k] == serial_poison;
+                if ((unwritten || dense[k] != serial[k]) && failures++ < 16)
+                    uart_printf(
+                        "[FAIL] mixed formats %s mode %d input %u result %d: %lx, alone %lx\n",
+                        unwritten ? "unwritten result" : "mismatch",
+                        mode,
+                        i,
+                        k,
+                        dense[k],
+                        serial[k]);
+            }
         }
     }
 }
