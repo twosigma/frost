@@ -1283,6 +1283,27 @@ if {$step eq "synth"} {
               [getenv_default FROST_VLEN 256] eq "256"} {
         set target_v256 1
     }
+    # VLEN 512 has an optional four-lane integer multiplier.
+    set mul_define ""
+    if {$board_name eq "vcu118" && [vcu118_vector_enabled] eq "1" &&
+        [getenv_default FROST_VLEN 256] eq "512"} {
+        set lanes 8
+        if {[info exists ::env(FROST_VEC_MUL_LANES)]} {
+            set lanes $::env(FROST_VEC_MUL_LANES)
+        }
+        if {$lanes ni {4 8}} {error "FROST_VEC_MUL_LANES must be 4 or 8"}
+        set mul_define "FROST_VEC_MUL_LANES=$lanes"
+    } elseif {[info exists ::env(FROST_VEC_MUL_LANES)]} {
+        error "FROST_VEC_MUL_LANES requires VLEN 512"
+    }
+    foreach old $current_verilog_defines {
+        if {[lindex [split $old =] 0] eq "FROST_VEC_MUL_LANES" && $old ne $mul_define} {
+            error "Conflicting or invalid FROST_VEC_MUL_LANES definition"
+        }
+    }
+    if {$mul_define ne "" && [lsearch -exact $current_verilog_defines $mul_define] < 0} {
+        lappend current_verilog_defines $mul_define
+    }
     set effective_dot4 [expr {[lsearch -exact $current_verilog_defines FROST_VECTOR_DOT4=1] >= 0}]
     foreach {opt_name supported} [list \
         FROST_VEC_FP_ROLLING $target_v256 \

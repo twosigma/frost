@@ -7439,6 +7439,9 @@ module cpu_ooo #(
       !VectorFpOptions) begin : gen_bad_bf16_rolling
     $fatal(1, "FROST_VECTOR_BF16_ROLLING=1 requires the vector unit at VLEN 256");
   end
+  if (vec_pkg::MulLanesExplicit && !(VECTOR && VLEN == 512)) begin : gen_bad_mul_lanes
+    $fatal(1, "FROST_VEC_MUL_LANES requires the vector unit at VLEN 512");
+  end
   if (riscv_pkg::ZvvmRequired && !VECTOR) begin : gen_bad_zvvm_vector
     $fatal(1, "FROST_VECTOR_ZVVM_* requires VECTOR=1");
   end

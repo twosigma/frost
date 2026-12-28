@@ -30,7 +30,7 @@
   granularity, stalling only when a source register (or v0 / old vd when
   used) has a pending write in the pipeline.
 
-  vec_int_exec executes integer multiply/MAC/packed dot (up to four 64-bit
+  vec_int_exec executes integer multiply/MAC/packed dot (up to eight 64-bit
   lanes per pipelined beat with Stage-5 forwarding into the lane adders
   and the registered widening addend),
   reductions (pipelined 128-bit lane at VLEN 128 or 256-bit lane at VLEN

@@ -63,7 +63,9 @@ module vec_vrf #(
 endmodule
 
 // verilog_lint: waive module-filename
-module vec_mul_lane (
+module vec_mul_lane #(
+    parameter bit FRAC_ROUND = 1'b0
+) (
     input  logic                     i_clk,
     input  logic                     i_rst,
     input  logic                     i_valid,
@@ -74,6 +76,9 @@ module vec_mul_lane (
     input  logic             [ 63:0] i_z,
     input  logic             [  7:0] i_late_z_en = 8'd0,
     input  logic             [ 63:0] i_late_z = 64'd0,
+    input  logic             [  1:0] i_vxrm = 2'd0,
+    output logic             [ 63:0] o_scaled,
+    output logic             [  7:0] o_overflow,
     output logic                     o_valid,
     output logic             [ 63:0] o_result,
     output logic             [127:0] o_wide
@@ -83,9 +88,11 @@ module vec_mul_lane (
     if (i_rst) valid_q <= '0;
     else valid_q <= {valid_q[5:0], i_valid};
   end
-  assign o_valid  = valid_q[6];
+  assign o_valid = valid_q[6];
   assign o_result = '0;
-  assign o_wide   = '0;
+  assign o_wide = '0;
+  assign o_scaled = '0;
+  assign o_overflow = '0;
 endmodule
 
 // verilog_lint: waive module-filename

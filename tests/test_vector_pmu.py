@@ -26,9 +26,23 @@ from vector_pmu import APP, cases, check_output
 
 @pytest.mark.parametrize("vlen", (256, 512))
 @pytest.mark.parametrize("lanes", (2, 4))
-def test_matrix_geometry(vlen: int, lanes: int) -> None:
+@pytest.mark.parametrize("mul_lanes", (4, 8))
+def test_matrix_geometry(vlen: int, lanes: int, mul_lanes: int) -> None:
     """Check full-lane rates independently against VLEN and element width."""
-    table = cases(vlen, fp_lanes=lanes)
+    table = cases(vlen, fp_lanes=lanes, mul_lanes=mul_lanes)
+    long_products = {
+        "int_mul_e8_m4",
+        "int_mul_e16_m4",
+        "int_mul_e32_m4",
+        "int_mul_e64_m4",
+        "dot4_m4_chain",
+    }
+    for name, row in table.items():
+        expected_trips = 33 if row.tier == "A1" else 9
+        if vlen == 512 and name in long_products:
+            expected_trips = 65
+        assert row.sim_trips(vlen) == expected_trips
+    products_per_reg = vlen // (64 * mul_lanes) if vlen == 512 else 1
     sectors_per_reg = vlen // 256
     assert {c.event for c in table.values()} == {
         "GRP",
@@ -42,8 +56,8 @@ def test_matrix_geometry(vlen: int, lanes: int) -> None:
     for sew in (8, 16, 32, 64):
         for op, rate in (
             ("int_alu", 1),
-            ("int_mul", sectors_per_reg),
-            ("int_mac", sectors_per_reg),
+            ("int_mul", products_per_reg),
+            ("int_mac", products_per_reg),
             ("int_red", sectors_per_reg),
         ):
             case = table[f"{op}_e{sew}_m4"]
@@ -67,7 +81,12 @@ def test_matrix_geometry(vlen: int, lanes: int) -> None:
     assert table["vfcvt_fx_e32_m8"].beats == 32 * sectors_per_reg
     assert table["vfdiv_e64"].beats == 8 * sectors_per_reg
     for name in ("sat_e8", "sat_e16", "sat_e32", "sat_e64", "clip_e16", "frac_e16"):
-        assert table[name].beats == sectors_per_reg
+        assert table[name].beats == products_per_reg
+    assert table["frac_e16"].event == (
+        "MUL" if vlen == 512 and mul_lanes == 8 else "GRP"
+    )
+    for name in ("wmul_e8", "wmac_e16", "wmac_e32"):
+        assert table[name].beats == 8 * products_per_reg
     assert table["mask_half_e8"].divisor == 2
     assert table["mask_logic"].beats == vlen // 64
     assert (
@@ -81,7 +100,8 @@ def test_matrix_geometry(vlen: int, lanes: int) -> None:
         table["compress_e32"].beats == 4 * vlen // 32
         and table["compress_e32"].divisor == 1
     )
-    assert table["dot4_m4_chain"].beats == 4 * sectors_per_reg
+    assert table["dot4_m4_chain"].beats == 4 * products_per_reg
+    assert table["dot4_ld_m2"].beats == 24 * products_per_reg
     for name in (
         "vle32_m8_warm",
         "vse32_m8_warm",
@@ -132,7 +152,7 @@ def test_telemetry_checks(vlen: int, lanes: int) -> None:
     for name, case in cases(vlen, fp_lanes=lanes).items():
         gate = case.tier == "A1"
         work = case.repeat * case.beats
-        trips = 33 if gate else 9
+        trips = case.sim_trips(vlen)
         cycles = work * trips
         rows.extend(
             (
@@ -147,6 +167,10 @@ def test_telemetry_checks(vlen: int, lanes: int) -> None:
     assert check_output(output, vlen=vlen, fp_lanes=lanes) == len(
         cases(vlen, fp_lanes=lanes)
     )
+    if vlen == 512:
+        old = output.replace("int_mul_e8_m4,A1,B0,65,", "int_mul_e8_m4,A1,B0,33,")
+        with pytest.raises(AssertionError, match="int_mul_e8_m4"):
+            check_output(old, vlen=vlen, fp_lanes=lanes)
     with pytest.raises(AssertionError, match="fp16_fma_m8"):
         check_output(output, vlen=vlen, fp_lanes=4 if lanes == 2 else 2)
     with pytest.raises(AssertionError):

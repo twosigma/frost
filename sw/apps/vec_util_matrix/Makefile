@@ -30,14 +30,15 @@ PAGE_2m := 21
 APP_TUNE_FLAGS += -DMATRIX_SMODE=$(PAGE_$(FROST_VEC_UTIL_PAGE))
 endif
 FROST_VECTOR_FP_LANES ?= 4
-override EXTRA_CFLAGS += -DVEC_FP_LANES=$(FROST_VECTOR_FP_LANES)
+FROST_VEC_MUL_LANES ?= 8
+override EXTRA_CFLAGS += -DVEC_FP_LANES=$(FROST_VECTOR_FP_LANES) -DVEC_MUL_LANES=$(FROST_VEC_MUL_LANES)
 MEM_CONFIG ?= ddr
 include ../../common/common.mk
 
 $(EXECUTABLE_ELF_FILE): matrix.def matrix_common.h pmu_baremetal.h
 
 LINUX_FLAGS := -march=rv64$(FROST_MARCH_EXTENSIONS) -mabi=lp64d -O2 -Wall -Wextra -Werror \
-               -fno-tree-vectorize -DMATRIX_LINUX -DVEC_FP_LANES=$(FROST_VECTOR_FP_LANES)
+               -fno-tree-vectorize -DMATRIX_LINUX -DVEC_FP_LANES=$(FROST_VECTOR_FP_LANES) -DVEC_MUL_LANES=$(FROST_VEC_MUL_LANES)
 LINUX_ELFS := vec_util_matrix_linux_static vec_util_matrix_linux_dyn vec_util_matrix_empty
 .PHONY: linux clean-linux
 linux: $(LINUX_ELFS)

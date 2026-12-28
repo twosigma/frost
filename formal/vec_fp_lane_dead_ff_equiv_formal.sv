@@ -51,6 +51,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     eng_aes_other,
     eng_sha_val,
     eng_sha_other,
+    input logic [575:0] scaled_other,
     input logic [831:0] eng_lane_val,
     eng_lane_other,
     input logic eng_fp_done,
@@ -1107,6 +1108,15 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       // data buses independent throughout divide transactions.
       wire [3:0][VLEN-1:0] dut_rdata =
           (!dut.o_idle && int_age_q == 2'd2 && !dut.divide_op) ? data : eng_vrf_other;
+      // The serial reference uses vmulh to schedule signed products for
+      // eight-lane vsmul. Both have the same operand and destination groups.
+      // The actual opcode and saturation pulse are tracked separately.
+      function automatic logic [31:0] mul_ref_word(input logic [31:0] inst);
+        mul_ref_word = inst;
+        if (VLEN == 512 && vec_pkg::MulLanes512 == 8 && inst[31:26] == 6'h27 &&
+            inst[14:12] inside {3'd0, 3'd4})
+          mul_ref_word[13] = 1'b1;
+      endfunction
       gold_vec_int_exec #(
           .VLEN(VLEN),
           .STREAM_ISSUE(1'b0)
@@ -1114,7 +1124,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           .i_clk,
           .i_rst,
           .i_valid,
-          .i_insn(word),
+          .i_insn(mul_ref_word(word)),
           .i_sew(i_aw),
           .i_lmul(lmul),
           .i_vl(vl),

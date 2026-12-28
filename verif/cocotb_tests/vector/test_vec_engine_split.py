@@ -810,7 +810,7 @@ async def test_vec_engine_split_random(dut: Any) -> None:
 
 @cocotb.test()
 async def test_mul_4x_late_z_bypass(dut: Any) -> None:
-    """Exercise STREAM_ISSUE=1 4x mul/MAC/dot4/vwmacc late-z bypass chains."""
+    """Exercise STREAM_ISSUE=1 mul/MAC/dot4/vwmacc late-z bypass chains."""
     vlen = len(dut.o_xr_data)
     rng = random.Random(0x1A7E2 + vlen)
     model = await reset_and_load(dut, vlen, rng)
@@ -977,8 +977,8 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
 
     # 1. Exact m1 short-chain distances (gaps 0..11):
     #    - Narrow m1: d=2..13 at VLEN=128/256/512 (one-beat PRE cannot hand off).
-    #    - Widening m1: d=2..13 at VLEN=128/256, d=4..15 at VLEN=512
-    #      (e.g., m1_vwmacc_gap7 & m1_vmacc_gap9 hit d=11 at VLEN=512).
+    #    - Widening m1: d=2..13 for full beats, d=4..15 for half beats
+    #      (gap 9 hits d=11 for full beats, gap 7 for widening half beats).
     for gap in range(12):
         # Non-widening vmacc m1 (d = gap + 2)
         seq_macc = [
@@ -1075,7 +1075,7 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
     ]
     await run_stream(seq_swap_ac, "vmadd_vnmsub_non_bypass")
 
-    # 5. Neither a reduction nor a packed vsmul may enter the MAC bypass ring.
+    # 5. Check that interleaved reductions and vsmul preserve the MAC input.
     seq_poison = [
         (enc_opm(0x25, 2, 32, 0, epr32, 1, 8, 16, 24), 0, True),
         # Reduction writes v8 after idle, then vmacc streams immediately on v9 then v8
@@ -1098,7 +1098,7 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
 
 @cocotb.test()
 async def test_mul_4x_d11_upper_refresh(dut: Any) -> None:
-    """Regression for VLEN=512 d=10..12 upper-half old-vd refresh across narrow/wide/masked MACs."""
+    """Check both halves at the ring boundary across narrow, wide and masked MACs."""
     vlen = len(dut.o_xr_data)
     rng = random.Random(0x512D11 + vlen)
     model = await reset_and_load(dut, vlen, rng)
@@ -1237,7 +1237,7 @@ async def test_mul_4x_d11_upper_refresh(dut: Any) -> None:
     epr32 = vlen // 32
     epr16 = vlen // 16
 
-    # 1. Exact deterministic repro: VLEN=512 e32 m8 vl=88 (11 beats -> d=11 on upper half of v8)
+    # 1. VLEN 512 e32 m8 vl=88 spans six full beats or eleven half beats.
     #    Two consecutive unmasked vmacc.vv v8, v16, v24 (0xb7882457): every active element must be 2.
     for r in range(8, 16):
         await write_reg(r, 0)
@@ -1249,7 +1249,7 @@ async def test_mul_4x_d11_upper_refresh(dut: Any) -> None:
         [(vmacc_11, 0, True), (vmacc_11, 0, False)], "exact_e32_m8_vl88_vmacc"
     )
 
-    # 2. Exact deterministic repro: VLEN=512 e16 m4 vl=88 (11 dest beats -> d=11 on upper half of v8)
+    # 2. VLEN 512 e16 m4 vl=88 spans six full or eleven half destination beats.
     #    Two consecutive unmasked vwmacc.vv v8, v16, v24 (0xf7882457): every active element must be 2.
     for r in range(8, 16):
         await write_reg(r, 0)
@@ -1261,7 +1261,7 @@ async def test_mul_4x_d11_upper_refresh(dut: Any) -> None:
         [(vwmacc_11, 0, True), (vwmacc_11, 0, False)], "exact_e16_m4_vl88_vwmacc"
     )
 
-    # 3. Masked & mixed producer chains spanning d=10, 11, 12 across narrow & widening upper halves.
+    # 3. Masked and mixed chains spanning d=10..12 in the half-width build.
     await write_reg(0, int("A5" * (vlen // 8), 16))
     for r in range(1, 32):
         await write_reg(r, rng.getrandbits(vlen))
@@ -1284,7 +1284,7 @@ async def test_mul_4x_d11_upper_refresh(dut: Any) -> None:
             ],
             f"mixed_masked_wide_vl{vl_w}",
         )
-    # Also isolated m1_vmacc_gap9 & m1_vwmacc_gap7 (d=11 at VLEN=512, 3-deep)
+    # Sweep through distances 10, 11 and 12 at either beat width.
     for gap in (6, 7, 8, 9, 10):
         await run_checked(
             [
@@ -1412,7 +1412,7 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
         ms = len(dut.u_int_exec.gm_valid_q)
         byp_depth = len(dut.u_int_exec.byp_valid_q)
         lane_bits = len(dut.u_int_exec.wb) - 10
-        mul_act_w = min(32, vlen // 8)
+        mul_act_w = 8 * int(dut.u_int_exec.MUL_LANES.value)
         lane_mask = (1 << lane_bits) - 1
 
         def decode_tag(val: int) -> tuple[int, int, int, int, int]:
@@ -1433,7 +1433,7 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
             )
             if (s2_wide and not s2_mac) or s2_swap_ac:
                 return
-            s2_shift = mul_act_w if (vlen == 512 and (s2_lane & 1)) else 0
+            s2_shift = mul_act_w if (mul_act_w < vlen // 8 and (s2_lane & 1)) else 0
             s2_be = int(dut.u_int_exec.be_q[ms - 2].value) << s2_shift
             # The wide adder takes its own forwarded addend. Count the live
             # overlap independently of the result and check the data below.
@@ -1543,36 +1543,39 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
             f"vwmacc_v8_to_{tag}_v9",
         )
 
-    # 3. Direct d=1 narrow Stage-6 -> Stage-5 forwarding (and d=2 ring case at VLEN=512).
-    #    At VLEN=512, full m2 vl=32 -> m1 vl=16 hits d=2 via ring entry 0 (disjoint halves
-    #    at d=1), whereas producer vl=24 -> consumer vl=8 overlaps bytes 0..31 directly at d=1.
+    # A full m2 producer ends at v9. At full width the first v8 beat
+    # is two cycles old. With half beats, both v9 halves are that old.
     for r in (8, 9, 16, 17, 24, 25):
         await write_reg(r, rng.getrandbits(vlen))
+    beat_bytes = 8 * int(dut.u_int_exec.MUL_LANES.value)
+    halves = beat_bytes < vlen // 8
     if vlen == 512:
-        d1_m_r, d1b_m_r, ring_m_r = await run_checked(
-            [
-                (enc_opm(0x25, 2, 32, 1, 2 * epr32, 1, 8, 24, 16), True),
-                (enc_opm(0x2D, 2, 32, 0, epr32, 1, 9, 24, 16), False),
-            ],
-            "m2_vmul_v8_vl32_to_m1_vmacc_v9_vl16_d2_ring",
-        )
-        d1_d_r, d1b_d_r, ring_d_r = await run_checked(
-            [
-                (enc_opm(0x25, 2, 32, 1, 2 * epr32, 1, 8, 24, 16), True),
-                (enc_opm(0x2C, 2, 32, 0, epr32, 1, 9, 24, 16), False),
-            ],
-            "m2_vmul_v8_vl32_to_m1_vdot4_v9_vl16_d2_ring",
-        )
-        assert d1_m_r == 0 and d1b_m_r == 0 and ring_m_r == 2, (
-            f"expected VLEN=512 vl=32->16 d=2 ring only, got d1={d1_m_r} bytes={d1b_m_r} ring={ring_m_r}"
-        )
-        assert d1_d_r == 0 and d1b_d_r == 0 and ring_d_r == 2, (
-            f"expected VLEN=512 vl=32->16 d=2 ring only, got d1={d1_d_r} bytes={d1b_d_r} ring={ring_d_r}"
-        )
+        for f6 in (0x2D, 0x2C):
+            hits = await run_checked(
+                [
+                    (enc_opm(0x25, 2, 32, 1, 2 * epr32, 1, 8, 24, 16), True),
+                    (
+                        enc_opm(f6, 2, 32, 0, epr32, 1, 9 if halves else 8, 24, 16),
+                        False,
+                    ),
+                ],
+                f"m2_vmul_to_m1_{f6:x}_d2_ring",
+            )
+            assert hits == (0, 0, 2 if halves else 1), (f6, hits)
+            # A partial v9 hits the low 32 bytes directly in either build.
+            hits = await run_checked(
+                [
+                    (enc_opm(0x25, 2, 32, 1, 24, 1, 8, 24, 16), True),
+                    (enc_opm(f6, 2, 32, 0, 8, 1, 9, 24, 16), False),
+                ],
+                f"m2_partial_to_m1_{f6:x}_d1",
+            )
+            assert hits == (1, 32, 0), (f6, hits)
 
-    prod_vl = 24 if vlen == 512 else 2 * epr32
-    cons_vl = 8 if vlen == 512 else epr32
-    exp_d1_bytes = min(32, vlen // 8)
+    # Exercise all bytes, including both sides of the lane 3/4 boundary.
+    prod_vl = 24 if halves else 2 * epr32
+    cons_vl = 8 if halves else epr32
+    exp_d1_bytes = beat_bytes
     # Row v9 receives 7 * 11 from the producer. Give each consumer a distinct
     # stale destination so the register data exposes a lost bypass.
     await write_reg(17, splat(32, 7))
@@ -1602,8 +1605,9 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
         f"got d1={d1_vdot4} bytes={d1b_vdot4} ring={ring_vdot4}"
     )
     # 4. At the split engine boundary the last m2 vwmul beat can feed
-    # the first m1 vwmacc beat directly. Stop in v10 (low half for VLEN=512).
-    wide_vl = min(256, vlen) // 32
+    # the first m1 vwmacc beat directly. End on the first beat of v10,
+    # including its upper half when all eight lanes are present.
+    wide_vl = beat_bytes // 4
     prod_wvl = 2 * epr32 + wide_vl
     for r in (8, 9, 10, 11, 16, 17, 24, 25):
         await write_reg(r, rng.getrandbits(vlen))
@@ -1639,9 +1643,9 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
 async def reduction_handoffs(dut: Any) -> None:
     """Issue on the previous final read, including a shorter exit behind a longer one."""
     vlen = len(dut.i_xw_data)
-    width = min(256, vlen)
-    lanes = width // 64
-    beats = 2 * vlen // width
+    red_width = min(256, vlen)
+    lanes = red_width // 64
+    mul_width = 64 * int(dut.u_int_exec.MUL_LANES.value)
     mul_stages = len(dut.u_int_exec.gm_valid_q)
     model = await reset_and_load(dut, vlen, random.Random(0xCE11 + vlen))
     # Both operands of a product span two registers. A reduction takes
@@ -1656,6 +1660,10 @@ async def reduction_handoffs(dut: Any) -> None:
 
         for prev in range(5):
             mul = prev == 4
+            # At VLEN 512 a multiply can read a whole register per beat.
+            # The next reduction still reads at most 256 bits at a time.
+            width = mul_width if mul else red_width
+            beats = 2 * vlen // width
             p = 2 if mul else prev
             for q in range(4):
                 w, x = 8 << p, 8 << q
@@ -1680,7 +1688,7 @@ async def reduction_handoffs(dut: Any) -> None:
                         0 if q < 3 else 2,
                         q,
                         1,
-                        width // x,
+                        red_width // x,
                         0,
                         20,
                         6,
@@ -1706,8 +1714,8 @@ async def reduction_handoffs(dut: Any) -> None:
                     if cycle in specs:
                         name, f6, f3, sew, lm, vl, vm, vd, vs1, vs2 = specs[cycle]
                         if cycle:
-                            assert dut.o_int_stream_ready.value
-                            assert dut.o_int_final_read.value
+                            assert dut.o_int_stream_ready.value, (prev, q, width, cycle)
+                            assert dut.o_int_final_read.value, (prev, q, width, cycle)
                         else:
                             assert dut.o_idle.value
                         dut.i_int_valid.value = 1

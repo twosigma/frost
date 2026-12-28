@@ -1,0 +1,5 @@
+{
+  "local-vector-mul512": {
+    "description": "Elapsed seconds per task with test_run_formal.py and a fresh project container on a shared host. Four build jobs. Peak bytes from cgroup v2 memory.peak. Keep the higher time and memory observations."
+  }
+}

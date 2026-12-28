@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_int512_prove]": {
-    "memory_peak_bytes": 909799424,
-    "memory_source": "local-vector-scalar-insert",
+    "memory_peak_bytes": 9259511808,
+    "memory_source": "local-vector-carry-extension",
     "observations": [
       {
         "seconds": 17.0,
@@ -50,13 +50,49 @@
         "source": "local-vector-packed-fixed"
       },
       {
+        "seconds": 309.144,
+        "source": "local-vector-mul512",
+        "memory_peak_bytes": 1410994176,
+        "memory_source": "local-vector-mul512"
+      },
+      {
+        "memory_peak_bytes": 1519765914,
+        "memory_source": "ci-50661477473",
+        "seconds": 309.144,
+        "source": "local-vector-mul512"
+      },
+      {
+        "seconds": 48.869,
+        "source": "local-vector-packed-512",
+        "memory_peak_bytes": 2744000512,
+        "memory_source": "local-vector-packed-512"
+      },
+      {
+        "memory_peak_bytes": 9259511808,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 309.144,
+        "source": "local-vector-mul512"
+      },
+      {
+        "seconds": 891.368,
+        "source": "local-vector-packed-512",
+        "memory_peak_bytes": 1615552512,
+        "memory_source": "local-vector-packed-512"
+      },
+      {
         "memory_peak_bytes": 9259511808,
         "memory_source": "local-vector-carry-extension",
         "seconds": 160.146604,
         "source": "local-vector-carry-extension"
+      },
+      {
+        "memory_peak_bytes": 909799424,
+        "memory_source": "local-vector-scalar-insert",
+        "seconds": 352.187,
+        "source": "local-vector-scalar-insert"
       }
     ],
-    "seconds": 352.187,
-    "source": "local-vector-scalar-insert"
+    "seconds": 891.368,
+    "source": "local-vector-packed-512"
   }
 }

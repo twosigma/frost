@@ -176,17 +176,23 @@ static int run(const struct test *t)
     unsigned events[NCOUNTERS];
     unsigned trips = iterations + 1;
     unsigned wide = register_words == MAX_REGISTER_WORDS;
+    // Eight-lane vsmul writes through the product stream.
+    unsigned event = wide && VEC_MUL_LANES == 8 && t->run == frac_e16 ? MUL : t->event;
     int gate = t->tier[0] == 'A' && t->tier[1] == '1' && (ENV[1] == '0' || ENV[1] == '2');
 #ifdef MATRIX_SIM
-    // A1 trains need to amortize the seed, checksum and drain even in CI.
-    if (gate)
-        trips = 4 * iterations + 1;
+    // At VLEN 512 the final vs8r.v stores twice as many sectors. Run the
+    // short m4 product trains longer at both lane counts. Still charge
+    // the full seed, result store and drain against the same A1 threshold.
+    if (gate) {
+        int product_m4 = t->groups == 4 && (event == MUL || event == DOT);
+        trips = (wide && product_m4 ? 8 : 4) * iterations + 1;
+    }
 #endif
     unsigned long counts[CONFIG + 1] = {0};
     unsigned long cycles = 0, active = 0;
     unsigned blocker = 0;
     const char *reasons[] = {"issue", "dependency", "port", "descriptor", "memory", "executor"};
-    if (t->event == LD || t->run == dot4_ld_m2) {
+    if (event == LD || t->run == dot4_ld_m2) {
         unsigned words = 512;
 #ifndef MATRIX_SIM
         if (t->run == vle32_m8_stream_2m) {
@@ -242,31 +248,31 @@ static int run(const struct test *t)
             // Subtract the measured seed or result-store beats. Check both
             // windows against the known train length. Always charge the full
             // elapsed time, since short-run cache and branch costs can vary.
-            unsigned long setup = t->event == GRP ? 32 : t->event == ST ? 2 * register_words : 0;
+            unsigned long setup = event == GRP ? 32 : event == ST ? 2 * register_words : 0;
             unsigned long per_trip = t->unroll * t->beats[wide];
             unsigned long control = 0;
             for (int j = 3; j <= 10; ++j)
-                if (events[j] == t->event)
+                if (events[j] == event)
                     control = lo.value[j];
             cycles = counts[CYCLES];
             active = counts[ACTIVE];
-            if (control != setup + per_trip || counts[t->event] != setup + trips * per_trip ||
-                (t->event == DOT && counts[MUL] != counts[DOT]) ||
-                (t->event == MUL && counts[DOT] != 0)) {
+            if (control != setup + per_trip || counts[event] != setup + trips * per_trip ||
+                (event == DOT && counts[MUL] != counts[DOT]) ||
+                (event == MUL && counts[DOT] != 0)) {
                 PRINT("BAD_EVENT %s code=%x short=%lu long=%lu expected=%lu\n",
                       t->name,
-                      t->event,
+                      event,
                       control,
-                      counts[t->event],
+                      counts[event],
                       setup + trips * per_trip);
                 return 0;
             }
-            counts[t->event] -= control - per_trip;
+            counts[event] -= control - per_trip;
             AUX_ROW(DELTA,
                     "%lu,%lu,%lu",
                     cycles - lo.value[CYCLES],
                     active - lo.value[3],
-                    counts[t->event] - per_trip);
+                    counts[event] - per_trip);
         } else if (p == B) {
             for (unsigned j = FE; j <= ITER; ++j)
                 if (counts[j] > counts[blocker])
@@ -296,7 +302,7 @@ static int run(const struct test *t)
     }
     if (!(passes & 1))
         return 1;
-    unsigned long beats = counts[t->event];
+    unsigned long beats = counts[event];
     unsigned long capacity = cycles * t->divisor[wide];
     unsigned long bp = (10000 * beats + capacity / 2) / capacity;
     int ok = active <= cycles && beats <= active && beats <= capacity &&

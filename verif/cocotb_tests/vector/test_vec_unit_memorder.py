@@ -1670,7 +1670,7 @@ async def test_continuous_integer_issue(dut: Any) -> None:
         h.flush_tail = True
         await h.run(products + reductions, lmul=lm)
         assert h.flushed
-        beats = max(1, h.vlen // 256)
+        beats = h.vlen // (64 * int(dut.u_engine.u_int_exec.MUL_LANES.value))
         red_beats = max(1, h.vlen // 256)
         prod_beats = len(products) * lm * beats
         expected = prod_beats + len(reductions) * lm * red_beats
@@ -1751,7 +1751,7 @@ async def test_integer_stream_dependencies(dut: Any) -> None:
         h.flush_tail = True
         await h.run([dot] * 4, lmul=lm)
         assert h.flushed
-        beats = max(1, h.vlen // 256)
+        beats = h.vlen // (64 * int(dut.u_engine.u_int_exec.MUL_LANES.value))
         if lm == 4 and h.vlen >= 256:
             assert h.feed[-1] - h.feed[0] + 1 == 4 * lm * beats, h.feed
         h.feed.clear()

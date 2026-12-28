@@ -15,11 +15,10 @@
  */
 
 // Committed integer operations outside the group ALU path.
-// Integer multiply, multiply-accumulate and packed dot products stream up to
-// four 64-bit multiply lanes per cycle (128 bits at VLEN=128, 256 bits at
-// VLEN=256/512; widening multiplies use up to two 64-bit source lanes for
-// 128-bit/256-bit destination writes per cycle). Both accumulator paths
-// take distance 1 directly and distances 2..10 from the multiplier ring.
+// Integer multiply, multiply-accumulate and packed dot products stream
+// MUL_LANES 64-bit results per cycle, or half as many 128-bit widening
+// results. Both accumulator paths take distance 1 directly and distances
+// 2..10 from the multiplier ring.
 // Integer and widening-sum reductions stream up to four 64-bit lanes per cycle
 // (128 bits at VLEN=128, 256 bits at VLEN=256/512) through the pipelined
 // reduction tree.
@@ -36,7 +35,7 @@
 // remainder (vdiv*, vrem*) dispatch active elements dynamically across a
 // four-lane vec_div_lane pool with a registered launch stage, 0-cycle
 // masked-element skip, and a shared writeback demux. Fixed-point operations,
-// carry/borrow and extensions stream 128 or 256 destination bits per cycle.
+// carry/borrow and extensions stream 128, 256 or 512 destination bits per cycle.
 // Mask carries commit together after the last read. Scalar insert writes
 // the low element directly from the scalar captured at issue.
 // Register-file read addresses, read data (two cycles via vec_engine's
@@ -46,6 +45,7 @@ module vec_int_exec #(
     parameter int unsigned VLEN = 256,
     // Split issue can replace a stream once the last read is sampled.
     parameter bit STREAM_ISSUE = 1'b0,
+    parameter int unsigned MUL_LANES = (VLEN == 512) ? vec_pkg::MulLanes512 : VLEN / 64,
     localparam int unsigned Lanes = VLEN / 64,
     localparam int unsigned LaneBits = $clog2(Lanes),
     localparam int unsigned RedLanes = (Lanes >= 4) ? 4 : Lanes,
@@ -131,21 +131,22 @@ module vec_int_exec #(
   logic [VLEN-1:0] wdata_q;
   logic [Bytes-1:0] wbe_q;
 
-  // Each multiply stream read names up to four 64-bit lanes (128 bits at
-  // VLEN 128, 256 bits at VLEN 256/512; widening ops use up to two 64-bit
-  // source lanes per 128/256-bit destination beat); each reduction stream
-  // read names 128 bits at VLEN 128 or 256 bits at VLEN 256/512. Its
-  // control follows the VRF read and fabric registers. At the register boundary
-  // rf_rdata_q holds the next word while regs_q holds the current snapshot.
+  // Source registers advance every beat at full width, every two beats
+  // for widening products. Four lanes at VLEN 512 double both intervals.
+  // Control follows the VRF read and fabric registers. At the boundary
+  // rf_rdata_q holds the incoming word while regs_q holds the snapshot.
+  if (MUL_LANES != Lanes && !(VLEN == 512 && MUL_LANES == 4)) begin : gen_bad_mul_lanes
+    $fatal(1, "MUL_LANES must be VLEN/64 or four at VLEN 512");
+  end
   localparam int unsigned MulStages = 7;
   localparam int unsigned RedStages = 6;
-  localparam int unsigned MulLanes = (Lanes >= 4) ? 4 : Lanes;
+  localparam int unsigned MulLanes = MUL_LANES;
   localparam int unsigned MulActW = 8 * MulLanes;
   localparam int unsigned MulShiftBase = $clog2(MulActW);
   localparam int unsigned MulBeatsPerReg = Lanes / MulLanes;
   localparam int unsigned MulBeatShift = (MulBeatsPerReg > 1) ? $clog2(MulBeatsPerReg) : 0;
   localparam int unsigned MulLaneShift = $clog2(MulLanes);
-  localparam int unsigned WideMulLanes = (MulLanes >= 4) ? 2 : 1;
+  localparam int unsigned WideMulLanes = MulLanes / 2;
   localparam int unsigned WideWidth = 128 * WideMulLanes;
   localparam int unsigned WideBytes = 16 * WideMulLanes;
   localparam int unsigned WideActW = 8 * WideMulLanes;
@@ -261,9 +262,10 @@ module vec_int_exec #(
   assign wide_mul = mv && (f6 >= 6'h38);
   assign wide_mac = mv && (f6 >= 6'h3c);
   assign multiply_op = fractional || wide_mul || (mv && (f6[5:2] == 4'b1001 || f6[5:3] == 3'b101));
-  assign grp_mul_op = multiply_op && !fractional;
+  assign grp_mul_op = multiply_op && (MulLanes == 8 || !fractional);
   assign divide_op = mv && (f6 >= 6'h20) && (f6 <= 6'h23);
-  assign fx_op = carry_op || extend_op || fractional || narrow || (mv && f6[5:2] == 4'b0010) ||
+  assign fx_op = carry_op || extend_op || (MulLanes != 8 && fractional) || narrow ||
+      (mv && f6[5:2] == 4'b0010) ||
       (iv && (f6[5:2] == 4'b1000 || f6[5:1] == 5'b10101));
   assign slide_up = (f6 == 6'h0e) && ((f3 == 3'd3) || (f3 == 3'd4) || (f3 == 3'd6));
   assign slide_down = (f6 == 6'h0f) && ((f3 == 3'd3) || (f3 == 3'd4) || (f3 == 3'd6));
@@ -652,9 +654,11 @@ module vec_int_exec #(
   assign o_final_read = (rd_mul || rd_red) && rd_last;
   // PRE cannot hand off, nor can a paused final multiply beat. Use the
   // registered beat limit directly to keep PRE bound tests off issue paths.
-  assign o_stream_ready = (state == GM_WAIT || state == GR_WAIT) ||
+  // The queue gives vsmul exclusive ownership through its saturation write.
+  assign o_stream_ready = !(MulLanes == 8 && fractional) && (
+      (state == GM_WAIT || state == GR_WAIT) ||
       ((state == GM_LAUNCH) && (rd_beat_q == rd_last_q) && !i_pair_grant) ||
-      ((state == GR_FEED) && (rd_beat_q == rd_last_q));
+      ((state == GR_FEED) && (rd_beat_q == rd_last_q)));
   assign o_finishing = (state == IDLE) && we_q;
   assign accept = i_valid && (STREAM_ISSUE || o_idle);
   always_ff @(posedge i_clk) begin
@@ -681,6 +685,10 @@ module vec_int_exec #(
   logic [MulLanes-1:0][7:0] mul_late_z_en;
   logic [MulLanes-1:0][63:0] mul_late_z;
   logic [MulLanes-1:0][127:0] mul_lane_wide;
+  logic [MulLanes-1:0][63:0] mul_scaled;
+  logic [MulLanes-1:0][7:0] mul_overflow;
+  logic [1:0] mul_rm;
+  assign mul_rm = accept ? i_vxrm : rm_q;
   logic [63:0] mul_result;
   logic [MulLanes-1:0][63:0] beat_a, beat_b, beat_c;
   logic [WideWidth-1:0] mul_wide_beat, wide_addend_next, wide_acc, wide_res;
@@ -1103,21 +1111,66 @@ module vec_int_exec #(
     end
   end
 
+  // Local copies of the read and return tags keep the 512-bit operand
+  // and writeback selects separate from the snapshot and bypass controls.
+  logic [MulLanes-1:0] swap_ab, swap_ac, scalar_b, direct_wide, upper_src;
+  logic red_upper;
+  if (MulLanes == 8) begin : gen_full_mul
+    (* keep = "true", dont_touch = "true" *) logic red_upper_q;
+    (* keep = "true" *) always_ff @(posedge i_clk) red_upper_q <= r1_q.lane[0];
+    assign red_upper = red_upper_q;
+
+    // Only lanes 0..3 consume a second half in widening instructions.
+    assign upper_src[7:4] = '0;
+    for (genvar g = 0; g < 4; g++) begin : gen_pair
+      (* keep = "true", dont_touch = "true" *) logic src0_q, src1_q, upper_q;
+      (* keep = "true", dont_touch = "true" *) logic ab_q, ac_q, use_scalar_q, wide_q;
+      (* keep = "true" *) always_ff @(posedge i_clk) begin
+        src0_q  <= r1_q.lane[0];
+        src1_q  <= r1_q.lane[0];
+        upper_q <= r1_q.wide && r1_q.lane[0];
+        ab_q    <= r1_q.swap_ab;
+        ac_q    <= r1_q.swap_ac;
+        use_scalar_q <= r1_q.scalar_b;
+        wide_q  <= s2_tag.wide;
+      end
+      assign operands[0][128*g+:128] = (|ex_q.lane[LaneBits-1:1] || src0_q) ?
+           regs_q[0][128*g+:128] : i_rdata[0][128*g+:128];
+      assign operands[1][128*g+:128] = (|ex_q.lane[LaneBits-1:1] || src1_q) ?
+           regs_q[1][128*g+:128] : i_rdata[1][128*g+:128];
+      assign upper_src[g] = upper_q;
+      assign scalar_b[2*g+:2] = {2{use_scalar_q}};
+      assign swap_ab[2*g+:2] = {2{ab_q}};
+      assign swap_ac[2*g+:2] = {2{ac_q}};
+      assign direct_wide[2*g+:2] = {2{wide_q}};
+    end
+  end else begin : gen_partial_mul
+    assign red_upper = ex_q.lane[0];
+    assign upper_src = '0;
+    assign operands[0] = (ex_q.lane == '0) ? i_rdata[0] : regs_q[0];
+    assign operands[1] = (ex_q.lane == '0) ? i_rdata[1] : regs_q[1];
+    assign scalar_b = {MulLanes{ex_q.scalar_b}};
+    assign swap_ab = {MulLanes{ex_q.swap_ab}};
+    assign swap_ac = {MulLanes{ex_q.swap_ac}};
+    assign direct_wide = {MulLanes{wb.wide}};
+  end
+
+  assign operands[2] = i_rdata[2];
+
   // Sample narrow sources at each source register start and refresh old vd
   // directly from VRF port 2 on every multiply beat (raddr_q[2] holds the
-  // active destination register across low and upper VLEN=512 halves, so
+  // active destination across both halves in the four-lane VLEN 512 build, so
   // distances >= 11 read committed VRF while distances 1..10 can forward).
   logic [Lanes-1:0][63:0] op0_lanes, op1_lanes, op2_lanes;
   always_comb begin
-    operands[0] = (ex_q.lane == '0) ? i_rdata[0] : regs_q[0];
-    operands[1] = (ex_q.lane == '0) ? i_rdata[1] : regs_q[1];
-    operands[2] = i_rdata[2];
-    op0_lanes   = operands[0];
-    op1_lanes   = operands[1];
-    op2_lanes   = operands[2];
+    op0_lanes = operands[0];
+    op1_lanes = operands[1];
+    op2_lanes = operands[2];
     for (int l = 0; l < MulLanes; l++) begin
       logic [LaneBits-1:0] sl;
-      if (ex_q.wide) begin
+      if (MulLanes == 8) begin
+        sl = (LaneBits'(upper_src[l]) << WideLaneShift) | LaneBits'(l);
+      end else if (ex_q.wide) begin
         sl = (ex_q.lane << WideLaneShift) | LaneBits'(l);
       end else if (MulBeatsPerReg == 1) begin
         sl = LaneBits'(l);
@@ -1125,7 +1178,7 @@ module vec_int_exec #(
         sl = (ex_q.lane << MulLaneShift) | LaneBits'(l);
       end
       beat_a[l] = op0_lanes[sl];
-      beat_b[l] = ex_q.scalar_b ? ex_q.scalar : op1_lanes[sl];
+      beat_b[l] = scalar_b[l] ? ex_q.scalar : op1_lanes[sl];
       beat_c[l] = op2_lanes[sl];
     end
   end
@@ -1138,7 +1191,8 @@ module vec_int_exec #(
   // Fixed-point, extension and carry instructions retain ownership until the last write.
   // The exclusive schedule keeps sew_q, rm_q and the opcode stable, including
   // while the seven-stage multiplier drains. Reuse its read and byte tags
-  // without inserting fractional results into the MAC forwarding ring.
+  // for fractional products on two and four lanes. Eight lanes use the
+  // product stream for vsmul and round inside each multiplier.
   localparam int unsigned FxWidth  = 64 * MulLanes;
   localparam int unsigned FxSource = 2 * FxWidth;
   localparam int unsigned FxBytes  = FxSource / 8;
@@ -1149,9 +1203,10 @@ module vec_int_exec #(
   logic [MulActW-1:0] fx_be_q, fx_sat;
   logic [FxWidth-1:0] fx_result;
   write_tag_t fx_tag;
+  wire fx_fractional = MulLanes != 8 && fractional;
   assign fx_read = state == FX_FEED;
-  assign fx_return = fractional ? fx_pipe_q[MulStages+1] : fx_pipe_q[4];
-  assign fx_tag = fractional ? wb : write_tag_t'(gm_tag_q[2]);
+  assign fx_return = fx_fractional ? fx_pipe_q[MulStages+1] : fx_pipe_q[4];
+  assign fx_tag = fx_fractional ? wb : write_tag_t'(gm_tag_q[2]);
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -1160,18 +1215,18 @@ module vec_int_exec #(
     end else begin
       // Only fractional products may reach the late return tap. Otherwise
       // a following vsmul could pick up a short instruction's last beat.
-      fx_pipe_q  <= {fx_pipe_q[MulStages:5], fx_pipe_q[4] && fractional, fx_pipe_q[3:0], fx_read};
+      fx_pipe_q <= {fx_pipe_q[MulStages:5], fx_pipe_q[4] && fx_fractional, fx_pipe_q[3:0], fx_read};
       fx_valid_q <= fx_return;
     end
-    fx_last_q  <= fractional ? fx_last_pipe_q[MulStages-1] : fx_last_pipe_q[2];
+    fx_last_q  <= fx_fractional ? fx_last_pipe_q[MulStages-1] : fx_last_pipe_q[2];
     fx_upper_q <= fx_tag.lane[0];
     fx_vd_q    <= fx_tag.vd;
-    fx_be_q    <= fractional ? be_q[MulStages-1] : be_q[2];
+    fx_be_q    <= fx_fractional ? be_q[MulStages-1] : be_q[2];
     fx_last_pipe_q <= {fx_last_pipe_q[MulStages-2:0], ex_q.last};
   end
 
   // Two adjacent vs2 registers supply a full destination beat for vnclip.
-  // At VLEN=512 one source register supplies each half of vd.
+  // Four lanes at VLEN 512 take one source register per half of vd.
   logic [FxSource-1:0] fx_src, fx_src_q;
   if (MulBeatsPerReg == 1) begin : gen_fx_pair
     assign fx_src = {i_rdata[2], i_rdata[0]};
@@ -1427,7 +1482,7 @@ module vec_int_exec #(
     fx_extra_q <= fx_hi_q;
     fx_negative_q <= fx_hi_q & {MulActW{f6[0] || f6[1]}};
     fx_far_q <= '0;
-    if (fractional) begin
+    if (fx_fractional) begin
       fx_value_q <= fx_prod_data[sew_q];
       fx_inc_q <= fx_prod_inc[sew_q];
       fx_extra_q <= fx_prod_hi[sew_q];
@@ -1480,7 +1535,8 @@ module vec_int_exec #(
     for (int b = 0; b < MulActW; b++) begin
       logic [MulShiftBase-1:0] top_idx;
       top_idx = MulShiftBase'(b | ((1 << sew_q) - 1));
-      fx_clamp[b] = (fractional || narrow || (iv && !f6[3] && !carry_op)) && fx_overflow[top_idx];
+      fx_clamp[b] = (fx_fractional || narrow || (iv && !f6[3] && !carry_op)) &&
+          fx_overflow[top_idx];
       fx_min[b] = fx_negative_q[top_idx];
       fx_result[8*b+:8] = fx_clamp[b] ?
           {(!fx_min[b] ^ (f6[0] && fx_tops[b])), {7{!fx_min[b]}}} : fx_rounded[8*b+:8];
@@ -1525,10 +1581,10 @@ module vec_int_exec #(
       end
     end
   end
-  // Stage-5 non-widening late-z bypass (d = 1..10): checks oldest-to-youngest
-  // across byp_data_q[8..0] (d = 10..2) and Stage-6 direct mul_lane_result
-  // (d = 1, non-widening only), gated on !s2_tag.swap_ac so vmadd/vnmsub
-  // never substitute vd for vs2.
+  // For a non-widening consumer, check byp_data_q[8..0] (d = 10..2)
+  // from oldest to youngest, then the direct Stage-6 result (d = 1).
+  // Only plain widening products can forward directly from the wide path.
+  // The swap_ac guard keeps vmadd/vnmsub from substituting vd for vs2.
   always_comb begin
     int unsigned reg_b;
     reg_b         = 0;
@@ -1547,15 +1603,37 @@ module vec_int_exec #(
           if (gm_valid_q[MulStages-1] && !(wb.wide && wb.mac) && (wb.vd == s2_tag.vd) &&
               gm_wbe_next[reg_b]) begin
             mul_late_z_en[l][i] = 1'b1;
-            mul_late_z[l][8*i+:8] = wb.wide ? mul_wide_beat[8*(8*l+i)+:8] :
+            mul_late_z[l][8*i+:8] = direct_wide[l] ? mul_wide_beat[8*(8*l+i)+:8] :
                 mul_lane_result[l][8*i+:8];
           end
         end
       end
     end
   end
-  assign wide_res = wb.mac ? wide_acc : mul_wide_beat;
-  assign gm_beat_data = wb.wide ? wide_res : mul_res_beat;
+  // Carry the fractional select past any older returns. The queue excludes
+  // vsmul from handoff, so rm_q stays live through the last write. Masked,
+  // prestart and tail products cannot set vxsat.
+  logic gm_sat;
+  if (MulLanes == 8) begin : gen_smul
+    logic [MulStages+1:0] frac_q;
+    always_ff @(posedge i_clk) frac_q <= {frac_q[MulStages:0], fractional};
+    assign gm_sat = gm_valid_q[MulStages-1] && frac_q[MulStages+1] && |(mul_overflow & gm_wbe_next);
+    for (genvar g = 0; g < 4; g++) begin : gen_result
+      (* keep = "true", dont_touch = "true" *) logic wide_q, mac_q, frac_sel_q;
+      (* keep = "true" *) always_ff @(posedge i_clk) begin
+        wide_q <= s2_tag.wide;
+        mac_q <= s2_tag.mac;
+        frac_sel_q <= frac_q[MulStages];
+      end
+      assign wide_res[128*g+:128] = mac_q ? wide_acc[128*g+:128] : mul_wide_beat[128*g+:128];
+      assign gm_beat_data[128*g+:128] = wide_q ? wide_res[128*g+:128] :
+          frac_sel_q ? mul_scaled[2*g+:2] : mul_res_beat[128*g+:128];
+    end
+  end else begin : gen_packed_smul
+    assign wide_res = wb.mac ? wide_acc : mul_wide_beat;
+    assign gm_sat = 1'b0;
+    assign gm_beat_data = wb.wide ? wide_res : mul_res_beat;
+  end
   assign gm_wdata_next = {MulBeatsPerReg{gm_beat_data}};
   if (MulBeatsPerReg == 1) begin : gen_wbe_full
     assign gm_wbe_next = be_q[MulStages-1];
@@ -1606,10 +1684,10 @@ module vec_int_exec #(
     mul_op = gm_read_q[1] ? ex_q.mul_op : vec_pkg::VM_MULH;
     for (int l = 0; l < MulLanes; l++) begin
       mul_lane_valid[l] = (gm_read_q[1] && ((l < WideMulLanes) || !ex_q.wide)) ||
-          (fx_pipe_q[1] && fractional);
-      mul_lane_x[l] = ex_q.swap_ab ? beat_b[l] : ex_q.swap_ac ? beat_c[l] : beat_a[l];
-      mul_lane_y[l] = ex_q.swap_ab ? beat_a[l] : beat_b[l];
-      mul_lane_z[l] = ex_q.swap_ac ? beat_a[l] : beat_c[l];
+          (fx_pipe_q[1] && fx_fractional);
+      mul_lane_x[l] = swap_ab[l] ? beat_b[l] : swap_ac[l] ? beat_c[l] : beat_a[l];
+      mul_lane_y[l] = swap_ab[l] ? beat_a[l] : beat_b[l];
+      mul_lane_z[l] = swap_ac[l] ? beat_a[l] : beat_c[l];
     end
     for (int w = 0; w < 2 * WideMulLanes; w++) begin
       wide_acc[64*w+:64] =
@@ -1627,20 +1705,20 @@ module vec_int_exec #(
     // v0 and the seed are read before this instruction can write vd.
     begin
       logic [VLEN-1:0] cur_mask;
-      logic [5:0] mul_beat_elems;
+      logic [6:0] mul_beat_elems;
       cur_mask = ex_q.first ? i_rdata[3] : mask0_q;
-      mul_beat_elems = (ex_q.wide ? 6'(WideActW) : 6'(MulActW)) >> ex_q.sew;
+      mul_beat_elems = (ex_q.wide ? 7'(WideActW) : 7'(MulActW)) >> ex_q.sew;
       if (RedBeatsPerReg == 1) begin
         red_word_in = i_rdata[0][RedWidth-1:0];
       end else begin
-        red_word_in = ex_q.lane[0] ? regs_q[0][VLEN-1-:RedWidth] : i_rdata[0][RedWidth-1:0];
+        red_word_in = red_upper ? regs_q[0][VLEN-1-:RedWidth] : i_rdata[0][RedWidth-1:0];
       end
       red_init_in = i_rdata[1][63:0];
       for (int k = 0; k < MulActW; k++) begin
         logic [15:0] e;
         e = ex_q.base + 16'(k);
         fx_cin[k] = carry_op && !insn_q[25] && cur_mask[MaskBits'(e)];
-        mul_act_in[k] = (6'(k) < mul_beat_elems) && (e < ex_q.vl) && (e >= ex_q.start) &&
+        mul_act_in[k] = (7'(k) < mul_beat_elems) && (e < ex_q.vl) && (e >= ex_q.start) &&
             (ex_q.vm || cur_mask[MaskBits'(e)]);
       end
       for (int k = 0; k < RedActW; k++) begin
@@ -1653,7 +1731,9 @@ module vec_int_exec #(
     red_op = ex_q.red_op;
 
   end
-  vec_mul_lane u_mul (
+  vec_mul_lane #(
+      .FRAC_ROUND(MulLanes == 8)
+  ) u_mul (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_valid(mul_lane_valid[0]),
@@ -1664,12 +1744,17 @@ module vec_int_exec #(
       .i_z(mul_lane_z[0]),
       .i_late_z_en(mul_late_z_en[0]),
       .i_late_z(mul_late_z[0]),
+      .i_vxrm(mul_rm),
+      .o_scaled(mul_scaled[0]),
+      .o_overflow(mul_overflow[0]),
       .o_valid(mul_lane_ovalid[0]),
       .o_result(mul_lane_result[0]),
       .o_wide(mul_lane_wide[0])
   );
   for (genvar l = 1; l < MulLanes; l++) begin : gen_mul
-    vec_mul_lane u_mul (
+    vec_mul_lane #(
+        .FRAC_ROUND(MulLanes == 8)
+    ) u_mul (
         .i_clk(i_clk),
         .i_rst(i_rst),
         .i_valid(mul_lane_valid[l]),
@@ -1680,6 +1765,9 @@ module vec_int_exec #(
         .i_z(mul_lane_z[l]),
         .i_late_z_en(mul_late_z_en[l]),
         .i_late_z(mul_late_z[l]),
+        .i_vxrm(mul_rm),
+        .o_scaled(mul_scaled[l]),
+        .o_overflow(mul_overflow[l]),
         .o_valid(mul_lane_ovalid[l]),
         .o_result(mul_lane_result[l]),
         .o_wide(mul_lane_wide[l])
@@ -1911,7 +1999,7 @@ module vec_int_exec #(
       // Even an all-masked extension reserves the slot. The byte enables
       // suppress its write without changing busy or finishing.
       we_q  <= pipe_write;
-      o_sat <= fx_valid_q && (|(fx_sat & fx_be_q));
+      o_sat <= gm_sat || (fx_valid_q && (|(fx_sat & fx_be_q)));
       if (accept) state <= PRE;
       else
         case (state)
@@ -2445,6 +2533,8 @@ module vec_int_exec #(
       if (state == SNAP)
         assert (mask_logic || mask_unit_op)
         else $error("vec_int_exec: unexpected mask snapshot");
+      assert (state == IDLE || !(fx_op && grp_mul_op))
+      else $error("vec_int_exec: overlapping fixed and product owners");
       assert (!fx_valid_q || (state == FX_WAIT || state == FX_FEED))
       else $error("vec_int_exec: fixed-point return outside instruction");
       assert (!fx_valid_q || !(gm_valid_q[MulStages-1] || red_last_sr_q[0]))

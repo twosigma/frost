@@ -754,7 +754,13 @@ def test_default_optional_isa(
         "FROST_VEC_SUM_UNIT",
         "FROST_VECTOR_ZVVM_STATE",
     }
+    # Lane count affects only the implementation and is configurable
+    # only at VLEN 512. The RTL switch exists in the package at all widths.
+    lanes = "FROST_VEC_MUL_LANES"
     defaults = build.selected_fp_switches({}, vector=vector, vlen=vlen)
+    if vector and vlen == 512:
+        internal.add(lanes)
+        assert defaults[lanes] == 8
     assert defaults.keys() == extensions.keys() | internal
     package = REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
     board_config = {
@@ -781,7 +787,7 @@ def test_default_optional_isa(
             re.M,
         )
     )
-    assert switches - defaults.keys() == board_config
+    assert switches == board_config | defaults.keys() | {lanes}
     for name in defaults:
         monkeypatch.delenv(name, raising=False)
     # VECTOR also controls these subsets as a group, including the

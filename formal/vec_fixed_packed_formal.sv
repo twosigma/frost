@@ -24,15 +24,15 @@ module vec_fixed_packed_formal #(
     input logic clk,
     input logic [31:0] instruction,
     input logic [1:0] rounding,
-    input logic [31:0] incoming,
+    input logic [63:0] incoming,
     input logic [3:0] portion,
     input logic [1535:0] registers,
-    input logic [255:0] left,
+    input logic [511:0] left,
     right,
-    input logic [511:0] source,
+    input logic [1023:0] source,
     product_in
 );
-  localparam int N = 256 / W;
+  localparam int N = 512 / W;
   typedef logic signed [2*W:0] value_t;
   logic [ 2:0] age = 0;
   logic [31:0] saved;
@@ -57,12 +57,13 @@ module vec_fixed_packed_formal #(
   // Allow every bit of both operands and every carry to vary here.
   wire carry = op >= 16 && op <= 19 && (form == 0 || form == 4 || (form == 3 && op < 18));
   wire extend_op = op == 18 && form == 2;
-  (* keep *) wire [31:0] carry_in = carry ? incoming : 0;
-  logic [31:0] cin;
+  (* keep *) wire [63:0] carry_in = carry ? incoming : 0;
+  logic [63:0] cin;
   logic [3:0] chunk;
-  logic [255:0] a, rhs;
-  (* keep *) wire [511:0] products;
-  logic [511:0] src, captured, narrow_in;
+  logic [511:0] a, rhs;
+  (* keep *) wire [1023:0] products;
+  logic [1023:0] src, captured;
+  logic [511:0] narrow_in;
   always @(posedge clk) begin
     age <= age + 1;
     if (age == 0) {saved, saved_rm, a, rhs, src} <= {instruction, rounding, left, right, source};
@@ -72,8 +73,8 @@ module vec_fixed_packed_formal #(
 
   // A signed W by W product fits [-2**(2W-2), 2**(2W-2)].
   // Keep every bit pattern in that interval, including min times min.
-  logic [255:0] expected;
-  logic [ 31:0] overflow;
+  logic [511:0] expected;
+  logic [ 63:0] overflow;
   for (genvar k = 0; k < N; k++) begin : g_element
     localparam int B = W / 8;
     localparam int P = k * W;
@@ -121,11 +122,13 @@ module vec_fixed_packed_formal #(
   // Check in the return frame itself. A clocked assertion would add
   // another observation edge after this five-frame window.
   // Compare every result and every byte flag, even outside the active mask.
-  // The two wide configurations have four lanes. The smaller one has two.
-  for (genvar v = 0; v < 3; v++) begin : g_vlen
-    localparam int Bits = v == 0 ? 128 : 256;
+  // Check both lane counts at VLEN 512. The eight-lane product stream
+  // handles fractional multiply separately in vec_mul512.
+  for (genvar v = 0; v < 4; v++) begin : g_vlen
+    localparam int Bits = v == 3 ? 256 : 128 << v;
     vec_int_exec #(
-        .VLEN(128 << v),
+        .VLEN(v == 3 ? 512 : Bits),
+        .MUL_LANES(Bits / 64),
         .STREAM_ISSUE(1)
     ) dut (
         .i_clk(clk),
@@ -158,7 +161,7 @@ module vec_fixed_packed_formal #(
       localparam int S = W >> d;
       if (S >= 8) begin : g_legal
         for (genvar e = 0; e < Bits / W; e++) begin : g_extend
-          wire [ 31:0] index = (int'(chunk) * (Bits / W) + e) % ((128 << v) / S);
+          wire [ 31:0] index = (int'(chunk) * (Bits / W) + e) % ((v == 3 ? 512 : Bits) / S);
           wire [S-1:0] x = narrow_in[S*index+:S];
           wire [W-1:0] value = word[15] ? W'($signed(x)) : W'(x);
           always_comb
@@ -173,7 +176,7 @@ module vec_fixed_packed_formal #(
     for (genvar e = 0; e < Bits / W; e++) begin : g_fixed
       localparam int B = W / 8;
       always_comb
-        if (age == 4 && supported) begin
+        if (age == 4 && supported && (!frac || Bits < 512)) begin
           assert (dut.fx_result[e*W+:W] == expected[e*W+:W]);
           assert (dut.fx_sat[e*B+:B] == overflow[e*B+:B]);
         end
