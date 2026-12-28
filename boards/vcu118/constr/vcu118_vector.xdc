@@ -15,7 +15,8 @@
 # Optional vector-unit floorplan for AMD/Xilinx VCU118 (applied after vcu118.xdc
 # when FROST_VECTOR=1). Place the whole vector-unit hierarchy (including its
 # register file) in SLR1; the rest of the core stays in pblock_slr2 (SLR2).
-create_pblock pblock_vec_slr1
+# A checkpoint can already contain this region when the XDC is reapplied.
+expr {[get_pblocks -quiet pblock_vec_slr1] eq "" ? [create_pblock pblock_vec_slr1] : ""}
 resize_pblock pblock_vec_slr1 -add {SLR1}
 remove_cells_from_pblock [get_pblocks pblock_slr2] [get_cells -quiet -hierarchical -filter {
     NAME =~ "u_frost_subsystem/*gen_vector_unit.u_vec_unit" && !IS_PRIMITIVE
