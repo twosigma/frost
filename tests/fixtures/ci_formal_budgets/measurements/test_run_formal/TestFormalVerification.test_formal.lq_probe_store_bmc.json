@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_probe_store_bmc]": {
+    "seconds": 116.429,
+    "source": "local-lq-probe-store",
+    "memory_peak_bytes": 2498215527,
+    "memory_source": "local-lq-probe-store"
+  }
+}
