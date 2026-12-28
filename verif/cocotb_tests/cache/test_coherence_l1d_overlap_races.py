@@ -231,6 +231,55 @@ async def hit_port_miss_late_store(dut: Any) -> None:
 
 
 @cocotb.test()
+async def hit_port_miss_late_probe(dut: Any) -> None:
+    """Check that a probe after endpoint selection defers the direct GetS."""
+    b = Races(dut)
+    await _reset(b)
+    await b.warm(B, dirty=True)
+    await b.set(
+        i_read_ready=1, i_cut_admit_ready=1, i_cut_admit_clean=1, i_cut_inval_done=1
+    )
+    await b.issue(3, A)
+    await b.tick(2)
+    assert b.get("phase_q") == LOOKUP_WAIT and b.get("direct_shadow_q")
+    assert b.get("direct_get") and b.get("ep_accept")
+
+    await b.set(
+        i_p_valid=1,
+        i_p=pack(
+            (2, 1),
+            (6, 17),
+            (1, 0),
+            (b.p, B),
+            (2, 2),
+            (2, 0),
+            (9, 0),
+            (5, 0),
+            (3, 3),
+        ),
+    )
+    assert not b.get("direct_get") and not b.get("ep_accept"), (
+        "Direct GetS beside a late probe"
+    )
+    await b.wait("o_p_ready")
+    await b.tick()
+    await b.set(i_p_valid=0)
+    await b.wait("o_r_valid")
+    reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+    assert reply[4] == B and reply[7] and not reply[-1]
+    assert reply[8] == b.image(B, 32)
+    b.write(B, reply[8], 0xFFFFFFFF, home=True)
+    await b.set(i_r_ready=1)
+    await b.tick()
+    await b.set(i_r_ready=0)
+
+    await b.service(1, A, READ)
+    await b.issue(6, B)
+    await b.service(2, B, READ)
+    await b.finish(3)
+
+
+@cocotb.test()
 async def hit_port_miss_reset(dut: Any) -> None:
     """Check that reset discards every hit-port and acquisition stage."""
     for delay in range(4):

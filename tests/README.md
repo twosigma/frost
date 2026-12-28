@@ -1776,6 +1776,9 @@ The local `coherence_l1d_overlap_races` bench requires an idle cold read
 to present GetS four clocks after acceptance and hold it under backpressure.
 It checks slot reuse on a hit, two live misses, a second read of the same
 sector, a racing masked store and reset at each stage of the hit-port lookup.
+A dirty-sector probe arriving after endpoint selection defers the direct
+GetS. The probe must return the dirty bytes, the cold load must finish once
+and the invalidated sector must refetch those bytes from home.
 
 The bench uses four endpoints and
 `WRITE_OVERLAP=1`. For hits and misses, a store push at `Update` or in the
