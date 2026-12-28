@@ -1515,9 +1515,13 @@ module vec_int_exec #(
     always_comb begin
       lhs = '0;
       rhs = '0;
-      for (int j = 0; j < 8; j++) begin
-        lhs[9*j+1+:8] = fx_value_q[64*l+8*j+:8];
-        if (fx_tops[8*l+((j+7)%8)]) begin
+      // Every element width divides 64. The first spacer always
+      // injects the lane's increment, independent of the width decode.
+      lhs[0] = fx_inc_q[8*l];
+      rhs[0] = fx_inc_q[8*l];
+      for (int j = 0; j < 8; j++) lhs[9*j+1+:8] = fx_value_q[64*l+8*j+:8];
+      for (int j = 1; j < 8; j++) begin
+        if (fx_tops[8*l+j-1]) begin
           lhs[9*j] = fx_inc_q[8*l+j];
           rhs[9*j] = fx_inc_q[8*l+j];
         end else lhs[9*j] = 1'b1;
