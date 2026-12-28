@@ -16,7 +16,7 @@ chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
 hierarchy -top vec_head_mmu
 script free_undefined.ys
 prep -top vec_head_mmu
-select -assert-count 38 t:$check r:FLAVOR=assert %i
+select -assert-count 40 t:$check r:FLAVOR=assert %i
 chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_witness_* %d
 select -assert-count 1 t:$check r:FLAVOR=cover %i
 
