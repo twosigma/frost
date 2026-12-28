@@ -3807,19 +3807,19 @@ def test_validate_prebuilt_vector_contract_rejects_bad_configs(tmp_path: Path) -
 def test_vcu118_vector_loader_options_and_clocks(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Opt-in VCU118 --vector selects 162.5 MHz, VLEN 256, misa.V, vector apps, and V DTB."""
+    """Opt-in VCU118 --vector selects 100 MHz, VLEN 256, misa.V, vector apps, and V DTB."""
     # Default VCU118 remains scalar at 200 MHz with no vector-unit apps.
     assert loader.board_clock_freq("vcu118", {}) == (200_000_000, False)
     assert loader.board_vector_config("vcu118") == (0, False)
     assert not (set(loader.valid_apps_for_board("vcu118")) & loader.VECTOR_UNIT_APPS)
 
-    # Opt-in VCU118 vector selects 162.5 MHz, VLEN 256, advertised V, and vector apps.
-    assert loader.board_clock_freq("vcu118", {}, vector=True) == (162_500_000, False)
+    # Opt-in VCU118 vector selects 100 MHz, VLEN 256, advertised V, and vector apps.
+    assert loader.board_clock_freq("vcu118", {}, vector=True) == (100_000_000, False)
     assert loader.board_clock_freq(
-        "vcu118", {"FROST_CPU_CLK_HZ": "162500000"}, vector=True
-    ) == (162_500_000, True)
+        "vcu118", {"FROST_CPU_CLK_HZ": "100000000"}, vector=True
+    ) == (100_000_000, True)
     with pytest.raises(ValueError, match="fixed CPU clock"):
-        loader.board_clock_freq("vcu118", {"FROST_CPU_CLK_HZ": "162500000"})
+        loader.board_clock_freq("vcu118", {"FROST_CPU_CLK_HZ": "100000000"})
     assert loader.board_vector_config("vcu118", vector=True) == (256, True)
     vector_apps = set(loader.valid_apps_for_board("vcu118", vector=True))
     assert loader.VECTOR_UNIT_APPS - loader.X3_ONLY_VECTOR_APPS <= vector_apps
@@ -3830,10 +3830,10 @@ def test_vcu118_vector_loader_options_and_clocks(
         )
     with pytest.raises(ValueError, match="fixed CPU clock"):
         loader.board_clock_freq(
-            "vcu118", {"FROST_CPU_CLK_HZ": "162500000"}, vector=False
+            "vcu118", {"FROST_CPU_CLK_HZ": "100000000"}, vector=False
         )
 
-    # CLI builds vector apps and vec_state_test at 162.5 MHz with VLEN=256, VEC_ADVERTISE=1.
+    # CLI builds vector apps and vec_state_test at 100 MHz with VLEN=256, VEC_ADVERTISE=1.
     monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
     monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
     monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
@@ -3843,26 +3843,26 @@ def test_vcu118_vector_loader_options_and_clocks(
     monkeypatch.setattr(loader, "_linux_boot_preflight", lambda: None)
 
     for argv, expected_clock, expected_cflags, expected_vector in (
-        (["vcu118", "hello_world", "--vector", "--build-only"], 162_500_000, {}, True),
+        (["vcu118", "hello_world", "--vector", "--build-only"], 100_000_000, {}, True),
         (
             ["vcu118", "vec_arith_test", "--vector", "--build-only"],
-            162_500_000,
+            100_000_000,
             {"EXTRA_CFLAGS": "-DVEC_VLEN=256"},
             True,
         ),
         (
             ["vcu118", "vec_state_test", "--vector", "--build-only"],
-            162_500_000,
+            100_000_000,
             {"EXTRA_CFLAGS": "-DVEC_VLEN=256 -DVEC_ADVERTISE=1" + MATRIX_DEFAULT_FLAGS},
             True,
         ),
         (
             ["vcu118", "vec_fp_test", "--vector", "--build-only"],
-            162_500_000,
+            100_000_000,
             {"EXTRA_CFLAGS": "-DVEC_VLEN=256"},
             True,
         ),
-        (["vcu118", "linux_boot", "--vector", "--build-only"], 162_500_000, {}, True),
+        (["vcu118", "linux_boot", "--vector", "--build-only"], 100_000_000, {}, True),
         (["vcu118", "linux_boot", "--build-only"], 200_000_000, {}, False),
     ):
         seen: list[tuple[int, dict[str, str], bool]] = []
@@ -3891,7 +3891,7 @@ def test_vcu118_vector_loader_options_and_clocks(
         assert loader.compile_app_for_board(
             "linux_boot",
             ROOT / "sw/apps/linux_boot",
-            162_500_000 if vector_flag else 200_000_000,
+            100_000_000 if vector_flag else 200_000_000,
             10800,
             ddr_bytes=1 << 31,
             board="vcu118",
@@ -3900,7 +3900,7 @@ def test_vcu118_vector_loader_options_and_clocks(
         assert captured_envs[-1]["FROST_LINUX_BOARD"] == "vcu118"
         assert captured_envs[-1]["FROST_LINUX_VECTOR"] == expected_env
         assert captured_envs[-1]["FPGA_CPU_CLK_FREQ"] == str(
-            162_500_000 if vector_flag else 200_000_000
+            100_000_000 if vector_flag else 200_000_000
         )
 
     # A --vlen vector build exports FROST_LINUX_VLEN; scalar builds and the default clear it.
@@ -3914,7 +3914,7 @@ def test_vcu118_vector_loader_options_and_clocks(
         assert loader.compile_app_for_board(
             "linux_boot",
             ROOT / "sw/apps/linux_boot",
-            162_500_000 if vector_flag else 200_000_000,
+            100_000_000 if vector_flag else 200_000_000,
             10800,
             ddr_bytes=1 << 31,
             board="vcu118",
@@ -3975,7 +3975,7 @@ def _minimal_isa_dtb(tmp_path: Path, name: str, *, vector: bool, vlen: int) -> P
         "linux/buildroot-external/board/frost/frost_boot_image.py",
     )
     dts = packer_mod.gen_dts(
-        clk_hz=162_500_000 if vector else 200_000_000,
+        clk_hz=100_000_000 if vector else 200_000_000,
         initrd_range=None,
         bootargs="",
         model="frost",
@@ -4352,13 +4352,13 @@ def test_vcu118_offline_image_and_dtb_verification(
     work_bit = fake_root / "fpga/build/vcu118/work/vcu118_frost.bit"
     work_bit.write_bytes(b"vcu118-local-v128")
     vcu118_meta.write_vcu118_bitstream_metadata(
-        work_bit, vector=True, vlen=128, cpu_clock_hz=162_500_000
+        work_bit, vector=True, vlen=128, cpu_clock_hz=100_000_000
     )
     vcu118_meta.write_vcu118_netlist_config(
         fake_root / "fpga/build/vcu118/work",
         vector=True,
         vlen=512,
-        cpu_clock_hz=162_500_000,
+        cpu_clock_hz=100_000_000,
         misaligned_hw=True,
     )
     work_sidecar = vcu118_meta.read_bitstream_sidecar(work_bit)
@@ -4594,7 +4594,7 @@ def test_vcu118_offline_image_and_dtb_verification(
     nfs_custom_128.write_bytes(
         packer_mod.compile_dtb(
             packer_mod.gen_dts(
-                clk_hz=162_500_000,
+                clk_hz=100_000_000,
                 initrd_range=None,
                 bootargs=packer_mod.nfsroot_bootargs("192.0.2.1:/export"),
                 model="test-custom-v128",

@@ -23,7 +23,11 @@ VECTOR ?= 0
 VLEN ?=
 
 ifeq ($(VECTOR),1)
-VCU118_CLK_ARG := FPGA_CPU_CLK_FREQ=162500000
+VCU118_VECTOR_CLOCK_HZ := $(strip $(file <$(dir $(lastword $(MAKEFILE_LIST)))../../fpga/common/vcu118_vector_cpu_clock_hz.txt))
+ifeq ($(VCU118_VECTOR_CLOCK_HZ),)
+$(error missing VCU118 vector CPU clock)
+endif
+VCU118_CLK_ARG := FPGA_CPU_CLK_FREQ=$(VCU118_VECTOR_CLOCK_HZ)
 VCU118_VLEN := $(or $(strip $(VLEN)),256)
 ifneq ($(strip $(filter-out 128 256 512,$(VCU118_VLEN)) $(word 2,$(VCU118_VLEN))),)
 $(error VLEN must be 128, 256 or 512 (got '$(VLEN)'))

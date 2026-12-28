@@ -237,6 +237,9 @@ def vector_cases(root: Path = ROOT) -> list[SlangCase]:
     )
     hardware = bases["synthesis/xilinx/platform_top"]
     simulation = bases["simulation/generic/platform_top"]
+    vcu118_vector_clock = (
+        (root / "fpga/common/vcu118_vector_cpu_clock_hz.txt").read_text().strip()
+    )
     return [
         replace(
             hardware,
@@ -257,7 +260,7 @@ def vector_cases(root: Path = ROOT) -> list[SlangCase]:
             parameters=board_parameters
             + (
                 ("VECTOR_FP_LANES", "2"),
-                ("CLK_FREQ_HZ", "162500000"),
+                ("CLK_FREQ_HZ", vcu118_vector_clock),
                 ("L1I_CACHE_BYTES", "32768"),
                 ("L2_CACHE_BYTES", "4194304"),
                 ("ENABLE_1G_ETH", "1"),

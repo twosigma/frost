@@ -18,7 +18,11 @@
 # Connects the 512-bit AXI master to the onboard Micron MT40A256M16GE-083E
 # component memory via AXI SmartConnect.
 
+set ::vcu118_vector_clock_path [file join [file dirname [file normalize [info script]]] \
+    .. common vcu118_vector_cpu_clock_hz.txt]
+
 proc create_vcu118_ddr_bd {} {
+  global vcu118_vector_clock_path
   create_bd_design "ddr_subsys"
 
   if {[info exists ::env(FROST_CPU_CLK_DIV)] && $::env(FROST_CPU_CLK_DIV) ni {"" 1}} {
@@ -31,7 +35,12 @@ proc create_vcu118_ddr_bd {} {
   if {$frost_vector ni {0 1}} {
     error "FROST_VECTOR must be 0 or 1 (got '$frost_vector')"
   }
-  set cpu_clk_hz [expr {$frost_vector eq "1" ? 162500000 : 200000000}]
+  set cpu_clk_hz 200000000
+  if {$frost_vector eq "1"} {
+    set clock_file [open $vcu118_vector_clock_path r]
+    set cpu_clk_hz [string trim [read $clock_file]]
+    close $clock_file
+  }
   set cpu_clk [create_bd_port -dir I -type clk -freq_hz $cpu_clk_hz cpu_clk]
   set jtag_clk [create_bd_port -dir I -type clk -freq_hz [expr {$cpu_clk_hz / 4}] jtag_clk]
 

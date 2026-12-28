@@ -230,7 +230,8 @@ Sha are not advertised. See the [state-enable CSR masks](../hw/rtl/cpu_and_mem/c
 
 Default scalar configurations advertise `Zfbfmin` in both `riscv,isa` and
 `riscv,isa-extensions`. The X3 device tree and the opt-in VCU118 vector device
-tree (`--vector` on `frost_boot_image.py` and `load_software.py`, and
+tree (100 MHz CPU and timebase, selected by `--vector` on
+`frost_boot_image.py` and `load_software.py`, and
 `boards/vcu118/dts/frost_vcu118_vector.dts`) advertise V with Zvbb, Zvbc,
 Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfbfmin, Zvfbfwma, Zvfh,
 Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, `zvqdotq`,

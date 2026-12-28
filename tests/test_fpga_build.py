@@ -2924,10 +2924,9 @@ def test_vcu118_vector_wiring() -> None:
     vco_mhz = pfd_mhz * 13.0
     assert 10.0 <= pfd_mhz <= 450.0
     assert 800.0 <= vco_mhz <= 1600.0
-    assert int(round(vco_mhz / 8.0 * 1_000_000)) == fpga_build.VCU118_VECTOR_CLOCK_FREQ
-    assert (
-        int(round(vco_mhz / 32 * 1_000_000)) == fpga_build.VCU118_VECTOR_CLOCK_FREQ // 4
-    )
+    assert fpga_build.VCU118_VECTOR_CLOCK_FREQ == 100_000_000
+    assert int(round(vco_mhz / 8.0 * 1_000_000)) == 162_500_000
+    assert int(round(vco_mhz / 32 * 1_000_000)) == 40_625_000
 
     vector_xdc = (REPO_ROOT / "boards/vcu118/constr/vcu118_vector.xdc").read_text()
     assert (
@@ -3032,7 +3031,7 @@ def test_vcu118_vector_length_selection(
         ],
     )
     fpga_build.main()
-    assert "162,500,000 Hz" in capsys.readouterr().out
+    assert "100,000,000 Hz" in capsys.readouterr().out
     assert not (tmp_path / "work" / fpga_build.X3_NETLIST_CONFIG_NAME).exists()
 
     # Generating a bitstream records vcu118_frost.bit.json from the synthesized VLEN,
@@ -3287,8 +3286,8 @@ def test_vcu118_memory_link_selection(
         ([], "1", ("0", "1"), 200_000_000),
         (["--no-vector"], "1", ("0", "1"), 200_000_000),
         (["--no-vector", "--no-misaligned-hw"], "1", ("0", "0"), 200_000_000),
-        (["--vector"], "0", ("1", "1"), 162_500_000),
-        (["--vector", "--no-misaligned-hw"], "0", ("1", "0"), 162_500_000),
+        (["--vector"], "0", ("1", "1"), 100_000_000),
+        (["--vector", "--no-misaligned-hw"], "0", ("1", "0"), 100_000_000),
     ],
 )
 def test_vcu118_vector_selection(
@@ -3510,7 +3509,7 @@ def test_vcu118_vector_route_directive_selection(
         work,
         vector=vector,
         vlen=256,
-        cpu_clock_hz=162500000 if vector else 200000000,
+        cpu_clock_hz=100000000 if vector else 200000000,
         misaligned_hw=True,
         fp_switches=fpga_build.selected_fp_switches({}, vector=vector, vlen=256),
     )
@@ -3726,6 +3725,7 @@ def _run_synthesis_arguments(
     harness.write_text(
         f"""
 set board_name {board}
+set script_directory {{{REPO_ROOT / "fpga/build"}}}
 set top_level_module_name {board}_frost
 set fpga_part_number part0
 set directive AlternateRoutability
@@ -3779,7 +3779,7 @@ def test_fp_lane_generics(tmp_path: Path, board: str, lanes: int) -> None:
             "1",
             "1",
             None,
-            ("CPU_CLK_HZ=162500000", "VECTOR=1", "VECTOR_ADVERTISE=1"),
+            ("CPU_CLK_HZ=100000000", "VECTOR=1", "VECTOR_ADVERTISE=1"),
             True,
         ),
         (
@@ -3787,7 +3787,7 @@ def test_fp_lane_generics(tmp_path: Path, board: str, lanes: int) -> None:
             "1",
             "1",
             "256",
-            ("CPU_CLK_HZ=162500000", "VECTOR=1", "VECTOR_ADVERTISE=1"),
+            ("CPU_CLK_HZ=100000000", "VECTOR=1", "VECTOR_ADVERTISE=1"),
             True,
         ),
         (
@@ -3795,7 +3795,7 @@ def test_fp_lane_generics(tmp_path: Path, board: str, lanes: int) -> None:
             "1",
             "1",
             "128",
-            ("CPU_CLK_HZ=162500000", "VECTOR=1", "VECTOR_ADVERTISE=1", "VLEN=128"),
+            ("CPU_CLK_HZ=100000000", "VECTOR=1", "VECTOR_ADVERTISE=1", "VLEN=128"),
             True,
         ),
         (
@@ -3803,7 +3803,7 @@ def test_fp_lane_generics(tmp_path: Path, board: str, lanes: int) -> None:
             "1",
             "1",
             "512",
-            ("CPU_CLK_HZ=162500000", "VECTOR=1", "VECTOR_ADVERTISE=1", "VLEN=512"),
+            ("CPU_CLK_HZ=100000000", "VECTOR=1", "VECTOR_ADVERTISE=1", "VLEN=512"),
             True,
         ),
         ("vcu118", "1", "1", "64", None, True),
@@ -3814,7 +3814,7 @@ def test_fp_lane_generics(tmp_path: Path, board: str, lanes: int) -> None:
             None,
             (
                 "MISALIGNED_HW=0",
-                "CPU_CLK_HZ=162500000",
+                "CPU_CLK_HZ=100000000",
                 "VECTOR=1",
                 "VECTOR_ADVERTISE=1",
             ),
@@ -5651,7 +5651,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_bytes()
         ).hexdigest()
-        == "8aade553d33e0ea3436d4c4651e2860f527d6bb6e458b59e91ac596743485b5d"
+        == "ef2604f01ae26cc5040ae200c80d3351b0e258b3484bd853ca20d5607fdd683d"
     )
     assert (
         hashlib.sha256(
@@ -8279,7 +8279,7 @@ def test_new_synthesis_removes_old_resume_points(
     else:
         assert fpga_build.read_vcu118_netlist_config(work) is None
         fpga_build.write_vcu118_netlist_config(
-            work, vector=True, vlen=512, cpu_clock_hz=162_500_000, misaligned_hw=True
+            work, vector=True, vlen=512, cpu_clock_hz=100_000_000, misaligned_hw=True
         )
         assert not (work / "final.dcp").exists()
 

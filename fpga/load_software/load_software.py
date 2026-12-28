@@ -1556,7 +1556,7 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "Target an opt-in VCU118 vector build (162500000 Hz CPU clock, "
+            f"Target an opt-in VCU118 vector build ({VCU118_VECTOR_CLOCK_FREQ} Hz CPU clock, "
             "default VLEN 256 unless --vlen selects 128 or 512, misa.V advertised, "
             "vector apps other than vec_bf16_test enabled, V in Linux DTB; "
             "default: on for x3, off for vcu118)"

@@ -119,7 +119,7 @@ transfer. The DDR helper limits each burst to
 | `--expected-build-config-sha256 HASH` | With `--skip-build`, require the configuration hash reported by `--build-only` for a single-ELF application |
 | `--vlen BITS` | Override `VEC_VLEN` for vector-width applications (`128`, `256`, or `512`; `vec_state_test` also accepts `0` for scalar). With `linux_boot` on a VCU118 `--vector` image built with `build.py --vlen`, names Zvl32b up to Zvl<BITS>b in the device tree |
 | `--vec-advertise` / `--no-vec-advertise` | Override `VEC_ADVERTISE` (`1` or `0`) for `vec_state_test` |
-| `--vector` / `--no-vector` | Select the VCU118 vector or scalar configuration. Vector mode selects the vector CPU clock, enables the vector-unit applications (except `vec_bf16_test`, which the Python loader selects on X3 only), defaults `VEC_ADVERTISE` to `1`, and advertises V and the implemented Zv extensions in the generated Linux device tree. For X3 the loader always uses the vector configuration and has no option for an image built with `build.py x3 --no-vector`. |
+| `--vector` / `--no-vector` | Select the VCU118 vector or scalar configuration. Vector mode selects the 100 MHz CPU clock, enables the vector-unit applications (except `vec_bf16_test`, which the Python loader selects on X3 only), defaults `VEC_ADVERTISE` to `1`, and advertises V and the implemented Zv extensions in the generated Linux device tree. For X3 the loader always uses the vector configuration and has no option for an image built with `build.py x3 --no-vector`. |
 
 `--debug` and `--skip-build` apply to single-ELF applications. With
 `--build-only`, composite applications `linux_boot` and `opensbi_smoke`
@@ -252,8 +252,8 @@ it from the VCU118 image selection or the board's vector parameter binding.
 VCU118 leaves the vector unit off by default; `./fpga/build/build.py vcu118 --vector`
 enables it (`VLEN=256`, `VECTOR=1`, `VECTOR_ADVERTISE=1`), places
 `gen_vector_unit.u_vec_unit` in its own SLR1 pblock (`pblock_vec_slr1`, via
-`boards/vcu118/constr/vcu118_vector.xdc`), selects the matching VCU118
-vector clock configuration in the MMCM, DDR block design, and boot ROM, and
+`boards/vcu118/constr/vcu118_vector.xdc`), selects the 100 MHz CPU clock in
+the MMCM, DDR block design, and boot ROM, and
 runs `AggressiveExplore` first-pass routing followed by up to three
 `AggressiveExplore` physical-optimization passes after routing. Load
 software and run regressions against that FPGA image with `--vector` (and

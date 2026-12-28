@@ -91,7 +91,7 @@ Linux boot image for an older vector configuration.
 It sets `FPGA_CPU_CLK_FREQ` and `FROST_LINUX_MEM_SIZE` (1 GiB on X3). A
 standalone build derives the clock from `FROST_LINUX_BOARD` (default
 `x3`) and `FROST_LINUX_VECTOR`. VCU118 uses 200 MHz for scalar builds and
-162.5 MHz for vector builds. Standalone images default to 64 MiB of DDR.
+100 MHz for vector builds. Standalone images default to 64 MiB of DDR.
 
 ```bash
 ./scripts/frost.py run make -C sw/apps/linux_boot

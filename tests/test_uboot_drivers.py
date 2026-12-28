@@ -311,8 +311,8 @@ def test_firmware_forwards_the_compiler(tmp_path: Path) -> None:
     assert "--cross selected-" in calls[2]
 
 
-def test_firmware_vector_selects_162_5mhz_and_vector_dtb(tmp_path: Path) -> None:
-    """VECTOR=1 builds bootrom/fsbl at 162.5 MHz and compiles frost_vector.dtb."""
+def test_firmware_vector_selects_vector_clock_and_dtb(tmp_path: Path) -> None:
+    """VECTOR=1 builds bootrom/fsbl at 100 MHz and compiles frost_vector.dtb."""
     import os
 
     work = tmp_path / "sw/uboot"
@@ -343,10 +343,10 @@ def test_firmware_vector_selects_162_5mhz_and_vector_dtb(tmp_path: Path) -> None
     calls = log.read_text().splitlines()
     assert (
         calls[0]
-        == "-C ../apps/bootrom RISCV_PREFIX=selected- FPGA_CPU_CLK_FREQ=162500000"
+        == "-C ../apps/bootrom RISCV_PREFIX=selected- FPGA_CPU_CLK_FREQ=100000000"
     )
     assert (
-        calls[1] == "-C ../apps/fsbl RISCV_PREFIX=selected- FPGA_CPU_CLK_FREQ=162500000"
+        calls[1] == "-C ../apps/fsbl RISCV_PREFIX=selected- FPGA_CPU_CLK_FREQ=100000000"
     )
     assert "--cross selected-" in calls[2]
 

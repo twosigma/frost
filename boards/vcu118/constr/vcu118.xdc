@@ -715,10 +715,10 @@ set_max_delay -datapath_only 80.0 -from [get_ports io_phy_mdio] -to [get_pins u_
 # the fixed configuration site in SLR1. The shifter consumes the old
 # second stage, so MISO must reach stage 0 within D-2 CPU cycles of the
 # falling SCK launch. The ROM, FSBL and U-Boot enforce D >= 8 at 200 MHz
-# and D >= 7 at 162.5 MHz. At 0.85 V (DS923 -2, MT25QU01G STR, <=30 pF)
+# and D >= 6 at 100 MHz. At 0.85 V (DS923 -2, MT25QU01G STR, <=30 pF)
 # with <=1 ns per board trace, the round trip in ns is
 #   5.5 fabric + 6.5 USRCCLKO + 2 board + 6 tCLQV + 3.1 DI + 5.5 fabric
-#   = 28.6 < 6 x 4.999 (scalar) and 5 x 6.153 (vector).
+#   = 28.6 < 6 x 4.999 (scalar) and 4 x 9.999 (vector).
 # CS and MOSI have a half cycle (>=39.99 ns) on each side of SCK rising.
 # 8 fabric + 7.7 max DO/FCSBO + 1 board + 3.375 setup fits. Even with
 # zero data delay, 5.5 + 6.5 + 1 ns clock delay leaves >26 ns hold.
