@@ -756,8 +756,9 @@ vector configuration and applicable clock to enable these checks on
 VCU118 or at another X3 clock. A mismatched explicit reference is an error.
 
 A successful complete run writes `sw/apps/coremark/coremark-results-BOARD.json`,
-where `BOARD` is the loader target. It prints the ten-row summary and
-the full table of thirteen pairs in Markdown, sorted by performance score.
+where `BOARD` is the loader target. It prints two Markdown tables, each
+listing all thirteen builds in descending order of performance score. The
+first shows CoreMark/MHz. The second also shows validation throughput.
 `--coremark-json PATH` selects the output location.
 
 A subset or failed run that reaches the summary writes the sibling
