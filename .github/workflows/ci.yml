@@ -503,7 +503,7 @@ jobs:
         if: >-
           ${{ !cancelled() && success() &&
           !(steps.allhit.outcome == 'success' && steps.allhit.outputs.ready == 'true') }}
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -623,7 +623,7 @@ jobs:
 
       - name: Load Docker image
         if: steps.reuse.outputs.run != 'false'
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -806,7 +806,7 @@ jobs:
 
       - name: Load Docker image
         if: steps.reuse.outputs.run != 'false'
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -889,7 +889,7 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [build-docker, gate]
     if: ${{ needs.gate.outputs.full == 'true' }}
-    timeout-minutes: 35
+    timeout-minutes: 53
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
     defaults:
@@ -900,7 +900,7 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -1006,7 +1006,7 @@ jobs:
 
       - name: Load Docker image
         if: steps.reuse.outputs.run != 'false'
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -1153,7 +1153,7 @@ jobs:
 
       - name: Load Docker image
         if: steps.reuse.outputs.run != 'false'
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -1240,8 +1240,8 @@ jobs:
         include:
           - {benchmarks: mm, mem_config: bram, timeout_minutes: 240}
           - {benchmarks: mm, mem_config: ddr, timeout_minutes: 240}
-          - {benchmarks: median multiply qsort rsort towers vvadd dhrystone spmv, mem_config: bram, timeout_minutes: 70}
-          - {benchmarks: median multiply qsort rsort towers vvadd dhrystone spmv, mem_config: ddr, timeout_minutes: 70}
+          - {benchmarks: median multiply qsort rsort towers vvadd dhrystone spmv, mem_config: bram, timeout_minutes: 88}
+          - {benchmarks: median multiply qsort rsort towers vvadd dhrystone spmv, mem_config: ddr, timeout_minutes: 88}
     # The job fetches only the submodules it builds against; the entrypoint
     # must not fetch the rest.
     env:
@@ -1268,7 +1268,7 @@ jobs:
 
       - name: Load Docker image
         if: steps.reuse.outputs.run != 'false'
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -1345,7 +1345,7 @@ jobs:
 
       - name: Load Docker image
         if: steps.reuse.outputs.run != 'false'
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -1441,7 +1441,7 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -1555,7 +1555,7 @@ jobs:
       ${{ !cancelled() && needs.build-docker.result == 'success' &&
       needs.gate.outputs.full == 'true' &&
       (github.event_name == 'push' || github.event_name == 'pull_request') }}
-    timeout-minutes: 80
+    timeout-minutes: 98
     strategy:
       fail-fast: false
       max-parallel: ${{ github.event_name == 'push' && 2 || 256 }}
@@ -1584,7 +1584,7 @@ jobs:
 
       - name: Load Docker image
         if: steps.reuse.outputs.run != 'false'
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -1820,7 +1820,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.build-docker.result == 'success' &&
       (needs.gate.outputs.full == 'true' || inputs.toggle_coverage) }}
-    timeout-minutes: 30
+    timeout-minutes: 48
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
     steps:
@@ -1828,7 +1828,7 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -1955,7 +1955,7 @@ jobs:
           restore-keys: ${{ steps.cache-name.outputs.prefix }}
 
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -2027,13 +2027,13 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [build-docker, gate]
     if: ${{ needs.gate.outputs.full == 'true' }}
-    timeout-minutes: 15
+    timeout-minutes: 33
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -2081,7 +2081,7 @@ jobs:
           restore-keys: ${{ env.REUSE_CACHE }}
 
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -3656,7 +3656,7 @@ jobs:
 
       - name: Load Docker image
         if: steps.plan.outputs.need_image != 'false'
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -3744,7 +3744,7 @@ jobs:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' && inputs.aplic_msi_mutations &&
       needs.gate.outputs.full == 'true' }}
-    timeout-minutes: 60
+    timeout-minutes: 78
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -3760,7 +3760,7 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -3816,7 +3816,7 @@ jobs:
           recursive: sw/apps/riscv_tests/riscv-tests
 
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -3877,7 +3877,7 @@ jobs:
           recursive: sw/apps/riscv_tests/riscv-tests
 
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -3909,13 +3909,13 @@ jobs:
           - {case: copy_pair_main_steady, timeout_minutes: 160}
           - {case: copy_pair_main_dma_cont, timeout_minutes: 120}
           - {case: copy_pair_main_dma_periodic, timeout_minutes: 110}
-          - {case: copy_pair_main_pairs, timeout_minutes: 75}
-          - {case: copy_pair_main_chases, timeout_minutes: 75}
-          - {case: copy_pair_main_strides, timeout_minutes: 75}
-          - {case: dram_timing_main_chases, timeout_minutes: 75}
-          - {case: dram_timing_main_rows, timeout_minutes: 75}
-          - {case: dram_timing_main_refresh, timeout_minutes: 75}
-          - {case: dram_timing_main_banks, timeout_minutes: 75}
+          - {case: copy_pair_main_pairs, timeout_minutes: 93}
+          - {case: copy_pair_main_chases, timeout_minutes: 93}
+          - {case: copy_pair_main_strides, timeout_minutes: 93}
+          - {case: dram_timing_main_chases, timeout_minutes: 93}
+          - {case: dram_timing_main_rows, timeout_minutes: 93}
+          - {case: dram_timing_main_refresh, timeout_minutes: 93}
+          - {case: dram_timing_main_banks, timeout_minutes: 93}
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
       FROST_VERILATOR_THREADS: "1"
@@ -3924,7 +3924,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
 
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -3971,7 +3971,7 @@ jobs:
           fetch-depth: 0
 
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -4043,7 +4043,7 @@ jobs:
         with:
           paths: sw/apps/coremark/coremark sw/apps/coremark_pro/coremark-pro sw/apps/arch_test/riscv-arch-test
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -4079,7 +4079,7 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
-    timeout-minutes: 45
+    timeout-minutes: 63
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
       # Pin the native runner to g++ here so full CI compares a GCC native
@@ -4095,7 +4095,7 @@ jobs:
           paths: sw/apps/coremark/coremark
 
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -4296,7 +4296,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -4343,7 +4343,7 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [build-docker, gate]
     if: ${{ needs.gate.outputs.full == 'true' }}
-    timeout-minutes: 40
+    timeout-minutes: 58
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
     steps:
@@ -4356,7 +4356,7 @@ jobs:
           paths: sw/apps/coremark/coremark
 
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -4446,7 +4446,7 @@ jobs:
     needs: [build-docker, gate]
     if: ${{ needs.gate.outputs.full == 'true' }}
     # Allow for cold toolchain and package downloads as well as compilation.
-    timeout-minutes: 60
+    timeout-minutes: 78
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
       BR2_DEFCONFIG_NAME: frost_rv64_defconfig
@@ -4461,7 +4461,7 @@ jobs:
           paths: linux/buildroot linux/opensbi
 
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
@@ -4552,13 +4552,13 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-frost-linux-mmu]
     if: ${{ needs.gate.outputs.full == 'true' }}
-    timeout-minutes: 22
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
       - name: Load Docker image
-        timeout-minutes: 12
+        timeout-minutes: 30
         uses: ./.github/actions/load-image
         with:
           image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}

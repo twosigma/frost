@@ -121,7 +121,7 @@ def _assert_tar_consumer(
             "image_sha256": "${{ needs.build-docker.outputs.image_sha256 }}",
             "image_bytes": "${{ needs.build-docker.outputs.image_bytes }}",
         }, label
-        assert int(step.get("timeout-minutes", 0)) >= 12, label
+        assert step.get("timeout-minutes") == 30, label
         assert not step.get("continue-on-error"), label
         if reuse:
             assert step.get("if") == "steps.reuse.outputs.run != 'false'", label

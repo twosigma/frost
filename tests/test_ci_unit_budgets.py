@@ -133,7 +133,7 @@ def test_named_budgets() -> None:
             key = row["cases"]
             assert budget["case_seconds"][key] >= 5 * budget["local_seconds"][key]
         if index < 8:
-            assert minutes == 60 and tier == "bram"
+            assert minutes == 78 and tier == "bram"
         else:
             assert budget["local_seconds"].keys() == budget["case_seconds"].keys()
             order.append((-wall, name))

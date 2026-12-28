@@ -9605,7 +9605,7 @@ loads the image checks the exact exported archive.
   uploaded without deflating it again (`compression-level: 0`), alongside its
   SHA-256 digest and exact byte length (`image_sha256` and `image_bytes`). The
   archive is 1.6 GB, against 1.8 GB as a zip of the 5.8 GB tar, and unpacks as
-  fast as `docker load` reads it. Each job in `ci.yml` loads it through the
+  fast as `docker load` reads it. Jobs that stream the image use the
   [load-image action](../.github/actions/load-image/action.yml)
   (`tests/ci_transfers.py load-image`), which reads the STORE ZIP local file
   header directly from the redirected artifact stream and pipes exact
@@ -9614,14 +9614,12 @@ loads the image checks the exact exported archive.
   codes, and `docker image inspect` after both processes exit, and running
   best-effort `docker rmi -f` on any unsuccessful exit after `docker load`
   starts. Transient HTTP (`408, 429, 500, 502, 503, 504`) and transport
-  interruptions allow up to three attempts (180-second per-request socket
-  timeout, 600-second polled stream deadline, and 180-second post-EOF
-  `zstd` and `docker load` finish floor per attempt; three pure 180-second
-  stalls plus 20- and 110-second backoffs total 670 seconds, and the outer
-  720-second (12-minute) workflow step limit caps total wall time when
-  attempts make progress before stalling or child waits extend past the
-  polled deadline, with a 30-minute step limit on `test-rvv`), while a
-  missing token or GitHub API HTTP 403 falls back cleanly to
+  interruptions allow up to three attempts with pauses of 20 and 110 seconds.
+  The socket has a 180-second idle timeout. A 600-second stream deadline also
+  stops both child processes if a write or flush blocks. After the final byte,
+  the child processes have at least 180 seconds to finish. The 30-minute step
+  limit bounds the combined attempts. A missing token or GitHub API HTTP 403
+  falls back to
   `actions/download-artifact` plus `tests/ci_transfers.py load-local` with
   the same size and digest checks.
 - The [submodule action](../.github/actions/submodules/action.yml) fetches

@@ -50,7 +50,7 @@ def test_testrig_vector_matrix_and_replay_arguments() -> None:
     """Run the seeded and directed suites with each job's vector length."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     job = workflow["jobs"]["test-testrig-vector"]
-    assert job["timeout-minutes"] == 80, (
+    assert job["timeout-minutes"] == 98, (
         "Vector TestRIG job needs the registered budget"
     )
     assert job["strategy"]["matrix"] == {
