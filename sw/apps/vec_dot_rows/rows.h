@@ -27,6 +27,13 @@
  * Align both panels to four bytes. The output holds nc floats. */
 q4_gemv_fn rows4, rows8, wide4, wide8;
 
+/* fold4 and fold8 take 1, 2 or 4 rows. Within a group of up to eight
+ * consecutive blocks, weights run by row then by block, including in
+ * the trailing scale array. For fold4, X stores the first 16 samples
+ * of every block in the group together, then the second 16 of each.
+ * The Q8 input of fold8 uses the same order as rows8. */
+q4_gemv_fn fold4, fold8;
+
 struct row_case {
     const char *name;
     int bits, k, rows, vlen;

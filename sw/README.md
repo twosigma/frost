@@ -218,7 +218,9 @@ when the scalar copy is in L1D.
 ### Short row groups
 
 `vec_dot_rows` uses one Q8_0 input and 1, 2, 4 or 8 output rows.
-The column counts are 288 and 768. The 32-row controls use the MV
+The column counts are 288 and 768. Enable packed byte dots
+(`Zvdot4a8i`, `FROST_VECTOR_DOT4=1` by default). The counter checks
+assume four physical multiply lanes. The 32-row controls use the MV
 kernels above. Run the native simulator from the repository root.
 Substitute 512 for 256 to run the same software with wider registers.
 
@@ -231,31 +233,59 @@ Substitute 512 for 256 to run the same software with wider registers.
 Each `ROW` record gives the function, weight bits, columns, output rows,
 weight warm-up and the eight counters from multiply beats through VMU
 starvation in the order above. Divide columns times rows by elapsed
-cycles. Inputs are packed before timing. The call includes unpacking the
-nibbles, each block's FP16 scale product, FP32 accumulation and completion
-of the output stores. The checks use four physical multiply lanes and
-compare every output bit and surrounding guard word. The final status is
-`<<PASS>>` or `<<FAIL>>`.
+cycles. `DDR` starts with cold weights, `L2` with a prior vector sweep
+and `L1` after an additional scalar sweep. Vector loads use the coherent
+line client in all three cases. The call starts with packed inputs and
+includes Q4 unpacking, multiplication of each pair of FP16 scales into
+FP32, FP32 accumulation and completion of the output stores.
+The checks compare every output bit and surrounding guard word.
+The final status is `<<PASS>>` or `<<FAIL>>`.
 
 The widening kernels interleave weights by byte and add each signed
-product into a 32-bit subtotal. The packed kernels interleave by four-byte
-word. Two alternating buffers hold consecutive blocks. Two independent
-dot chains share one vector addition per 32 columns before scaling.
-The FP32 accumulator stays in a register across blocks. At VLEN 256,
-eight outputs fill a register, so one whole-register group load supplies
-all the weight words of a block. Shorter prefixes use separate loads.
+product into a 32-bit subtotal. The packed `rows4` and `rows8` kernels
+interleave by four-byte word. Two alternating buffers hold consecutive
+blocks. Two independent dot chains share one vector addition per 32
+columns before scaling. The FP32 accumulator stays in a register
+across blocks. At VLEN 256, eight outputs fill a register, so one
+whole-register group load supplies all the weight words of a block.
+Shorter prefixes use separate loads.
+
+For one, two or four outputs, `fold4` and `fold8` group up to eight
+successive 32-column blocks of each row. Vector-vector dots share the
+activation across rows. Pairwise additions reduce each signed block
+before scaling. Each row accumulates eight FP32 partial sums. At 288
+columns, the ninth block updates just the first lane. Tail-undisturbed
+accumulation preserves the other seven lanes for the final reduction.
+At 768 columns all three groups use all eight lanes.
+
+For `fold4`, the first halves of the activation blocks precede all the
+second halves within each group. The `fold8` kernel takes the same
+input layout as `rows8`. Reordering additions can affect rounding.
+The fixtures bound every partial sum so the expected result is exact.
 
 Simulated useful MACs per cycle for 768 columns with warm input,
 cold weights, four multiply lanes, four FP lanes and the default
 80-cycle DDR latency. Short prefixes can waste lanes and load bandwidth.
-At VLEN 512, eight rows no longer fill a register. The narrower Q8_0
-run benefits from loading the eight words together.
+At VLEN 512, eight rows fill half a register. The Q8_0 kernel at
+VLEN 256 can load the eight registers together.
 
 | Rows and kernel | Q4_0 at 256 | Q4_0 at 512 | Q8_0 at 256 | Q8_0 at 512 |
 |---|---:|---:|---:|---:|
+| 1 packed | 0.248 | 0.248 | 0.173 | 0.173 |
+| 1 folded | 0.828 | 0.855 | 0.876 | 0.909 |
+| 2 packed | 0.486 | 0.486 | 0.312 | 0.312 |
+| 2 folded | 1.274 | 1.346 | 1.070 | 1.119 |
+| 4 packed | 0.943 | 0.943 | 0.744 | 0.744 |
+| 4 folded | 1.551 | 1.658 | 1.346 | 1.409 |
 | 8 widening | 0.345 | 0.345 | 0.280 | 0.280 |
-| 8 packed | 1.703 | 1.886 | 1.541 | 1.426 |
-| 32 packed | 5.480 | 5.257 | 2.982 | 3.051 |
+| 8 packed | 1.703 | 1.893 | 1.537 | 1.460 |
+| 32 packed | 5.480 | 5.173 | 3.013 | 3.012 |
+
+Across both column counts and all three warm-up conditions, grouping
+blocks saved 61.6–84.7% of the cycles for one row, 39.7–74.1% for two
+rows and 0.9–50.9% for four rows against the packed row kernels in
+the same executable. These numbers exclude the change of activation
+layout. Reuse the prepared input across groups to amortize that cost.
 
 ### Attention and vector reductions
 
@@ -712,7 +742,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `vec_stream_bench/` | Streaming vector memory benchmark in cached DDR: 256- and 4096-byte copies at `m1` (one register, and two registers per iteration), `m4` and `m8`, and 64- and 1024-element i32 add strips (two loads, an add and a store per strip), each timed after a warming run against a scalar loop. The interval has no completion fence; every destination byte is checked after the final counter read |
 | `vec_dot4_q4_bench/` | Packed 4-bit matrix-vector kernels at VLEN 256 and 512. The benchmark checks every FP32 word, the FP flags and the vector CSRs against a scalar reference for one to four blocks of 32 columns in all five rounding modes. It times two matrices. [`FROST_Q4_KERNEL`](#packed-4-bit-kernels) selects the kernel to time |
 | `vec_dot_macs/` | [Useful MACs per cycle](#useful-macs-per-cycle) for Q4_0 and Q8_0 matrix-vector and matrix-matrix products at VLEN 256 and 512 |
-| `vec_dot_rows/` | [Short row groups](#short-row-groups) for Q4_0 and Q8_0 with widening multiplies and packed dots |
+| `vec_dot_rows/` | [Short row groups](#short-row-groups) for Q4_0 and Q8_0 with widening multiplies and packed dots across rows or across blocks |
 | `vec_decode/` | [Attention and vector reductions](#attention-and-vector-reductions) with FP16 and FP32 inputs and per-stage cycle counts |
 | `fs_off_test/` | F, D, Zfh and Zfa instructions with `mstatus.FS` Off: illegal-instruction ahead of access and misaligned faults, no device read by a trapping FP load, and `mstatus.FS` writes, through `mstatus` or `sstatus`, that apply from the next instruction, including retention of a NaN payload and `fcsr` through Off and Initial. Checks FP dirty state for every half-precision instruction, halfword store forwarding, Zcd denials and, with FS enabled, FCLASS.H, reserved half-precision encodings and FCVTMOD rounding controls |
 | `full_line_test/` | Full-line cached-DDR stores without fill and overlapping store-queue writes: gapped, unaligned and partial memset and copy streams, stores squashed inside a gathered line by a mispredicted branch or a faulting load, ordering after overlapped stores (store-to-load forwarding, `fence`, `fence.i`, `cbo.clean`/`flush`/`inval`/`zero`, LR/SC), and DMA reads and writes racing the no-fill window |
