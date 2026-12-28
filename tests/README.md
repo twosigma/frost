@@ -152,6 +152,11 @@ AIA selector permissions, absent H/high halves and denied-write effects.
 Run it with `./scripts/frost.py cocotb ssstateen_test`. CI includes it in
 the Interrupts shard for both memory tiers and in the DDR toggle partition.
 
+`cpu_top_writethrough` also checks the registered branch pairing rule.
+`link_and_fallthrough_pair_shadow` puts a conditional fall-through
+between linking jumps. It checks the exact retired PCs across the two
+redirects while dispatch checks the queue decision against both packets.
+
 The `cpu_top_writethrough` interrupt suite checks SSI after an older store
 drains, retained SEI and newly eligible STI at SRET or SIE enable, MSI ahead
 of a queued WFI or misaligned LR.D, and M-mode counter overflow taking

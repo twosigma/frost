@@ -26,7 +26,11 @@ alone. A bundle holds at most one branch or jump. IF and PD can pair a
 conditional with a non-control, non-serializing instruction on the final
 predicted path. A queued JAL x0 or return through ra can carry the first
 instruction at its predicted target. Dispatch requires a jump in such a
-pair to be predicted taken and to have no link destination.
+pair to be predicted taken and to have no link destination. With the decoded
+queue, `cpu_ooo` sets `REGISTERED_PAIR_BLOCK` and supplies this entire
+branch pairing veto in the queue's registered shadow. Dispatch checks the
+bit against the packets even when resources stall the head. A direct ID
+connection computes the same predicate locally.
 
 FP-compute ops (bound for FP_RS) and vector instructions stay out of slot 2;
 FP loads and stores go to MEM_RS and may use either slot. The instruction

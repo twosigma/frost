@@ -9703,7 +9703,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         hdl_toplevel_module="cpu_top",
         description="Normal read caching, narrow write-through stores, device reads behind "
-        "buffered stores, fences, reset, precise atomic and debug-slice errors, "
+        "buffered stores, fences, reset, registered branch pairing across redirects, "
+        "precise atomic and debug-slice errors, "
         "fetch and data faults at the low-BRAM boundaries, Svpbmt BRAM bus attributes, "
         "Sv39 alias forwarding, Svpbmt BRAM reads and late store errors, "
         "deterministic timer arrivals across ROB heads and store "
