@@ -992,26 +992,46 @@ class Checkout:
             self._references[path] = self.paths(text)
         return self._references[path]
 
-    def modules(self, name: str, directory: str) -> set[str]:
+    def _module_files(self, bases: Collection[str], package_depth: int) -> set[str]:
+        """Find Python modules and initializers for the named package levels."""
+        endings = (".py", "/__init__.py")
+        files = {f"{base}{end}" for base in bases for end in endings}
+        files &= self.entries.keys()
+        if package_depth:
+            for base in bases:
+                if any(f"{base}{end}" in files for end in endings):
+                    parents = PurePosixPath(base).parents[:package_depth]
+                    files.update(
+                        str(parent / "__init__.py")
+                        for parent in parents
+                        if str(parent / "__init__.py") in self.entries
+                    )
+        return files
+
+    def modules(
+        self, name: str, directory: str, *, imports_only: bool = False
+    ) -> set[str]:
         """Return the tracked files that an import of a module can load."""
         if not MODULE_NAME.fullmatch(name):
             return set()
         path = name.replace(".", "/")
         bases = [f"{root}/{path}" if root else path for root in IMPORT_ROOTS]
         bases.append(f"{directory}/{path}")
-        files = {f"{base}{end}" for base in bases for end in (".py", "/__init__.py")}
-        return files & self.entries.keys()
+        return self._module_files(bases, name.count(".") if imports_only else 0)
 
-    def references(self, path: str) -> set[str]:
+    def references(self, path: str, *, imports_only: bool = False) -> set[str]:
         """Return the tracked files that a Python file imports or names.
 
         A string that is a module's name or contains a file's name counts, so
-        that importlib and command lines are covered. Documentation does not.
+        that importlib and command lines are covered. Set imports_only to follow
+        static imports alone.
         """
-        if path in self._references:
+        if not imports_only and path in self._references:
             return self._references[path]
         text = self.text(path)
-        tree = ast.parse(runner_code(text) if path == RUNNER else text)
+        tree = ast.parse(
+            runner_code(text) if path == RUNNER and not imports_only else text
+        )
         directory = PurePosixPath(path).parent.as_posix()
         nodes = list(ast.walk(tree))
         documentation = {id(n.value) for n in nodes if isinstance(n, ast.Expr)}
@@ -1028,8 +1048,11 @@ class Checkout:
                     parent = PurePosixPath(path).parents[node.level - 1].as_posix()
                     for name in names:
                         base = PurePosixPath(parent, name.replace(".", "/")).as_posix()
-                        found |= {f"{base}.py", f"{base}/__init__.py"}
+                        depth = len(name.split(".")) if imports_only and name else 0
+                        found |= self._module_files((base,), depth)
                     continue
+            elif imports_only:
+                continue
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):
                 if id(node) not in documentation:
                     names = [node.value]
@@ -1042,16 +1065,19 @@ class Checkout:
             ):
                 found |= self.paths(joined)
             for name in names:
-                found |= self.modules(name, directory)
-        self._references[path] = found & self.entries.keys()
-        return self._references[path]
+                found |= self.modules(name, directory, imports_only=imports_only)
+        result = found & self.entries.keys()
+        if not imports_only:
+            self._references[path] = result
+        return result
 
-    def closure(self, roots: Iterable[str]) -> set[str]:
+    def closure(self, roots: Iterable[str], *, imports_only: bool = False) -> set[str]:
         """Return the files that a job's code loads or names, from its first files.
 
         ``files()`` afterwards expands each ``OTHER_TREES`` directory
         (excluding Markdown) when a selected Python file is inside it; for
-        ``fpga/``, each immediate subdirectory is listed separately.
+        ``fpga/``, each immediate subdirectory is listed separately. In import-only
+        mode, follow static imports and the package initializers they can load.
         """
         pending = [path for path in roots if path in self.entries]
         seen: set[str] = set()
@@ -1059,14 +1085,15 @@ class Checkout:
             path = pending.pop()
             if path in seen or path.endswith(".md"):
                 continue
-            if path.startswith((*NOT_LOADED, *OTHER_FILES)):
+            if not imports_only and path.startswith((*NOT_LOADED, *OTHER_FILES)):
                 continue
             seen.add(path)
-            for directory in PurePosixPath(path).parents:
-                names = (str(directory / name) for name in UNNAMED_MODULES)
-                pending.extend(name for name in names if name in self.entries)
+            if not imports_only:
+                for directory in PurePosixPath(path).parents:
+                    names = (str(directory / name) for name in UNNAMED_MODULES)
+                    pending.extend(name for name in names if name in self.entries)
             if path.endswith(".py"):
-                pending.extend(self.references(path))
+                pending.extend(self.references(path, imports_only=imports_only))
         return seen
 
     def files(self, view: Mapping[str, Iterable[str]]) -> dict[str, str]:

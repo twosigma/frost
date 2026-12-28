@@ -21,7 +21,6 @@ display and require a complete frame and final measurements for both programs,
 including when no picture can be drawn.
 """
 
-import ast
 import base64
 import binascii
 import fcntl
@@ -43,6 +42,7 @@ from typing import Any
 
 import pytest
 
+from ci_sim_reuse import Checkout
 from raytrace_uart import RENDERS, check_frame
 from test_coremark_sweep import invalid_native_reports
 from test_coremark_sweep import report as coremark_report
@@ -95,30 +95,8 @@ def _demo_build_copies(dockerfile: Path) -> list[tuple[Path, Path]]:
     return copies
 
 
-def _repository_imports(script: Path) -> set[Path]:
-    """Return a script and every repository module it imports, at any depth."""
-    found = {script}
-    pending = [script]
-    while pending:
-        current = pending.pop()
-        names: set[str] = set()
-        for node in ast.walk(ast.parse(current.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Import):
-                names.update(alias.name for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                names.add(node.module)
-                names.update(f"{node.module}.{alias.name}" for alias in node.names)
-        for name in names:
-            relative = Path(*name.split(".")).with_suffix(".py")
-            for source in (current.parent / relative, REPO_ROOT / relative):
-                if source.is_file() and source not in found:
-                    found.add(source)
-                    pending.append(source)
-    return found
-
-
 def test_demo_docker_stages_external_inputs() -> None:
-    """The image needs every non-RTL filelist input and build script module."""
+    """Check staging for filelist inputs and statically imported build modules."""
     dockerfile = REPO_ROOT / "demo/Dockerfile"
     copies = _demo_build_copies(dockerfile)
     rules = []
@@ -132,7 +110,11 @@ def test_demo_docker_stages_external_inputs() -> None:
         matches = {REPO_ROOT} if pattern == "**" else set(REPO_ROOT.glob(pattern))
         rules.append((matches, include))
 
-    modules = _repository_imports(REPO_ROOT / "sw/apps/compile_app.py")
+    checkout = Checkout(REPO_ROOT)
+    modules = {
+        REPO_ROOT / path
+        for path in checkout.closure(["sw/apps/compile_app.py"], imports_only=True)
+    }
     assert REPO_ROOT / "fpga/common/zvvm.py" in modules
     inputs = set(_filelist_inputs(REPO_ROOT / "hw/rtl/frost.f", set())) | modules
     for source in sorted(inputs):
