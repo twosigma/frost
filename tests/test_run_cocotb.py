@@ -5792,7 +5792,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_exec",
             description=(
                 f"FP parallel beats, scalar insert timing, divide and root reuse, broadcasts, aliases, restart, mixed "
-                f"widths, sum register crossings and precise reduction/flag completion at VLEN {vlen}"
+                f"widths, sum register crossings, BF16 narrowing and precise reduction/flag completion at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
@@ -5804,7 +5804,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_exec",
             description=(
                 f"FP parallel beats, scalar insert timing, divide and root reuse, snapshots, sum crossings, restart "
-                f"and BF16 narrowing read-ahead where enabled with VRF_REG_DATA=1 at VLEN {vlen}"
+                f"and BF16 narrowing across read boundaries with VRF_REG_DATA=1 at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
