@@ -36,6 +36,8 @@ from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
     AllocationRequest,
 )
 
+from cocotb_tests.tomasulo.fu_shims.test_int_muldiv_shim import MUL_LATENCIES
+
 from .dispatch_routes import drive_hold
 from .test_b2b_wakeup import MASK, OPS, Op, evaluate, run_program, single_issues
 from .test_tomasulo_wrapper import (
@@ -170,6 +172,7 @@ async def test_integer_multiplies_wake_early_and_mul_rs_waits(dut: Any) -> None:
     for name, early_latency in (
         ("MULW", word_multiply_latency() + 1),
         ("MUL", mul_low_latency() + 1),
+        *((name, MUL_LATENCIES[name] + 1) for name in ("MULH", "MULHSU", "MULHU")),
     ):
         await iface.reset_dut()
         program = {"p": Op(name, A, B), "x": Op("XOR", "p", 0x33)}
