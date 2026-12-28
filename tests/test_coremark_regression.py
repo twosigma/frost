@@ -613,8 +613,11 @@ def test_published_coremark_measurements() -> None:
         assert values == sorted(values, reverse=True)
         reports = _reporting_lines(section)
         assert len(reports) == len(cm.VARIANTS)
-        for line, score in zip(reports, values, strict=True):
+        for row, line, score in zip(rows, reports, values, strict=True):
             assert line.startswith(f"CoreMark/MHz 1.0 : {score:.2f} / GCC ")
+            where = row[1 if summary else 0]
+            for state in ("off", "on"):
+                assert (f"MMU {state}" in where) == (f", MMU {state}," in line)
         for variant in cm.VARIANTS:
             place, mode = variant.split("-", 1)
             label = f"{cm.ENVIRONMENTS[place].table} | {cm.MODES[mode].table}"
