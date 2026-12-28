@@ -241,6 +241,35 @@ def repository(template: Path, tmp_path: Path) -> Path:
     return root
 
 
+def test_import_only_closure_follows_relative_imports(repository: Path) -> None:
+    """Follow explicit imports and package initializers without inferring named files."""
+    entry = "sw/apps/demo_import_entry.py"
+    unused = "sw/apps/demo_import_unused.py"
+    conftest = "sw/apps/demo_import_pkg/conftest.py"
+    search_root = "sw/apps/__init__.py"
+    files = {
+        entry: 'from demo_import_pkg.inner import config\nextra = "demo_import_unused.py"\n',
+        "sw/apps/demo_import_pkg/__init__.py": "from .defaults import VALUE\n",
+        "sw/apps/demo_import_pkg/defaults.py": "VALUE = 1\n",
+        "sw/apps/demo_import_pkg/other.py": "VALUE = 2\n",
+        "sw/apps/demo_import_pkg/inner/__init__.py": "",
+        "sw/apps/demo_import_pkg/inner/config.py": "from ..other import VALUE\nfrom . import sibling\n",
+        "sw/apps/demo_import_pkg/inner/sibling.py": "VALUE = 3\n",
+        unused: "",
+        conftest: "",
+        search_root: "",
+    }
+    for name, contents in files.items():
+        path = repository / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents)
+    commit(repository)
+    checkout = reuse.Checkout(repository)
+    assert {unused, conftest, search_root} <= checkout.closure([entry])
+    expected = set(files) - {unused, conftest, search_root}
+    assert checkout.closure([entry], imports_only=True) == expected
+
+
 def simulation(root: Path, **changes: Any) -> reuse.SimulationJob:
     """Describe the test job in a checkout."""
     job = reuse.SimulationJob(
