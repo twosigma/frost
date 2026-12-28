@@ -11168,7 +11168,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_store_buffer",
         hdl_toplevel_module="tomasulo_wrapper",
         unit_shard="i",
-        description="Loads during L1D stores, buffered forwarding, adjacent words, partial load "
+        description="Loads during plain and mixed L1D store installs, buffered forwarding, adjacent "
+        "words, partial load "
         "conflicts, loads that skip the store check beside a buffered store and drain ordering "
         "for fences, atomics, Zicbom, CBO.ZERO and MMIO stores",
         verilator_extra_args=(

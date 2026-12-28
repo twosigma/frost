@@ -3531,6 +3531,19 @@
       "additional_simulation_seconds": {
         "cpu_top_boundary": 11.85
       }
+    },
+    {
+      "base_commit": "91d3ca57c329b0c7bfbcbc9d1c3bc7473daad86d",
+      "description": "Clean Clang build with four compiler jobs, one simulation thread, random start 270129, assertions and toggle coverage. The mixed store installation case fits the 261-second allowance with the earlier six cases.",
+      "measured_seconds": {
+        "tomasulo_wrapper_wbuf": 124.439
+      },
+      "container_memory_peak_bytes": {
+        "tomasulo_wrapper_wbuf": 2260316160
+      },
+      "additional_simulation_seconds": {
+        "tomasulo_wrapper_wbuf": 0.26
+      }
     }
   ],
   "hosted_measurements": [
