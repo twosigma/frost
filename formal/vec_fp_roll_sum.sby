@@ -16,6 +16,7 @@ bmc: depth 160
 cover: depth 256
 long_cover: depth 3072
 long_cover: vcd_sim on
+bmc_mode: vcd_sim on
 original_prove: depth 16
 original_bmc: depth 160
 original_cover: depth 256
@@ -23,7 +24,7 @@ timeout 600
 long_cover: timeout 7200
 
 [engines]
-bmc_mode: smtbmc --nopresat boolector
+bmc_mode: btor btormc --checkall
 prove_mode: smtbmc boolector
 cover: smtbmc boolector
 original_cover: smtbmc boolector
