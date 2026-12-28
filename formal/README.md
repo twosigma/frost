@@ -949,7 +949,7 @@ The induction has no dependency on the driver or the store-buffer lemmas.
 
 The single-endpoint L1D control assertions run in five independent depth-40
 tasks for ownership, grants, probes, stores and paths. The three-endpoint
-control assertions run in 18 independent tasks without cross-partition
+control assertions run in 19 independent tasks without cross-partition
 assumptions. The depth-40 tasks are `coh_l1d_multi_hold_bmc`, `coh_l1d_multi_bmc`,
 `coh_l1d_multi_acquire_bmc`, `coh_l1d_multi_atomic_bmc` (owner and context) and
 `coh_l1d_multi_atomic_phase_bmc` (write phase), `coh_l1d_multi_store_bmc` (head
@@ -958,10 +958,27 @@ six grant tasks (endpoint 1 split exhaustively by `pending_q` between
 `coh_l1d_multi_grant_ep1_bmc` and `coh_l1d_multi_grant_ep1_store_bmc`), and the
 path and read assertions split among `coh_l1d_multi_path_bmc`,
 `coh_l1d_multi_shadow_bmc`, `coh_l1d_multi_insert_bmc` and
-`coh_l1d_multi_read_bmc`. The remaining task, `coh_l1d_multi_prefetch_bmc`,
-enables streaming with three endpoints, one stream and four store records.
-It checks the 11 prefetch and stream replacement assertions through 34 frames
-using ABC BMC3 with CaDiCaL. It assumes two identities proved on the same
+`coh_l1d_multi_read_bmc`.
+
+The acquisition BMC checks the endpoint index, exact ready signal,
+request validity, admission and ready payload. The other three checks
+run in `coh_l1d_multi_acquire_prove`. Eight-step induction proves
+`p_acquire_read_role`, `p_acquire_read_payload` and `p_request_payload`
+together with 32 ownership assertions and two additional invariants.
+A look-ahead lookup excludes an atomic through the wait for its reply.
+Each read slot holds a legal kind. Reset writes an ordinary read to
+all eight slots. An allocation only writes a legal input kind. Proving
+this excludes the reserved encoding from an arbitrary induction state.
+
+The induction keeps the array and write pipe connected. It observes
+the endpoint phases and removes their duplicate initial reset premises.
+It keeps the controller's environment and assumes no assertion from
+the bounded tasks.
+
+The remaining task, `coh_l1d_multi_prefetch_bmc`, enables streaming
+with three endpoints, one stream and four store records. It checks
+the 11 prefetch and stream replacement assertions through 34 frames using
+ABC BMC3 with CaDiCaL. It assumes two identities proved on the same
 streaming configuration with zero and full-line stores disabled and
 `i_write_zero` tied low. `coh_l1d_conflict_multi_stream_prove` checks
 `p_prefetch_conflict_split` for both `prefetch_busy` values with arbitrary

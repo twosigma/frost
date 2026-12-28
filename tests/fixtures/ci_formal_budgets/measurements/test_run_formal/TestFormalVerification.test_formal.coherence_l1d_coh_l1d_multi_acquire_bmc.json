@@ -1,9 +1,17 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_acquire_bmc]": {
-    "seconds": 6640.12,
-    "peak_bytes": 768425984,
-    "source": "local-eight-record-peak-refresh",
-    "memory_peak_bytes": 1314319565,
-    "memory_source": "ci-50307577876"
+    "seconds": 115.022,
+    "source": "local-l1d-acquisition",
+    "memory_peak_bytes": 574750720,
+    "previous_measurements": [
+      {
+        "seconds": 6640.12,
+        "peak_bytes": 768425984,
+        "source": "local-eight-record-peak-refresh",
+        "memory_peak_bytes": 1314319565,
+        "memory_source": "ci-50307577876",
+        "model": "eight acquisition and request checks at depth 40"
+      }
+    ]
   }
 }

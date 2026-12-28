@@ -1,0 +1,5 @@
+{
+  "local-l1d-acquisition": {
+    "description": "Three-endpoint L1D acquisition checks on the controller and array. Five assertions run for 40 frames and three use induction. CPU seconds include user and system time for the registered formal runner and its children in frost. Memory is the peak resident set size from wait4 in bytes."
+  }
+}

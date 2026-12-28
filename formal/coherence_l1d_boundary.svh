@@ -16,7 +16,23 @@
 
 // verilog_syntax: parse-as-module-body
 
-`ifdef STREAM_UNBOUNDED_PROOF
+`ifdef L1D_ACQUIRE_PROOF
+// A slot resets to an ordinary read and only accepts a valid read kind.
+// Induction can otherwise start with the reserved fourth encoding.
+logic f_acquire_kinds_legal;
+always_comb begin
+  f_acquire_kinds_legal = 1'b1;
+  for (int slot = 0; slot < 8; slot++) f_acquire_kinds_legal &= rd_kind_q[slot] <= ReadAMO;
+end
+always_ff @(posedge i_clk) if (!i_rst) p_acquire_kinds_legal : assert (f_acquire_kinds_legal);
+
+// The look-ahead launch requires a free load endpoint and excludes an
+// atomic. The controller cannot start an atomic while that lookup waits.
+always_ff @(posedge i_clk)
+  if (!i_rst && active && operation_q == LookaheadOp &&
+      (phase_q == Lookup || phase_q == LookupWait))
+    p_acquire_lookahead : assert (!atomic_q);
+`elsif STREAM_UNBOUNDED_PROOF
 // The stream control partition checks these invariants together with all
 // 138 control assertions. No helper constrains the environment.
 wire f_probe_service = phase_q == Lookup || phase_q == LookupWait ||
