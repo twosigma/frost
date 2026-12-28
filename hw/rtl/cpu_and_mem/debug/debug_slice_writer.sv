@@ -106,13 +106,14 @@ module debug_slice_writer #(
   logic [ReqBits-1:0] stage_q;
   logic accept;
   // Hold off requests and completion until the core sees i_rst_div4 low.
-  (* ASYNC_REG = "TRUE" *) logic [1:0] restart_q;
+  // The ASIC placement hook recognizes the _sync_q chain name.
+  (* ASYNC_REG = "TRUE" *) logic [1:0] restart_sync_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) restart_q <= 2'b11;
-    else restart_q <= {restart_q[0], i_rst_div4};
+    if (i_rst) restart_sync_q <= 2'b11;
+    else restart_sync_q <= {restart_sync_q[0], i_rst_div4};
   end
   // Requests come from the SoC bus, which i_rst does not cover.
-  assign o_req_ready = !i_rst && !restart_q[1] && (!stage_valid_q || fifo_ready);
+  assign o_req_ready = !i_rst && !restart_sync_q[1] && (!stage_valid_q || fifo_ready);
   assign accept = i_req_valid && o_req_ready;
   always_ff @(posedge i_clk) begin
     if (i_rst) stage_valid_q <= 1'b0;
@@ -275,7 +276,7 @@ module debug_slice_writer #(
       done_count_core[i] = done_count_core[i+1] ^ done_gray_sync2[i];
     end
   end
-  assign o_all_done = !restart_q[1] && (req_count_q == done_count_core);
+  assign o_all_done = !restart_sync_q[1] && (req_count_q == done_count_core);
 
 `ifndef SYNTHESIS
   // The comparison is unnecessary when the bound covers every count distance.
