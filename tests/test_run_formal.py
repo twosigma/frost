@@ -132,7 +132,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_crypto_bypass", "v512_bmc"): 6240,
     ("vec_crypto_bypass", "v128_cover"): 4020,
     ("vec_crypto_bypass", "v128_aes_cover"): 5160,
-    ("vec_crypto_bypass", "v256_cover"): 7260,
+    ("vec_crypto_bypass", "v256_cover"): 4500,
+    ("vec_crypto_bypass", "v256_aes_cover"): 780,
+    ("vec_crypto_bypass", "v256_key_cover"): 3900,
+    ("vec_crypto_bypass", "v256_long_cover"): 960,
+    ("vec_crypto_bypass", "v256_nondest_cover"): 660,
+    ("vec_crypto_bypass", "v256_interior_cover"): 3480,
     ("vec_crypto_bypass", "v512_cover"): 6300,
     ("vec_crypto_bypass", "v512_aes_cover"): 14280,
     ("coherence_l1d_return", "prove"): 180,
@@ -5827,6 +5832,11 @@ FORMAL_TARGETS = [
             "v256_bmc",
             "v256_waw_bmc",
             "v256_cover",
+            "v256_aes_cover",
+            "v256_key_cover",
+            "v256_long_cover",
+            "v256_nondest_cover",
+            "v256_interior_cover",
             "v512_bmc",
             "v512_cover",
         ),
@@ -10530,6 +10540,11 @@ SBY_TASKS = [
     ("v512_bmc", "Memory unit contexts and record at VLEN 512, 16 frames."),
     ("v512_cover", "Memory unit forwarding waits at VLEN 512, 40 frames."),
     ("v128_aes_cover", "AES bypass reachability at VLEN 128, 100 frames."),
+    ("v256_aes_cover", "Short AES pairs at VLEN 256, 100 frames."),
+    ("v256_key_cover", "First broadcast key at VLEN 256, 100 frames."),
+    ("v256_long_cover", "Long pair at VLEN 256, 100 frames."),
+    ("v256_nondest_cover", "Non-destructive write at VLEN 256, 100 frames."),
+    ("v256_interior_cover", "Interior key pair at VLEN 256, 100 frames."),
     ("v512_aes_cover", "AES bypass reachability at VLEN 512, 100 frames."),
     (
         "route_v512_bmc",
@@ -22795,11 +22810,24 @@ def test_vector_bypass_cover_families() -> None:
     for width, family, goals in (
         (128, 1, 11),
         (128, 2, 42),
-        (256, 0, 0),
+        (256, 3, 6),
+        (256, 4, 2),
+        (256, 5, 1),
+        (256, 6, 1),
+        (256, 7, 1),
+        (256, 2, 48),
         (512, 1, 11),
         (512, 2, 52),
     ):
-        suffix = "aes_cover" if family == 1 else "cover"
+        suffix = {
+            1: "aes_cover",
+            2: "cover",
+            3: "aes_cover",
+            4: "key_cover",
+            5: "interior_cover",
+            6: "long_cover",
+            7: "nondest_cover",
+        }[family]
         task = f"v{width}_{suffix}"
         if task == "v512_aes_cover":
             assert task in target.local_tasks
@@ -22812,12 +22840,13 @@ def test_vector_bypass_cover_families() -> None:
         script = config["[script]"]
         (read,) = (line for line in script if line.startswith("read_slang "))
         parameters = [arg for arg in read.split() if arg.startswith("-G")]
-        expected = [f"-GVLEN={width}", "-GCOVER_MODE=1"]
-        if family:
-            expected.append(f"-GCOVER_FAMILY={family}")
-            check = f"select -assert-count {goals} t:$check r:FLAVOR=cover %i"
-            assert check in script
-        assert parameters == expected
+        assert parameters == [
+            f"-GVLEN={width}",
+            "-GCOVER_MODE=1",
+            f"-GCOVER_FAMILY={family}",
+        ]
+        check = f"select -assert-count {goals} t:$check r:FLAVOR=cover %i"
+        assert check in script
         assert not any(line.startswith("connect ") for line in script)
 
 
