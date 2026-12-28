@@ -58,7 +58,7 @@
 //   masked-off final iota/ID beat suppresses the trailing write), proves
 //   concrete u_mask pipeline stages (s0, s1, found_q/count_q/index_q, o_result)
 //   against an independent per-element RVV 1.0 reference, and checks every
-//   cycle's registered executor boundary outputs (exact two-way o_we equality
+//   cycle's registered executor boundary outputs (exact o_idle and two-way o_we equality
 //   catching both omitted and spurious writes, o_waddr, shifted o_wbe, and
 //   enabled o_wdata) plus complete beat coverage at o_idle. Direct-input
 //   vid.v with vstart > 0 (disallowed by CPU dispatch) intentionally produces
@@ -1323,8 +1323,8 @@ wire int_mul_ret_eq = !mul_txn_q && gold.mul_ovalid && dut.mul_ovalid;
 (* keep *) wire [191:0] int_mul1_dut = eng_lane_val[191:0];
 (* keep *) wire [191:0] int_mul2_dut = eng_lane_val[383:192];
 (* keep *) wire [191:0] int_mul3_dut = eng_lane_val[575:384];
-// Only gold's 1-bit vec_mask_bit payload is cut; dut.u_mask (64-bit
-// vec_mask_unit) stays completely concrete and is verified end-to-end below.
+// Only the gold vec_mask_unit's result is cut. Gold feeds that unit one
+// element at SEW64. The DUT's packed vec_mask_unit remains concrete.
 (* keep *) wire [63:0] int_mask_gold = misc_value[63:0];
 // Share red_txn_val_q ONLY on gold's and dut's respective final reduction
 // return edges during an active reduction transaction; otherwise independent.
@@ -2381,10 +2381,10 @@ always_comb begin
       assert (mask_op_exp_q >= vec_pkg::VK_SBF && mask_op_exp_q <= vec_pkg::VK_ID);
       assert (g_ms_rem >= 16'd1 && d_ms_rem < g_ms_rem);
 
-      // Complete registered executor boundary writeback verification on EVERY
-      // cycle of mask_txn_q: exact two-way o_we catches both omitted and
-      // spurious writes; address, shifted byte enables, and every enabled byte
-      // of o_wdata are checked against the independent RVV 1.0 reference.
+      // Check completion and writeback every cycle. The expected idle pin
+      // requires all scheduled beats to be done and no write at the boundary.
+      // Check the address, byte enables and written bytes against the reference.
+      p_mask_completion : assert (dut.o_idle == (mask_wb_all_done_q && !mask_exp_we_q));
       assert (dut.o_we == mask_exp_we_q);
       if (mask_exp_we_q) begin
         assert (dut.o_waddr == mask_exp_waddr_q);
@@ -2530,7 +2530,6 @@ always_comb begin
           // dut.state == IDLE during mask_txn_q: all beats [start..last] done.
           assert (d_msk_v == 3'd0 && !dut.u_mask.i_valid);
           assert (dut.ms_wb_beat_q == 6'(mask_last_beat_q + 6'd1));
-          if (dut.o_idle) assert (!dut.we_q && !mask_exp_we_q);
         end
 
         // Concrete uncut dut.u_mask stage-0, stage-1, carry-state, and o_result
