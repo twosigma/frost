@@ -278,6 +278,8 @@ module vec_red_unit #(
     endcase
   endfunction
 
+  // Separate generate conditions keep the register paths identical across
+  // readers that assign different scopes to a directly nested else-if.
   if (LANES == 1) begin : gen_l1
     // Stage 0: input registers.
     logic s0_valid, s0_first;
@@ -481,7 +483,9 @@ module vec_red_unit #(
       if (s3_valid) acc_q <= acc_next;
       o_acc <= acc_cut;
     end
-  end else if (LANES == 2) begin : gen_l2
+  end
+
+  if (LANES == 2) begin : gen_l2
     // 128-bit reduction tree (up to 16 elements). Stage 0 extracts directly
     // from the already-registered VRF read word.
     logic [15:0] e_act_d;
@@ -819,7 +823,9 @@ module vec_red_unit #(
     end
 `endif
 `endif
-  end else begin : gen_l4
+  end
+
+  if (LANES != 1 && LANES != 2) begin : gen_l4
     // 256-bit reduction tree (up to 32 elements).
     // Stage 0 extracts SEW16/32/64 directly from the registered input word and
     // pairs adjacent fixed SEW8 bytes through 10-bit combine nodes so SEW8 and
