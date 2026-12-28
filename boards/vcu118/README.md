@@ -74,8 +74,9 @@ The opt-in vector build (`./fpga/build/build.py vcu118 --vector`) includes the
 design, and the embedded boot ROM. It applies `constr/vcu118_vector.xdc` after
 `constr/vcu118.xdc` across synthesis, optimization, and placement to move the
 vector-unit hierarchy (`gen_vector_unit.u_vec_unit`, including its register
-file) out of `pblock_slr2` into `pblock_vec_slr1` in SLR1. For `--vector`, the
-first routing pass uses `AggressiveExplore`, followed by up to three
+file) out of `pblock_slr2` into `pblock_vec_slr1` in SLR1. The XDC reuses the
+region when a checkpoint already contains it. For `--vector`, the first
+routing pass uses `AggressiveExplore`, followed by up to three
 improving `AggressiveExplore` physical-optimization passes after routing. The
 default VCU118 build omits the vector unit and leaves `constr/vcu118.xdc`, the
 default scalar clock configuration, and the default implementation directives

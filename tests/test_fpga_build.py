@@ -2930,7 +2930,10 @@ def test_vcu118_vector_wiring() -> None:
     )
 
     vector_xdc = (REPO_ROOT / "boards/vcu118/constr/vcu118_vector.xdc").read_text()
-    assert "create_pblock pblock_vec_slr1" in vector_xdc
+    assert (
+        'expr {[get_pblocks -quiet pblock_vec_slr1] eq "" '
+        '? [create_pblock pblock_vec_slr1] : ""}' in vector_xdc
+    )
     assert "resize_pblock pblock_vec_slr1 -add {SLR1}" in vector_xdc
     assert (
         'NAME =~ "u_frost_subsystem/*gen_vector_unit.u_vec_unit" && !IS_PRIMITIVE'
