@@ -30,7 +30,8 @@ mem: chparam -set DEPTH 8 -set DUAL_ISSUE 0 -set HAS_SRC3 0 -set DISPATCH_REPAIR
 fp: chparam -set DEPTH 6 -set DUAL_ISSUE 0 -set HAS_SRC3 1 -set ISSUE_REPAIR_BYPASS 0 -set DIVIDE_ISSUE_GATE 1 -set FP_ENGINE_GATE 1 -set FWD_WAKE 1 -set FORMAL_STANDALONE_ENV 0 reservation_station
 hierarchy -top reservation_station
 # Abstract payload RAMs: equivalence holds for arbitrary RAM outputs.
-delete t:sdp_dist_ram t:mwp_dist_ram t:mwp_dist_ram_ohread t:coherent_rs_payload_store
+delete t:sdp_dist_ram t:mwp_dist_ram t:mwp_dist_ram_ohread t:coherent_rs_payload_store t:$paramod*sdp_dist_ram* t:$paramod*mwp_dist_ram* t:$paramod*coherent_rs_payload_store*
+select -assert-none t:*sdp_dist_ram* t:*mwp_dist_ram* t:*coherent_rs_payload_store*
 script free_undefined.ys
 setundef -undriven -anyseq
 ~int_age: opt

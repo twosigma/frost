@@ -3523,7 +3523,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rs_mem_onehot.sby",
         "Memory one-hot lowest-index selection, raw wakeup candidates, held payloads "
-        "and early-lane values",
+        "with free RAM outputs, and early-lane values",
         tasks=(
             "select_prove",
             "raw_bmc",
@@ -4827,7 +4827,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rs_stage2_payload_equiv.sby",
         "Occupied reservation-station stage2 and stage2b payloads loaded on FU readiness equal "
-        "issue-fire capture across all four station configurations",
+        "issue-fire capture across all four station configurations with free RAM outputs",
         tasks=(
             "int_prove",
             "int_age_prove",
