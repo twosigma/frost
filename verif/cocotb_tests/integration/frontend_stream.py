@@ -24,7 +24,7 @@ from typing import Any, NamedTuple
 
 from cocotb_tests.integration.test_cpu_top import System
 
-from .frontend_targets import Targets
+from .frontend_targets import Targets, direction
 
 _BOOT = 0x8000_1000
 
@@ -97,12 +97,6 @@ class _Step(NamedTuple):
     @property
     def size(self) -> int:
         return 4 if self.insn & 3 == 3 else 2
-
-    def training(self, successor: int) -> tuple[int, bool] | None:
-        # Every conditional target in the program differs from fall-through.
-        if self.insn & 127 == 0x63 or self.insn & 0xC003 == 0xC001:
-            return (self.pc >> 1) & 1023, successor != self.pc + self.size
-        return None
 
 
 def _reference(source: str) -> tuple[bytes, list[_Step]]:
@@ -201,6 +195,23 @@ async def check_stream(dut: Any, source: str) -> Counter[str]:
     targets = Targets(cpu, _BOOT, image)
     counts: Counter[str] = Counter()
     counts["widths"] = len(pairs)
+    # A taken branch may name the very next instruction. Recover its
+    # condition from prior Spike writes before sampling the DUT.
+    registers = {0: 0}
+    outcomes: dict[int, tuple[int, bool]] = {}
+    coincident: set[tuple[int, int, bool]] = set()
+    for i, step in enumerate(steps[:-1]):
+        branch = direction(step.pc, step.insn, steps[i + 1].pc, registers)
+        if branch is not None:
+            index, taken, same = branch
+            outcomes[i] = index, taken
+            if same:
+                coincident.add((step.pc % 64, step.size, taken))
+        if step.rd:
+            registers[step.rd] = step.value
+    for _, width, taken in coincident:
+        counts[f"next_{width}_{taken}"] += 1
+
     # Distinct branch PCs at one direction index exercise aliasing.
     owners: dict[int, set[int]] = {}
     retired = 0
@@ -243,12 +254,11 @@ async def check_stream(dut: Any, source: str) -> Counter[str]:
             targets.retire(
                 pc, step.insn, steps[retired].pc if retired < len(steps) else pc
             )
-            if retired != len(steps):
-                update = step.training(steps[retired].pc)
-                if update is not None:
-                    counts["branches"] += 1
-                    owners.setdefault(update[0], set()).add(pc)
-                    updates[slot] = update
+            update = outcomes.get(retired - 1)
+            if update is not None:
+                counts["branches"] += 1
+                owners.setdefault(update[0], set()).add(pc)
+                updates[slot] = update
 
         # The registered update and commit PCs describe the same edge.
         # Slot 1 wins. A deferred second branch beats a fresh slot 2, but
@@ -303,3 +313,60 @@ async def check_frontend_stream(dut: Any) -> None:
             "btb_indirect",
         )
     ), counts
+
+
+# Enter each tile at its LUI or directly at its upper half. Those bits
+# encode C.BEQZ s1,+2. Both that instruction and the native branch target
+# their own fall-through. A stride of 14 covers all 32 halfword offsets.
+_OVERLAP = """
+    .text
+    .globl _start
+    .option norelax
+_start:
+    csrr s4, instret
+    csrr s5, instret
+    sub s6, s5, s4
+    li s2, 4
+    li a0, 0
+pass:
+    c.addi s2, -1
+    srli s1, s2, 1
+    andi t1, s2, 1
+    slli t1, t1, 1
+    lla t3, overlay
+    add t3, t3, t1
+    li t2, 32
+visit:
+    jalr ra, 1(t3)
+    addi t3, t3, 14
+    addi t2, t2, -1
+    bnez t2, visit
+    bnez s2, pass
+    csrr s7, instret
+    sub s8, s7, s4
+    .word 0x0000006f
+
+    .org 4094
+overlay:
+    .rept 32
+    .word 0xc0890537
+    c.addi a0, 1
+    .option push
+    .option norvc
+    bne s1, zero, 1f
+    .option pop
+1:
+    c.jr ra
+    c.nop
+    .endr
+"""
+
+
+async def check_overlapping_branches(dut: Any) -> None:
+    """Cover both outcomes even though the next PC never exposes them."""
+    counts = await check_stream(dut, _OVERLAP)
+    for size in (2, 4):
+        for taken in (False, True):
+            assert counts[f"next_{size}_{taken}"] == 32, counts
+    assert counts["push"] == counts["pop"] == 128, counts
+    assert counts["dual"]

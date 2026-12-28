@@ -2510,8 +2510,10 @@ wrong-path recovery. Each `instret` read must return its instruction index,
 since this CPU starts at the first instruction of the program. The test
 checks the delayed CSR write separately from ordinary ROB values.
 
-The bench also predicts each bimodal update from the retiring PCs and the
-successor in the Spike trace. Slot 1 has priority. A deferred slot 2
+The bench predicts each bimodal update from the retiring PCs and the
+register values written by preceding instructions in the Spike trace.
+It evaluates each conditional branch and checks that the resulting PC
+matches Spike. Slot 1 has priority. A deferred slot 2
 precedes a fresh slot 2, and two retiring branches can replace the
 deferred update. The test checks the index, direction and valid bit at
 fetch, including cycles without a retiring instruction.
@@ -2529,6 +2531,12 @@ use the same checks. They alternate calls through the two link registers,
 re-enter a coroutine, and visit branches 2 KiB apart with opposite
 outcomes at one direction index. The generator bounds each loop and
 initializes every register it reads.
+
+A fourth program alternates entry at a 32-bit LUI and at its upper
+halfword, which encodes a compressed branch. The first LUI straddles
+a page boundary. Both the compressed branch and a native branch target
+the next instruction. The operand-based checker exercises both outcomes
+at every halfword offset in a 64-byte line for each branch width.
 
 `cpu_top_writethrough` checks device-read acceptance at the router. Its
 [fetch tests](../verif/cocotb_tests/test_real_program.py) drive the AXI port
@@ -8641,7 +8649,7 @@ shard checks require each unit bench to appear once.
 
 | Shard | Workers | Benches | Planned seconds (`shard_planned_seconds`) | Notes |
 | --- | ---: | ---: | ---: | --- |
-| Unit Tests A | 4 | 77 | 2,422 | Default complement shard |
+| Unit Tests A | 4 | 77 | 2,426 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
 | Unit Tests C | 4 | 16 | 2,483 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 68 | 2,367 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |

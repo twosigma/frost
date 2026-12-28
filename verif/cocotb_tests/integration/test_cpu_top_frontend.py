@@ -1065,3 +1065,11 @@ async def aliasing_branches_and_alternate_links(dut: Any) -> None:
             counts[k]
             for k in ("aliases", "redirect", "dual", "swap", "pop", "overflow")
         ), seed
+
+
+@cocotb.test()
+async def branches_to_fallthrough(dut: Any) -> None:
+    """Check direction from operands when both branch paths rejoin immediately."""
+    from .frontend_stream import check_overlapping_branches
+
+    await check_overlapping_branches(dut)
