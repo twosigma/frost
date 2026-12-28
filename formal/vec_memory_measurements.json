@@ -578,11 +578,10 @@
     {
       "target": "vec_unit_prepare",
       "task": "admit_shape_prove",
-      "seconds": 568.438,
-      "reference_seconds": 116.83,
-      "rerun_seconds": 167.922,
-      "timeout_lower_bound_seconds": 361.53,
-      "source": "local-vector-prepare-ci-budgets"
+      "seconds": 16.637,
+      "source": "local-vector-admit-induction",
+      "memory_peak_bytes": 289968128,
+      "previous_seconds": 568.438
     },
     {
       "target": "vec_unit_prepare",

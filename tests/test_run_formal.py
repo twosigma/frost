@@ -637,7 +637,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_unit_prepare", "arith_early_cover"): 2400,
     ("vec_vmu_ctx", "ctx_bmc"): 4020,
     ("vec_unit_prepare", "admit_metadata_prove"): 180,
-    ("vec_unit_prepare", "admit_shape_prove"): 2640,
+    ("vec_unit_prepare", "admit_shape_prove"): 60,
     ("vec_unit_prepare", "admit_queue_prove"): 900,
     ("vec_unit_prepare", "admit_owner_prove"): 180,
     ("vec_unit_prepare", "admit_cover"): 5400,

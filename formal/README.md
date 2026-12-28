@@ -4259,13 +4259,22 @@ The unbounded safety proof has four dependent tasks:
 | Task | Guarantees and dependencies | Allowance |
 | --- | --- | --- |
 | `admit_metadata_prove` | Five assertions prove live instruction/VMT metadata, the allocation bound, inactive arithmetic and the head completion source in the concrete model. The substituted wires are compared with the actual registers under their guards. No other lemma is assumed. | 180 seconds |
-| `admit_shape_prove` | Assuming only those five proved facts, one assertion proves the decoded-span registers equal their replacement wires after a successful decode. Initial storage stays free. | 2640 seconds |
+| `admit_shape_prove` | Assuming only those five proved facts, depth-two induction proves the decoded-span registers equal their replacement wires after a successful decode. Eight supporting assertions are proved together with that equality. Initial storage stays free. | 60 seconds |
 | `admit_queue_prove` | The proved metadata and shape equalities permit guarded substitutions. Any valid queue entry may be dequeued, which includes every real acceptance. Fourteen assertions prove credit before publication, capacity, conservation, both FIFO identities, selected-payload stability, the retirement/enqueue/issue bounds, and that a flushed armed head returns its entry and leaves no completion, publication or descriptor behind. | 900 seconds |
 | `admit_owner_prove` | The actual acceptance logic and the fourteen proved queue facts check current conflict clearance and owned, exactly-once completion. Fourteen supporting state invariants track the identities of both contexts and of the posted-store record (each holds an owned, unfinished entry, no two hold the same one, only one completes at a time, and the record's busy flag is its valid-or-done state), that a load report belongs to a live load context and the issue datapath to a live, issuing context (the record frees a store's context without a completion, on its capture edge), accepted/live/finished masks, cached-clear validity and decoded head state. All seventeen assertions are proved together by induction, with depth 12. Without the record terms a four-step induction completes an entry nobody owns or one already finished (`p_completion_owned`, `p_completion_once`), or leaves a context holding an entry the record finished (`p_owner_ctx0`, `p_owner_ctx1`), a planted bug in `tests/test_vec_vmu_fwd_mutations.py`. | 180 seconds |
 
-The first three tasks use reachability induction. The fourth uses temporal
-induction. These establish all fourteen composition properties without a
-finite safety horizon. The substitutions in `vec_mem_admit_bindings.ys`
+The head register and pending instruction describe byte loads or stores.
+Both retained decode entries have byte width when valid. Operand capture
+selects one active byte and no translation. Both address paths stay on a
+single cached page, so a later uncached element run cannot overwrite the
+shape. The proof checks the allowed service states and the prepared
+resume state as well. These checks apply only to the concrete admission
+contract and introduce no new premises for the queue or owner.
+
+Metadata and queue safety use reachability induction. Shape and ownership
+use temporal induction. These establish all fourteen composition properties
+without a finite safety horizon.
+The substitutions in `vec_mem_admit_bindings.ys`
 leave values arbitrary before their proved guards hold; the inactive engine
 outputs, the FP ready flag included, were already fixed by the input
 contract. Each replaced register's disconnected driver is removed, and a
