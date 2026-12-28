@@ -8135,6 +8135,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                         "dma_meets_the_block",
                         "stale_and_dirty_copies",
                         "streams_through_evictions",
+                        "upper_burst_starts_lower_lookup",
                         "irregular_streams_and_claims",
                         "flushed_hint_closes_the_window",
                         "reset_during_holds",

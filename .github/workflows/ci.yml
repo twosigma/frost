@@ -2731,26 +2731,6 @@ jobs:
             timeout_minutes: 360
             pytest_filter: >-
               test_formal[coherence_l1d_coh_l1d_multi_grant_ep1_bmc]
-          - shard: Coherence L1D serial 5
-            memory_index: 38
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: >-
-              test_formal[coherence_l1d_coh_l1d_stream_free_ep_bmc]
-              or test_formal[coherence_l1d_coh_l1d_multi_data1_bmc]
-              or test_formal[coherence_l1d_coh_l1d_ways_data_bmc]
-              or test_formal[coherence_l1d_coh_l1d_wide_cover]
-          - shard: Coherence system serial 5
-            memory_index: 54
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[coherence_array_equiv_coh_array_equiv4_data0_bmc]
-              or test_formal[coherence_store_boundary_bmc_intervening_other_value_w0a1a]
-              or test_formal[coherence_store_home_cover_pressure]
-              or test_formal[coherent_hart_cache_production_bmc_bits3]
           - shard: Load and store queues 2
             memory_index: 25
             workers: 2
@@ -2775,6 +2755,26 @@ jobs:
               or test_formal[tomasulo_wbuf_wbuf_cover]
               or test_formal[tomasulo_wbuf_wbuf_cover_
               or test_lq_port1_amo_mutations
+          - shard: Coherence L1D serial 5
+            memory_index: 38
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: >-
+              test_formal[coherence_l1d_coh_l1d_stream_free_ep_bmc]
+              or test_formal[coherence_l1d_coh_l1d_multi_data1_bmc]
+              or test_formal[coherence_l1d_coh_l1d_ways_data_bmc]
+              or test_formal[coherence_l1d_coh_l1d_wide_cover]
+          - shard: Coherence system serial 5
+            memory_index: 54
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[coherence_array_equiv_coh_array_equiv4_data0_bmc]
+              or test_formal[coherence_store_boundary_bmc_intervening_other_value_w0a1a]
+              or test_formal[coherence_store_home_cover_pressure]
+              or test_formal[coherent_hart_cache_production_bmc_bits3]
           - shard: Coherence system 4
             memory_index: 15
             workers: 2
@@ -3351,6 +3351,26 @@ jobs:
               or test_formal[coherence_l1d_link_s1_mirror_prove]
               or test_formal[coherence_l1d_link_s1_ordinary_cover]
               or test_formal[coherence_l1d_link_s1_other_cover]
+          - shard: Coherence L1D 1
+            memory_index: 0
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: >-
+              test_formal[coherence_l1d_coh_l1d_buffer_
+              or test_formal[coherence_l1d_coh_l1d_conf1_cover]
+              or test_formal[coherence_l1d_coh_l1d_conf1_paths_bmc]
+              or test_formal[coherence_l1d_coh_l1d_conflict_
+              or test_formal[coherence_l1d_coh_l1d_control_probes_bmc]
+              or test_formal[coherence_l1d_coh_l1d_data2_bmc]
+              or test_formal[coherence_l1d_coh_l1d_full_cover]
+              or test_formal[coherence_l1d_coh_l1d_full_grants_bmc]
+              or test_formal[coherence_l1d_coh_l1d_stream_borrow_cover]
+              or test_formal[vec_vmu_short_
+              or test_formal[vec_int_red_equiv_
+              or test_formal[coherence_l1d_coh_l1d_stream_free_grant_bmc]
+              or test_formal[coherence_l1d_grant_line_records_prove]
+              or test_formal[coherence_l1d_reuse_
           - shard: Coherence L1D 10
             memory_index: 9
             workers: 2
@@ -3389,25 +3409,6 @@ jobs:
             pytest_filter: >-
               test_formal[coherence_l1d_coh_l1d_stream_free_store_bmc]
               or test_formal[coherence_l1d_link_s3_prove]
-          - shard: Coherence L1D 1
-            memory_index: 0
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: >-
-              test_formal[coherence_l1d_coh_l1d_buffer_
-              or test_formal[coherence_l1d_coh_l1d_conf1_cover]
-              or test_formal[coherence_l1d_coh_l1d_conf1_paths_bmc]
-              or test_formal[coherence_l1d_coh_l1d_conflict_
-              or test_formal[coherence_l1d_coh_l1d_control_probes_bmc]
-              or test_formal[coherence_l1d_coh_l1d_data2_bmc]
-              or test_formal[coherence_l1d_coh_l1d_full_cover]
-              or test_formal[coherence_l1d_coh_l1d_full_grants_bmc]
-              or test_formal[coherence_l1d_coh_l1d_stream_borrow_cover]
-              or test_formal[vec_vmu_short_
-              or test_formal[vec_int_red_equiv_
-              or test_formal[coherence_l1d_coh_l1d_stream_free_grant_bmc]
-              or test_formal[coherence_l1d_grant_line_records_prove]
           - shard: Coherence L1D 9
             memory_index: 8
             workers: 3
