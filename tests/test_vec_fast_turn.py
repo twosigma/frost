@@ -234,7 +234,7 @@ def loop_cases(name: str, default: str) -> list[tuple[str | None, str, str]]:
 
 @pytest.mark.parametrize("name", LOOP_SWITCHES)
 def test_fpga_build_option(tmp_path: Path, name: str) -> None:
-    """The FPGA build defines the chosen value and stops on any other."""
+    """The FPGA build defaults to fast turnaround and checks explicit values."""
     script = (ROOT / "fpga/build/build_step.tcl").read_text()
     loops = re.findall(
         r"(?ms)^    foreach \{name default\} \{FROST_ZFBFMIN .*?^    \}$", script
@@ -243,6 +243,7 @@ def test_fpga_build_option(tmp_path: Path, name: str) -> None:
     words = loops[0].split("{name default} {")[1].split("}")[0].split()
     defaults = dict(zip(words[::2], words[1::2]))
     assert set(LOOP_SWITCHES) <= defaults.keys()
+    assert defaults[SWITCH] == "1", "The FPGA must enable fast turnaround by default"
     cases = loop_cases(name, defaults[name])
     harness = tmp_path / "options.tcl"
     harness.write_text(

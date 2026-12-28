@@ -264,7 +264,10 @@ class SocConfig:
 
     @property
     def phys_addr_bits(self) -> int:
-        """Return the RTL physical address width (``riscv_pkg::PhysAddrBits``)."""
+        """Return the width of the modeled direct PMA windows.
+
+        Use ``phys_addr_contract.py`` for the RTL width including DDR aliases.
+        """
         limit = max(
             self.ddr_base + self.ddr_bytes,
             self.bram_base + self.bram_bytes,
