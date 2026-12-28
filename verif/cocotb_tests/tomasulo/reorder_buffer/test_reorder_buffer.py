@@ -61,6 +61,7 @@ RS_MUL = 1
 RS_MEM = 2
 RS_FP = 3
 PRIV_U = 0
+PRIV_S = 1
 PRIV_M = 3
 EXC_INSTR_ACCESS_FAULT = 1
 EXC_ILLEGAL_INSTR = 2
@@ -68,6 +69,8 @@ EXC_INSTR_PAGE_FAULT = 12
 CSR_MSTATUS = 0x300
 CSR_SSTATUS = 0x100
 CSR_SATP = 0x180
+CSR_SSCRATCH = 0x140
+CSR_STIMECMP = 0x14D
 CSR_MIE = 0x304
 CSR_MENVCFG = 0x30A
 CSR_SENVCFG = 0x10A
@@ -2504,6 +2507,44 @@ async def test_counter_user_alias_allocation_masks(dut: Any) -> None:
                 if fault:
                     assert dut_if.trap_cause == EXC_ILLEGAL_INSTR
                     assert dut_if.trap_pc == req.pc
+
+
+@cocotb.test()
+async def test_stimecmp_allocation_permission(dut: Any) -> None:
+    """Only blocked stimecmp accesses capture an allocation-time fault."""
+    dut_if, _ = await setup_test(dut)
+    for addr, blocked in (
+        (CSR_STIMECMP, True),
+        (CSR_STIMECMP, False),
+        (CSR_SSCRATCH, True),
+    ):
+        await dut_if.reset_dut(RESET_CYCLES)
+        dut.i_priv.value = PRIV_S
+        dut.i_stimecmp_blocked.value = int(blocked)
+        read_insn = (addr << 20) | 0x22F3  # csrrs x5, csr, x0
+        req = AllocationRequest(
+            pc=0x21C0,
+            dest_reg=5,
+            dest_valid=True,
+            is_csr=True,
+            csr_addr=addr,
+            csr_op=2,
+            insn_bits=read_insn,
+        )
+        tag = await drive_single_alloc(dut_if, req)
+        # The standalone ROB must use the permission from the allocation edge.
+        dut.i_stimecmp_blocked.value = 0
+        dut_if.drive_cdb_write(CDBWrite(tag=tag, value=0))
+        await dut_if.step()
+        dut_if.clear_cdb_write()
+
+        fault = addr == CSR_STIMECMP and blocked
+        assert dut_if.trap_pending == fault, (addr, blocked)
+        assert dut_if.csr_start == (not fault), (addr, blocked)
+        if fault:
+            assert dut_if.trap_cause == EXC_ILLEGAL_INSTR
+            assert dut_if.trap_pc == req.pc
+            assert int(dut.o_trap_insn.value) == read_insn
 
 
 @cocotb.test()

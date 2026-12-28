@@ -2244,6 +2244,11 @@ slot during the drain. Directed cases stall marked requests behind AR, AW,
 and W independently and retire B while a stale read remains outstanding.
 A stale ID stays blocked until its response arrives.
 
+The `reorder_buffer` bench checks that an S-mode access captures the allocation
+permission of `stimecmp`. It checks the trap cause, PC and instruction bits
+for a blocked read and checks CSR issue for permitted `stimecmp` and
+unrelated `sscratch` reads.
+
 The explicit `exec_latency_probe` target records arithmetic issues, unit results,
 adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXECLAT_TRACE`
 selects another path, relative to `tests/` or absolute. ROB allocation maps issue
