@@ -1108,6 +1108,7 @@ module vec_engine #(
   // busy, so at most one may be. The exception is an FP instruction that
   // shares them with either the integer executor or the group pipeline.
   logic [31:0] exp_tail_wr_mask;
+  logic [ 7:0] exp_seq_wr_mask;
   always_comb begin
     exp_tail_wr_mask = 32'd0;
     if (e0_valid_q && !e0_mask_dest_q) exp_tail_wr_mask[e0_vd_reg_q] = 1'b1;
@@ -1115,19 +1116,21 @@ module vec_engine #(
     if (e2_valid_q && (!e2_mask_dest_q || e2_last_q)) exp_tail_wr_mask[e2_vd_reg_q] = 1'b1;
     if (w_valid_q && (!w_mask_dest_q || w_last_q)) exp_tail_wr_mask[w_vd_reg_q] = 1'b1;
     if (mwr_pending_q) exp_tail_wr_mask[mwr_vd_q] = 1'b1;
+    for (int i = 0; i < 8; i++) begin
+      exp_seq_wr_mask[i] = d_mask_dest ? i == 0 :
+          (4'(i) >= (d_first_g_raw[3:0] >> d_width.narrow) &&
+           4'(i) <= (d_eff_last_g >> d_width.narrow));
+    end
   end
   logic eng_reset_seen_q = 1'b0;
   always @(posedge i_clk) begin
     if (i_rst) eng_reset_seen_q <= 1'b1;
     if (eng_reset_seen_q && !i_rst) begin
       // Check all eight relative offsets against the decoded group range.
+      // One assertion outside the loop keeps its name unique for the readers
+      // that unroll procedural loops.
       if (seq_accept) begin
-        for (int i = 0; i < 8; i++) begin
-          p_seq_write_range :
-          assert (d_wr_mask[i] == (d_mask_dest ? i == 0 :
-                  (4'(i) >= (d_first_g_raw[3:0] >> d_width.narrow) &&
-                   4'(i) <= (d_eff_last_g >> d_width.narrow))));
-        end
+        p_seq_write_range : assert (d_wr_mask == exp_seq_wr_mask);
       end
       assert ($onehot0(
           {seq_valid_q || grp_pipe_busy, !aux_idle, !fp_idle, !crypto_idle}
