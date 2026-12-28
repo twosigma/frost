@@ -5020,7 +5020,9 @@ All seven tasks run in CI and with
 | `prepare_bmc`, `prepare_cover` | 40, 55 | The checks of `vec_head_prepare` with a stride-8 load at the head. They include flushes, TLB invalidations, late walk responses and an uncached page. The translation mode stays fixed. |
 | `decode_prove` | 5 | The induction of `vec_head_admission` on decoded and captured addresses, for any instruction. |
 
-The first four tasks share one harness with 17 assertions and ten covers. An
+The first four tasks share one harness with 18 assertions and ten covers.
+Successful spans publish the range exactly once before completion. A faulting
+span reports a valid `vstart` of zero and leaves the range unpublished. An
 untranslated base lies in 16 MiB of cached memory and a translated one in the
 low Sv39 half. The walker, the CDB, the store queue, older vector work, the
 memory unit and retirement answer after any number of cycles. A bounded task
