@@ -44,7 +44,6 @@ debug/test_dtm_core.py 1
 debug/test_hang_triage.py 1
 debug/test_hw_debug_check_openocd.py 1
 ex_stage/test_divider.py 3
-ex_stage/test_fp_engine.py 1
 ex_stage/test_fp_fma_pipe.py 1
 id_stage/test_id_stage.py 1
 if_stage/branch_prediction/test_backing_btb.py 1
