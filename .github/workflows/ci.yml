@@ -2894,6 +2894,19 @@ jobs:
               or test_formal[coherence_store_boundary_bmc_intervening_other_value_w0a1a]
               or test_formal[coherence_store_home_cover_pressure]
               or test_formal[coherent_hart_cache_production_bmc_bits3]
+          - shard: Core and vector serial 5
+            memory_index: 71
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[fp_forward_wake_cover]
+              or test_formal[load_queue_cover]
+              or test_formal[vec_crypto_bypass_v128_cover]
+              or test_formal[vec_fp_lane_dead_ff_equiv_caller256_
+              or test_formal[vec_fp_lane_dead_ff_equiv_caller512_
+              or test_formal[vec_head_prepare_prepare_bmc]
+              or test_formal[vec_vmu_misaligned_bmc]
           - shard: Coherence system 4
             memory_index: 15
             workers: 2
@@ -2933,19 +2946,6 @@ jobs:
               test_formal[coherence_l1d_coh_l1d_multi_acquire_bmc]
               or test_formal[coherence_l1d_grant_line_hit_cover]
               or test_formal[coherence_l1d_coh_l1d_multi_data2_bmc]
-          - shard: Core and vector serial 5
-            memory_index: 71
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[fp_forward_wake_cover]
-              or test_formal[load_queue_cover]
-              or test_formal[vec_crypto_bypass_v128_cover]
-              or test_formal[vec_fp_lane_dead_ff_equiv_caller256_
-              or test_formal[vec_fp_lane_dead_ff_equiv_caller512_
-              or test_formal[vec_head_prepare_prepare_bmc]
-              or test_formal[vec_vmu_misaligned_bmc]
           - shard: Coherence system serial 13
             memory_index: 62
             workers: 2
@@ -3309,6 +3309,23 @@ jobs:
               or test_formal[zkt_
               or (test_formal[zvkt_ and not test_formal[zvkt_exec_int512_
               and not test_formal[zvkt_group_)
+          - shard: Core and vector serial 4
+            memory_index: 70
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[vec_head_mmu_index_bmc]
+              or test_formal[fp_forward_wake_service_
+              or test_formal[fp_forward_wake_slot2_prefix_cover]
+              or test_formal[fp_forward_wake_slot2_reuse_bmc]
+              or test_formal[vec_head_mmu_index_fault_e0_bmc]
+              or test_formal[vec_head_mmu_reuse_evict_bmc]
+              or test_formal[vec_crypto_bypass_v128_aes_cover]
+              or test_formal[vec_unit_prepare_store_walk_serial_cover]
+              or test_formal[vec_unit_prepare_store_walk_uncached_bmc]
+              or test_formal[vec_scalar_
+              or test_formal[rs_payload_twin_bmc_operands]
           - shard: Coherence system serial 11
             memory_index: 60
             workers: 3
@@ -3530,22 +3547,6 @@ jobs:
               or test_formal[vec_unit_prepare_store_walk_serial_bmc]
               or test_formal[vec_mixed_mac_
               or test_formal[vec_fp_release_
-          - shard: Core and vector serial 4
-            memory_index: 70
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[vec_head_mmu_index_bmc]
-              or test_formal[fp_forward_wake_service_
-              or test_formal[fp_forward_wake_slot2_prefix_cover]
-              or test_formal[fp_forward_wake_slot2_reuse_bmc]
-              or test_formal[vec_head_mmu_index_fault_e0_bmc]
-              or test_formal[vec_head_mmu_reuse_evict_bmc]
-              or test_formal[vec_unit_prepare_store_walk_serial_cover]
-              or test_formal[vec_unit_prepare_store_walk_uncached_bmc]
-              or test_formal[vec_scalar_
-              or test_formal[rs_payload_twin_bmc_operands]
           - shard: Coherence system serial 17
             memory_index: 66
             workers: 2

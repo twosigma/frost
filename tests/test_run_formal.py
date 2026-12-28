@@ -130,7 +130,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_lane_dead_ff_equiv", "engine512_cover"): 2760,
     ("vec_crypto_bypass", "v256_bmc"): 3120,
     ("vec_crypto_bypass", "v512_bmc"): 6240,
-    ("vec_crypto_bypass", "v128_cover"): 3240,
+    ("vec_crypto_bypass", "v128_cover"): 4020,
+    ("vec_crypto_bypass", "v128_aes_cover"): 5160,
     ("vec_crypto_bypass", "v256_cover"): 7260,
     ("vec_crypto_bypass", "v512_cover"): 6300,
     ("vec_crypto_bypass", "v512_aes_cover"): 14280,
@@ -5816,6 +5817,7 @@ FORMAL_TARGETS = [
         tasks=(
             "v128_bmc",
             "v128_cover",
+            "v128_aes_cover",
             "v256_bmc",
             "v256_waw_bmc",
             "v256_cover",
@@ -10521,6 +10523,7 @@ SBY_TASKS = [
     ),
     ("v512_bmc", "Memory unit contexts and record at VLEN 512, 16 frames."),
     ("v512_cover", "Memory unit forwarding waits at VLEN 512, 40 frames."),
+    ("v128_aes_cover", "AES bypass reachability at VLEN 128, 100 frames."),
     ("v512_aes_cover", "AES bypass reachability at VLEN 512, 100 frames."),
     (
         "route_v512_bmc",
@@ -22770,6 +22773,38 @@ def test_array_reset_promotion_model() -> None:
         options = dict(line.split(maxsplit=1) for line in cfg["[options]"])
         assert options["depth"] == "4950"
         assert options.get("skip") == ("4934" if task == "cover" else None)
+
+
+def test_vector_bypass_cover_families() -> None:
+    """Keep each width's witnesses on the concrete 100-frame model."""
+    target = next(t for t in FORMAL_TARGETS if t.name == "vec_crypto_bypass")
+    for width, family, goals in (
+        (128, 1, 11),
+        (128, 2, 42),
+        (256, 0, 0),
+        (512, 1, 11),
+        (512, 2, 52),
+    ):
+        suffix = "aes_cover" if family == 1 else "cover"
+        task = f"v{width}_{suffix}"
+        if task == "v512_aes_cover":
+            assert task in target.local_tasks
+        else:
+            assert task in target.tasks
+        config = formal_task_config(target.name, task)
+        options = dict(line.split(None, 1) for line in config["[options]"])
+        assert options["mode"] == "cover" and options["depth"] == "100"
+        assert config["[engines]"] == ["btor btormc"]
+        script = config["[script]"]
+        (read,) = (line for line in script if line.startswith("read_slang "))
+        parameters = [arg for arg in read.split() if arg.startswith("-G")]
+        expected = [f"-GVLEN={width}", "-GCOVER_MODE=1"]
+        if family:
+            expected.append(f"-GCOVER_FAMILY={family}")
+            check = f"select -assert-count {goals} t:$check r:FLAVOR=cover %i"
+            assert check in script
+        assert parameters == expected
+        assert not any(line.startswith("connect ") for line in script)
 
 
 def test_store_home_cover_budgets() -> None:

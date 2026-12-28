@@ -1,17 +1,25 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_crypto_bypass_v128_cover]": {
-    "seconds": 1328.352,
-    "source": "ci-50897768355",
-    "memory_peak_bytes": 6699025204,
-    "memory_source": "ci-50897768355",
-    "observations": [
-      {
-        "seconds": 1147.957,
-        "source": "local-fp-area-8240602482f9"
-      },
+    "seconds": 1657.02,
+    "source": "local-vector-bypass-families",
+    "memory_peak_bytes": 3219959808,
+    "previous_measurements": [
       {
         "seconds": 1328.352,
-        "source": "ci-50897768355"
+        "source": "ci-50897768355",
+        "memory_peak_bytes": 6699025204,
+        "memory_source": "ci-50897768355",
+        "observations": [
+          {
+            "seconds": 1147.957,
+            "source": "local-fp-area-8240602482f9"
+          },
+          {
+            "seconds": 1328.352,
+            "source": "ci-50897768355"
+          }
+        ],
+        "model": "combined cover"
       }
     ]
   }
