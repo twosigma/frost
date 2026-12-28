@@ -1550,6 +1550,11 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
     prod_vl = 24 if vlen == 512 else 2 * epr32
     cons_vl = 8 if vlen == 512 else epr32
     exp_d1_bytes = min(32, vlen // 8)
+    # Row v9 receives 7 * 11 from the producer. Give each consumer a distinct
+    # stale destination so the register data exposes a lost bypass.
+    await write_reg(17, splat(32, 7))
+    await write_reg(25, splat(32, 11))
+    await write_reg(9, splat(32, 0x55555555))
     d1_vmacc, d1b_vmacc, ring_vmacc = await run_checked(
         [
             (enc_opm(0x25, 2, 32, 1, prod_vl, 1, 8, 24, 16), True),
@@ -1557,6 +1562,7 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
         ],
         f"m2_vmul_v8_vl{prod_vl}_to_m1_vmacc_v9_vl{cons_vl}_d1",
     )
+    await write_reg(9, splat(32, 0xAAAAAAAA))
     d1_vdot4, d1b_vdot4, ring_vdot4 = await run_checked(
         [
             (enc_opm(0x25, 2, 32, 1, prod_vl, 1, 8, 24, 16), True),
