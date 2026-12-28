@@ -213,7 +213,7 @@
     "cpu_debug_slice_cross_page": 22,
     "cpu_memory_fabric": 28,
     "cpu_memory_fabric_line": 16,
-    "cpu_top_boundary": 619,
+    "cpu_top_boundary": 631,
     "cpu_top_custom_map": 292,
     "cpu_top_debug_vector": 547,
     "cpu_top_early_jal_ras_flush": 200,
@@ -3518,6 +3518,32 @@
         "vec_vmu_v256": 10644738048,
         "vec_vmu_v512": 10644738048
       }
+    },
+    {
+      "base_commit": "91d3ca57c329b0c7bfbcbc9d1c3bc7473daad86d",
+      "description": "Clean Clang build with eight compiler jobs, one simulation thread, random start 270129, assertions and toggle coverage. Add the fall-through branch case to the hosted allowance after the previous mixed-width and aliasing cases.",
+      "measured_seconds": {
+        "cpu_top_boundary": 945.211
+      },
+      "container_memory_peak_bytes": {
+        "cpu_top_boundary": 4918722560
+      },
+      "additional_simulation_seconds": {
+        "cpu_top_boundary": 11.85
+      }
+    },
+    {
+      "base_commit": "91d3ca57c329b0c7bfbcbc9d1c3bc7473daad86d",
+      "description": "Clean Clang build with four compiler jobs, one simulation thread, random start 270129, assertions and toggle coverage. The mixed store installation case fits the 261-second allowance with the earlier six cases.",
+      "measured_seconds": {
+        "tomasulo_wrapper_wbuf": 124.439
+      },
+      "container_memory_peak_bytes": {
+        "tomasulo_wrapper_wbuf": 2260316160
+      },
+      "additional_simulation_seconds": {
+        "tomasulo_wrapper_wbuf": 0.26
+      }
     }
   ],
   "hosted_measurements": [
@@ -3616,7 +3642,7 @@
     "allowance_multiplier": 2.2
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 2422,
+    "Unit Tests A": 2426,
     "Unit Tests B": 7017,
     "Unit Tests C": 2483,
     "Unit Tests D": 2367,

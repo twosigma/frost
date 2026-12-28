@@ -3,8 +3,8 @@
 `FROST_INSTRUCTION_TRACE_PATH` enables a compressed instruction stream alongside
 `FROST_CALIBRATION_TRACE_PATH`. It follows the same selected run and retirement
 window, but is a separate contract, `frost-instructions-v1`. The aggregate
-dispatch/retire/AXI schema remains unchanged. Enable it only for the ordinary
-BRAM CoreMark run, using `FROST_CALIBRATION_TEST=coremark`.
+dispatch/retire/AXI schema remains unchanged. For the ordinary BRAM CoreMark
+run, use `FROST_CALIBRATION_TEST=coremark`.
 
 The recorder observes the production core's two allocation and retirement
 ports. It retains decoded packets by ROB tag, checks each retiring PC against

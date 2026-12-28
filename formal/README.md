@@ -898,8 +898,9 @@ cover depths are:
 | `coherence_store_home` | `cover_free_siblings` (`skip 105`) | 260 |
 | `coherence_store_home` | `cover_free_pressure` (`skip 225`) | 380 |
 
-These three cover depths leave twenty frames beyond the first depths
-that reach the cover, 213, 215 and 230. The bounded checks canonicalize
+The `cover_conflict`, `cover_pressure` and `link_cover_pressure` depths
+leave twenty frames beyond their first reachable depths of 213, 215 and 230.
+The bounded checks canonicalize
 packed word selections before bit mapping. The linked sibling tasks use
 ABC BMC3 with CaDiCaL. The direct tasks and linked pressure tasks use
 its default solver.
@@ -5668,7 +5669,7 @@ two owners. Induction allows 600 seconds and cover allows 300 seconds.
 - `vec_opve_head_bounds` — Check OP-VE fast and waited bounds against the saved head, including stalls, flushes and retries.
 - `vec_fixed_mul_div_equiv` checks widening products, packed byte dots, division and remainder through integer writeback and proves the divider service and result.
 - `vec_fixed_packed` checks packed fixed point, carry, borrow and extension from issue through writeback, signed product assembly, rounding and per-byte saturation.
-- `vec_fixed_owner` checks the queued integer handoff condition at the live executor inputs.
+- `vec_fixed_owner` checks the queued integer handoff condition at the live executor inputs. Each width requires the named handoff assertion after elaboration.
 - `vec_mixed_mac` — Check signed and unsigned widening multiply-accumulate operands, returns and masked writes for vwmaccus.vx and vwmaccsu.vv/vx.
 - `vec_crypto_bypass` — Check dependent crypto issue timing, registered sources, youngest-wins WAW+RAW bypass and architectural byte retirement through drain.
   The two-command induction proves that the queue never acquires a packed dot
@@ -6380,9 +6381,10 @@ including both ready signals, bubbles, arbitrary conversion widths
 and reset. Its covers include a full pipeline and a switch from a
 single-precision operation to conversion. `bf16_lane_timing` retains
 the focused proof and cover for local use.
-Use `./scripts/frost.py formal --target bf16_decode_equiv` for the full local
-decode matrix and the remaining BF16 qualification tasks. The task list
-for each target gives its profiles, engines and initial depths. SBY has
+The full decode matrix and baseline-executor comparison are local targets.
+Run them with `./scripts/frost.py formal --target bf16_decode_equiv` and
+`./scripts/frost.py formal --target bf16_off_equiv`. Each task list gives
+the profiles, engines and depths. SBY has
 2,400 seconds per BF16 task, with 30 more seconds in the runner for
 engine shutdown and the final status and timing summary (`bf16_lane_timing`
 uses 600 seconds for both limits, and `vec_pair_bf16` uses 7,200 seconds for
@@ -6391,7 +6393,7 @@ both limits). A timeout leaves the task unresolved.
 | Target | Scope |
 | --- | --- |
 | `bf16_decode_equiv` | Both decoders, all words, independent intervals at three vector lengths, local and registered dispatch, CPU allocation through trap or retirement |
-| `bf16_off_equiv` | Baseline instruction and restart tables, scalar engine and two-lane executor. A list of legal scalar format-H encodings excludes the Zfh and Zfa words that the frozen decoder rejects. Reserved H words and disabled BF16 conversions remain in the decoder legality comparison. For `xperm4` and `xperm8` the decoder check requires the frozen copy to reject the word and the current copy to select the matching XPERM operation. Scalar engine starts exclude XPERM and the accelerated finite FP-to-integer and normal-range FP-to-FP conversions, while retaining special operands, `FCVTMOD.W.D` and subnormal conversions. Each enabled profile excludes its legal BF16 additions on offers, prepared candidates and starts. The explicit off profile sets all four BF16 switches to zero, and `absent` uses the defaults. The frozen executor comparison excludes divide and square root because the reference consumes the first returning lane. The inductions pair shared registers and check the baseline return stage against the preceding lane return. |
+| `bf16_off_equiv` | Baseline instruction and restart tables, scalar engine and two-lane executor. A list of legal scalar format-H encodings excludes the Zfh and Zfa words that the frozen decoder rejects. Reserved H words and disabled BF16 conversions remain in the decoder legality comparison. For `xperm4` and `xperm8` the decoder check requires the frozen copy to reject the word and the current copy to select the matching XPERM operation. Scalar engine starts exclude XPERM and the accelerated finite FP-to-integer and normal-range FP-to-FP conversions, while retaining special operands, `FCVTMOD.W.D` and subnormal conversions. Each enabled profile excludes its legal BF16 additions on offers, prepared candidates and starts. The explicit off profile sets all four BF16 switches to zero. The `absent` profile uses the default-on BF16 extensions and excludes their encodings like the explicit enabled profiles. The one-frame checks compare combinational behavior. The sequential comparison uses paired registers in induction. The frozen executor comparison excludes divide and square root because the reference consumes the first returning lane. The inductions pair shared registers and check the baseline return stage against the preceding lane return. |
 | `bf16_off_control` | Registered two-lane tag head, queue pointers and empty split-return buffer under non-iterative offers |
 | `bf16_convert_equiv` | Exact widening, independent precision and tininess rounding, low-bit residue classes, default (`EXTRA_PIPE = 4`) and zero-pad (`EXTRA_PIPE = 0`) standalone converters, scalar boxing, 4-cycle scalar latency and cancellation on kill with both scalar engine specializations |
 | `bf16_mac_equiv` | BF16 multiply-adds on the lane's direct path: operands, result, flags, fixed latency and contention with the older widening path |

@@ -283,8 +283,7 @@ proc require_skew_coverage {board path} {
     }
 }
 
-# VCU118 still needs its debug clock and endpoint constraints. Run all three
-# checks independently so one missing constraint cannot hide the other gaps.
+# VCU118 warns independently for each coverage check that fails.
 proc check_final_coverage {board timing_report skew_report} {
     foreach check [list \
             [list require_internal_coverage $timing_report] \

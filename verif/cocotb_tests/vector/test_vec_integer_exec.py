@@ -29,6 +29,7 @@ from .test_vec_engine import (
     Model,
     signed,
     check_reads,
+    memory_writer_rows,
     start_clock_in_reset,
 )
 
@@ -428,19 +429,21 @@ def execute(
 
 async def reset_engine(dut: Any, cycles: int = 3) -> None:
     """Hold reset through the requested rising edges before issuing work."""
-    start_clock_in_reset(dut, 10)
-    dut.i_valid.value = dut.i_xw_en.value = 0
+    start_clock_in_reset(dut, 10, i_rst=1, i_xw_en=0)
+    dut.i_valid.value = 0
     await ClockCycles(dut.i_clk, cycles)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
 
 
-# Engine reset leaves the VRF intact. Run before any test loads registers.
+# Run before other cases load register values through the memory-side port.
 @cocotb.test(stage=-1)
 async def first_mask_logic(dut: Any) -> None:
     """Check mask operations whose result is constant for equal sources."""
     vlen = len(dut.i_xw_data)
+    power_up_rows = memory_writer_rows(dut)
     await reset_engine(dut)
+    assert memory_writer_rows(dut) == power_up_rows, "memory-side write during startup"
     dut.i_vstart.value = 0
     # Use a fresh source each time. Only the active byte of vmset is defined.
     for name, f6, vd, vs, ones in (
@@ -1711,13 +1714,17 @@ async def mask_unit_64b_stream(dut: Any) -> None:
     full = (1 << vlen) - 1
     model = Model(vlen)
     await start_integer(dut)
-    for reg in range(32):
-        model.regs[reg] = rng.getrandbits(vlen)
-        dut.i_xw_en.value = 1
-        dut.i_xw_addr.value = reg
-        dut.i_xw_data.value = model.regs[reg]
-        await FallingEdge(dut.i_clk)
-    dut.i_xw_en.value = 0
+
+    async def stage_registers(values: dict[int, int]) -> None:
+        for reg, value in sorted(values.items()):
+            model.regs[reg] = value
+            dut.i_xw_en.value = 1
+            dut.i_xw_addr.value = reg
+            dut.i_xw_data.value = value
+            await FallingEdge(dut.i_clk)
+        dut.i_xw_en.value = 0
+
+    await stage_registers({reg: rng.getrandbits(vlen) for reg in range(32)})
 
     async def run_mask_op(
         name: str,
@@ -1734,6 +1741,7 @@ async def mask_unit_64b_stream(dut: Any) -> None:
         src_val: int | None = None,
         v0_val: int | None = None,
         old_vd: int | None = None,
+        defer_readback: bool = False,
     ) -> tuple[int, list[tuple[int, int]]]:
         updates: dict[int, int] = {}
         if v0_val is not None:
@@ -1744,13 +1752,25 @@ async def mask_unit_64b_stream(dut: Any) -> None:
             nregs = max(1, int(lm)) if name in {"iota", "id"} else 1
             for off in range(nregs):
                 updates[vd + off] = (old_vd ^ (off * 0x5A5A5A5A)) & full
-        for reg, val in sorted(updates.items()):
-            model.regs[reg] = val
-            dut.i_xw_en.value = 1
-            dut.i_xw_addr.value = reg
-            dut.i_xw_data.value = val
-            await FallingEdge(dut.i_clk)
-        dut.i_xw_en.value = 0
+        await stage_registers(updates)
+
+        expected_writes = []
+        if name in {"iota", "id"}:
+            byte_masks: dict[int, int] = {}
+            elem_bytes = sew // 8
+            for elem in range(start, vl):
+                if vm or model.regs[0] & (1 << elem):
+                    beat, offset = divmod(elem * elem_bytes, 8)
+                    byte_masks[beat] = byte_masks.get(beat, 0) | (
+                        ((1 << elem_bytes) - 1) << offset
+                    )
+            for beat, enable in byte_masks.items():
+                reg, lane = divmod(beat, vlen // 64)
+                expected_writes.append((vd + reg, enable << (lane * 8)))
+        elif start < vl:
+            expected_writes = [
+                (vd, 0xFF << (8 * beat)) for beat in range(start // 64, (vl + 63) // 64)
+            ]
 
         execute(model, name, sew, lm, vl, vm, vd, code, vs2, 0, False, 0, start)
         dut.i_vsew.value = sew.bit_length() - 4
@@ -1785,6 +1805,12 @@ async def mask_unit_64b_stream(dut: Any) -> None:
         else:
             raise AssertionError(f"timeout: {ctx}")
 
+        assert writes == expected_writes, (
+            f"write addresses or byte enables differ: {ctx}, "
+            f"got={writes}, expected={expected_writes}"
+        )
+        if defer_readback:
+            return cycles, writes
         for reg in range(32):
             dut.i_xr_addr.value = reg
             await FallingEdge(dut.i_clk)
@@ -1842,7 +1868,7 @@ async def mask_unit_64b_stream(dut: Any) -> None:
                         tail_bit = (1 << vl) if vl < vlen else 0
                         src_val = pat | pre_bit | tail_bit
                     old_vd = rng.getrandbits(vlen) | 1 | (1 << (vlen - 1))
-                    cyc, writes = await run_mask_op(
+                    cyc, _ = await run_mask_op(
                         name,
                         code,
                         8,
@@ -1857,7 +1883,6 @@ async def mask_unit_64b_stream(dut: Any) -> None:
                         v0_val=v0_val,
                         old_vd=old_vd,
                     )
-                    assert len(writes) == beats, (name, vl, start, writes, beats)
                     latencies.add(cyc)
                     if beats:
                         scan_overheads.add(cyc - beats)
@@ -1935,9 +1960,13 @@ async def mask_unit_64b_stream(dut: Any) -> None:
                             )
     assert len(iota_overheads) == 1, f"non-streaming iota/id cadence: {iota_overheads}"
 
-    # 3. Back-to-back reseeding transitions without reset between instructions.
-    await run_mask_op("iota", 16, 32, 0, 1, vlen // 32, 0, 1, 8, 24, src_val=full)
-    await run_mask_op("iota", 16, 32, 0, 1, vlen // 32, 1, 1, 8, 24, src_val=0)
+    # 3. Issue the zero-mask iota on the first idle cycle after the first iota.
+    # Stage both sources and destinations before the pair.
+    await stage_registers({8: full, 9: full, 24: full, 25: 0})
+    vl = vlen // 32
+    await run_mask_op("iota", 16, 32, 0, 1, vl, 0, 1, 8, 24, defer_readback=True)
+    await run_mask_op("iota", 16, 32, 0, 1, vl, 0, 1, 9, 25)
+    await run_mask_op("iota", 16, 32, 0, 1, vl, 1, 1, 8, 24, src_val=0)
     await run_mask_op("msbf", 1, 8, 3, 8, vlen, 0, 1, 16, 8, src_val=1)
     await run_mask_op("msbf", 1, 8, 3, 8, vlen, 3, 1, 16, 8, src_val=0)
     await run_mask_op("id", 17, 8, 3, 8, vlen, 0, 1, 8, 0)
@@ -1949,7 +1978,7 @@ async def mask_unit_64b_stream(dut: Any) -> None:
     dut._log.info(
         "mask_unit_64b_stream VLEN=%d: %d cases matched; scan_ov=%s iota_ov=%s",
         vlen,
-        checked + 8,
+        checked + 9,
         scan_overheads,
         iota_overheads,
     )
@@ -2376,6 +2405,33 @@ async def perm_slide_gather_compress_pipe(dut: Any) -> None:
     assert writes == [(8, 0b11)], f"expected one partial terminal write, saw {writes}"
     checked += 1
 
+    # Select two of every three elements across three source registers. Each
+    # alias must pack two complete destination registers through the direct port.
+    elements_per_reg = vlen // 32
+    vl = 3 * elements_per_reg
+    selection = sum(1 << element for element in range(vl) if element % 3 != 1)
+    all_bytes = (1 << (vlen // 8)) - 1
+    for vd, vs2, vs1 in ((8, 8, 24), (8, 16, 8), (0, 16, 24)):
+        _, writes = await run_perm_op(
+            "compress",
+            0x17,
+            2,
+            sew=32,
+            lm_code=2,
+            lm=4,
+            vl=vl,
+            start=0,
+            vm=1,
+            vd=vd,
+            vs2=vs2,
+            vs1=vs1,
+            scalar=0,
+            vs1_vals={vs1: selection},
+            vs2_vals={vs2 + offset: rng.getrandbits(vlen) for offset in range(4)},
+        )
+        assert writes == [(vd, all_bytes), (vd + 1, all_bytes)], (vd, vs2, vs1, writes)
+        checked += 1
+
     dut._log.info(
         "perm_slide_gather_compress_pipe VLEN=%d: %d cases matched",
         vlen,
@@ -2750,14 +2806,17 @@ async def div_pool_4x(dut: Any) -> None:
     )
     checked += 4
 
-    # 6. Signed overflow must be exercised even when e64/m1 only holds two elements.
+    # 6. Exercise both divisor sources when e64/m1 only holds two elements.
     model.regs = [rng.getrandbits(vlen) for _ in range(32)]
     model.set_elem(8, 0, 64, 1 << 63)
     model.set_elem(16, 0, 64, (1 << 64) - 1)
     for name, f6 in (("div", 0x21), ("rem", 0x23)):
-        _, w = await run_div(name, f6, 2, 64, 0, 1, 1, 24, 8, 16)
-        assert w == 1, (name, w)
-        checked += 1
+        for f3 in (2, 6):
+            _, writes = await run_div(
+                name, f6, f3, 64, 0, 1, 1, 24, 8, 16, (1 << 64) - 1
+            )
+            assert writes == 1, (name, f3, writes)
+            checked += 1
 
     # 7. Four consecutive launches whose radix-4 step counts are 4, 3, 2, 1.
     #    They return together and occupy every result hold buffer.

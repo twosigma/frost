@@ -6011,7 +6011,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_estimate_multi",
             description=(
                 f"FP{width} pipelined estimates: every table index, subnormal blz "
-                "boundaries, mixed-format o_fmt, flags and fixed 4-cycle throughput"
+                "boundaries, mixed-format o_fmt, flags, four-cycle latency and one issue per cycle"
             ),
             verilator_extra_args=("--assert",),
             extra_env=(("FROST_ESTIMATE_WIDTH", str(width)),),
@@ -6310,7 +6310,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 "Integer, fixed-point ties and saturation, masked register aliases, permutation results "
                 "and terminal compress writes, packed mask logic with first reads, reduction seeds "
-                "and masks at v31, overlap and vstart boundaries, whole-register bursts, mixed-width groups "
+                "and masks at v31, first-idle iota reseeding, overlap and vstart boundaries, "
+                "whole-register bursts, mixed-width groups "
                 "and continuous multiply, MAC, packed dot and reduction beats with byte enables, "
                 "packed carry, borrow and extension with exact write slots and byte enables "
                 "plus simultaneous divider returns, element routing and Zvkt operand-independent latency"
@@ -7545,7 +7546,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Three-miss stream confirmation, isolated record pairs, bounded look-ahead and cancellation at page replacement",
     ),
     "coherence_l1d_overlap_races": CocotbRunConfig(
-        # Also checks the four-cycle load miss and same-sector exclusion.
+        # Also checks four-cycle miss admission, late probes and same-sector exclusion.
         verilator_extra_args=(
             "--assert",
             "-GCACHE_BYTES=512",
@@ -7556,7 +7557,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_coherence_l1d_overlap_races",
         hdl_toplevel_module="coherence_l1d",
         include_in_pytest=False,
-        description="L1D store hit continuations and write retirement races with reads, probes, grants, cbo.zero, backpressure and reset",
+        description="Early load miss admission, L1D store hit continuations and write retirement "
+        "races with reads, probes, grants, cbo.zero, backpressure and reset",
     ),
     "coherence_l1d_grant_pressure": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GCACHE_BYTES=4096", "-GMISSES=4"),
@@ -8134,6 +8136,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                         "dma_meets_the_block",
                         "stale_and_dirty_copies",
                         "streams_through_evictions",
+                        "upper_burst_starts_lower_lookup",
                         "irregular_streams_and_claims",
                         "flushed_hint_closes_the_window",
                         "reset_during_holds",
@@ -9797,7 +9800,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "halt and resume at reset or during boot fetch, and MTIP progress past "
             "LR.D, SC.D and AMOADD.D, plus backing-BTB calls during recovery and the "
             "direction-history bit of a jump fetched while the backing BTB clears, "
-            "mixed-width and aliasing loops against Spike, instret, predictor updates and retired links"
+            "mixed-width and aliasing loops against Spike, branches to fall-through, "
+            "instret, predictor updates and retired links"
         ),
         verilator_extra_args=(
             "--assert",
@@ -11165,7 +11169,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_store_buffer",
         hdl_toplevel_module="tomasulo_wrapper",
         unit_shard="i",
-        description="Loads during L1D stores, buffered forwarding, adjacent words, partial load "
+        description="Loads during plain and mixed L1D store installs, buffered forwarding, adjacent "
+        "words, partial load "
         "conflicts, loads that skip the store check beside a buffered store and drain ordering "
         "for fences, atomics, Zicbom, CBO.ZERO and MMIO stores",
         verilator_extra_args=(

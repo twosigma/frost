@@ -30,8 +30,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, with_timeout
+
+from cocotb_tests.clock_start import start_clock_low
 
 from ..fp_boundaries import (
     Coverage,
@@ -231,10 +232,9 @@ def _init_inputs(dut: Any) -> None:
 
 async def setup(dut: Any, seed: int = 0x0123_4567_89AB_CDEF) -> None:
     """Start the clock and release reset with *seed* loaded into the generator."""
-    Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
+    start_clock_low(dut, CLOCK_PERIOD_NS, i_rst_n=0)
     _init_inputs(dut)
     dut.i_seed.value = seed & MASK64
-    dut.i_rst_n.value = 0
     for _ in range(3):
         await RisingEdge(dut.i_clk)
     dut.i_rst_n.value = 1
