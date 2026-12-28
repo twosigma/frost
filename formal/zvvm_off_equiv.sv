@@ -1148,7 +1148,28 @@ module zvvm_vhead_off_equiv #(
        (6'(u_gold.prepared_resume_q) == 6'd24) || (6'(u_gold.prepared_resume_q) == 6'd17) ||
        (6'(u_gold.prepared_resume_q) == 6'd31));
 
-  // Compare every common flop when off. With tiles enabled, page-one
+  // The data array can capture a walk reply on the reset edge. A lookup
+  // only matches a valid entry. A saved result only supplies a translation
+  // on a hit. Compare the enables unconditionally and each live payload.
+  logic [3:0] entry_eq;
+  logic [1:0] result_eq;
+  for (genvar s = 0; s < 4; s++) begin : gen_entry_eq
+    assign entry_eq[s] = !u_dut.u_page_reuse.ent_valid_q[s] ||
+        ((u_dut.u_page_reuse.ent_vpn_q[s] == u_gold.u_page_reuse.ent_vpn_q[s]) &&
+         (u_dut.u_page_reuse.ent_data_q[s] == u_gold.u_page_reuse.ent_data_q[s]));
+  end
+  for (genvar p = 0; p < 2; p++) begin : gen_result_eq
+    assign result_eq[p] = !u_dut.u_page_reuse.res_hit_q[p] ||
+        (u_dut.u_page_reuse.res_data_q[p] == u_gold.u_page_reuse.res_data_q[p]);
+  end
+  always_ff @(posedge i_clk) begin
+    if (past_valid && $past(i_rst)) begin
+      assert (u_dut.u_page_reuse.ent_valid_q == '0 && u_gold.u_page_reuse.ent_valid_q == '0);
+      assert (u_dut.u_page_reuse.res_hit_q == '0 && u_gold.u_page_reuse.res_hit_q == '0);
+    end
+  end
+
+  // With tiles enabled, page-one
   // masks only feed HM_P1_SPAN0/1 and cand_p1_q only feeds HM_SPAN2
   // when that span reaches a second page.
   logic state_eq;
@@ -1283,11 +1304,10 @@ module zvvm_vhead_off_equiv #(
       (u_dut.cdb_accepted_q == u_gold.cdb_accepted_q) &&
       (u_dut.rf_read_addr_q == u_gold.rf_read_addr_q) &&
       (u_dut.u_page_reuse.ent_valid_q == u_gold.u_page_reuse.ent_valid_q) &&
-      (u_dut.u_page_reuse.ent_vpn_q == u_gold.u_page_reuse.ent_vpn_q) &&
-      (u_dut.u_page_reuse.ent_data_q == u_gold.u_page_reuse.ent_data_q) &&
+      (&entry_eq) &&
       (u_dut.u_page_reuse.victim_q == u_gold.u_page_reuse.victim_q) &&
       (u_dut.u_page_reuse.res_hit_q == u_gold.u_page_reuse.res_hit_q) &&
-      (u_dut.u_page_reuse.res_data_q == u_gold.u_page_reuse.res_data_q);
+      (&result_eq);
 
   logic stride_state_eq;
   assign stride_state_eq =
