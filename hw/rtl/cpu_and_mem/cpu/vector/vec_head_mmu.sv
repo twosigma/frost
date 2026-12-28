@@ -512,7 +512,8 @@ module vec_head_mmu #(
   assign dec_ff       = !dec_tile && (dec_mop == 2'b00) && (dec_umop == 5'b10000);
   assign dec_unit_seg = (dec_seg || dec_ff) && (dec_mop == 2'b00);
   assign dec_is_whole = !dec_tile && (dec_mop == 2'b00) && (dec_umop == 5'b01000);
-  assign dec_is_mask  = !dec_tile && (dec_mop == 2'b00) && (dec_umop == 5'b01011);
+  wire mask_encoding = (dec_mop == 2'b00) && (dec_umop == 5'b01011);
+  assign dec_is_mask = !dec_tile && mask_encoding;
 
   function automatic logic [1:0] memory_width_log2(input logic [2:0] width);
     case (width)
@@ -523,6 +524,11 @@ module vec_head_mmu #(
     endcase
   endfunction
   assign dec_weew_log2 = dec_is_mask ? 2'd0 : memory_width_log2(dec_width);
+
+  // Compute ordinary group bounds in parallel with tile selection.
+  // Tiles use LMUL directly and have their own legality check. Preserve
+  // the actual width field above for the captured index width.
+  wire [1:0] ordinary_weew = mask_encoding ? 2'd0 : memory_width_log2(dec_width);
 
   logic dec_vill;
   logic [2:0] dec_vsew, dec_vlmul;
@@ -536,7 +542,7 @@ module vec_head_mmu #(
   // total registers and last register, and an indexed segment load's
   // overlap with the index group (always reserved)
   logic signed [4:0] dec_data_emul_log2;
-  logic [1:0] dec_emul_regs_log2;
+  logic [1:0] dec_emul_regs_log2, ordinary_regs_log2;
   logic [6:0] dec_seg_regs, dec_seg_hi, dec_seg_bytes;
   logic dec_seg_bad, dec_seg_idx_overlap;
   logic dec_illegal;
@@ -621,7 +627,7 @@ module vec_head_mmu #(
     // Data EEW: SEW for an indexed or tile form, else the width field's. EMUL
     // from the width field's EEW: the data EMUL, or an indexed form's index EMUL.
     dec_eew_log2 = (dec_indexed || dec_tile) ? dec_vsew[1:0] : dec_weew_log2;
-    dec_emul_log2 = dec_lmul_log2 + $signed({3'b000, dec_weew_log2}) -
+    dec_emul_log2 = dec_lmul_log2 + $signed({3'b000, ordinary_weew}) -
         $signed({3'b000, dec_vsew[1:0]});
     unique case (dec_emul_log2)
       5'sd1:   dec_align_mask = 5'b00001;
@@ -642,9 +648,13 @@ module vec_head_mmu #(
     dec_d_hi = {1'b0, dec_vd_vs3} + {1'b0, dec_lmul_align_mask};
     dec_i_hi = {1'b0, dec_umop} + {1'b0, dec_align_mask};
     dec_idx_overlap = ({1'b0, dec_vd_vs3} <= dec_i_hi) && ({1'b0, dec_umop} <= dec_d_hi);
-    dec_data_emul_log2 = (dec_indexed || dec_tile) ? dec_lmul_log2 : dec_emul_log2;
-    dec_emul_regs_log2 = (dec_data_emul_log2 > 5'sd0) ? dec_data_emul_log2[1:0] : 2'd0;
-    dec_seg_regs = 7'({1'b0, dec_nf} + 4'd1) << dec_emul_regs_log2;
+    // Indexed data uses LMUL. Tile instructions never consume segment
+    // bounds, so choose their group size only for descriptor capture.
+    dec_data_emul_log2 = dec_mop[0] ? dec_lmul_log2 : dec_emul_log2;
+    ordinary_regs_log2 = (dec_data_emul_log2 > 5'sd0) ? dec_data_emul_log2[1:0] : 2'd0;
+    dec_emul_regs_log2 = dec_tile ?
+        ((dec_lmul_log2 > 5'sd0) ? dec_lmul_log2[1:0] : 2'd0) : ordinary_regs_log2;
+    dec_seg_regs = 7'({1'b0, dec_nf} + 4'd1) << ordinary_regs_log2;
     // A segment's bytes: NF * EEW (EEW when nf = 0), at most 64.
     dec_seg_bytes = 7'({1'b0, dec_seg ? dec_nf : 3'd0} + 4'd1) << dec_eew_log2;
     dec_seg_hi = {2'b00, dec_vd_vs3} + dec_seg_regs - 7'd1;
@@ -2802,6 +2812,13 @@ module vec_head_mmu #(
   always @(posedge i_clk) begin
     if (i_rst) hm_reset_seen_q <= 1'b1;
     if (hm_reset_seen_q && !i_rst) begin
+      if (state_q == HM_DECODE) begin
+        logic signed [4:0] group_log2;
+        group_log2 = (dec_indexed || dec_tile) ? dec_lmul_log2 :
+            dec_lmul_log2 + $signed({3'b000, dec_weew_log2}) - $signed({3'b000, dec_vsew[1:0]});
+        p_decoded_data_group :
+        assert (dec_emul_regs_log2 == ((group_log2 > 0) ? group_log2[1:0] : 2'd0));
+      end
       assert (!use_cached_decode || (!dec_illegal &&
           cached_desc == {dec_eew_log2, dec_emul_regs_log2}));
       // Preparation owns metadata only. The terminal arm clears preparing_q

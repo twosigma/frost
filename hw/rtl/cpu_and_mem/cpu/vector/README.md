@@ -949,7 +949,9 @@ provide the shared settings, option oracle, and bit-exact reference.
 
 With tile transfers enabled, `instr_decoder` accepts `vmtl.v`, `vmts.v`,
 `vmttl.v`, and `vmtts.v` as `VLOAD`/`VSTORE` operations. The vector head
-coordinates the memory tracker and register file. Cached transfers use
+coordinates the memory tracker and register file. It computes ordinary
+segment bounds in parallel with tile legality. Tile descriptors take their
+data group size directly from LMUL. Cached transfers use
 `vec_vmu`. Uncached beats use the head's own port. `vec_head_mmu` checks tile
 legality (`riscv_pkg::vector_tile_illegal`), captures `rs1` and unsigned `rs2`
 (testing raw 64-bit `rs2` for zero before scaling to bytes, substituting the
