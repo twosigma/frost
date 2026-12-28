@@ -18,8 +18,8 @@
 // Integer multiply, multiply-accumulate and packed dot products stream up to
 // four 64-bit multiply lanes per cycle (128 bits at VLEN=128, 256 bits at
 // VLEN=256/512; widening multiplies use up to two 64-bit source lanes for
-// 128-bit/256-bit destination writes per cycle), with a 10-deep dedicated
-// late-z accumulator bypass ring covering VRF read-to-write distances 1..10.
+// 128-bit/256-bit destination writes per cycle). Both accumulator paths
+// take distance 1 directly and distances 2..10 from the multiplier ring.
 // Integer and widening-sum reductions stream up to four 64-bit lanes per cycle
 // (128 bits at VLEN=128, 256 bits at VLEN=256/512) through the pipelined
 // reduction tree.
@@ -688,7 +688,7 @@ module vec_int_exec #(
   logic [MulLanes-1:0][127:0] mul_lane_wide;
   logic [63:0] mul_result;
   logic [MulLanes-1:0][63:0] beat_a, beat_b, beat_c;
-  logic [WideWidth-1:0] mul_wide_beat, wide_wb_raw, wide_wb, wide_acc, wide_res;
+  logic [WideWidth-1:0] mul_wide_beat, wide_addend_next, wide_acc, wide_res;
   logic [64*MulLanes-1:0] mul_res_beat, gm_beat_data;
   logic [VLEN-1:0] gm_wdata_next;
   logic [Bytes-1:0] gm_wbe_next;
@@ -1105,7 +1105,7 @@ module vec_int_exec #(
   // Sample narrow sources at each source register start and refresh old vd
   // directly from VRF port 2 on every multiply beat (raddr_q[2] holds the
   // active destination register across low and upper VLEN=512 halves, so
-  // distances >= 11 read committed VRF while distances 1..10 hit the ring).
+  // distances >= 11 read committed VRF while distances 1..10 can forward).
   logic [Lanes-1:0][63:0] op0_lanes, op1_lanes, op2_lanes;
   always_comb begin
     operands[0] = (ex_q.lane == '0) ? i_rdata[0] : regs_q[0];
@@ -1498,26 +1498,29 @@ module vec_int_exec #(
     end
   end
   assign wb = gm_tag_q[MulStages-1];
-  assign wide_wb_raw = wide_addend_q[MulStages-1];
   assign mul_ovalid = mul_lane_ovalid[0];
   assign mul_result = mul_lane_result[0];
   always_comb begin
     for (int l = 0; l < MulLanes; l++) mul_res_beat[64*l+:64] = mul_lane_result[l];
     for (int l = 0; l < WideMulLanes; l++) mul_wide_beat[128*l+:128] = mul_lane_wide[l];
   end
-  // Stage-6 widening bypass (d = 1..10) over the dedicated multiplier ring,
-  // merged per byte oldest-to-youngest before wide_acc.
+  // Resolve the widening addend on the edge into Stage 6. Distances
+  // 2..10 come from the ring before it shifts. The current write is
+  // distance 1 and wins only for the bytes it actually writes.
   always_comb begin
     int unsigned reg_b;
-    reg_b   = 0;
-    wide_wb = wide_wb_raw;
-    if (gm_valid_q[MulStages-1] && wb.wide && wb.mac) begin
+    reg_b = 0;
+    wide_addend_next = wide_addend_q[MulStages-2];
+    // Reset clears gm_valid_q at the same edge that samples this data.
+    if (gm_valid_q[MulStages-2] && s2_tag.wide && s2_tag.mac) begin
       for (int unsigned b = 0; b < WideBytes; b++) begin
-        reg_b = (WideDestBeatsPerReg == 1) ? b : (wb.lane[0] ? (WideBytes + b) : b);
-        for (int k = BypDepth - 1; k >= 0; k--) begin
-          if (byp_valid_q[k] && (byp_vd_q[k] == wb.vd) && byp_be_q[k][reg_b])
-            wide_wb[8*b+:8] = byp_data_q[k][8*reg_b+:8];
+        reg_b = (WideDestBeatsPerReg == 1) ? b : (s2_tag.lane[0] ? (WideBytes + b) : b);
+        for (int k = BypDepth - 2; k >= 0; k--) begin
+          if (byp_valid_q[k] && (byp_vd_q[k] == s2_tag.vd) && byp_be_q[k][reg_b])
+            wide_addend_next[8*b+:8] = byp_data_q[k][8*reg_b+:8];
         end
+        if (gm_valid_q[MulStages-1] && (wb.vd == s2_tag.vd) && gm_wbe_next[reg_b])
+          wide_addend_next[8*b+:8] = gm_wdata_next[8*reg_b+:8];
       end
     end
   end
@@ -1608,7 +1611,8 @@ module vec_int_exec #(
       mul_lane_z[l] = ex_q.swap_ac ? beat_a[l] : beat_c[l];
     end
     for (int w = 0; w < 2 * WideMulLanes; w++) begin
-      wide_acc[64*w+:64] = wide_add64(mul_wide_beat[64*w+:64], wide_wb[64*w+:64], wb.sew);
+      wide_acc[64*w+:64] =
+          wide_add64(mul_wide_beat[64*w+:64], wide_addend_q[MulStages-1][64*w+:64], wb.sew);
     end
 
     case (vs1)
@@ -1783,10 +1787,9 @@ module vec_int_exec #(
     wide_addend_q[0] <= wide_addend;
     act_q <= mul_act_in;
     be_q[1] <= beat_be;
-    for (int i = 1; i < MulStages; i++) begin
-      gm_tag_q[i] <= gm_tag_q[i-1];
-      wide_addend_q[i] <= wide_addend_q[i-1];
-    end
+    for (int i = 1; i < MulStages; i++) gm_tag_q[i] <= gm_tag_q[i-1];
+    for (int i = 1; i < MulStages - 1; i++) wide_addend_q[i] <= wide_addend_q[i-1];
+    wide_addend_q[MulStages-1] <= wide_addend_next;
     for (int i = 2; i < MulStages; i++) be_q[i] <= be_q[i-1];
     // Advance the dedicated multiplier bypass ring directly from Stage 6 so
     // non-multiply writebacks can never poison bypassed accumulator values.
