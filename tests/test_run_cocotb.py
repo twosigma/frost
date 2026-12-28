@@ -7546,7 +7546,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Three-miss stream confirmation, isolated record pairs, bounded look-ahead and cancellation at page replacement",
     ),
     "coherence_l1d_overlap_races": CocotbRunConfig(
-        # Also checks the four-cycle load miss and same-sector exclusion.
+        # Also checks four-cycle miss admission, late probes and same-sector exclusion.
         verilator_extra_args=(
             "--assert",
             "-GCACHE_BYTES=512",
@@ -7557,7 +7557,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_coherence_l1d_overlap_races",
         hdl_toplevel_module="coherence_l1d",
         include_in_pytest=False,
-        description="L1D store hit continuations and write retirement races with reads, probes, grants, cbo.zero, backpressure and reset",
+        description="Early load miss admission, L1D store hit continuations and write retirement "
+        "races with reads, probes, grants, cbo.zero, backpressure and reset",
     ),
     "coherence_l1d_grant_pressure": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GCACHE_BYTES=4096", "-GMISSES=4"),
