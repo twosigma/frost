@@ -163,7 +163,8 @@ class MatrixUnitBench:
         fp_fv = int(dut.o_fp_flags_valid.value)
         fp_fl = int(dut.o_fp_flags.value)
         csr_pend = int(dut.o_csr_pending.value)
-        if fp_fv:
+        # Registers can start with any value, so the flags count only after reset.
+        if fp_fv and not vals["i_rst"]:
             assert (csr_pend & 2) != 0, (
                 "o_fp_flags_valid pulsed without o_csr_pending[1]"
             )
@@ -184,7 +185,6 @@ class MatrixUnitBench:
         for _ in range(4):
             await self.tick()
         self.state["i_rst"] = 0
-        self.flag_pulses.clear()
         await self.tick()
 
     async def wait_idle(self, limit: int = 400, *, expect_flags: int = 0) -> None:
