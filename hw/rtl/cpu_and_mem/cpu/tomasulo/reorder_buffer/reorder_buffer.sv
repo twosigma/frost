@@ -1219,82 +1219,103 @@ module reorder_buffer #(
 
   // Write class FFs alongside metadata at allocation. rob_valid qualifies
   // all uses, so the class bits need no reset or flush clear.
-  always_ff @(posedge i_clk) begin
-    if (alloc_en_control) begin
-      rob_f_store_like[tail_idx] <= i_alloc_req.is_store || i_alloc_req.is_fp_store ||
-                                    i_alloc_req.is_sc;
-      rob_f_is_branch[tail_idx] <= i_alloc_req.is_branch;
-      rob_f_has_checkpoint[tail_idx] <= alloc_has_checkpoint_data;
-      rob_f_is_csr[tail_idx] <= i_alloc_req.is_csr;
-      rob_f_is_fence[tail_idx] <= i_alloc_req.is_fence;
-      rob_f_is_fence_i[tail_idx] <= i_alloc_req.is_fence_i;
-      rob_f_is_wfi[tail_idx] <= i_alloc_req.is_wfi;
-      rob_f_is_mret[tail_idx] <= i_alloc_req.is_mret;
-      rob_f_is_amo[tail_idx] <= i_alloc_req.is_amo;
-      rob_f_is_lr[tail_idx] <= i_alloc_req.is_lr;
-      rob_f_perf_wait_int[tail_idx] <=
-          !(i_alloc_req.is_branch || i_alloc_req.is_amo || i_alloc_req.is_lr ||
-            i_alloc_req.is_store || i_alloc_req.is_fp_store || i_alloc_req.is_sc) &&
-          (i_alloc_req.rs_type == riscv_pkg::RS_INT);
-      rob_f_perf_wait_mem_load[tail_idx] <=
-          !(i_alloc_req.is_branch || i_alloc_req.is_amo || i_alloc_req.is_lr ||
-            i_alloc_req.is_store || i_alloc_req.is_fp_store || i_alloc_req.is_sc) &&
-          (i_alloc_req.rs_type == riscv_pkg::RS_MEM);
-      rob_f_cdb_bypass_ok[tail_idx] <=
-          !(i_alloc_req.is_branch || i_alloc_req.is_csr || i_alloc_req.is_fence ||
-            i_alloc_req.is_fence_i || i_alloc_req.is_wfi || i_alloc_req.is_mret);
-      rob_f_ok_2wide_static[tail_idx] <=
-          !(i_alloc_req.is_csr || i_alloc_req.is_fence || i_alloc_req.is_fence_i ||
-            i_alloc_req.is_wfi || i_alloc_req.is_mret || i_alloc_req.is_amo ||
-            i_alloc_req.is_lr || i_alloc_req.is_sc || i_alloc_req.is_vcfg ||
-            i_alloc_req.is_varith);
-      rob_f_is_sret[tail_idx] <= i_alloc_req.is_sret;
-      rob_f_is_vcfg[tail_idx] <= i_alloc_req.is_vcfg;
-      rob_f_is_dret[tail_idx] <= i_alloc_req.is_dret;
-      rob_f_is_sfence[tail_idx] <= i_alloc_req.is_sfence_vma;
-      rob_f_csr_may_change_translation[tail_idx] <= i_alloc_req.is_csr &&
-          ((i_alloc_req.csr_addr == riscv_pkg::CsrSatp) ||
-           (i_alloc_req.csr_write_intent &&
-            ((i_alloc_req.csr_addr == riscv_pkg::CsrMstatus) ||
-             (i_alloc_req.csr_addr == riscv_pkg::CsrSstatus))));
-    end
-    if (alloc_en_2_control) begin
-      rob_f_store_like[tail_idx_2] <= i_alloc_req_2.is_store || i_alloc_req_2.is_fp_store ||
-                                      i_alloc_req_2.is_sc;
-      rob_f_is_branch[tail_idx_2] <= i_alloc_req_2.is_branch;
-      rob_f_has_checkpoint[tail_idx_2] <= alloc_has_checkpoint_data_2;
-      rob_f_is_csr[tail_idx_2] <= i_alloc_req_2.is_csr;
-      rob_f_is_fence[tail_idx_2] <= i_alloc_req_2.is_fence;
-      rob_f_is_fence_i[tail_idx_2] <= i_alloc_req_2.is_fence_i;
-      rob_f_is_wfi[tail_idx_2] <= i_alloc_req_2.is_wfi;
-      rob_f_is_mret[tail_idx_2] <= i_alloc_req_2.is_mret;
-      rob_f_is_amo[tail_idx_2] <= i_alloc_req_2.is_amo;
-      rob_f_is_lr[tail_idx_2] <= i_alloc_req_2.is_lr;
-      rob_f_perf_wait_int[tail_idx_2] <=
-          !(i_alloc_req_2.is_branch || i_alloc_req_2.is_amo || i_alloc_req_2.is_lr ||
-            i_alloc_req_2.is_store || i_alloc_req_2.is_fp_store || i_alloc_req_2.is_sc) &&
-          (i_alloc_req_2.rs_type == riscv_pkg::RS_INT);
-      rob_f_perf_wait_mem_load[tail_idx_2] <=
-          !(i_alloc_req_2.is_branch || i_alloc_req_2.is_amo || i_alloc_req_2.is_lr ||
-            i_alloc_req_2.is_store || i_alloc_req_2.is_fp_store || i_alloc_req_2.is_sc) &&
-          (i_alloc_req_2.rs_type == riscv_pkg::RS_MEM);
-      rob_f_cdb_bypass_ok[tail_idx_2] <=
-          !(i_alloc_req_2.is_branch || i_alloc_req_2.is_csr || i_alloc_req_2.is_fence ||
-            i_alloc_req_2.is_fence_i || i_alloc_req_2.is_wfi || i_alloc_req_2.is_mret);
-      rob_f_ok_2wide_static[tail_idx_2] <=
-          !(i_alloc_req_2.is_csr || i_alloc_req_2.is_fence || i_alloc_req_2.is_fence_i ||
-            i_alloc_req_2.is_wfi || i_alloc_req_2.is_mret || i_alloc_req_2.is_amo ||
-            i_alloc_req_2.is_lr || i_alloc_req_2.is_sc || i_alloc_req_2.is_vcfg ||
-            i_alloc_req_2.is_varith);
-      rob_f_is_sret[tail_idx_2] <= i_alloc_req_2.is_sret;
-      rob_f_is_vcfg[tail_idx_2] <= i_alloc_req_2.is_vcfg;
-      rob_f_is_dret[tail_idx_2] <= i_alloc_req_2.is_dret;
-      rob_f_is_sfence[tail_idx_2] <= i_alloc_req_2.is_sfence_vma;
-      rob_f_csr_may_change_translation[tail_idx_2] <= i_alloc_req_2.is_csr &&
-          ((i_alloc_req_2.csr_addr == riscv_pkg::CsrSatp) ||
-           (i_alloc_req_2.csr_write_intent &&
-            ((i_alloc_req_2.csr_addr == riscv_pkg::CsrMstatus) ||
-             (i_alloc_req_2.csr_addr == riscv_pkg::CsrSstatus))));
+  typedef struct packed {
+    logic store_like;
+    logic is_branch;
+    logic has_checkpoint;
+    logic is_csr;
+    logic is_fence;
+    logic is_fence_i;
+    logic is_wfi;
+    logic is_mret;
+    logic is_amo;
+    logic is_lr;
+    logic perf_wait_int;
+    logic perf_wait_mem_load;
+    logic cdb_bypass_ok;
+    logic ok_2wide_static;
+    logic is_sret;
+    logic is_vcfg;
+    logic is_dret;
+    logic is_sfence;
+    logic csr_may_change_translation;
+  } alloc_flags_t;
+
+  function automatic alloc_flags_t allocation_flags(input riscv_pkg::reorder_buffer_alloc_req_t req,
+                                                      input logic checkpoint);
+    alloc_flags_t result;
+    result.store_like = req.is_store || req.is_fp_store || req.is_sc;
+    result.is_branch = req.is_branch;
+    result.has_checkpoint = checkpoint;
+    result.is_csr = req.is_csr;
+    result.is_fence = req.is_fence;
+    result.is_fence_i = req.is_fence_i;
+    result.is_wfi = req.is_wfi;
+    result.is_mret = req.is_mret;
+    result.is_amo = req.is_amo;
+    result.is_lr = req.is_lr;
+    result.perf_wait_int = !(req.is_branch || req.is_amo || req.is_lr || req.is_store ||
+        req.is_fp_store || req.is_sc) && (req.rs_type == riscv_pkg::RS_INT);
+    result.perf_wait_mem_load = !(req.is_branch || req.is_amo || req.is_lr || req.is_store ||
+        req.is_fp_store || req.is_sc) && (req.rs_type == riscv_pkg::RS_MEM);
+    result.cdb_bypass_ok = !(req.is_branch || req.is_csr || req.is_fence || req.is_fence_i ||
+        req.is_wfi || req.is_mret);
+    result.ok_2wide_static = !(req.is_csr || req.is_fence || req.is_fence_i || req.is_wfi ||
+        req.is_mret || req.is_amo || req.is_lr || req.is_sc || req.is_vcfg || req.is_varith);
+    result.is_sret = req.is_sret;
+    result.is_vcfg = req.is_vcfg;
+    result.is_dret = req.is_dret;
+    result.is_sfence = req.is_sfence_vma;
+    result.csr_may_change_translation = req.is_csr &&
+        ((req.csr_addr == riscv_pkg::CsrSatp) ||
+         (req.csr_write_intent &&
+          ((req.csr_addr == riscv_pkg::CsrMstatus) ||
+           (req.csr_addr == riscv_pkg::CsrSstatus))));
+    allocation_flags = result;
+  endfunction
+
+  // Consecutive tags have opposite parity, including across wraparound.
+  // Select the data with the tail low bit while dispatch checks resources.
+  // Only the per-row enable needs to wait for the allocation valids.
+  alloc_flags_t slot1_flags, slot2_flags, even_flags, odd_flags;
+  assign slot1_flags = allocation_flags(i_alloc_req, alloc_has_checkpoint_data);
+  assign slot2_flags = allocation_flags(i_alloc_req_2, alloc_has_checkpoint_data_2);
+  assign even_flags = tail_idx[0] ? slot2_flags : slot1_flags;
+  assign odd_flags = tail_idx[0] ? slot1_flags : slot2_flags;
+
+  (* keep = "true" *) logic [ReorderBufferDepth-1:0] flag_tail_match;
+  for (genvar entry = 0; entry < ReorderBufferDepth; entry++) begin : gen_flag_write
+    localparam int unsigned Prev = (entry + ReorderBufferDepth - 1) % ReorderBufferDepth;
+    assign flag_tail_match[entry] = tail_idx == ReorderBufferTagWidth'(entry);
+    alloc_flags_t data;
+    assign data = (entry % 2 == 0) ? even_flags : odd_flags;
+    // The two capacity checks already include flush. Both valids,
+    // two capacity checks and two tail matches fit one LUT6.
+    (* keep = "true" *) logic write_flags;
+    assign write_flags = i_alloc_req.alloc_valid && ((alloc_gate && flag_tail_match[entry]) ||
+        (i_alloc_req_2.alloc_valid && alloc_gate_2 && flag_tail_match[Prev]));
+    always_ff @(posedge i_clk) begin
+      if (write_flags) begin
+        rob_f_store_like[entry] <= data.store_like;
+        rob_f_is_branch[entry] <= data.is_branch;
+        rob_f_has_checkpoint[entry] <= data.has_checkpoint;
+        rob_f_is_csr[entry] <= data.is_csr;
+        rob_f_is_fence[entry] <= data.is_fence;
+        rob_f_is_fence_i[entry] <= data.is_fence_i;
+        rob_f_is_wfi[entry] <= data.is_wfi;
+        rob_f_is_mret[entry] <= data.is_mret;
+        rob_f_is_amo[entry] <= data.is_amo;
+        rob_f_is_lr[entry] <= data.is_lr;
+        rob_f_perf_wait_int[entry] <= data.perf_wait_int;
+        rob_f_perf_wait_mem_load[entry] <= data.perf_wait_mem_load;
+        rob_f_cdb_bypass_ok[entry] <= data.cdb_bypass_ok;
+        rob_f_ok_2wide_static[entry] <= data.ok_2wide_static;
+        rob_f_is_sret[entry] <= data.is_sret;
+        rob_f_is_vcfg[entry] <= data.is_vcfg;
+        rob_f_is_dret[entry] <= data.is_dret;
+        rob_f_is_sfence[entry] <= data.is_sfence;
+        rob_f_csr_may_change_translation[entry] <= data.csr_may_change_translation;
+      end
     end
   end
 
