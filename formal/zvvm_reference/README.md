@@ -32,9 +32,13 @@ changes to ordinary memory timing. The ordinary reference applies the
 four-entry permission and lifetime rules to that pre-tile algorithm.
 It derives both rights directly from PTE bits. It retains the original
 non-tile address, admission and execution paths. The comparison still
-checks every external output and the complete state of both tables,
-including the registered payloads. No tile instruction is enabled in
-this reference. The standalone page proofs check the shared helper.
+checks every external output, all valid bits, both registered hits and
+the replacement pointer. It compares each valid entry's VPN, frame and
+permissions, and each saved result with a registered hit. On a reset
+edge the production table can capture a reply in an invalid entry.
+A separate assertion checks that reset clears all valid bits and hits
+in both copies. No tile instruction is enabled in this reference.
+The standalone page proofs check the shared helper.
 
 For indexed accesses the reference branches directly on the element's
 register offset and the saved offset. A matching active index after the
