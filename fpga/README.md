@@ -860,10 +860,10 @@ and passing bus skew on both boards. X3 also requires the expected clocks,
 internal timing coverage and all expected skew constraints. The X3 CPU
 datapath has no false-path or multicycle exceptions.
 
-The VCU118 constraints do not yet define the JTAG debug clock or constrain
-every endpoint. On VCU118, failures of the clock, internal coverage and
-skew coverage checks produce warnings. The internal coverage warning lists
-missing results and every check with a nonzero count.
+The VCU118 constraints define `cpu_dtm_tck` on both debug BSCAN pins.
+On VCU118, failures of the CPU clock, internal coverage and skew coverage
+checks produce warnings. The internal coverage warning lists missing results
+and every check with a nonzero count.
 
 A resume checks the required input checkpoint and its ancestry before moving
 the current image. On X3 it checks the clock, DDR map, fetch capacity, vector
