@@ -898,8 +898,9 @@ cover depths are:
 | `coherence_store_home` | `cover_free_siblings` (`skip 105`) | 260 |
 | `coherence_store_home` | `cover_free_pressure` (`skip 225`) | 380 |
 
-These three cover depths leave twenty frames beyond the first depths
-that reach the cover, 213, 215 and 230. The bounded checks canonicalize
+The `cover_conflict`, `cover_pressure` and `link_cover_pressure` depths
+leave twenty frames beyond their first reachable depths of 213, 215 and 230.
+The bounded checks canonicalize
 packed word selections before bit mapping. The linked sibling tasks use
 ABC BMC3 with CaDiCaL. The direct tasks and linked pressure tasks use
 its default solver.
