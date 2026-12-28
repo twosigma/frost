@@ -482,13 +482,18 @@
     {
       "target": "vec_unit_prepare",
       "task": "store_walk_bmc",
-      "seconds": 178.281,
+      "seconds": 888.41,
       "reference_seconds": 78.637,
       "rerun_seconds": 112.1,
       "observations": [
         {
           "seconds": 178.281,
           "source": "local-store-walk-triggers-merge"
+        },
+        {
+          "seconds": 888.41,
+          "source": "ci-52201764708",
+          "parallel_workers": 2
         }
       ]
     },

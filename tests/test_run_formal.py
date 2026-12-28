@@ -621,7 +621,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_prepare", "bounds_prove_v512"): 90,
     ("vec_head_prepare", "bounds_cover_v512"): 90,
     ("vec_unit_prepare", "write_port_cover"): 300,
-    ("vec_unit_prepare", "store_walk_bmc"): 900,
+    ("vec_unit_prepare", "store_walk_bmc"): 2160,
     ("vec_unit_prepare", "store_walk_inputs_prove"): 300,
     ("vec_unit_prepare", "store_walk_cover"): 420,
     ("vec_unit_prepare", "store_walk_assert_cover"): 300,

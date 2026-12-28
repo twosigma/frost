@@ -1,0 +1,7 @@
+{
+  "ci-52201764708": {
+    "measurement": "Wall seconds from pytest setup through teardown in the two-worker formal summary.",
+    "url": "https://github.com/twosigma/frost/actions/runs/52201764708/job/161430164091",
+    "description": "Passing cached store walk at 34dd661c7e. Retain the previous isolated memory measurement."
+  }
+}

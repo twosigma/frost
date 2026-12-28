@@ -37,7 +37,7 @@ bound: depth 75
 arith_bmc: depth 45
 arith_early_bmc: depth 45
 write_port_bmc: timeout 12180
-store_walk_bmc: timeout 900
+store_walk_bmc: timeout 2160
 store_walk_uncached_bmc: timeout 4140
 store_walk_serial_bmc: timeout 1920
 store_inputs: depth 1
