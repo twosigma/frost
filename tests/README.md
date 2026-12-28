@@ -1094,7 +1094,7 @@ Run the scalar floating-point checks with `./scripts/frost.py cocotb <target>`.
 
 | Target | Checks |
 | --- | --- |
-| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags at half, single and double precision against Berkeley SoftFloat, including boxed neighbors of exact cancellation, each upper bit of a half box, half ties on both sides of the normal boundary, RV32/RV64 clipping and multiply and divide rounding boundaries. Later exact digits cover subnormal midpoint quotients, exact binary squares and their neighbors. A separate case measures engine latency against per-operation limits, including seven cycles for normal H-to-S, H-to-D and S-to-D conversions. |
+| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags at half, single and double precision against Berkeley SoftFloat, including boxed neighbors of exact cancellation, each upper bit of a half box, half ties on both sides of the normal boundary, RV32/RV64 clipping and multiply and divide rounding boundaries. Later exact digits cover subnormal midpoint quotients, exact binary squares and their neighbors. A separate case measures engine latency against per-operation limits and requires exactly three cycles for normal H-to-S, H-to-D and S-to-D conversions. |
 | [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar FDIV and FSQRT routed to the unified radix-16/radix-8 `fp_div_unit`, including root digit transitions, the early return cycle for exact roots and quotients at later digits, and cancellation during subnormal normalization. |
 | [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Half-, single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench checks result bits, flags and seven-cycle slot order across a bubble and a reset with two operations in flight. |
 | [`fp_shim`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py) | Fast-path latency, issue after completion, result tags, flush handling and the format each unit takes from the instruction bits. |
@@ -9264,11 +9264,12 @@ only for another marked one, and the waiting run of an RTL change keeps its
 place. The ASIC flow and the frontend equivalence workflow run after `CI` in
 groups of their own, which make no difference between marked and other pushes.
 
-A marked push may change Markdown, text, figures and recorded data in `docs/`,
+A marked push may change regular non-executable Markdown files anywhere. The
+same rule allows other supported text, figures and recorded data in `docs/`,
 `perf-modeling/docs/` and `perf-modeling/results/`, and the test files that
 `HOST_TESTS` in `tests/ci_landing_guard.py` lists. Only the Fast Python job runs
-those. Every other job names its own test files, and no other file names one of
-these.
+those tests. Every other job names its own test files, and no other file names
+one of these.
 
 Such a test must not have a mark that another job selects. A mark can come from
 any code that runs while pytest loads the file and collects its tests. The check
