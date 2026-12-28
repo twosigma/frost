@@ -16,15 +16,15 @@ bmc: abc bmc3 -c
 cover: btor btormc
 
 [script]
-read -sv riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv
-read -sv -D FV041 load_queue.sv
+read -sv -D SYNTHESIS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv
+read -sv -D SYNTHESIS -D FV041 load_queue.sv
 read -formal -sv -noautowire lq_local_store.sv
 hierarchy -top lq_local_store
 script free_undefined.ys
 prep -flatten -top lq_local_store
 check -assert
 select -assert-count 7 t:$check r:FLAVOR=assert %i
-select -assert-count 5 t:$check r:FLAVOR=cover %i
+select -assert-count 6 t:$check r:FLAVOR=cover %i
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
 memory_map -keepdc

@@ -2536,7 +2536,7 @@ the mapping commands nor the solver, assertions, assumptions or bounds. The
 closed script grammar accepts only this exact executable string; arbitrary
 executables and scripts remain rejected.
 
-All eight `lq_capture` and seven `lq_result_valid` parameter cases use
+All nine `lq_capture` and seven `lq_result_valid` parameter cases use
 this launch. Capture allows 360 seconds at 16 entries and 120 seconds
 otherwise. Result validity allows 210 seconds at 16 entries and 90
 seconds otherwise. The CI budget fixture records per-case durations and
@@ -3909,6 +3909,48 @@ qualification bit, the decision to park the load and the separate veto
 on external reads for arbitrary current state. It cuts the registers and
 L0 storage, uses combinational sector matching and disables probe launch.
 
+`lq_capture:coh_lq_capture_probe_prove` repeats the checked case with
+`PROBE_LAUNCH=1` and `REGISTERED_SECTOR_MATCH=1`. The scalar configuration
+also selects the 512-entry deferred L0, external store index and one-hot
+preissue selection. At this cut the staged comparisons are arbitrary
+registers. The reference selects the previous push comparison for a new
+record, applies live word masks and checks the atomic transition at holder
+zero. It does not relate those comparison bits to current addresses.
+Even when a qualified store permits local completion, a raw conflict must
+block both launch paths and discard a speculative read at its verdict.
+Without a conflict an outstanding read can settle while the port is busy.
+
+`lq_probe_store` starts from reset with one committed store. The SQ write
+enters `store_wbuf`, which acknowledges it before load allocation. No SQ
+entry remains. The buffer supplies the registered forwarding verdict, beat
+sets and fill veto. The harness varies downstream credit so the drain
+reaches `coherence_store_buffer` on each of the four cycles after probe
+launch, including the verdict and the L1D answer. The model returns the
+old beat under the original slot ID even for a discarded request. It uses
+the four-cycle hit path through the request register, stages 2 and 3 and
+the output register. The byte masks of the two instructions determine
+the expected result.
+
+| Older store and younger load | Speculative read | Required result |
+|---|---|---|
+| SB at byte 1, LBU at byte 0 | Keep | Zero-extend byte 0 from the old beat |
+| SD and LD at the same address | Discard | Forward all eight stored bytes |
+| SB at byte 0, LD at the same address | Discard | Wait while the record holds the word |
+
+The 16-frame safety check tracks the request, live slot, record and result.
+The read must never fill the L0 because other bytes in the beat can be
+stale. Twelve covers witness the three outcomes at each drain position
+with different old and stored data. The `bmc` and `cover` tasks allow
+360 and 240 seconds respectively in `Load and store queues 2`.
+
+A plain drain occupies the read port in `tomasulo_wrapper`. The L1D
+registers its holder and word mask on that edge. A push on the verdict
+cycle first holds the word one cycle later.
+The capture proof checks a simultaneous verdict and relaxed hold with
+arbitrary register values. The trace models the SQ write port, credit
+and read response. It omits the L1D controller, record release, subsequent
+retries and flushes.
+
 `lq_local_store` follows an aligned doubleword load from reset through
 the eight-entry queue, the 512-entry L0 and the result register. It
 enables registered sector matching, probe launch and deferred store
@@ -3916,15 +3958,18 @@ writes. A full store populates one of four dwords in a cached sector.
 A second store drains to that dword in any of four cycles around address
 issue. Its eight strobes select the expected bytes independently of the
 L0. A matching holder stays live. A modeled older SQ store can supply the
-whole load or block it with a partial match. Early recovery can kill the
-load even while the result waits for acceptance.
+whole load, block it with a partial match or force a probe by sharing
+address bits `[8:3]` without overlapping the load. Early recovery can kill
+the load even while the result waits for acceptance.
 
 The 14-frame `bmc` and `cover` tasks allow 360 and 240 seconds respectively in
 `Load and store queues 2`. The seven assertions check read suppression,
 local source and observation, recovery, ownership, data and progress.
-The five covers require a hit returning bytes from both stores, a distinct
-forwarded value, a staged hit killed by recovery, a partial match and a
-group disqualified by zero strobes. The harness drives the holder, checked
+All six covers require a nonzero drain delay. They show a probe during
+the deferred write followed by a hit returning bytes from both stores,
+a hit with an unrelated older SQ store, a distinct forward, a staged
+hit killed by recovery, a partial match and a group disqualified by zero
+strobes after a probe. The harness drives the holder, checked
 strobes and SQ verdict at the queue boundary. It does not check the
 producers of those signals or other memory traffic.
 
@@ -4015,7 +4060,8 @@ to check the cluster's four sources at the home interface. Its
 | `lq_l0_store_update` | The production `lq_l0_cache` (eight entries, hashed index, deferred store write) takes router write beats with the core's L0 permission. The write-through PMA qualifies, as does a plain cached store outside a coherent cut hold under `riscv_pkg::l0_cached_store_update_ok`. A model beside it holds up to three of the L1D's uninstalled writes of one symbolic cached dword, in order, and one coherent cut at a time. The probe, store, port 2, other fill and lookup addresses share the tracked address bits above the index and two low tag bits. The lower bits vary independently. The tracked byte's local value is the installed byte with the uninstalled writes applied. The L1D installs the writes in order, never during a cut or external write of the line. A cut holds from the probe capture until the CPU side is invalidated. Its admission queries the L0 line, including a pending deferred update, and registers a clean or held answer. A clean answer skips the invalidation, and the external write lands after the cut. Reads issue with no write pending and no cut of the line. A read issued while the external write is outstanding returns data ordered after it. A store, cut or port 2 write of the dword kills a read's fill, and the cut also kills fills of its line. Other fills, port 2 writes, cbo.zero blocks and read-fence flushes are otherwise free. Every L0 hit of the dword, in every cycle, must return the local value (`p_l0_hit_local`), and after a clean answer no dword of the cut line may hit until the hold ends (`p_clean_answer_holds`). `bmc` checks 30 assertions and `cover` searches 27 goals over the same 13 frames from reset. The goals include hits on bytes of a full and of a partial store before installation, a hit across an external write that changed the byte after a clean answer, a plain cached store of the line during the hold after a clean answer, a fill ordered after an external write, both admission answers and a hit on a filled value. Three goals follow a partial store whose installation coincides with a different-set fill offer. The updated byte hits on capture of a cut, the query sees the line held and the lookup misses when an external write changes the byte. Starting from a filled entry, `c_post_refill_hit` also requires a read on that miss, a surviving refill in the next cycle and a hit on the external byte at frame 12 with no fill offered. The external byte differs from both the initial and installed values. Installation is modeled at the L0 boundary. Setting the `CUT_GATE` parameter to 0 drops the cut-hold term from the permission and breaks `p_clean_answer_holds` |
 | `lq_prematch_cofactors` | Every candidate match and its registered selection equal a direct tag CAM, for candidate-tag inputs, ready-vector picks, translation, and idle entries; bounded and unbounded |
 | `lq_ram_payload` | The load-result RAM's two write ports and the CDB value mux equal the reference priority, in the default, store-forwarding (`bmc_forward`), forwarding-without-L0 (`bmc_forward_only`), and CPU-settings (`bmc_core`) builds. The CPU settings enable response errors, Normal-memory caching and pre-issue ready selection. An independent shift-and-extend reference checks the L0 and memory payloads for all aligned integer widths, including the bypass values. Also shows that a cache hit never coincides with a staged AMO at the ROB head |
-| `lq_capture` | Monotonicity holds for the capture and clear producer choices. Staged state uses SQ emptiness or a per-load exclusion only on a new capture or replacement. Coherent capture enables, clear decisions, completion validity, bypass eligibility, entry release, and staged control next state equal the reference for arbitrary current state at depths 4, 8, and 16. Forwarding and L0 variants and the primitive implementation are included; result validity, allocation, sector matching and memory launch equal their reference equations. The checked-strobe task distinguishes local completion from read permission |
+| `lq_capture` | Monotonicity holds for the capture and clear producer choices. Staged state uses SQ emptiness or a per-load exclusion only on a new capture or replacement. Coherent capture enables, clear decisions, completion validity, bypass eligibility, entry release, and staged control next state equal the reference for arbitrary current state at depths 4, 8, and 16. Forwarding, L0 and primitive variants check result validity, allocation, sector matching and memory launch against their reference equations. The checked-strobe cases separate local completion from read permission and include probe launch and retention with registered comparisons |
+| `lq_probe_store` | A probe launched before a store drains keeps the answer for disjoint bytes, forwards a full match and waits on a partial match |
 | `lq_local_store` | A held load returns the byte merge or a complete SQ forward. An unqualified push or partial match blocks completion, and recovery discards a killed result |
 | `lq_units` | Linear age selection, aligned RV64 lane extraction, capture release classes and buffered result validity for arbitrary helper inputs. See [Load selection and completion](#load-selection-and-completion). |
 | `lq_age_groups` | Entry eligibility and grouped age selection equal their direct equations for every pin-input combination, including tails padded with zeros, in portable and primitive implementations |

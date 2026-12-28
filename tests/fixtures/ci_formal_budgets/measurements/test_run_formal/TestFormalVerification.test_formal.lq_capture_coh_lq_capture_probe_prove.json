@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_coh_lq_capture_probe_prove]": {
+    "seconds": 21.037,
+    "source": "local-lq-probe-store",
+    "memory_peak_bytes": 611288269,
+    "memory_source": "local-lq-probe-store"
+  }
+}

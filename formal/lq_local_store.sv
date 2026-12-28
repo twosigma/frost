@@ -29,7 +29,7 @@ module lq_local_store (
   (* anyconst *) logic [63:0] first_data, second_data, forward_data;
   (* anyconst *)logic [7:0] mask;
   (* anyconst *)logic [1:0] delay_cycles;
-  (* anyconst *) logic sq_match, sq_complete;
+  (* anyconst *) logic sq_match, sq_complete, unrelated;
   wire [TagWidth-1:0] load_tag = head + TagWidth'(2);
   wire [63:0] addr = riscv_pkg::DdrBase + 64'h1a40 + 64'({dword, 3'b000});
   wire [2:0] index_lo = addr[5:3] ^ addr[HashLsb+:3];
@@ -71,9 +71,14 @@ module lq_local_store (
 
   // A third, older SQ store may overlap the load. Its registered verdict
   // either supplies the whole LD or prevents both forms of completion.
+  // A disjoint older store can share address bits [8:3] with the load.
+  // It forces a real probe even though its full address does not match.
   // Until the drain the buffer also vetoes exclusion at capture.
+  wire sq_live = sq_match || unrelated;
+  wire sq_empty = drained_q && !sq_live;
   logic capture, probed_q;
   always_ff @(posedge i_clk) probed_q <= !rst && capture;
+  wire known = probed_q && drained_q;
   riscv_pkg::sq_forward_result_t forward;
   always_comb begin
     forward = '0;
@@ -132,11 +137,13 @@ module lq_local_store (
       .i_pre_issue_direct(1'b1),
       .i_pre_issue_direct_tag(load_tag),
       .o_sq_check_capture_valid(capture),
-      .i_sq_all_older_addrs_known(probed_q && drained_q),
+      .i_sq_all_older_addrs_known(known),
       .i_sq_forward(forward),
-      .i_sq_empty(drained_q && !sq_match),
+      .i_sq_empty(sq_empty),
       .i_sq_committed_empty(drained_q),
-      .i_sq_exclude_live(riscv_pkg::SqDepth'(sq_match)),
+      .i_sq_exclude_live(riscv_pkg::SqDepth'(sq_live)),
+      .i_sq_exclude_single(riscv_pkg::SqDepth'(sq_live)),
+      .i_sq_exclude_key((6 * riscv_pkg::SqDepth)'(addr[8:3])),
       .i_wbuf_block(!drained_q),
       .i_mem_read_data('0),
       .i_mem_read_valid(1'b0),
@@ -183,8 +190,10 @@ module lq_local_store (
   // A push with no checked byte poisons the whole group. No memory
   // response is needed or permitted for this program.
   wire blocked = mask == 0 || (sq_match && !sq_complete);
-  logic observed_q, hit_q;
+  logic observed_q, hit_q, waited_q, early_probe_q;
   always_ff @(posedge i_clk) begin
+    waited_q <= !rst && (waited_q || (writing_q && held && capture && !observe));
+    early_probe_q <= !rst && (early_probe_q || (capture && !drained_q && !drain));
     observed_q <= !rst && (observed_q || observe);
     hit_q <= !rst && (hit_q || (hit && held && observe));
     if (!rst) begin
@@ -206,17 +215,19 @@ module lq_local_store (
         p_progress : assert (accepted_q || result.valid);
 
       c_merge :
-      cover (accept && hit_q && result.value == merged &&
+      cover (delay_cycles != 0 && waited_q && accept && hit_q && result.value == merged &&
           merged != first_data && merged != second_data);
+      c_unrelated :
+      cover (delay_cycles != 0 && hit && held && !sq_empty && known && !forward.match);
       c_forward :
-      cover (accept && sq_match && !hit_q && result.value == forward_data &&
+      cover (delay_cycles != 0 && accept && sq_match && !hit_q && result.value == forward_data &&
           result.value != merged);
-      c_kill : cover (kill && staged && hit_q && !result.valid);
+      c_kill : cover (delay_cycles != 0 && kill && staged && hit_q && !result.valid);
       c_partial :
-      cover (cycle == 11 && !killed_q && !kill && |mask &&
+      cover (delay_cycles != 0 && cycle == 11 && !killed_q && !kill && |mask &&
           sq_match && !sq_complete && !observed_q && probed_q);
       c_unqualified :
-      cover (cycle == 11 && !killed_q && !kill && mask == 0 &&
+      cover (early_probe_q && delay_cycles != 0 && cycle == 11 && !killed_q && !kill && mask == 0 &&
           sq_match && sq_complete && !observed_q);
     end
   end
