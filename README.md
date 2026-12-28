@@ -179,8 +179,8 @@ cocotb runs. It checks the staged images, measured cycle totals, CoreMark ticks
 and every Run 1 CPU UART write before the TX FIFO. Each run must also meet
 its workload's completion and validation checks.
 Run `./scripts/frost.py run python3 tests/test_native_sim.py --all` for the
-full comparison, which adds DDR CoreMark and BRAM `hello_world` checkpoint
-replay.
+full comparison, which adds DDR CoreMark and `hello_world` checkpoint replay
+in both memory configurations.
 
 ```bash
 ./scripts/frost.py native hello_world
