@@ -309,17 +309,6 @@ if (1) begin : g_executor
              `ADD_CLEARED(dut.u_ordered_sum.g_format[w].u_add))
     `HELD(`ADD_HELD(gold.u_ordered_sum.g_format[w].u_add),
           `ADD_HELD(dut.u_ordered_sum.g_format[w].u_add))
-    if (w == 3) begin : g_distance
-      `HELD(({
-            gold.u_ordered_sum.g_format[w].u_add.g_parallel_distance.a_big_q,
-            gold.u_ordered_sum.g_format[w].u_add.g_parallel_distance.ab_q,
-            gold.u_ordered_sum.g_format[w].u_add.g_parallel_distance.ba_q
-            }), ({
-            dut.u_ordered_sum.g_format[w].u_add.g_parallel_distance.a_big_q,
-            dut.u_ordered_sum.g_format[w].u_add.g_parallel_distance.ab_q,
-            dut.u_ordered_sum.g_format[w].u_add.g_parallel_distance.ba_q
-            }))
-    end
   end
 end
 if (1) begin : g_lane_0

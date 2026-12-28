@@ -9,12 +9,15 @@ and sum together. A dependent operation can use the result after three
 clocks for FP16 and four for FP32 or FP64. Independent pairs can arrive
 each clock. Reset clears the valid pipeline.
 Magnitude ordering selects the significands, sign and maximum exponent.
-FP64 registers both directional exponent distances, each saturated to the
-alignment width, alongside the magnitude ordering. Its alignment stage chooses
-the registered distance, so subtraction precedes that choice. FP32 bounds both
-directional distances before selecting with an effective-exponent comparison
-and capturing the result in the first register. Equal effective exponents give
-zero distance regardless of the significands' order.
+FP64 subtracts the effective exponents in both directions with an extra
+bit. A negative difference or one above 63 contributes six ones. The
+bitwise AND of the two bounded differences gives the absolute distance
+limited to 63. The first register holds that distance. Shifts of 56 or
+more collect the entire smaller significand in the sticky bit.
+FP16 and FP32 bound both directional distances before selecting with
+an effective-exponent comparison and capturing the result in the first
+register. Equal effective exponents give zero distance regardless of
+the significands' order.
 
 The arithmetic keeps a precision-wide significand plus guard, round and
 sticky bits. Opposite-sign cancellation with exponent distance zero or one

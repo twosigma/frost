@@ -58,7 +58,6 @@ module vec_ordered_add #(
   logic [EXP-1:0] ae, be, ax, bx;
   logic [P-1:0] asig, bsig;
   logic a_big, a_nan, b_nan, a_inf, b_inf;
-  logic [EXP-1:0] delta_ab, delta_ba;
   meta_t input_meta;
   assign ae = i_a[W-2-:EXP];
   assign be = i_b[W-2-:EXP];
@@ -71,8 +70,6 @@ module vec_ordered_add #(
   assign b_nan = (&be) && (|i_b[FRAC-1:0]);
   assign a_inf = (&ae) && !(|i_a[FRAC-1:0]);
   assign b_inf = (&be) && !(|i_b[FRAC-1:0]);
-  assign delta_ab = ax - bx;
-  assign delta_ba = bx - ax;
   always_comb begin
     input_meta.rm = i_rm;
     input_meta.sign = a_big ? i_a[W-1] : i_b[W-1];
@@ -90,18 +87,21 @@ module vec_ordered_add #(
   logic subtract_q;
   meta_t meta_q;
   if (FRAC > 23) begin : g_parallel_distance
-    logic [ShiftW-1:0] ab_q, ba_q;
-    logic a_big_q;
-    // Each subtraction and saturation completes before magnitude selection.
-    // The direction with a nonnegative distance is chosen for alignment.
-    always_ff @(posedge i_clk) begin
-      ab_q <= delta_ab >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta_ab);
-      ba_q <= delta_ba >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta_ba);
-      a_big_q <= a_big;
-    end
-    assign shift_q = a_big_q ? ab_q : ba_q;
+    logic [EXP:0] ab, ba;
+    logic [ShiftW-1:0] from_a, from_b;
+    // The extra bit makes a negative difference saturate to all ones.
+    // AND selects the nonnegative distance, or zero when both are zero.
+    // Shifts of S or more leave only the sticky bit.
+    assign ab = {1'b0, ax} - {1'b0, bx};
+    assign ba = {1'b0, bx} - {1'b0, ax};
+    assign from_a = |ab[EXP:ShiftW] ? '1 : ShiftW'(ab);
+    assign from_b = |ba[EXP:ShiftW] ? '1 : ShiftW'(ba);
+    always_ff @(posedge i_clk) shift_q <= from_a & from_b;
   end else begin : g_selected_distance
+    logic [EXP-1:0] delta_ab, delta_ba;
     logic [ShiftW-1:0] ab, ba;
+    assign delta_ab = ax - bx;
+    assign delta_ba = bx - ax;
     assign ab = delta_ab >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta_ab);
     assign ba = delta_ba >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta_ba);
     // Equal effective exponents give zero distance for either ordering.
