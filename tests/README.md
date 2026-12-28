@@ -5141,7 +5141,9 @@ and selects the shared 32-output panel kernel at that width. The registered
 VLEN 256 case runs the two
 [packed 4-bit kernels](../sw/README.md#packed-4-bit-kernels) from cached DDR,
 compares them with a scalar reference and prints their cycle counts. No fixed
-cycle count is required. With `FROST_Q4_KERNEL=both` it does compare the two:
+cycle count is required. It checks every output and all 16 guard words on each
+side, and its correctness sweep checks that the kernels preserve all eight
+starting `vcsr` values. With `FROST_Q4_KERNEL=both` it does compare the two:
 it fails if the kernel that `auto` selects takes more than 17/16 of the other's
 cycles on either timed matrix. `FROST_DOT_FP_PAIR` selects the hardware build
 and `FROST_Q4_KERNEL` the kernel to time.
