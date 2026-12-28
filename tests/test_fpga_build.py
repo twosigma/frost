@@ -5648,7 +5648,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_bytes()
         ).hexdigest()
-        == "b126f7b38387bcadcba8ae560004b4e2b11da2246ec3f9b9b4c416042839c421"
+        == "8aade553d33e0ea3436d4c4651e2860f527d6bb6e458b59e91ac596743485b5d"
     )
     assert (
         hashlib.sha256(
@@ -10045,50 +10045,11 @@ def test_step_timeout_signal_kills_launcher_group_and_exits_nonzero(
     assert fpga_build.signal.getsignal(sig) == original_handler
 
 
-@pytest.mark.parametrize(
-    "case, ok, expected_substr",
-    (
-        ("common_clock", True, "MAX_DELAY 4.6545"),
-        ("common_clock_with_resp_op", True, "RESP_PAYLOAD_COUNT=34"),
-        (
-            "async_cpu_boundary",
-            True,
-            "MAX_DELAY 2.4824 FROM_N=1 TO_N=1 FROM=cpu_clk TO=soc_clk",
-        ),
-        ("bad_async_pair_pres", False, "expected 80 async reset pair PRE pins"),
-        ("zero_req_toggle_pin", False, "req_toggle_q_reg/C"),
-        ("many_req_toggle_pin", False, "req_toggle_q_reg/C"),
-        ("zero_req_seen_pin", False, "req_seen_q_reg/C"),
-        ("many_req_seen_pin", False, "req_seen_q_reg/C"),
-        ("partial_tck", False, "shared 100 ns"),
-        ("wrong_period", False, "shared 100 ns"),
-        ("zero_bscan", False, "two BSCANE2 cells"),
-        ("one_bscan", False, "two BSCANE2 cells"),
-        ("many_bscan", False, "two BSCANE2 cells"),
-        ("zero_internal_tck", False, "two BSCANE2 INTERNAL_TCK pins"),
-        ("many_internal_tck", False, "two BSCANE2 INTERNAL_TCK pins"),
-        ("zero_req_sync1", False, "one toggle flop and one sync1/D pin"),
-        ("many_ack_sync1", False, "one toggle flop and one sync1/D pin"),
-        *(
-            (f"{count}_{name}", False, "one cancel source and one sync1/D pin")
-            for name in ("cancel_q", "cancel_sync1", "cancel_sync2", "cancel_ack_sync1")
-            for count in ("zero", "many")
-        ),
-        ("missing_req_payload", False, "2 req_op_q, 7 req_addr_q, and 32 req_data_q"),
-        ("extra_req_payload", False, "2 req_op_q, 7 req_addr_q, and 32 req_data_q"),
-        ("missing_resp_payload", False, "32 resp_data_q cells"),
-        ("many_resp_op", False, "at most 2 resp_op_q"),
-        ("zero_async_ar_valid", False, "ar_valid_q_reg/C"),
-        ("many_async_ar_valid", False, "ar_valid_q_reg/C"),
-    ),
-)
-def test_x3_cpu_clock_boundary_tcl_constraints_and_loud_lookup_failures(
-    tmp_path: Path, case: str, ok: bool, expected_substr: str
-) -> None:
-    """X3 cpu_clock_boundary.tcl bounds toggles vs payloads and fails on bad lookups."""
+@pytest.fixture
+def dtm_constraint_model(tmp_path: Path) -> Path:
+    """Model the register, clock and constraint queries of the debug transport."""
     if shutil.which("tclsh") is None:
         pytest.skip("requires tclsh")
-    boundary_tcl = REPO_ROOT / "boards/x3/constr/cpu_clock_boundary.tcl"
     harness = tmp_path / "run_boundary.tcl"
     harness.write_text(
         r"""
@@ -10178,6 +10139,9 @@ foreach {name clock} {cancel_q {} cancel_sync1 cpu_clk cancel_sync2 cpu_clk canc
     }
     if {$case_name eq "many_$name"} {
         add_flop "dup/u_dtm/${name}_reg" $clock
+    }
+    if {$case_name eq "replicated_cancel" && $name in {cancel_q cancel_sync2}} {
+        add_flop "$dtm/${name}_reg_replica" $clock
     }
 }
 
@@ -10299,7 +10263,9 @@ proc set_max_delay {args} {
     set from_v [lindex $args [expr {$idx_f + 1}]]
     set idx_t [lsearch -exact $args -to]
     set to_v [lindex $args [expr {$idx_t + 1}]]
-    set val [lindex $args [expr {[lsearch -exact $args -datapath_only] + 1}]]
+    set datapath [lsearch -exact $args -datapath_only]
+    if {$datapath < 0} {error "Missing -datapath_only on a boundary delay"}
+    set val [lindex $args [expr {$datapath + 1}]]
     puts [format "MAX_DELAY %.4f FROM_N=%d TO_N=%d FROM=%s TO=%s" $val [llength $from_v] [llength $to_v] $from_v $to_v]
     if {$to_v eq "cpu_dtm_tck" && [llength $from_v] > 1} {
         puts "RESP_PAYLOAD_COUNT=[llength $from_v]"
@@ -10313,8 +10279,53 @@ proc set_false_path {args} {
 source $target_tcl
 """
     )
+    return harness
+
+
+@pytest.mark.parametrize(
+    "case, ok, expected_substr",
+    (
+        ("common_clock", True, "MAX_DELAY 4.6545"),
+        ("common_clock_with_resp_op", True, "RESP_PAYLOAD_COUNT=34"),
+        (
+            "async_cpu_boundary",
+            True,
+            "MAX_DELAY 2.4824 FROM_N=1 TO_N=1 FROM=cpu_clk TO=soc_clk",
+        ),
+        ("bad_async_pair_pres", False, "expected 80 async reset pair PRE pins"),
+        ("zero_req_toggle_pin", False, "req_toggle_q_reg/C"),
+        ("many_req_toggle_pin", False, "req_toggle_q_reg/C"),
+        ("zero_req_seen_pin", False, "req_seen_q_reg/C"),
+        ("many_req_seen_pin", False, "req_seen_q_reg/C"),
+        ("partial_tck", False, "shared 100 ns"),
+        ("wrong_period", False, "shared 100 ns"),
+        ("zero_bscan", False, "two BSCANE2 cells"),
+        ("one_bscan", False, "two BSCANE2 cells"),
+        ("many_bscan", False, "two BSCANE2 cells"),
+        ("zero_internal_tck", False, "two BSCANE2 INTERNAL_TCK pins"),
+        ("many_internal_tck", False, "two BSCANE2 INTERNAL_TCK pins"),
+        ("zero_req_sync1", False, "one toggle flop and one sync1/D pin"),
+        ("many_ack_sync1", False, "one toggle flop and one sync1/D pin"),
+        *(
+            (f"{count}_{name}", False, "one cancel source and one sync1/D pin")
+            for name in ("cancel_q", "cancel_sync1", "cancel_sync2", "cancel_ack_sync1")
+            for count in ("zero", "many")
+        ),
+        ("missing_req_payload", False, "2 req_op_q, 7 req_addr_q, and 32 req_data_q"),
+        ("extra_req_payload", False, "2 req_op_q, 7 req_addr_q, and 32 req_data_q"),
+        ("missing_resp_payload", False, "32 resp_data_q cells"),
+        ("many_resp_op", False, "at most 2 resp_op_q"),
+        ("zero_async_ar_valid", False, "ar_valid_q_reg/C"),
+        ("many_async_ar_valid", False, "ar_valid_q_reg/C"),
+    ),
+)
+def test_x3_cpu_clock_boundary_tcl_constraints_and_loud_lookup_failures(
+    dtm_constraint_model: Path, case: str, ok: bool, expected_substr: str
+) -> None:
+    """X3 cpu_clock_boundary.tcl bounds toggles vs payloads and fails on bad lookups."""
+    boundary_tcl = REPO_ROOT / "boards/x3/constr/cpu_clock_boundary.tcl"
     result = subprocess.run(
-        ["tclsh", str(harness), case, str(boundary_tcl)],
+        ["tclsh", str(dtm_constraint_model), case, str(boundary_tcl)],
         capture_output=True,
         text=True,
         timeout=10,
@@ -10351,6 +10362,71 @@ source $target_tcl
     else:
         assert result.returncode != 0, (case, result.stdout, result.stderr)
         assert expected_substr in (result.stdout + result.stderr)
+
+
+def test_dtm_handshake_bounds_match_on_both_boards(
+    tmp_path: Path, dtm_constraint_model: Path
+) -> None:
+    """Both boards bound every first-stage DTM handshake input from its RTL driver."""
+    rtl = (REPO_ROOT / "hw/rtl/cpu_and_mem/debug/dtm_core.sv").read_text()
+    first_stages = set(
+        re.findall(r'\(\* ASYNC_REG = "TRUE" \*\) logic (\w+_sync1)\b', rtl)
+    )
+    crossings = {
+        (launch, capture)
+        for capture, launch in re.findall(r"(?m)^\s*(\w+) <= (\w+);", rtl)
+        if capture in first_stages
+    }
+    assert first_stages and {capture for _, capture in crossings} == first_stages
+    expected = sorted(("2.4824", launch, capture) for launch, capture in crossings)
+
+    vcu118_xdc = (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_text()
+    start = vcu118_xdc.index("set fast_period ")
+    end = vcu118_xdc.index(
+        "set_max_delay -datapath_only [expr {1.5 * $fast_period}]", start
+    )
+    vcu118_bounds = tmp_path / "vcu118_dtm.tcl"
+    vcu118_bounds.write_text(
+        "set core_clk cpu_clk\nset tck cpu_dtm_tck\nset clk_period(cpu_dtm_tck) 50.0\n"
+        + vcu118_xdc[start:end]
+    )
+    for bounds in (
+        REPO_ROOT / "boards/x3/constr/cpu_clock_boundary.tcl",
+        vcu118_bounds,
+    ):
+        result = subprocess.run(
+            [
+                "tclsh",
+                str(dtm_constraint_model),
+                "common_clock",
+                str(bounds),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert result.returncode == 0, result.stderr
+        observed = re.findall(
+            r"(?m)^MAX_DELAY (\S+) FROM_N=1 TO_N=1 "
+            r"FROM=\S*/u_dtm/(\w+)_reg TO=\S*/u_dtm/(\w+)_reg/D$",
+            result.stdout,
+        )
+        assert sorted(observed) == expected, bounds.name
+
+    # Implementation can replicate the cancel launch registers.
+    result = subprocess.run(
+        ["tclsh", str(dtm_constraint_model), "replicated_cancel", str(vcu118_bounds)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert sorted(
+        re.findall(
+            r"(?m)^MAX_DELAY 2\.4824 FROM_N=2 TO_N=1 .* TO=\S*/u_dtm/(\w+)_reg/D$",
+            result.stdout,
+        )
+    ) == ["cancel_ack_sync1", "cancel_sync1"]
 
 
 def test_utilization_cli_distinguishes_empty_from_rejected_reports(

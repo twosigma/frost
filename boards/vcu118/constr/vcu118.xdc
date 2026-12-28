@@ -287,9 +287,10 @@ set nic_rx_clk [get_clocks -quiet -of_objects [get_pins -quiet -of_objects $gty_
 set pcs_clk [get_clocks -quiet -of_objects [get_pins -quiet {u_eth1g/u_loop_125_sync/stage_q_reg[0][0]/C}]]
 
 # USER3 and USER4 share a TAP with the USER1 hub. Time both falling-edge
-# TDO paths at the VU9P limit of 20 MHz (DS923). As on X3, req/ack toggle
-# synchronizers get 0.8 of the faster period. Held data cannot be sampled
-# until at least two destination periods after launch, so allow 1.5.
+# TDO paths at the VU9P limit of 20 MHz (DS923). Bound the request,
+# acknowledgment, cancel and cancel-echo paths to the first synchronizer
+# stages at 0.8 times the shorter clock period. Held data cannot be
+# sampled until at least two destination periods after launch, so allow 1.5.
 set dtmcs_tck [get_pins u_frost_subsystem/bscan_dtmcs/INTERNAL_TCK]
 set dmi_tck [get_pins u_frost_subsystem/bscan_dmi/INTERNAL_TCK]
 set tck_pins [list $dtmcs_tck $dmi_tck]
@@ -305,6 +306,15 @@ set_max_delay -datapath_only [expr {0.8 * $fast_period}] \
 set_max_delay -datapath_only [expr {0.8 * $fast_period}] \
     -from [get_cells -hierarchical -filter {NAME =~ "*/u_dtm/ack_toggle_q_reg"}] \
     -to [get_pins -hierarchical -filter {NAME =~ "*/u_dtm/ack_sync1_reg/D"}]
+# The launch registers can be replicated during implementation.
+set_max_delay -datapath_only [expr {0.8 * $fast_period}] \
+    -from [get_cells -hierarchical -filter {
+        NAME =~ "*/u_dtm/cancel_q_reg" || NAME =~ "*/u_dtm/cancel_q_reg_rep*"}] \
+    -to [get_pins -hierarchical -filter {NAME =~ "*/u_dtm/cancel_sync1_reg/D"}]
+set_max_delay -datapath_only [expr {0.8 * $fast_period}] \
+    -from [get_cells -hierarchical -filter {
+        NAME =~ "*/u_dtm/cancel_sync2_reg" || NAME =~ "*/u_dtm/cancel_sync2_reg_rep*"}] \
+    -to [get_pins -hierarchical -filter {NAME =~ "*/u_dtm/cancel_ack_sync1_reg/D"}]
 set_max_delay -datapath_only [expr {1.5 * $fast_period}] -from [get_cells -hierarchical -filter {
     IS_SEQUENTIAL && (NAME =~ "*/u_dtm/req_op_q_reg*" || NAME =~ "*/u_dtm/req_addr_q_reg*" ||
                       NAME =~ "*/u_dtm/req_data_q_reg*")}] -to $core_clk

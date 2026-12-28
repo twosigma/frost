@@ -863,6 +863,8 @@ internal timing coverage and all expected skew constraints. The X3 CPU
 datapath has no false-path or multicycle exceptions.
 
 The VCU118 constraints define `cpu_dtm_tck` on both debug BSCAN pins.
+Datapath-only limits cover the first synchronizer inputs of the request,
+acknowledgment, cancel and cancel-echo paths between TCK and the CPU clock.
 On VCU118, failures of the CPU clock, internal coverage and skew coverage
 checks produce warnings. The internal coverage warning lists missing results
 and every check with a nonzero count.
