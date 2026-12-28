@@ -2771,9 +2771,11 @@ module if_stage #(
     o_from_if_to_pd_2.rvc_extra_predecoded = '0;
     o_from_if_to_pd_2.btb_predicted_taken = s2_btb_taken;
     o_from_if_to_pd_2.btb_predicted_target = s2_btb_target;
-    o_from_if_to_pd_2.ras_checkpoint_tos = s1_m.ras_ckpt_tos;
-    o_from_if_to_pd_2.ras_checkpoint_valid_count = s1_m.ras_ckpt_cnt;
-    o_from_if_to_pd_2.ras_checkpoint_top = s1_m.ras_ckpt_top;
+    // A paired return pops before the target window launches. Restore
+    // that window's post-pop stack if the target itself traps at ROB head.
+    o_from_if_to_pd_2.ras_checkpoint_tos = s2_m.ras_ckpt_tos;
+    o_from_if_to_pd_2.ras_checkpoint_valid_count = s2_m.ras_ckpt_cnt;
+    o_from_if_to_pd_2.ras_checkpoint_top = s2_m.ras_ckpt_top;
     o_from_if_to_pd_2.bp_dir_taken =
         SLOT2_BIMODAL && (s1_comp ? view1.bp_dir_taken : view2.bp_dir_taken);
     o_from_if_to_pd_2.bp_dir_idx = s2_pc[riscv_pkg::BpDirIdxBits:1];
