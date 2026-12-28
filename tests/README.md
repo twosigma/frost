@@ -536,7 +536,9 @@ files copied over it.
 The pinned kernel's default user-access policy denies direct `rdcycle` and
 `rdinstret` reads, direct `hpmcounter3` reads and `cbo.inval`. The `Zicntr`,
 `Zihpm` and `Zicbom` rows therefore have to raise `SIGILL` at that instruction
-with memory untouched; the `Zicbom` row runs `cbo.clean` and `cbo.flush` first.
+with memory untouched. The `Zicntr` row reads `time` before the marked
+`rdcycle` instruction so a fault on the allowed read has a different address.
+The `Zicbom` row runs `cbo.clean` and `cbo.flush` first.
 The reported fault address has to be the instruction's offset from where the
 binary's file offset 0 is mapped.
 The report marks those requirements denied, and the bare-metal suite runs the
