@@ -6,7 +6,7 @@ cover witness
 safety: mode bmc
 safety: aigsmt boolector
 witness: mode cover
-depth 23
+depth 28
 timeout 420
 vcd_sim on
 
@@ -19,8 +19,8 @@ read_slang --single-unit -DSYNTHESIS --top vec_vmu_writeback_formal riscv_pkg.sv
 hierarchy -top vec_vmu_writeback_formal
 script free_undefined.ys
 prep -top vec_vmu_writeback_formal -flatten
-select -assert-count 14 t:$check r:FLAVOR=assert %i
-select -assert-count 4 t:$check r:FLAVOR=cover %i
+select -assert-count 28 t:$check r:FLAVOR=assert %i
+select -assert-count 8 t:$check r:FLAVOR=cover %i
 safety: chformal -cover -remove
 safety: memory_map -keepdc
 safety: opt -keepdc

@@ -3758,6 +3758,24 @@
         "vec_fp_vmu_v256": 7857643520,
         "vec_fp_vmu_v512": 7857643520
       }
+    },
+    {
+      "base_commit": "b7aa9a75dfcc1525cd101be9960773eef90cbb93",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean memory ordering simulations for load destination reuse in frost. CPU seconds include the runner and children. Keep larger existing or measured costs. Memory is the shared container peak at completion.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_unit_memorder.py": "1a697ab63112ac8e1fe4b21c81ee6ad5ecc2e183f7dbc3d498a455ec9bb773d8"
+      },
+      "measured_seconds": {
+        "vec_unit_memorder_v128": 91.924,
+        "vec_unit_memorder_v256": 125.331,
+        "vec_unit_memorder_v512": 150.466
+      },
+      "container_memory_peak_bytes": {
+        "vec_unit_memorder_v128": 7857643520,
+        "vec_unit_memorder_v256": 8447254528,
+        "vec_unit_memorder_v512": 8447254528
+      }
     }
   ],
   "hosted_measurements": [

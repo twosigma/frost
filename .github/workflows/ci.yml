@@ -2684,15 +2684,6 @@ jobs:
               or test_formal[coherence_replay_
               or test_formal[coherence_store_boundary_bmc_four_value_0_w2]
               or test_formal[coherence_store_home_bmc_free_pressure]
-          - shard: Coherence L1D serial 7
-            memory_index: 40
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: >-
-              test_formal[coherence_l1d_coh_l1d_withdraw_zero_bmc]
-              or test_formal[coherence_l1d_coh_l1d_stream_free_data_bmc]
-              or test_formal[coherence_l1d_coh_l1d_zero_stream_bmc]
           - shard: Vector and floating-point 1
             memory_index: 29
             workers: 2
@@ -2794,6 +2785,15 @@ jobs:
               or test_vec_vmu_fwd_rejects_planted_bug[window_kept_across_sectors]
               or test_vec_vmu_fwd_rejects_planted_bug[window_one_sided]
               or test_formal[fp_forward_live_
+          - shard: Coherence L1D serial 7
+            memory_index: 40
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: >-
+              test_formal[coherence_l1d_coh_l1d_withdraw_zero_bmc]
+              or test_formal[coherence_l1d_coh_l1d_stream_free_data_bmc]
+              or test_formal[coherence_l1d_coh_l1d_zero_stream_bmc]
           - shard: Coherence system serial 4
             memory_index: 53
             workers: 2

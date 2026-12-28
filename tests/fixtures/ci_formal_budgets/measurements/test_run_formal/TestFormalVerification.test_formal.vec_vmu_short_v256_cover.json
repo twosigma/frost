@@ -22,6 +22,12 @@
         "source": "local-vector-load-done",
         "memory_peak_bytes": 493641728,
         "memory_source": "local-vector-load-done"
+      },
+      {
+        "seconds": 24.746,
+        "source": "local-vector-load-reuse",
+        "memory_peak_bytes": 496910336,
+        "memory_source": "local-vector-load-reuse"
       }
     ]
   }

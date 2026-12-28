@@ -141,14 +141,16 @@
     {
       "target": "vec_vmu_writeback",
       "task": "bmc",
-      "seconds": 42.765,
-      "source": "local-vector-load-reply"
+      "seconds": 75.727,
+      "source": "local-vector-load-reuse",
+      "previous_seconds": 42.765
     },
     {
       "target": "vec_vmu_writeback",
       "task": "cover",
-      "seconds": 16.438,
-      "source": "local-vector-load-reply"
+      "seconds": 24.147,
+      "source": "local-vector-load-reuse",
+      "previous_seconds": 16.438
     },
     {
       "target": "vec_fp_mem_overlap",
