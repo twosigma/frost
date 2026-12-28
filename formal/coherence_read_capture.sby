@@ -17,7 +17,12 @@ mode prove
 depth 6
 capture: depth 1
 idle: depth 1
-phasereg: depth 3
+# An accepted read Lookup can set direct_shadow_q in LookupWait.
+# An early GetS sets direct_sent_q until the active controller samples
+# the array response or resets. Both bits are clear in Update after reset.
+# At depth three an induction trace can start in Update with direct_shadow_q
+# set and fail the install check. At depth four both proof stages pass.
+phasereg: depth 4
 # With one way and every input free, a request's way can be out of range,
 # and the two reads of tag_rdata[selected] at the end of Tags are then
 # undefined, each on its own. Only a visit selects the request's way, and a
