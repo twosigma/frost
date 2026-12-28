@@ -96,6 +96,8 @@ class Case:
 
 _EXPR_TOKEN_RE = re.compile(r"(?:(\()|(\))|((?:\w|:|\+|-|\.|\[|\]|\\|/)+))")
 
+_COLLECTION_MARKS = frozenset({"cocotb", "parametrize", "slow"})
+
 _CompiledCaseEntry = tuple[
     str,
     frozenset[str],
@@ -279,6 +281,11 @@ def compile_keyword_matcher(expr: str) -> Callable[[str], bool]:
     return _fallback_match
 
 
+def _case_keywords(nodeid: str, marks: frozenset[str]) -> str:
+    """Make the registry node and its pytest marker names searchable by -k."""
+    return "\0".join((nodeid, *sorted(marks))).casefold()
+
+
 @functools.cache
 def _default_param_entries() -> tuple[_CompiledCaseEntry, ...]:
     """Precompute immutable collection metadata for the default registry params."""
@@ -290,14 +297,14 @@ def _default_param_entries() -> tuple[_CompiledCaseEntry, ...]:
     ):
         for param in params:
             name = str(param.values[0])
-            marks = frozenset({"cocotb", "slow", *(m.name for m in param.marks)})
+            marks = _COLLECTION_MARKS.union(m.name for m in param.marks)
             nodeid = f"tests/test_run_cocotb.py::{node}[{param.id}]"
             entries.append(
                 (
                     name,
                     marks,
                     nodeid,
-                    nodeid.casefold(),
+                    _case_keywords(nodeid, marks),
                     tuple(param.values),
                     tuple((m.name, m.args, deepcopy(m.kwargs)) for m in param.marks),
                     name in ddr_exclude,
@@ -351,7 +358,7 @@ def _collected_default_cases(
 
 
 def collected_cases(row: dict) -> list[Case]:
-    """Apply the row's pytest expressions to the registry, in collection order."""
+    """Apply the row's pytest expressions to registry IDs and markers in order."""
     tier, shard = row["mem_config"], row["shard"]
     mark_expr = shard["pytest_mark"]
     filter_expr = shard_filter(shard, tier)
@@ -366,7 +373,6 @@ def collected_cases(row: dict) -> list[Case]:
             replace(case, marks=deepcopy(case.marks))
             for case in _collected_default_cases(tier, mark_expr, filter_expr)
         ]
-    mark = _compile_expression(mark_expr)
     keyword_match = compile_keyword_matcher(filter_expr)
     mark_cache: dict[frozenset[str], bool] = {}
     cases = []
@@ -376,19 +382,15 @@ def collected_cases(row: dict) -> list[Case]:
     ):
         for param in params:
             name = str(param.values[0])
-            marks = frozenset({"cocotb", "slow", *(m.name for m in param.marks)})
+            marks = _COLLECTION_MARKS.union(m.name for m in param.marks)
             mark_ok = mark_cache.get(marks)
             if mark_ok is None:
-
-                def matches_mark(k: str, /, **kwargs: str | int | bool | None) -> bool:
-                    return not kwargs and k in marks
-
-                mark_ok = mark.evaluate(matches_mark)
+                mark_ok = _mark_set_matches(mark_expr, marks)
                 mark_cache[marks] = mark_ok
             if not mark_ok:
                 continue
             nodeid = f"tests/test_run_cocotb.py::{node}[{param.id}]"
-            if keyword_match(nodeid.casefold()):
+            if keyword_match(_case_keywords(nodeid, marks)):
                 cases.append(
                     Case(
                         name,

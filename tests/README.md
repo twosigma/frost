@@ -8972,8 +8972,11 @@ respectively, against unchanged floors of 6, 7 and 6.
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
 exactly one selection and a budget for every unit bench, and enforces both the
-80% limit and the 2.2-times parallel budget margin. Refresh the per-test
-measurements when workloads or compilation costs change. The unit entries in
+80% limit and the 2.2-times parallel budget margin. The reuse planner's keyword
+selection searches registry IDs and pytest marker names. The roster check
+compares that selection with pytest collection, including a filter that matches
+a unit marker. Refresh the per-test measurements when workloads or compilation
+costs change. The unit entries in
 [ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json) record the same
 parallel planned totals in `observed_seconds`, with their own source runs; the
 remaining toggle entries retain the file's original source run. All ten
