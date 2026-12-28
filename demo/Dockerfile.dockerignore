@@ -3,6 +3,7 @@
 **
 !demo/
 !demo/**
+!fpga/common/zvvm.py
 !hw/rtl/
 !hw/rtl/**
 !hw/sim/axi_behavioral_memory.sv
