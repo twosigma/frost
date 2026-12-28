@@ -1166,8 +1166,45 @@
     {
       "target": "vec_crypto_bypass",
       "task": "v256_cover",
-      "seconds": 2988.594,
-      "source": "local-vector-forwarding-cpu"
+      "seconds": 1839.645,
+      "source": "local-vector-bypass-256",
+      "memory_peak_bytes": 4347969536,
+      "previous_seconds": 2988.594
+    },
+    {
+      "target": "vec_crypto_bypass",
+      "task": "v256_aes_cover",
+      "seconds": 321.539,
+      "source": "local-vector-bypass-256",
+      "memory_peak_bytes": 4248616960
+    },
+    {
+      "target": "vec_crypto_bypass",
+      "task": "v256_key_cover",
+      "seconds": 1608.91,
+      "source": "local-vector-bypass-256",
+      "memory_peak_bytes": 4311457792
+    },
+    {
+      "target": "vec_crypto_bypass",
+      "task": "v256_long_cover",
+      "seconds": 386.884,
+      "source": "local-vector-bypass-256",
+      "memory_peak_bytes": 4051267584
+    },
+    {
+      "target": "vec_crypto_bypass",
+      "task": "v256_nondest_cover",
+      "seconds": 271.607,
+      "source": "local-vector-bypass-256",
+      "memory_peak_bytes": 3755552768
+    },
+    {
+      "target": "vec_crypto_bypass",
+      "task": "v256_interior_cover",
+      "seconds": 1437.61,
+      "source": "local-vector-bypass-256",
+      "memory_peak_bytes": 4883243008
     },
     {
       "target": "vec_crypto_bypass",

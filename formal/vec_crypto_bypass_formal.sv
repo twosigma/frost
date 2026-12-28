@@ -21,10 +21,17 @@
 module vec_crypto_bypass_formal #(
     parameter int VLEN = 128,
     parameter bit COVER_MODE = 0,
-    // Split the VLEN 128 and 512 witnesses between two cover tasks.
+    // Split the example searches while keeping one concrete datapath.
     parameter int COVER_FAMILY = 0,
-    localparam bit AesOnly = COVER_MODE && COVER_FAMILY == 1,
-    localparam bit OtherOnly = COVER_MODE && COVER_FAMILY == 2,
+    localparam bit ShortPairs = COVER_MODE && COVER_FAMILY == 3,
+    localparam bit FirstKey = COVER_MODE && COVER_FAMILY == 4,
+    localparam bit InteriorKey = COVER_MODE && COVER_FAMILY == 5,
+    localparam bit LongPair = COVER_MODE && COVER_FAMILY == 6,
+    localparam bit NoDest = COVER_MODE && COVER_FAMILY == 7,
+    localparam bit AllAes = !COVER_MODE || COVER_FAMILY == 0 || COVER_FAMILY == 1,
+    // Family 2 keeps the full selector for shared goals.
+    localparam bit AesOnly = (COVER_MODE && COVER_FAMILY == 1) ||
+        ShortPairs || FirstKey || InteriorKey || LongPair || NoDest,
     localparam int BypW = (VLEN == 128) ? 128 : 256
 ) (
     input logic clk,
@@ -100,11 +107,19 @@ module vec_crypto_bypass_formal #(
   logic [4:0] saved;
   if (COVER_MODE) always @(posedge clk) if (cycle == 0) saved <= held_gap;
   wire [4:0] choice = cycle == 0 ? held_gap : saved;
-  // All eight AES examples, including the interior broadcast key, fit
-  // in three selector bits. Keep the full selector for the shared LMUL
-  // and different-lane checks in the second task.
+  // VLEN 256 checks four short pairs together. The long pair, each
+  // broadcast key and the non-destructive write use one example each.
+  // Keep the full selector for the shared LMUL and lane checks.
+  localparam logic [3:0][4:0] ShortExamples = {5'd26, 5'd25, 5'd16, 5'd5};
+  localparam logic [4:0] LongExample = 5'd4;
+  localparam logic [4:0] FirstExample = 5'd6;
+  localparam logic [4:0] NoDestExample = 5'd14;
+  localparam logic [4:0] InteriorExample = 5'd27;
   localparam logic [7:0][4:0] AesExamples = {5'd27, 5'd26, 5'd25, 5'd16, 5'd14, 5'd6, 5'd5, 5'd4};
-  wire [4:0] example = AesOnly ? AesExamples[choice[2:0]] : choice;
+  wire [4:0] example = ShortPairs ? ShortExamples[choice[1:0]] :
+      LongPair ? LongExample : FirstKey ? FirstExample :
+      NoDest ? NoDestExample : InteriorKey ? InteriorExample :
+      AesOnly ? AesExamples[choice[2:0]] : choice;
   wire [2:0] kind = !COVER_MODE ? held_kind :
       (example <= 3 || example == 17 || example == 18) ? 3'd1 :
       (example <= 5 || example == 16 || example == 25 || example == 26) ? 3'd0 :
@@ -867,16 +882,18 @@ module vec_crypto_bypass_formal #(
         cover (carry && !high && reverse && we);
         for (int ml = 0; ml < 4; ml++) cover (issued == 2 && we && lmul == ml);
       end
-      if (!OtherOnly) begin
+      if (AllAes || LongPair) begin
         cover (kind == 0 && issued == 2 && we && separation >= 10);
       end
       if (!AesOnly) begin
         if (VLEN > 256) cover (kind == 1 && read && bitpos != 0 && dest == 16);
         if (VLEN == 128) cover (upper && sha && we && wa[0]);
       end
-      if (!OtherOnly) begin
+      if (AllAes || FirstKey) begin
         cover (broadcast && issued == 2 && we);
         cover (key_hazard && issued == 2 && we && wa == 24);
+      end
+      if (AllAes || InteriorKey) begin
         c_interior : cover (key_hazard && key_off != 0 && issued == 2 && we && wa == 24);
       end
       if (VLEN > 256 && read && !wide && we && wa == dest && dut.write_q.lane != dut.lane) begin
@@ -888,7 +905,7 @@ module vec_crypto_bypass_formal #(
         cover (sha256 && issued == 2 && we);
         cover (kind == 1 && issued == 2 && we);
       end
-      if (!OtherOnly) begin
+      if (AllAes || ShortPairs) begin
         cover (kind == 0 && viq.crypto_left_q[0] == 5 && !viq.crypto_conflict[0]);
         cover (kind == 0 && issued == 2 && dut.launch && separation == 2 &&
                dut.aes_now_q[1][0][0] && dut.aes_now_q[1][2][0] && dut.select_q[2][0][7]);
@@ -899,7 +916,7 @@ module vec_crypto_bypass_formal #(
         cover (kind == 1 && viq.crypto_left_q[0] == 6 && viq.crypto_conflict[0]);
         cover (sha256 && viq.crypto_left_q[0] == 6 && viq.crypto_conflict[0]);
       end
-      if (!OtherOnly) begin
+      if (AllAes || ShortPairs) begin
         cover (kind == 0 && issued == 2 && dut.launch && dut.bypass_q[1][0][4] && separation == 4);
         cover (kind == 0 && issued == 2 && dut.launch && dut.bypass_q[1][2][4] && separation == 4);
         cover (kind == 0 && issued == 2 && dut.launch && dut.bypass_q[1][0][3] && separation == 5);
@@ -913,7 +930,7 @@ module vec_crypto_bypass_formal #(
           cover (split && issued == 2 && dut.launch && dut.bypass_q[1][0][0] && separation == 10);
         end
       end
-      if (!OtherOnly) begin
+      if (AllAes || NoDest) begin
         cover (kind == 5 && issued == 2 && we && separation == 2);
       end
       if (!AesOnly) begin

@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_crypto_bypass_v256_nondest_cover]": {
+    "seconds": 271.607,
+    "source": "local-vector-bypass-256",
+    "memory_peak_bytes": 3755552768
+  }
+}

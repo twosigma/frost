@@ -5787,14 +5787,20 @@ and keep BTOR witnesses without generating VCD waveforms. The runner limits
 concurrent replays to two. Only the safety and three-command WAW runs
 substitute product payloads.
 
-At VLEN 128 and 512 the AES task selects the eight AES examples and
-checks 11 goals, including both broadcast key positions. The other
-task keeps the full selector for the shared goals. It checks 42 goals
-at VLEN 128 and 52 at VLEN 512, including GHASH, both SHA widths,
-carry-less multiplication and all four LMUL values. The 128-bit check
-includes an upper-half write and the 512-bit check includes writes to
-a different lane. VLEN 256 keeps one combined task. All these covers
-run to the same depth of 100 frames.
+The AES examples check eleven goals at each width. VLEN 128 and 512
+use one AES task. VLEN 256 checks six goals on the four short pairs
+in `v256_aes_cover`. Two goals check the first broadcast key in
+`v256_key_cover`. The long pair and non-destructive write have one
+goal each in `v256_long_cover` and `v256_nondest_cover`. Only example
+27 selects the second register for a broadcast. The interior key goal
+runs on this example in `v256_interior_cover`.
+
+The general task keeps the full selector for shared goals. It checks
+42 goals at VLEN 128, 48 at VLEN 256 and 52 at VLEN 512, including
+GHASH, both SHA widths, carry-less multiplication and all four LMUL
+values. The 128-bit check includes an upper-half write and the 512-bit
+check includes writes to a different lane. All these cover tasks run
+to a depth of 100 frames.
 Run `v512_aes_cover` locally. Its measured 15.94 GB peak leaves too
 little memory for other processes on a hosted worker.
 
@@ -5811,7 +5817,12 @@ up to whole minutes.
 | `v256_waw_bmc` | 459.377 | 2,400 |
 | `v128_cover` | 1,657.020 | 4,020 |
 | `v128_aes_cover` | 2,129.813 | 5,160 |
-| `v256_cover` | 2,988.594 | 7,260 |
+| `v256_cover` | 1,839.645 | 4,500 |
+| `v256_aes_cover` | 321.539 | 780 |
+| `v256_key_cover` | 1,608.910 | 3,900 |
+| `v256_long_cover` | 386.884 | 960 |
+| `v256_nondest_cover` | 271.607 | 660 |
+| `v256_interior_cover` | 1,437.610 | 3,480 |
 | `v512_cover` | 2,593.505 | 6,300 |
 | `v512_aes_cover` | 5,887.976 | 14,280 |
 
