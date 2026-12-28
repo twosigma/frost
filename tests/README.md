@@ -10154,15 +10154,34 @@ It uses the supported compute shape, e32 with λ = 1. The number of rows
 is VLEN/32. Each register group from LMUL 1 through 8 supplies full,
 partial and empty column counts. The scalar reference checks int4, int8
 and int16 with both signs of each operand, and BF16 products with exactly
-representable sums. Readback covers all 32 registers. An illegal nonzero
-`vstart` must trap at the multiply and preserve the data. Each case runs
-again with a machine timer armed, and each operation must take at least
-one interrupt within the register-load, multiply and store sequence.
-The simulations run the program from cached DDR. From BRAM the register
-groups move one byte at a time, and one run at VLEN 256 needs 10.5 million
-cycles instead of 1.6 million.
-The [FPGA runner](../fpga/README.md) selects the available groups
-and runs the separate tile test on images with the memory extension.
+representable sums. Readback covers all 32 registers. An illegal nonzero `vstart` must trap at the multiply and preserve the
+data. FROST rejects the four unsupported opcodes and five reserved or
+unsupported `vm=0` encodings, which include microscaling forms. The test
+also requires FROST to report the instruction in `mtval` and trap BF16
+operations for reserved `frm` values, alongside `mstatus.VS`/`FS` Off,
+non-BF16 `altfmt`, `vd` misalignment and overlap, `vl % LMUL != 0`, and
+non-e32, fractional or `vill` settings. The BF16 cases check `FS`, a
+signaling NaN in an inactive column, zero signs, round-to-odd
+intermediates and ties under five rounding modes, including identical
+inputs at both `bs=0` and `bs=1`. They read `NV`, `OF|NX` (`5`), `UF|NX`
+(`3`) and `NX`, verify sticky flag preservation, check the saturated
+overflow result, and read zero after an adjacent clear. They also test
+adjacent `fflags` and independent adjacent `mstatus` reads after a
+multiply, and check that an in-flight multiply keeps its old rounding
+mode when followed by a change to round toward positive infinity while
+the new mode reads back `3` and governs the next multiply. A timer
+interrupt must occur strictly between the first and last multiply. The
+handler saves the vector state, clears `bs` and both `altfmt` bits,
+selects the maximum length for e32,m8 and overwrites all 32 registers
+with four `vmv.v.x` instructions. The test checks restoration of all 32
+registers, `vl`, `vtype`, `vstart`, `fcsr` and `vcsr`, including a
+separate interrupt with nonzero `vstart`. Each opcode must take at least
+one interrupt within the load, multiply and store sequence across the
+sweep. The simulations run the program from cached DDR. Before these
+additions one VLEN 256 run took 10.5 million cycles from BRAM and 1.6
+million from DDR. The [FPGA runner](../fpga/README.md) selects the
+available groups and runs the separate tile test on images with the
+memory extension.
 
 Use `vec_head_mmu_zvvm_tile_v128` or `_v256` for the address and register
 walk, `vec_unit_memorder_zvvm_tile_v128` or `_v256` for dependencies and

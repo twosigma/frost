@@ -39,6 +39,7 @@ from fpga.common.zvvm import (  # noqa: E402
     VILL,
     ZVVM_STATE_APPS,
     Profile,
+    check_app_profile,
     elaboration_oracle,
     native_defines,
     native_firmware,
@@ -1133,6 +1134,14 @@ def test_native_firmware_uses_the_model_configuration() -> None:
     scalar = {args: flags + " -GVECTOR_ADVERTISE=0 -GVECTOR=0"}
     assert not native_firmware("vec_smoke", scalar)
     assert "FROST_VECTOR_ZVVM" not in scalar.get("EXTRA_CFLAGS", "")
+    # vec_matrix_test requires at least one compute group (integer or BF16).
+    no_compute = {args: flags + " -DFROST_VECTOR_ZVVM_INT=0 -DFROST_VECTOR_ZVVM_BF16=0"}
+    with pytest.raises(ValueError, match="vec_matrix_test requires"):
+        native_firmware("vec_matrix_test", no_compute)
+    with pytest.raises(ValueError, match="vec_matrix_test requires"):
+        check_app_profile("vec_matrix_test", Profile(state=True, tile=True))
+    check_app_profile("vec_matrix_test", Profile(integer=True))
+    check_app_profile("vec_matrix_test", Profile(bf16=True))
 
 
 def _run_cpu_ooo_zvvm_lint(work_dir: Path, flags: tuple[str, ...]) -> tuple[int, str]:
