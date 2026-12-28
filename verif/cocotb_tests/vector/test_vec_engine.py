@@ -198,6 +198,11 @@ class Model:
                 self.set_elem(vd, i, sew, v)
 
 
+def memory_writer_rows(dut: Any) -> tuple[int, ...]:
+    """Read one storage copy of the VRF's memory-side writer."""
+    return tuple(int(row.value) for row in dut.u_vrf.gen_w[1].gen_r[0].mem)
+
+
 @cocotb.test()
 async def test_vec_engine_integer(dut: Any) -> None:
     """Require idle before issue and within 500 clocks, then compare all registers."""

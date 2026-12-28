@@ -29,6 +29,7 @@ from .test_vec_engine import (
     Model,
     signed,
     check_reads,
+    memory_writer_rows,
     start_clock_in_reset,
 )
 
@@ -428,19 +429,21 @@ def execute(
 
 async def reset_engine(dut: Any, cycles: int = 3) -> None:
     """Hold reset through the requested rising edges before issuing work."""
-    start_clock_in_reset(dut, 10)
-    dut.i_valid.value = dut.i_xw_en.value = 0
+    start_clock_in_reset(dut, 10, i_rst=1, i_xw_en=0)
+    dut.i_valid.value = 0
     await ClockCycles(dut.i_clk, cycles)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
 
 
-# Engine reset leaves the VRF intact. Run before any test loads registers.
+# Run before other cases load register values through the memory-side port.
 @cocotb.test(stage=-1)
 async def first_mask_logic(dut: Any) -> None:
     """Check mask operations whose result is constant for equal sources."""
     vlen = len(dut.i_xw_data)
+    power_up_rows = memory_writer_rows(dut)
     await reset_engine(dut)
+    assert memory_writer_rows(dut) == power_up_rows, "memory-side write during startup"
     dut.i_vstart.value = 0
     # Use a fresh source each time. Only the active byte of vmset is defined.
     for name, f6, vd, vs, ones in (
