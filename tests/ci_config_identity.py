@@ -126,6 +126,7 @@ CORE_NON_RTL_FILES: tuple[str, ...] = (
     "verif/ddr_timing.py",
     "verif/verification_types.py",
     "fpga/common/bf16.py",
+    "fpga/common/zvvm.py",
     "fpga/debug/openocd_bscan_common.cfg",
     "fpga/debug/openocd_sim.cfg",
     "fpga/flash/make_flash_image.py",
