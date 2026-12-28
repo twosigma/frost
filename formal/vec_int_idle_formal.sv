@@ -153,6 +153,8 @@ module vec_int_idle_formal #(
         assert (red_stages_q inside {[MinStages:6]} && (final_read_q & red_window) != '0 &&
                 (product_tags & ((final_read_q << (7 - red_stages_q)) - 9'd1)) == '0);
       end
+      // The idle output has its own register, prepared one step ahead.
+      p_decode : assert (o_idle == (idle && !o_we));
       p_quiet : assert (!quiet_q || o_idle);
       p_offer : assert (!(o_finishing || o_stream_ready) || !o_idle);
       c_replace : cover (i_valid && o_stream_ready && !o_finishing && reduction_wait);

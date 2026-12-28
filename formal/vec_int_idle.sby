@@ -35,7 +35,7 @@ prep -top vec_int_exec -flatten
 opt -keepdc -purge
 memory_map -keepdc
 opt -keepdc -purge
-select -assert-count 27 t:$check r:FLAVOR=assert %i
+select -assert-count 28 t:$check r:FLAVOR=assert %i
 select -assert-count 2 t:$check r:FLAVOR=assume %i
 select -assert-count 4 t:$check r:FLAVOR=cover %i
 
