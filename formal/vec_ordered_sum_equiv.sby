@@ -41,11 +41,11 @@ bmc: smtbmc --nopresat boolector
 cover: smtbmc boolector
 
 [script]
-request: read_slang --single-unit --top vec_ordered_sum_equiv_formal -GKIND=0 -DSYNTHESIS fp_pipe_lzc.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv gold_vec_ordered_sum.sv vec_ordered_sum_equiv_formal.sv
-add16: read_slang --single-unit --top vec_ordered_sum_equiv_formal -GKIND=3 -DSYNTHESIS fp_pipe_lzc.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv gold_vec_ordered_sum.sv vec_ordered_sum_equiv_formal.sv
-add32: read_slang --single-unit --top vec_ordered_sum_equiv_formal -GKIND=1 -DSYNTHESIS fp_pipe_lzc.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv gold_vec_ordered_sum.sv vec_ordered_sum_equiv_formal.sv
-add64: read_slang --single-unit --top vec_ordered_sum_equiv_formal -GKIND=2 -DSYNTHESIS fp_pipe_lzc.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv gold_vec_ordered_sum.sv vec_ordered_sum_equiv_formal.sv
-fp16_pipe: read_slang --single-unit --top vec_ordered_sum_equiv_formal -GKIND=4 -DSYNTHESIS fp_pipe_lzc.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv gold_vec_ordered_sum.sv vec_ordered_sum_equiv_formal.sv
+request: read_slang --single-unit --top vec_ordered_sum_equiv_formal -GKIND=0 -DSYNTHESIS fp_pipe_lzc.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv gold_vec_ordered_add.sv gold_vec_ordered_sum.sv vec_ordered_sum_equiv_formal.sv
+add16: read_slang --single-unit --top vec_ordered_sum_equiv_formal -GKIND=3 -DSYNTHESIS fp_pipe_lzc.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv gold_vec_ordered_add.sv gold_vec_ordered_sum.sv vec_ordered_sum_equiv_formal.sv
+add32: read_slang --single-unit --top vec_ordered_sum_equiv_formal -GKIND=1 -DSYNTHESIS fp_pipe_lzc.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv gold_vec_ordered_add.sv gold_vec_ordered_sum.sv vec_ordered_sum_equiv_formal.sv
+add64: read_slang --single-unit --top vec_ordered_sum_equiv_formal -GKIND=2 -DSYNTHESIS fp_pipe_lzc.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv gold_vec_ordered_add.sv gold_vec_ordered_sum.sv vec_ordered_sum_equiv_formal.sv
+fp16_pipe: read_slang --single-unit --top vec_ordered_sum_equiv_formal -GKIND=4 -DSYNTHESIS fp_pipe_lzc.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv gold_vec_ordered_add.sv gold_vec_ordered_sum.sv vec_ordered_sum_equiv_formal.sv
 hierarchy -top vec_ordered_sum_equiv_formal
 script free_undefined.ys
 # The request runs compare the adders' launches and share their results.
@@ -73,6 +73,7 @@ cover: select -assert-min 1 t:$check r:FLAVOR=cover %i
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f_widen.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
+gold_vec_ordered_add.sv
 gold_vec_ordered_sum.sv
 vec_ordered_sum_equiv_formal.sv
 free_undefined.ys

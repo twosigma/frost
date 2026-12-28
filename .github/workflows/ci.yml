@@ -2588,6 +2588,21 @@ jobs:
             pytest_filter: >-
               test_formal[coherence_l1d_coh_l1d_multi_prefetch_cover]
               or test_formal[coherence_l1d_coh_l1d_stream_free_bmc]
+          - shard: Vector and floating-point 5
+            memory_index: 78
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[vec_fp_sum_
+              or test_formal[bf16_owners_v256_
+              or test_formal[vec_ordered_add_
+              or test_formal[zvvm_int_equiv_
+              or test_formal[zvvm_bf16_equiv_
+              or test_formal[zvvm_off_equiv_
+              or test_formal[vec_fp_roll_csr_prove]
+              or test_formal[vec_fp_lane_caller_
+              or test_formal[vec_fp_lane_dead_ff_equiv_int_
           - shard: Coherence L1D 7
             memory_index: 6
             workers: 2
@@ -2987,32 +3002,6 @@ jobs:
               test_formal[coherence_l1d_coh_l1d_multi_acquire_bmc]
               or test_formal[coherence_l1d_grant_line_hit_cover]
               or test_formal[coherence_l1d_coh_l1d_multi_data2_bmc]
-          - shard: Core and vector serial 6
-            memory_index: 72
-            workers: 3
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_admission_rejects_planted_bug[retired_flush]
-              or test_formal[fp_leaf_ieee_equiv_scalar64_bmc]
-              or test_formal[load_queue_bmc]
-              or test_formal[load_queue_bmc_probe_launch]
-              or test_formal[vec_vmu_ctx_route_v512_bmc]
-              or test_vec_vmu_fwd_rejects_planted_bug[exemption_drops_load_report]
-              or test_formal[cache_flash_valid_
-              or test_formal[cache_way_choice_
-              or test_formal[pd_
-              or test_formal[vec_hold_
-              or test_formal[vec_ordered_add_
-              or test_formal[vec_fp_lane_dead_ff_equiv_specialized_
-              or test_formal[vec_fp_lane_dead_ff_equiv_general_cover]
-              or test_formal[fp_leaf_ieee_equiv_sqrt64_
-              or test_formal[vec_fp_memory_256_
-              or test_formal[vec_restart_queue_
-              or test_formal[vec_fp_roll_unit_lanes2_zero_bmc]
-              or test_formal[vec_fp_pair_lanes2_accumulate_bmc]
-              or test_formal[vec_fp_cut_lanes2_general_bmc]
-              or test_formal[vec_fp_roll_csr_lanes2_prove]
           - shard: Coherence system serial 13
             memory_index: 62
             workers: 2
@@ -3135,20 +3124,6 @@ jobs:
               or test_formal[stimecmp_
               or test_formal[tlb_
               or test_formal[vec_head_mmu_stride_
-          - shard: Vector and floating-point 5
-            memory_index: 78
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[vec_fp_sum_
-              or test_formal[bf16_owners_v256_
-              or test_formal[zvvm_int_equiv_
-              or test_formal[zvvm_bf16_equiv_
-              or test_formal[zvvm_off_equiv_
-              or test_formal[vec_fp_roll_csr_prove]
-              or test_formal[vec_fp_lane_caller_
-              or test_formal[vec_fp_lane_dead_ff_equiv_int_
           - shard: Load and store queues serial 1
             memory_index: 76
             workers: 1
@@ -3314,6 +3289,31 @@ jobs:
               or test_formal[vec_unit_prepare_store_walk_uncached_bmc]
               or test_formal[vec_scalar_
               or test_formal[rs_payload_twin_bmc_operands]
+          - shard: Core and vector serial 6
+            memory_index: 72
+            workers: 3
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_admission_rejects_planted_bug[retired_flush]
+              or test_formal[fp_leaf_ieee_equiv_scalar64_bmc]
+              or test_formal[load_queue_bmc]
+              or test_formal[load_queue_bmc_probe_launch]
+              or test_formal[vec_vmu_ctx_route_v512_bmc]
+              or test_vec_vmu_fwd_rejects_planted_bug[exemption_drops_load_report]
+              or test_formal[cache_flash_valid_
+              or test_formal[cache_way_choice_
+              or test_formal[pd_
+              or test_formal[vec_hold_
+              or test_formal[vec_fp_lane_dead_ff_equiv_specialized_
+              or test_formal[vec_fp_lane_dead_ff_equiv_general_cover]
+              or test_formal[fp_leaf_ieee_equiv_sqrt64_
+              or test_formal[vec_fp_memory_256_
+              or test_formal[vec_restart_queue_
+              or test_formal[vec_fp_roll_unit_lanes2_zero_bmc]
+              or test_formal[vec_fp_pair_lanes2_accumulate_bmc]
+              or test_formal[vec_fp_cut_lanes2_general_bmc]
+              or test_formal[vec_fp_roll_csr_lanes2_prove]
           - shard: Coherence system serial 11
             memory_index: 60
             workers: 3

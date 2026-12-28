@@ -750,8 +750,8 @@ async def measure(
         if first.red and b.sum_unit:
             # Beat zero transfers at +4. The adder accepts the first
             # element one clock later. vec_ordered_sum feeds back after
-            # three, four or five clocks for H, S and D respectively.
-            gap = {16: 3, 32: 4, 64: 5}[op.sew]
+            # three clocks for H and four clocks for S or D.
+            gap = {16: 3, 32: 4, 64: 4}[op.sew]
             expected = [5 + gap * i for i in range(op.vl)]
         elif first.red:
             gap, extra = (20, 4) if op.sew == 16 else (4, 7)

@@ -550,11 +550,8 @@ async def two_element_widening_sums(
             assert len(launch_cycles) == 2, f"{name}/{sew}: {launch_cycles}"
             if has_sum_unit(dut):
                 if name == "wredosum":
-                    # Two cycles to widen, four or five to add, one to relaunch.
-                    assert (
-                        launch_cycles[1] - launch_cycles[0]
-                        == 2 + (4 if sew == 16 else 5) + 1
-                    )
+                    # Two cycles to widen, four to add, one to relaunch.
+                    assert launch_cycles[1] - launch_cycles[0] == 2 + 4 + 1
                 else:
                     # Unordered widening pipelines u_widen and launches same-width adds.
                     assert launch_cycles[1] - launch_cycles[0] == (
@@ -850,7 +847,7 @@ async def floating_point_families(dut: Any) -> None:
             # active takes one clock, so after a long run of them the next active
             # element can come late. The queue is then empty, and a new register
             # adds its read time.
-            interval = 3 if sew == 16 else 4 if sew == 32 else 5
+            interval = 3 if sew == 16 else 4
             for k in range(1, len(added)):
                 gap = ordered_launch_cycles[k] - ordered_launch_cycles[k - 1]
                 skipped = max(added[k] // lanes - added[k - 1] // lanes - 1, 0)
@@ -867,7 +864,7 @@ async def floating_point_families(dut: Any) -> None:
             and sew in (16, 32, 64)
             and vl > 1
         ):
-            interval = 3 if sew == 16 else 4 if sew == 32 else 5
+            interval = 3 if sew == 16 else 4
             for k in range(1, vl):
                 gap = ordered_launch_cycles[k] - ordered_launch_cycles[k - 1]
                 if k % (vlen // sew):

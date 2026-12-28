@@ -440,7 +440,8 @@ The service model uses nine clocks for a native FMA, eleven for
 a widening FMA, eight for float to integer, ten for integer to float
 and four or eleven for widening or narrowing float conversions.
 The real-lane check compares the FMA delays with the same model.
-The ordered adder uses three, four or five clocks plus two for widening.
+The ordered adder uses three clocks for FP16 and four for FP32 and FP64.
+Widening takes two additional clocks.
 In the separate sum unit's absence, the 128-term FP16 witness uses the
 ordered adder. It starts at clock 10, adds seven clocks at each of
 seven register boundaries and writes at clock 445. BTORMC checks both
@@ -606,6 +607,9 @@ and cover mode.
 
 The executor inductions of `vec_fp_release` assume only that a request is
 valid while the executor is ready. The executor BMC uses 16 frames.
+The executor checks that the sum unit gets the adder output unchanged
+except for unordered FP64, where valid, data and flags must match the
+previous cycle. The adder output is arbitrary in these checks.
 The bounded memory tasks use registers
 `v8` to `v11` at VLEN 128 with both early loads and the separate sum unit.
 They use the real issue queue, memory unit and FP reservation contexts
@@ -4482,7 +4486,7 @@ Debug entry and synchronous exceptions have separate take rules.
 | `cdb_arbiter` | The two-lane grant tree equals a reference priority scan. Grants are one-hot per lane, disjoint, at most two, and only to valid requesters, and a kill clears both CDB valid bits and the visible grants. Assumes the ALU value-source rule: a live value belongs to a valid completion and equals its value, and otherwise the fallback value does |
 | `divider` | Results equal RISC-V division and remainder at 8 bits, including signed, unsigned, divide by zero, full-width and word overflow, power-of-two divisors, single-entry memo reuse and W forms (`bmc_width8`). At 64 bits, `prove_width64` proves setup, fast-path, power-of-two and recurrence control, held completion and cancellation, unbounded. Arithmetic values and a global latency bound at 64 bits are outside that proof. See below |
 | `divider_reach` | At 64 bits, check the radix-16 digit identity, registered multiples, alignment preload, power-of-two shift and remainder bounds with reset free after startup. The depth-40 cover reaches all 21 goals, including maximum length, short quotients, full-width and word overflow, division by zero, unit and equal magnitudes, powers of two, memo hits, negative words, remainders, kills, held completion and restart. |
-| `vec_ordered_add` | FP32/FP64 results, all five flags and the delayed valid schedule equal the reference `vec_fma` add operation at depth 20 (`add32_bmc`, `add64_bmc`). Every operand bit, all five legal rounding modes, input-valid gaps and reset are symbolic; neither arithmetic datapath is abstracted. Only the first reset is forced. `add32_cover` and `add64_cover` reach a result, NV, OF and negative zero under the same environment. The four/five-register result is delayed to match the fifteen-register reference. This checks a bounded pipeline history, not an unbounded induction result. |
+| `vec_ordered_add` | FP32/FP64 results, all five flags and the delayed valid schedule equal the reference `vec_fma` add operation at depth 20 (`add32_bmc`, `add64_bmc`). Every operand bit, all five legal rounding modes, input-valid gaps and reset are symbolic; neither arithmetic datapath is abstracted. Only the first reset is forced. `add32_cover` and `add64_cover` reach a result, NV, OF and negative zero under the same environment. The four-register result is delayed to match the fifteen-register reference. This checks a bounded pipeline history, not an unbounded induction result. |
 | `fp_shim` | Busy exactly while the engine holds an operation, results only while busy and with the tag of the latest operation, a kill frees the engine on the next cycle, and no later result for an operation a flush squashed (a result in the flush cycle itself is the CDB adapter's to drop). `bmc`/`cover` and `bmc_launch_squash`/`cover_launch_squash` abstract the engine with arbitrary latency, results and flags; `real_bmc` and `real_cover` use the production `fp_engine` with `LAUNCH_SQUASH=1` and `PIPELINE=0`. The separate `fp_div_unit` is enabled in `fp_shim_pipe`. Assumes FP_RS issues only while the shim is not busy |
 | `fp_shim_pipe` | FMA tracker, 2-stage fast-FP tracker, 8-entry write-port fast skid FIFO, and shared 16-entry result FIFO control by induction (`prove`) and a depth-32 cover. The unbounded `real_prove` checks all 52 assertions by induction with the production `fp_engine` and `fp_div_unit`. The `real_cover` task checks 25 goals with the same engines at depth 16. All four tasks use delayed launch squash and model the FMA and fast pipeline results and flags as arbitrary. A forward wake names the next FMA tail tag or, when no FMA offer is active and the fast skid FIFO stays empty through this edge, the next direct-path fast-pipe tail tag (`p_wake_then_tail` proves `fwd_from_fast_q`, tail tag, and direct FIFO entry for surviving fast offers). A squashed tag cannot complete or wake before reuse, a live tag completes at most once, fast skid occupancy stays at most 5 (`PipeDepth - FastDepth`, proved inductively via `fast_skid_count + sum(trk_valid[2..6]) <= 5`), and total occupancy stays within 16. Assumes a free engine, a pipeline credit and a fresh live tag for their respective issues, and the station's bubble after a squashed engine launch. |
 | `fp_shim_fast_pipe_equiv` | Exhaustive depth-6 BMC (`bmc`) with zero assumptions and matching reachability witnesses (`cover`) comparing `fp_shim`'s inlined 2-stage fast scalar FP pipeline (`PIPELINE=1`) bit-for-bit against `fp_engine` across all 36 fast opcodes (`FSGNJ/N/X`, `FMIN/FMAX/FMINM/FMAXM`, `FEQ/FLT/FLE/FLTQ/FLEQ`, `FCLASS`, `FMV.X.*`, `FMV.*.X`, `FLI.*`, `VARITH_F`), half/single/double precision, arbitrary 64-bit operands (including NaN-boxing, sNaN/qNaN, and signed zeros), all 32 FLI indices, and all rounding modes, checking stage-1 forward wake tag, stage-2 `o_fwd_value` and tail outputs, and end-to-end `o_pipe_complete` while proving `o_fu_busy` stays low. |
@@ -6369,6 +6373,8 @@ into `vec_f2f_widen` beside stage 0 and return seven cycles earlier than the
 frozen reference. The lane checks align these skewed results and flags
 on the accepted domain described above. `vec_ordered_sum_equiv` checks
 one request over 16 frames, with held inputs during widening.
+The reference uses the original five-register FP64 adder. The comparison saves the earlier result and flags,
+including any invalid exception raised during conversion.
 
 `fp16_fma_fold_equiv` has five parts. `half` follows one FP16 operation of any
 kind, rounding mode and operands through both units. It replaces the significand

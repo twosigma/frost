@@ -59,6 +59,10 @@ The [baseline](baseline.json) retains the 53 original workloads and the
 snapshot. The [known-slower list](known_slower.json) gives the current
 exceptions at each VLEN. The list can only shrink against that baseline.
 Remove an exception in the change that makes the vector workload beat scalar.
+At VLEN 256 the four-cycle FP64 ordered adder recovers
+`dot_f64_ord_n64`. In warmed simulation its vector time fell from
+504 cycles to 441 against 487 scalar.
+
 At VLEN 128, starting alignment when a load reply arrives recovers
 `gemv_f32_8x64`. In warmed simulation its vector time fell from 3,601
 cycles to 3,473 against 3,563 scalar. Writing element zero directly

@@ -227,7 +227,26 @@ module vec_fp_release_formal #(
   // Registers enter the operand registers, or v0 the mask register.
   assign reads = (|dut.slice_load) || dut.snap_q;
 
-  // The issuer's contract: a request is valid only while the executor is ready.
+  // The adder response is arbitrary. Check the data, flags and valid
+  // that reach the sum unit from the mode captured by that unit. A
+  // younger producer can have different width and order by this point.
+  wire old_tree = dut.g_sum.u_sum.unordered_q && dut.g_sum.u_sum.o_double;
+  wire [69:0] raw_answer = {dut.add_valid, dut.add_result, dut.add_flags};
+  wire [69:0] sum_answer = {
+    dut.g_sum.u_sum.i_add_valid, dut.g_sum.u_sum.i_add_result, dut.g_sum.u_sum.i_add_flags
+  };
+  always_ff @(posedge clk) begin
+    if (past_valid && !rst) begin
+      p_order : assert (dut.g_tree_delay.align_q == old_tree);
+      p_direct : assert (old_tree || sum_answer == raw_answer);
+      p_tree : assert (!old_tree || sum_answer == $past(raw_answer));
+      c_tree :
+      cover (old_tree && dut.g_sum.u_sum.busy_q && dut.g_sum.u_sum.o_add &&
+             sum_answer[69] && !raw_answer[69] && sum_answer[68:0] != raw_answer[68:0]);
+    end
+  end
+
+  // The issuer may request work only when the executor is ready.
   always_comb if (!rst) a_ready : assume (!valid || ready);
 
   always_ff @(posedge clk) begin

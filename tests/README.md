@@ -4461,8 +4461,9 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself.
-The list contains 22 exceptions (11/6/5). Starting alignment on an
-arriving load reply recovers `gemv_f32_8x64` at VLEN 128. A shorter path
+The list contains 21 exceptions (11/5/5). One fewer cycle per dependent
+FP64 addition recovers `dot_f64_ord_n64` at VLEN 256. Starting
+alignment on an arriving load reply recovers `gemv_f32_8x64` at VLEN 128. A shorter path
 for writing element zero from a scalar recovers `dot_f64_fma_n64` at
 VLEN 256. Starting short aligned loads in the allocation stage recovers `dot_f32_ord_n64` and `dot_f32_fma_n64`
 at VLEN 128 and `dot_i32_vwmacc_n64` at VLEN 256. Enabling early retired
@@ -5218,7 +5219,7 @@ runs all six with coverage.
 | `vec_cfg_unit_v128`, `vec_cfg_unit_v256`, `vec_cfg_unit_v512` | All three vset forms, all 256 low bytes of `vtype`, every reserved bit, all immediate AVLs and every register AVL from zero through twice VLMAX, plus high-bit probes. Check `vill`, type, x0 selection, VLMAX and VL before the CSR file handles `rd=x0`. |
 | `vec_fixed_lane` | All 65,536 byte pairs in each `vxrm` mode for each binary operation at SEW 8, with both carry and borrow settings where applicable. Clips use a double-width source. Wider boundaries include every effective scaling and clipping shift, halfway neighbors, signed limits, multiply saturation and extensions. Check each full result and saturation bit four clocks after launch, including gaps in the stream. |
 | `vec_div_lane` | Signed and unsigned division and remainder at SEW 8 through 64 with extended operands. Check exact variable radix-4, power-of-two, and fast-path latencies, SEW worst-case cycle bounds, 67-bit high-divisor thresholds, mid-flight reset in every state, and immediate reuse. |
-| `vec_ordered_sum` | Alternate native FP16, FP32 and FP64 with FP16-to-FP32 and FP32-to-FP64 sums. Also issue same-width adds on consecutive cycles at each width, checking bubbles and reset with results in flight. Compare every step with SoftFloat in all five rounding modes, including signed zeros, NaNs and ties. Pause between launches, feed back each observed result and check the running OR of the returned flags. Widening requests hold their operands until they return, and same-width ones change them a cycle after launch. The FP executor checks the final hardware flag pulse. |
+| `vec_ordered_sum` | Alternate native FP16, FP32 and FP64 (three, four and four clocks) with FP16-to-FP32 and FP32-to-FP64 sums (six clocks). Also issue same-width adds on consecutive cycles at each width, checking bubbles and reset with results in flight. Compare every step with SoftFloat in all five rounding modes, including signed zeros, NaNs and ties. Pause between launches, feed back each observed result and check the running OR of the returned flags. Widening requests hold their operands until they return, and same-width ones change them a cycle after launch. The FP executor checks the final hardware flag pulse. |
 
 Set `FROST_VECTOR_NEGATIVE_CONTROL=1` on the same command to require a
 deliberate mismatch. The fixtures flip a reserved-type verdict, a saturation
@@ -5595,9 +5596,9 @@ It checks lane and instruction flags, both directions of legal register
 overlap, and preservation of masked and tail elements across six operations.
 
 With the default sum unit, dependent same-width ordered additions start
-three, four or five clocks apart at FP16, FP32 or FP64 when operands are
-ready. Two-element ordered widening sums check seven and eight clocks
-between launches, including two for conversion and one for relaunch.
+three clocks apart at FP16 and four apart at FP32 and FP64 when operands
+are ready. Two-element ordered widening sums check seven clocks between
+launches at both widths, including two for conversion and one for relaunch.
 For unordered sums the reference constructs the tree before examining
 any operand or mask. It derives arrivals from the register read schedule,
 source and destination widths and `vl`, starting with the seed. It evaluates
@@ -8744,8 +8745,8 @@ shard checks require each unit bench to appear once.
 | --- | ---: | ---: | ---: | --- |
 | Unit Tests A | 4 | 77 | 2,426 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
-| Unit Tests C | 4 | 16 | 2,483 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
-| Unit Tests D | 4 | 68 | 2,374 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
+| Unit Tests C | 4 | 16 | 2,504 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
+| Unit Tests D | 4 | 68 | 2,406 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
 | Unit Tests E | 4 | 45 | 3,369 | Includes `dmmu_pa56`, tile and matrix tests |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,410 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |

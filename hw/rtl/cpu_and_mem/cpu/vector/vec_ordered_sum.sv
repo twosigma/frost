@@ -67,7 +67,7 @@ module vec_ordered_sum (
   for (genvar d = 1; d <= 3; d++) begin : g_format
     localparam int DW = 8 << d;
     localparam int DE = d == 1 ? 5 : (d == 2 ? 8 : 11);
-    localparam int Stages = d == 1 ? 3 : (d == 2 ? 4 : 5);
+    localparam int Stages = d == 1 ? 3 : 4;
     logic [DW-1:0] add_result;
     logic [4:0] add_flags;
     vec_ordered_add #(

@@ -49,6 +49,7 @@ ORIGINALS = {
     "vec_ghash_group": "4f340b5a27858aea91114da0f4f07b0c02d8dd39373588a6020250c053d57e62",
     "vec_int_exec": "891a2f22705c97e2f6ab4936b16a1c404e3654b98ed08915e64e215ccb38ac2c",
     "vec_int_lane": "2e6bd624c5ffec73d20a1e301adb179def9588c52dde9d5f52c1db16cc22a7e0",
+    "vec_ordered_add": "fc1019f460b1a119c4daf9b49e852522a3fc972fe850a2a2e3088c84023c477b",
     "vec_ordered_sum": "0138012f5b87b251b9b02e3adef4de3feefb07e71483f55415c5f03316e97c2c",
 }
 

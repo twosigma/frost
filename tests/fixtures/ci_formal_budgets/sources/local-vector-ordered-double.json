@@ -1,0 +1,5 @@
+{
+  "local-vector-ordered-double": {
+    "description": "CPU seconds for each registered task in frost, including setup and children. Memory is the larger of child peak RSS and the sampled process tree RSS when available."
+  }
+}

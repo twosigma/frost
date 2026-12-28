@@ -1,7 +1,5 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_ordered_add_add64_cover]": {
-    "seconds": 18.4,
-    "source": "local-vector-fp-forwarding-retained",
     "memory_peak_bytes": 1030034228,
     "memory_source": "ci-50661477473",
     "observations": [
@@ -16,7 +14,21 @@
       {
         "seconds": 18.4,
         "source": "local-vector-fp-forwarding-retained"
+      },
+      {
+        "seconds": 22.358,
+        "memory_peak_bytes": 142827520,
+        "source": "local-vector-ordered-double",
+        "memory_source": "local-vector-ordered-double"
+      },
+      {
+        "seconds": 18.4,
+        "source": "local-vector-fp-forwarding-retained",
+        "memory_peak_bytes": 1030034228,
+        "memory_source": "ci-50661477473"
       }
-    ]
+    ],
+    "seconds": 23.695,
+    "source": "local-vector-ordered-double"
   }
 }

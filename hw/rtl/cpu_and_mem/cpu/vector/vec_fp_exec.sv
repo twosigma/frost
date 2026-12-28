@@ -1097,6 +1097,32 @@ module vec_fp_exec #(
     assign sum_b = '0;
     assign serial_context = context_q;
   end
+  // Keep the unordered FP64 tree fixed. Every node, even a copy
+  // or a hole, still takes five clocks. The ordered recurrence
+  // uses the fourth clock directly.
+  logic add_valid;
+  logic [63:0] add_result;
+  logic [4:0] add_flags;
+  if (Sum) begin : g_tree_delay
+    logic align_q, valid_q;
+    logic [63:0] result_q;
+    logic [ 4:0] flags_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) align_q <= 1'b0;
+      else if (sum_open) align_q <= dw == 3 && (f6 == 6'h01 || f6 == 6'h31);
+      valid_q  <= !i_rst && add_valid;
+      result_q <= add_result;
+      flags_q  <= add_flags;
+    end
+    assign ordered_valid  = align_q ? valid_q : add_valid;
+    assign ordered_result = align_q ? result_q : add_result;
+    assign ordered_flags  = align_q ? flags_q : add_flags;
+  end else begin : g_no_tree_delay
+    assign ordered_valid  = add_valid;
+    assign ordered_result = add_result;
+    assign ordered_flags  = add_flags;
+  end
+
   vec_ordered_sum u_ordered_sum (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -1106,9 +1132,9 @@ module vec_fp_exec #(
       .i_rm(Sum ? sum_rm : lane_rm_q),
       .i_a(Sum ? sum_a : feedback_q ? ordered_next_a_q : a_q),
       .i_acc(Sum ? sum_b : feedback_active_q ? ordered_result : acc_q),
-      .o_valid(ordered_valid),
-      .o_result(ordered_result),
-      .o_flags(ordered_flags)
+      .o_valid(add_valid),
+      .o_result(add_result),
+      .o_flags(add_flags)
   );
   always_ff @(posedge i_clk) begin
     if (i_rst || accept_instruction) ordered_more_q <= 1'b0;

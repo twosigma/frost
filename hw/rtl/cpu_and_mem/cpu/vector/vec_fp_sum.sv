@@ -110,7 +110,8 @@ module vec_fp_sum #(
   logic b_live_q, acc1_live_q, left_live, node_start, node_return;
   logic [63:0] node_result;
 
-  // A copy or empty node occupies the same 3/4/5 clocks as an H/S/D add.
+  // Keep each unordered H/S/D node for 3/4/5 clocks, even an empty
+  // node or copy. The executor delays an unordered D add by one clock.
   // Select the delay before the last register, outside the feedback mux.
   typedef struct packed {
     logic valid;
