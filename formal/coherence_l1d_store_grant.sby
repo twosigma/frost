@@ -1,0 +1,61 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 4
+prove: timeout 180
+cover: mode cover
+cover: depth 20
+cover: timeout 240
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --top coherence_l1d_store_grant --single-unit -DSYNTHESIS cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d_page_filter.sv coherence_l1d.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_l1d_store_grant.sv
+hierarchy -top coherence_l1d_store_grant
+script free_undefined.ys
+prep -flatten -top coherence_l1d_store_grant
+select -assert-none t:$assume
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-count 1 t:$check r:FLAVOR=assert %i
+select -assert-count 1 t:$check r:FLAVOR=assert %i c:p_store_grant_perm_exact %i
+select -assert-count 4 t:$check r:FLAVOR=cover %i
+select -assert-count 1 t:$check r:FLAVOR=cover %i c:c_closed_by_read_turn %i
+select -assert-count 1 t:$check r:FLAVOR=cover %i c:c_closed_by_demand_hold %i
+select -assert-count 1 t:$check r:FLAVOR=cover %i c:c_closed_by_both %i
+select -assert-count 1 t:$check r:FLAVOR=cover %i c:c_reopen_after_close %i
+prove: chformal -cover -remove
+setattr -unset keep
+opt_clean -purge
+memory_map -keepdc
+opt -keepdc
+setundef -anyseq
+opt_clean
+check -assert
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+free_undefined.ys
+coherence_l1d_store_grant.sv

@@ -3499,6 +3499,28 @@ jobs:
               or test_formal[coherence_l1d_tail_
               or test_formal[vec_pair_bf16_
               or test_formal[coherence_l1d_coh_l1d_stream_store_prove]
+          - shard: Coherence L1D 12
+            memory_index: 11
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: >-
+              test_coherence_l1d_lemma_mutations
+              or test_coherence_l1d_path_mutations
+              or test_formal[coherence_l1d_coh_l1d_store_payload_bmc]
+              or test_formal[coherence_l1d_coh_l1d_stream_bmc]
+              or test_formal[coherence_l1d_coh_l1d_withdraw_zero_stores_bmc]
+              or test_formal[coherence_l1d_link_s3_writeback_prove]
+              or test_formal[coherence_l1d_local_
+              or test_formal[coherence_l1d_lookup_
+              or test_formal[coherence_l1d_overlap_
+              or test_formal[coherence_l1d_progress_
+              or test_formal[coherence_l1d_put_
+              or test_formal[coherence_l1d_return_
+              or test_formal[coherence_l1d_sc_
+              or test_formal[coherence_l1d_store_grant_
+              or test_formal[coherence_l1d_zero_
+              or test_l1d_progress_rejects_planted_bug[lookahead_turn]
           - shard: Load and store queues 1
             memory_index: 24
             workers: 3
@@ -3520,27 +3542,6 @@ jobs:
               or test_formal[load_queue_prove_port1_amo]
               or test_formal[store_wbuf_bmc_deep]
               or test_formal[vec_fp_mem_overlap_queue_bmc]
-          - shard: Coherence L1D 12
-            memory_index: 11
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: >-
-              test_coherence_l1d_lemma_mutations
-              or test_coherence_l1d_path_mutations
-              or test_formal[coherence_l1d_coh_l1d_store_payload_bmc]
-              or test_formal[coherence_l1d_coh_l1d_stream_bmc]
-              or test_formal[coherence_l1d_coh_l1d_withdraw_zero_stores_bmc]
-              or test_formal[coherence_l1d_link_s3_writeback_prove]
-              or test_formal[coherence_l1d_local_
-              or test_formal[coherence_l1d_lookup_
-              or test_formal[coherence_l1d_overlap_
-              or test_formal[coherence_l1d_progress_
-              or test_formal[coherence_l1d_put_
-              or test_formal[coherence_l1d_return_
-              or test_formal[coherence_l1d_sc_
-              or test_formal[coherence_l1d_zero_
-              or test_l1d_progress_rejects_planted_bug[lookahead_turn]
           - shard: Coherence L1D serial 12
             memory_index: 45
             workers: 2
