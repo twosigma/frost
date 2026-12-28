@@ -734,8 +734,8 @@ not install.
 
 IF pairs two instructions only when all of these hold:
 
-- Slot 1 can be a conditional branch when the fetch path is sequential
-  and slot 2 is not control flow. Jumps always end a bundle.
+- A control transfer in slot 1 can pair only with a non-control instruction
+  on the selected path, under the rules below.
 - Slot 1 is not a native SYSTEM, MISC-MEM, or AMO instruction (CSR accesses,
   ECALL, EBREAK, xRET, WFI, SFENCE.VMA, FENCE, FENCE.I, and atomics including
   LR/SC). The Zimop may-be-operations (SYSTEM with funct3 100) are the
@@ -756,15 +756,26 @@ IF pairs two instructions only when all of these hold:
   deferred and emitted alone as slot 1 on the next cycle so the fault attaches
   to the right PC).
 
-With `riscv_pkg::PairBranchFallthrough` enabled (the default), IF checks
-the stored conditional-branch bit when assembling parcels. The queue
-distinguishes control flow from eligible non-control starts. Only the
-latter may follow a branch, including on an empty or partial bypass.
-A fast taken prediction at the branch position keeps the branch alone, even
-if PD later redirects to the fall-through. Otherwise IF can deliver the
-sequential instruction with the branch. The branch keeps its own window's
-lookup history. If PD predicts taken, it turns slot 2 into a bubble before
-ID and redirects fetch. Only a not-taken prediction keeps both instructions.
+With `riscv_pkg::PairBranchFallthrough` enabled (the default), a conditional
+branch can lead its sequential successor. A validated fast taken prediction
+can instead pair a queued conditional, JAL x0 or JALR x0, 0(ra) with the
+first instruction at the predicted target. The corresponding compressed
+encodings are eligible too. Calls and other indirect jumps end a bundle.
+
+A taken prediction truncates its own push. At the head of an empty queue
+it stays single. It also stays single if the transfer spans two windows,
+since a target would need a third metadata record. A jump must pass the
+position, length, class and fault checks on a launched request. IF reserves
+a move at the start of a predicted target for a possible dependent load in
+the next pair. This filter recognizes C.MV in either halfword and ADDI
+rd, rs, 0 or ADD rd, x0, rs at word alignment.
+
+The transfer keeps its own window's lookup history. The IF slot-2 PC
+always feeds a sequential position to the speculative branch adders.
+On a taken pair PD loads the architectural slot-2 PC from the full
+prediction in slot 1. A tagged reversal in either direction or a taken
+bimodal correction on the sequential path discards the partner before ID.
+The registered decision holds through a stall.
 
 A CSR instruction reads and writes its CSR at commit, and its CDB broadcast
 carries only its write operand, so dispatch holds everything younger until the
@@ -784,8 +795,8 @@ takes them as slot 1.
 Dispatch treats a bundle as a unit: slot 2 fires only with slot 1, and if slot
 2 lacks a resource the whole bundle waits. A pair can contain at most one
 control instruction, which owns the checkpoint. A slot-1 branch saves the
-map before slot 2's rename so a taken misprediction discards the partner's
-result. The
+map before slot 2's rename so a direction or target miss discards the
+partner's result. The
 [dispatch README](tomasulo/dispatch/README.md) has the resource checks, and
 the [ROB README](tomasulo/reorder_buffer/README.md) covers two-wide commit.
 

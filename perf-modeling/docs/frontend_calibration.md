@@ -71,7 +71,7 @@ A granted product can wake an integer consumer one edge before broadcast.
 
 | Mechanism | Replay rule | RTL source |
 |---|---|---|
-| Parcel drain | One control per pair. A conditional can keep a sequential partner if F0 and PD predict fall-through and it survives execution. | `if_stage.sv` 2546–2571, `pd_stage.sv` 715–720 |
+| Parcel drain | One control per pair. A conditional can keep a sequential partner. Queued conditionals, JAL x0 and returns can keep a target on the surviving path. | `if_stage.sv` make_parcel and prepare_delivery, `pd_stage.sv` pd_slot2_nop and registered PC |
 | Allocation | Admit one whole decoded bundle against registered resource availability. A paired LD can read the source of ADDI rd,rs,0 even when rd equals rs. ADD rd,x0,rs requires distinct rd and rs. | `dispatch.sv` 893–958 and 1488–1490, `cpu_ooo.sv` 1571–1626 and 3655–3697 |
 | Resources | Four decoded bundles, 32 ROB entries, 12 checkpoints, 16 INT, 4 MUL and 8 MEM station entries, 8 loads and 16 stores in CI. | `riscv_pkg.sv` 3150–3190 |
 | Integer issue | Port 0 prefers the oldest ready branch, then the oldest ready instruction. Port 1 takes the oldest other ready nonbranch across all 16 slots. Restricted windows use index order. | `tomasulo_wrapper.sv` 3352–3369, `reservation_station.sv` 25–31, 107–114, 3397–3400 and 5694–5695 |

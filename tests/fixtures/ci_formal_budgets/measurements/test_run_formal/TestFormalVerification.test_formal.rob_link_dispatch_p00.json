@@ -1,14 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_link_dispatch_p00]": {
-    "seconds": 1.621,
-    "source": "ci-51040281951",
+    "seconds": 3.985,
+    "source": "local-taken-pair",
     "memory_peak_bytes": 1945166644,
     "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 1.25,
         "source": "ci-46098319719"
+      },
+      {
+        "seconds": 1.621,
+        "source": "ci-51040281951"
       }
-    ]
+    ],
+    "process_group_peak_rss_bytes": 174682112
   }
 }

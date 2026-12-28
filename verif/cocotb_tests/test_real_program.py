@@ -3911,28 +3911,23 @@ async def run_until_complete(
     )
     coremark_matrix_expected: dict[int, tuple[int, int]] = {}
     coremark_symbol_ranges: dict[str, tuple[int, int]] = {}
-    # The IF check and the retire trace each cover one function, found by
-    # name in sw.S; a name missing from sw.S fails the run. The default,
-    # calc_func, holds the matrix and state kernels in the default build,
-    # whose LTO inlines core_bench_matrix and core_bench_state into it. An
-    # untuned build (APP_TUNE_FLAGS=) keeps core_bench_matrix as a function of
-    # its own. The range list below also asks for kernel names that inlining
-    # removes; missing names there are skipped.
+    # Both diagnostics follow one function in sw.S. The default build
+    # keeps the matrix kernel and inlines calc_func. For other builds
+    # select a symbol that survived inlining. A missing name fails the
+    # requested check. Only the optional range list skips absent names.
     coremark_if_check_symbol = os.environ.get(
-        "FROST_COREMARK_IF_CHECK_SYMBOL", "calc_func"
+        "FROST_COREMARK_IF_CHECK_SYMBOL", "core_bench_matrix"
     )
     coremark_if_check_count = 0
     coremark_if_check_alloc_sig = None
     coremark_if_check_slot2: _PackedStruct | None = None
     coremark_if_check_rvc_expand: Callable[[int], tuple[int, bool]] | None = None
     coremark_if_check_compressed = 0
-    coremark_if_check_lo = 0
-    coremark_if_check_hi = 0
     coremark_retire_trace_path = (
         os.environ.get("FROST_COREMARK_RETIRE_TRACE_PATH") if is_coremark_like else None
     )
     coremark_retire_trace_symbol = os.environ.get(
-        "FROST_COREMARK_RETIRE_TRACE_SYMBOL", "calc_func"
+        "FROST_COREMARK_RETIRE_TRACE_SYMBOL", "core_bench_matrix"
     )
     coremark_matrix_base_pc: int | None = None
     coremark_matrix_last_pc: int | None = None
@@ -4241,8 +4236,6 @@ async def run_until_complete(
                     f"FROST_COREMARK_IF_CHECK_SYMBOL={coremark_if_check_symbol!r} "
                     "has no code in sw.S; name a function this build contains"
                 )
-            coremark_if_check_lo = min(coremark_matrix_expected)
-            coremark_if_check_hi = max(coremark_matrix_expected) + 4
             coremark_if_check_alloc_sig = _get_signal(
                 dut, "cpu_and_memory_subsystem.cpu.hart.cpu_inst.dbg_rob_alloc_valid"
             )
@@ -5798,32 +5791,28 @@ async def run_until_complete(
             and coremark_if_check_rvc_expand is not None
             and _read_bool(coremark_if_check_alloc_sig)
         ):
-            # ROB allocation pops a bundle; slot 2 dispatches if is_real is
-            # set. Slot 2 is always the sequential successor, even after
-            # a branch. Read it only near the traced function.
+            # A queued taken transfer can enter the traced function in
+            # slot 2 from any PC. Check each dispatched instruction at its
+            # own address, including a target paired with a jump.
             # Compare compressed parcels after rvc_expand. This assumes
             # CoreMark takes no fetch faults and dispatches the word at its PC.
             slot1_pc = _read_int(id_pc_sig)
             dispatched = [(1, slot1_pc, _read_int(id_instr_sig))]
-            if (
-                slot1_pc is not None
-                and coremark_if_check_lo - 4 <= slot1_pc < coremark_if_check_hi
-            ):
-                slot2 = coremark_if_check_slot2
-                packet_2 = slot2.read()
-                if packet_2 is None:
-                    raise AssertionError(
-                        f"CoreMark IF check: from_id_to_ex_2 is unresolvable at "
-                        f"cycle={cycle + 1}"
+            slot2 = coremark_if_check_slot2
+            packet_2 = slot2.read()
+            if packet_2 is None:
+                raise AssertionError(
+                    f"CoreMark IF check: from_id_to_ex_2 is unresolvable at "
+                    f"cycle={cycle + 1}"
+                )
+            if slot2.field(packet_2, "is_real"):
+                dispatched.append(
+                    (
+                        2,
+                        slot2.field(packet_2, "program_counter"),
+                        slot2.field(packet_2, "instruction"),
                     )
-                if slot2.field(packet_2, "is_real"):
-                    dispatched.append(
-                        (
-                            2,
-                            slot2.field(packet_2, "program_counter"),
-                            slot2.field(packet_2, "instruction"),
-                        )
-                    )
+                )
             for slot, dispatch_pc, dispatch_instr in dispatched:
                 if dispatch_pc is None:
                     continue

@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_precompute_cover]": {
-    "seconds": 44.0,
-    "source": "recorded-fetch-pc-validation",
+    "seconds": 63.132,
+    "source": "local-taken-pair",
     "memory_peak_bytes": 2433618740,
     "memory_source": "ci-50307577876",
     "as_run_allowance_seconds": 2400,
@@ -19,7 +19,12 @@
       {
         "seconds": 31.584,
         "source": "local-complete-fetch-windows-composed"
+      },
+      {
+        "seconds": 44.0,
+        "source": "recorded-fetch-pc-validation"
       }
-    ]
+    ],
+    "process_group_peak_rss_bytes": 412344320
   }
 }

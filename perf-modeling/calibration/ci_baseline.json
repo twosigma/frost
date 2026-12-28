@@ -30,43 +30,43 @@
   ],
   "ipc_tolerance": 0.1,
   "rtl": {
-    "commit": "9787f7463c3cc085499a50ddf2f6684b3f566317",
-    "cycles": 159082,
+    "commit": "58dd3eaa27b263fee36f75f4b228ece9d266235b",
+    "cycles": 154872,
     "retired_uops": 226801,
-    "dispatched_uops": 235670,
-    "ipc": 1.4256861241372374,
+    "dispatched_uops": 234966,
+    "ipc": 1.4644416033886047,
     "event_counts": {
       "axi_request": 11661,
-      "axi_response": 11660,
-      "dispatch": 131078,
+      "axi_response": 11658,
+      "dispatch": 128614,
       "meta": 1,
-      "retire": 128628
+      "retire": 128024
     }
   },
   "model": {
-    "cycles": 157336,
+    "cycles": 153490,
     "retired_uops": 226801,
-    "ipc": 1.4415073473330962
+    "ipc": 1.4776272069841683
   },
-  "ipc_delta": 0.011097269537804433,
+  "ipc_delta": 0.009003843898625297,
   "instruction_stream": {
-    "sha256": "ff53177c7dcb6836a4e06aef4592b23b0728bcfffdad3e4262a8c7d5b4dc6497",
+    "sha256": "cc260641a2814e5fb73ded22837aa67f3bc30ce6a1c78af2d65191a02f199955",
     "schema": "frost-instructions-v1",
     "benchmark": "coremark",
-    "rtl_commit": "9787f7463c3cc085499a50ddf2f6684b3f566317",
+    "rtl_commit": "58dd3eaa27b263fee36f75f4b228ece9d266235b",
     "memory_tier": "bram",
-    "start_pc": 23684,
-    "stop_pc": 23688,
+    "start_pc": 23692,
+    "stop_pc": 23696,
     "run_number": 1,
     "artifacts": {
-      "sw.elf_sha256": "56b102e4ff0b7a1ce16b71df87bb2f94bafec9be04e62fbcb2f8d9a785ca0633",
-      "sw.bin_sha256": "020bbb8d229a0b056eebd2a37aca73590e865c11c474007a70282f858a43de17"
+      "sw.elf_sha256": "6191d70ec00925926cd3d9c161bfd13624784284d83a6ad8ca8fc1c86632261c",
+      "sw.bin_sha256": "0e2d49300f89f5b234d9a1660bd3ee7d0d725ea1539443085a9ba56b42c22a95"
     },
     "instructions": 226801
   },
   "replay_sources": {
     "frost_perf_model.py": "33d975f8520f52d898f9f43c35660181964f8d19a431bbb2be0a6bc403d09088",
-    "fetch_frontend.py": "fade2990fa1296403d2e00ea9f57cabc7a4d0a027a160a268182285f2844753d",
-    "instruction_stream.py": "aa1528cf97e112965ed5c1920b940c059734c75fb93771ce04d96bd532c48929"
+    "fetch_frontend.py": "a04759081d218400d0c50368379cf7ba8a9b58b516be32392c78b395d0b584db",
+    "instruction_stream.py": "d09f86a46b73970f98607f0f6715d524c598162f6a5aaa6dec1384687a9456de"
   }
 }

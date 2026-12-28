@@ -53,11 +53,13 @@ def program(lengths: list[int], start: int = 0) -> list[Any]:
     return result
 
 
-def run_frontend(fe: Any, cycles: int = 200) -> tuple[list[int], list[int]]:
+def run_frontend(
+    fe: Any, cycles: int = 200, *, start_cycle: int = 0
+) -> tuple[list[int], list[int]]:
     """Drain decoded bundles each cycle and return IDs with delivery cycles."""
     ids: list[int] = []
     stamps: list[int] = []
-    for cycle in range(cycles):
+    for cycle in range(start_cycle, start_cycle + cycles):
         fe.step(cycle)
         if fe.decoded:
             bundle = fe.decoded[0]
@@ -149,7 +151,7 @@ def test_partial_bypass_compression_and_spanning(
 
 
 @pytest.mark.parametrize("lengths", [[4, 4], [2, 4], [2, 2, 2, 4]])
-def test_predicted_taken_can_span_and_never_pairs_past_branch(
+def test_predicted_taken_truncates_its_fetch_window(
     lengths: list[int],
 ) -> None:
     """A branch truncates its window, fetching its target without a recovery bubble."""
@@ -169,6 +171,84 @@ def test_predicted_taken_can_span_and_never_pairs_past_branch(
     assert ids == list(range(len(ops)))
     assert not any(k.startswith("redirect_") for k in fe.stats)
     assert fe.stats["f0_taken"] == 1
+
+
+@pytest.mark.parametrize(
+    "prefix, opcode, target, paired",
+    [
+        ([2, 2], 0x63, 0x13, True),
+        ([2, 2], 0x6F, 0x13, True),
+        ([2, 2], 0x8067, 0x13, True),
+        ([2, 2], 0xEF, 0x13, False),  # call
+        ([2, 2], 0x108067, 0x13, False),  # nonzero return offset
+        ([2, 2], 0x63, 0x50593, False),  # move
+        ([2, 2], 0x63, 0xA005B3, False),  # add a1, zero, a0
+        ([2, 2], 0x63, 0x1050593, True),  # nonzero ADDI
+        ([2, 4], 0x63, 0x13, False),  # spans two windows
+        ([], 0x63, 0x13, False),  # empty queue when the prediction arrived
+    ],
+)
+def test_queued_predicted_target(
+    prefix: list[int], opcode: int, target: int, paired: bool
+) -> None:
+    """Queue through a stall, then check the first target and its successor."""
+    ops = program([*prefix, 4])
+    ops[-1] = dataclasses.replace(
+        ops[-1],
+        raw=opcode.to_bytes(4, "little"),
+        instruction=opcode,
+        kind="branch",
+        taken=True,
+        next_pc=64,
+        prediction=stream.Prediction(True, 64, "none", True, 64, False),
+    )
+    offset = len(ops)
+    ops.extend(
+        dataclasses.replace(i, index=i.index + offset) for i in program([4, 4], 64)
+    )
+    ops[offset] = dataclasses.replace(
+        ops[offset], raw=target.to_bytes(4, "little"), instruction=target
+    )
+    fe = front.FetchFrontend(ops)
+    for cycle in range(6):
+        fe.step(cycle, decode_ready=False)
+    ids, stamps = run_frontend(fe, start_cycle=6)
+    assert ids == list(range(len(ops)))
+    assert (stamps[offset - 1] == stamps[offset]) == paired
+    assert fe.stats["branch_target_pairs"] == int(paired)
+    assert not fe.stats["branch_fallthrough_pairs"]
+
+
+@pytest.mark.parametrize(
+    "raw, expanded, paired",
+    [
+        (0x84A2, 0x008004B3, False),  # C.MV s1,s0
+        (0x44A1, 0x00800493, True),  # C.LI s1,8
+    ],
+)
+def test_compressed_return_target(raw: int, expanded: int, paired: bool) -> None:
+    """C.JR ra can lead a target pair, with the move exception at PC + 2."""
+    ops = program([2, 2, 2, 2, 4])
+    ops[2] = dataclasses.replace(
+        ops[2],
+        raw=b"\x82\x80",
+        instruction=0x8067,
+        kind="branch",
+        taken=True,
+        next_pc=66,
+        prediction=stream.Prediction(True, 66, "none", True, 66, False),
+    )
+    ops[3] = dataclasses.replace(
+        ops[3], raw=raw.to_bytes(2, "little"), instruction=expanded, pc=66, next_pc=68
+    )
+    ops[4] = dataclasses.replace(ops[4], pc=68, next_pc=72)
+    fe = front.FetchFrontend(ops)
+    for cycle in range(6):
+        fe.step(cycle, decode_ready=False)
+    ids, stamps = run_frontend(fe, start_cycle=6)
+    assert ids == list(range(len(ops)))
+    assert (stamps[2] == stamps[3]) == paired
+    assert fe.stats["branch_target_pairs"] == int(paired)
 
 
 @pytest.mark.parametrize(
@@ -294,7 +374,7 @@ def test_execute_recovery_waits_for_branch_operands() -> None:
 
 
 @pytest.mark.parametrize("widths", [[2, 2], [2, 4], [4, 2], [4, 4]])
-def test_conditional_pairs_only_with_sequential_noncontrol(widths: list[int]) -> None:
+def test_conditional_fallthrough_pairs_only_with_noncontrol(widths: list[int]) -> None:
     """A conditional may lead a pair, but a second control needs its own bundle."""
     ops = program(widths)
     prediction = stream.Prediction(False, 0, "none", False, 0, False)

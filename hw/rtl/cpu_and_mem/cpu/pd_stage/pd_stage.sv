@@ -713,10 +713,11 @@ module pd_stage #(
   assign o_cond_branch[1] = pd_cond_branch_2;
   assign pd_taken_candidate = pd_cond_branch &&
       (i_from_if_to_pd.tage_valid ? i_from_if_to_pd.tage_taken : i_from_if_to_pd.bp_dir_taken);
-  // A taken BTB entry ends the IF bundle. For a sequential candidate
-  // the tagged or bimodal taken decision discards slot 2, including across
-  // stalls, before ID can mark the instruction real.
-  assign pd_slot2_nop = i_from_if_to_pd_2.sel_nop || pd_taken_candidate ||
+  // A conditional can bring a non-control from the path IF selected.
+  // Either direction change invalidates that slot before ID sees it.
+  assign pd_slot2_nop = i_from_if_to_pd_2.sel_nop ||
+                        (i_from_if_to_pd.btb_predicted_taken ?
+                         pd_not_taken_candidate : pd_taken_candidate) ||
                         (pd_slot1_traps_rvc && !i_from_if_to_pd.fetch_fault);
   assign pd_not_taken_candidate = pd_cond_branch && i_from_if_to_pd.tage_valid &&
                                   !i_from_if_to_pd.tage_taken;
@@ -1219,12 +1220,19 @@ module pd_stage #(
   assign pd_s1_ft_sum = {1'b0, o_from_pd_to_id.program_counter[PdTargetSplit-1:0]} +
       (o_from_pd_to_id.is_compressed ? (PdTargetSplit + 1)'(riscv_pkg::PcIncrementCompressed) :
                                        (PdTargetSplit + 1)'(riscv_pkg::PcIncrement32bit));
-  assign pd_s2_ft_sum = {1'b0, o_from_pd_to_id_2.program_counter[PdTargetSplit-1:0]} +
+  // IF forms both sets of speculative branch sums at the sequential
+  // positions. Their carry and fall-through calculations use those same
+  // positions, even if a non-control target takes the second register.
+  logic [PdTargetSplit:0] pd_sequential_s2_pc;
+  always_ff @(posedge i_clk)
+    if (!i_pipeline_ctrl.stall)
+      pd_sequential_s2_pc <= i_from_if_to_pd_2.program_counter[PdTargetSplit:0];
+  assign pd_s2_ft_sum = {1'b0, pd_sequential_s2_pc[PdTargetSplit-1:0]} +
       (o_from_pd_to_id_2.is_compressed ? (PdTargetSplit + 1)'(riscv_pkg::PcIncrementCompressed) :
                                          (PdTargetSplit + 1)'(riscv_pkg::PcIncrement32bit));
-  // Slot 2's PC equals slot 1's PC + {2, 4}, so bit PdTargetSplit differs iff
+  // The sequential PC is slot 1's PC + {2, 4}. Bit PdTargetSplit changes iff
   // slot 1's low PC stepped across the split boundary.
-  assign pd_reg_s2_pc_carry = o_from_pd_to_id_2.program_counter[PdTargetSplit] ^
+  assign pd_reg_s2_pc_carry = pd_sequential_s2_pc[PdTargetSplit] ^
                               o_from_pd_to_id.program_counter[PdTargetSplit];
   assign pd_s1_br_low = pd_dir_not_taken_raw_r ? pd_s1_ft_sum[PdTargetSplit-1:0] :
       (o_from_pd_to_id.is_compressed ? pd_s1_comp_low_r : pd_s1_native_low_r);
@@ -1453,6 +1461,14 @@ module pd_stage #(
       assert (!pd_reg_live[0] ||
               ((pd_s1_br_low == pd_s1_br_low_reference_r) &&
                (pd_s1_br_hs == pd_s1_br_hs_reference_r)));
+      if (pd_reg_live[1] && pd_reg_live[0] &&
+          o_from_pd_to_id.btb_predicted_taken) begin
+        p_pd_only_noncontrol_at_target :
+        assert (!o_from_pd_to_id_2.btb_predicted_taken && !pd_dir_redirect_1_r &&
+                !pd_redirect_r && (pd_cond_branch_raw_r[0] || pd_jump_raw_r[0]) &&
+                !pd_cond_branch_raw_r[1] && !pd_jump_raw_r[1] &&
+                o_from_pd_to_id_2.program_counter == o_from_pd_to_id.btb_predicted_target);
+      end
       p_pd_s2_br_target_capture_exact :
       assert (!pd_reg_live[1] ||
               ((pd_s2_br_low == pd_s2_br_low_reference_r) &&
@@ -2018,7 +2034,10 @@ module pd_stage #(
       o_from_pd_to_id_2.btb_predicted_taken <= i_from_if_to_pd_2.btb_predicted_taken;
       o_from_pd_to_id_2.source_reg_1_early <= source_reg_1_2;
       o_from_pd_to_id_2.source_reg_2_early <= source_reg_2_2;
-      o_from_pd_to_id_2.program_counter <= i_from_if_to_pd_2.program_counter;
+      // A live partner after a fast taken transfer is the first
+      // instruction at that target. The IF slot-2 PC stays sequential.
+      o_from_pd_to_id_2.program_counter <= i_from_if_to_pd.btb_predicted_taken ?
+          i_from_if_to_pd.btb_predicted_target : i_from_if_to_pd_2.program_counter;
       o_from_pd_to_id_2.btb_predicted_target <= i_from_if_to_pd_2.btb_predicted_target;
       o_from_pd_to_id_2.ras_checkpoint_tos <= i_from_if_to_pd_2.ras_checkpoint_tos;
       o_from_pd_to_id_2.ras_checkpoint_valid_count <= i_from_if_to_pd_2.ras_checkpoint_valid_count;
@@ -2188,24 +2207,50 @@ module pd_stage #(
                                   !i_from_if_to_pd_2.sel_nop &&
                                   !i_from_if_to_pd_2.fetch_fault)) begin
       p_branch_pair_follows_direction :
-      assert (o_from_pd_to_id_2.inject_nop == $past(pd_final_taken_reference) &&
+      assert (o_from_pd_to_id_2.inject_nop ==
+              $past(pd_final_taken_reference != i_from_if_to_pd.btb_predicted_taken) &&
+              (o_from_pd_to_id_2.inject_nop || o_from_pd_to_id_2.program_counter ==
+               $past(i_from_if_to_pd.btb_predicted_taken ? i_from_if_to_pd.btb_predicted_target :
+                     i_from_if_to_pd_2.program_counter)) &&
               o_q_cf == 2'b01 && o_q_pred_taken[0] == $past(pd_final_taken_reference));
       c_branch_pair_drop : cover (o_from_pd_to_id_2.inject_nop);
       c_branch_pair_keep : cover (!o_from_pd_to_id_2.inject_nop);
+      c_branch_target_keep :
+      cover ($past(i_from_if_to_pd.btb_predicted_taken) && !o_from_pd_to_id_2.inject_nop);
+      c_branch_target_drop :
+      cover ($past(i_from_if_to_pd.btb_predicted_taken) && o_from_pd_to_id_2.inject_nop);
+    end
+    if (formal_past_valid && $past(!i_pipeline_ctrl.reset && !i_pipeline_ctrl.flush &&
+                                  !i_pipeline_ctrl.stall && !pd_redirect_r && pd_slot1_jump &&
+                                  !i_from_if_to_pd.sel_nop && !i_from_if_to_pd.fetch_fault &&
+                                  i_from_if_to_pd.btb_predicted_taken &&
+                                  !i_from_if_to_pd_2.sel_nop &&
+                                  !i_from_if_to_pd_2.fetch_fault)) begin
+      p_jump_pair_uses_target :
+      assert (!o_from_pd_to_id_2.inject_nop && !pd_redirect_r && o_q_cf == 2'b01 &&
+              o_from_pd_to_id_2.program_counter == $past(i_from_if_to_pd.btb_predicted_target) &&
+              o_q_pred_taken[0] == $past(i_from_if_to_pd.btb_predicted_target[2]));
+      c_jump_target_keep : cover (!o_q_jalr[0]);
+      c_return_target_keep : cover (o_q_jalr[0]);
     end
     formal_past_valid <= 1'b1;
     if (!formal_past_valid) assume (i_pipeline_ctrl.reset);
     assume (!i_backing_hit[1] ||
             (i_from_if_to_pd_2.program_counter[XLEN-1:riscv_pkg::PhysAddrBits] ==
              i_from_if_to_pd.program_counter[XLEN-1:riscv_pkg::PhysAddrBits]));
-    // The aligner classifies the original parcel. Reserved C.JR x0 can pair.
-    assume (i_from_if_to_pd_2.sel_nop || i_from_if_to_pd.fetch_fault ||
-            !(pd_sel_compressed ? riscv_pkg::imem_compressed_control(
-        i_from_if_to_pd.raw_parcel
-    ) : riscv_pkg::imem_native_control(
-        i_from_if_to_pd.effective_instr[6:0]
-    )) || (pd_cond_branch && !i_from_if_to_pd.btb_predicted_taken &&
-           !pd_cond_branch_2 && !pd_slot2_jump));
+    // predictor_fetch_contract.p_pair_control checks these rules at IF.
+    // A reserved C.JR x0 is classified by its original parcel. A fast
+    // taken pair has a real branch, JAL x0 or canonical return in slot 1.
+    a_pair_control :
+    assume (i_from_if_to_pd_2.sel_nop ||
+            (!i_from_if_to_pd.btb_predicted_taken && (i_from_if_to_pd.fetch_fault ||
+             !(pd_sel_compressed ? riscv_pkg::imem_compressed_control(i_from_if_to_pd.raw_parcel) :
+               riscv_pkg::imem_native_control(i_from_if_to_pd.effective_instr[6:0])))) ||
+            (!i_from_if_to_pd.fetch_fault && !i_from_if_to_pd_2.fetch_fault &&
+             !pd_cond_branch_2 && !pd_slot2_jump && !i_from_if_to_pd_2.btb_predicted_taken &&
+             (pd_cond_branch ||
+              (i_from_if_to_pd.btb_predicted_taken && pd_slot1_jump &&
+               (instruction_non_nop[11:0] == 12'h06f || instruction_non_nop == 32'h00008067)))));
     assume (i_from_if_to_pd_2.sel_nop || !i_from_if_to_pd.fetch_fault ||
             i_from_if_to_pd_2.fetch_fault);
     if (!i_pipeline_ctrl.stall) begin

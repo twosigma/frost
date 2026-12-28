@@ -1,8 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_protect_cover]": {
-    "seconds": 37.786,
-    "source": "local-scalar-regression-elapsed",
+    "seconds": 44.125,
+    "source": "local-taken-pair",
     "memory_peak_bytes": 717539328,
-    "memory_source": "ci-51040281951"
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 37.786,
+        "source": "local-scalar-regression-elapsed"
+      }
+    ],
+    "process_group_peak_rss_bytes": 448389120
   }
 }

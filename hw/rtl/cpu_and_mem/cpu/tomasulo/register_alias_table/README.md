@@ -39,8 +39,8 @@ valid bit, a generation bit, and the 5-bit tag. The active RATs stay in
 flip-flops because they need parallel lookup, per-entry commit clear, and a
 bulk overwrite on restore.
 
-A conditional branch in slot 1 saves the live map before its fall-through
-partner renames a destination. A misprediction restores the older mapping
+A conditional branch or linkless jump in slot 1 saves the live map before
+its partner renames a destination on the predicted path. A misprediction restores the older mapping
 if its producer is still live, or the architectural register otherwise.
 
 If slot 2 is the branch or jump that takes the checkpoint, the snapshot
