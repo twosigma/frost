@@ -3500,7 +3500,7 @@ module reservation_station #(
       localparam int unsigned Issue2Window =
           (ISSUE2_WINDOW == 0 || ISSUE2_WINDOW > DEPTH) ? DEPTH : ISSUE2_WINDOW;
       logic [$clog2(Issue2Window)-1:0] issue_idx_2_window;
-      logic [Issue2Window-1:0] issue_sel_2_window;
+      (* max_fanout = 48 *) logic [Issue2Window-1:0] issue_sel_2_window;
       logic coherent_issue2_use_imm;
       logic [ReorderBufferTagWidth-1:0] coherent_issue2_rob_tag;
       logic coherent_issue2_writes_cdb_hint;
