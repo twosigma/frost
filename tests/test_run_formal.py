@@ -428,7 +428,16 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_sector", "cover_ff"): 780,
     ("vec_sector", "cover_stride"): 720,
     ("coherent_local_atomic", "sc_bmc"): 5400,
-    ("lq_capture", "coh_lq_capture16_prove"): 300,
+    ("lq_capture", "coh_lq_capture4_prove"): 120,
+    ("lq_capture", "coh_lq_capture8_prove"): 120,
+    ("lq_capture", "coh_lq_capture8_xilinx_prove"): 120,
+    ("lq_capture", "coh_lq_capture_checked_prove"): 120,
+    ("lq_capture", "coh_lq_capture16_prove"): 360,
+    ("lq_capture", "coh_lq_capture_no_forward_prove"): 120,
+    ("lq_capture", "coh_lq_capture_no_l0_prove"): 120,
+    ("lq_capture", "coh_lq_capture_plain_prove"): 120,
+    ("lq_local_store", "bmc"): 360,
+    ("lq_local_store", "cover"): 240,
     ("lq_units", "prove"): 180,
     ("lq_units", "cover"): 180,
     ("lq_units", "load_lanes_cover"): 180,
@@ -3569,16 +3578,23 @@ FORMAL_TARGETS = [
     FormalTarget(
         "lq_capture.sby",
         "Capture choices, clear outputs, completion validity, bypass eligibility, entry release and staged "
-        "next state match the reference for arbitrary current state.",
+        "next state match the reference for arbitrary current state with checked or unchecked store strobes.",
         tasks=(
             "coh_lq_capture4_prove",
             "coh_lq_capture8_prove",
+            "coh_lq_capture_checked_prove",
             "coh_lq_capture16_prove",
             "coh_lq_capture_no_forward_prove",
             "coh_lq_capture_no_l0_prove",
             "coh_lq_capture_plain_prove",
             "coh_lq_capture8_xilinx_prove",
         ),
+    ),
+    FormalTarget(
+        "lq_local_store.sby",
+        "A load under a matching store holder takes the updated L0 bytes or a complete SQ forward, "
+        "never issues a read and cannot complete after recovery.",
+        tasks=("bmc", "cover"),
     ),
     FormalTarget(
         "lq_l0_lookup.sby",
@@ -9371,6 +9387,10 @@ SBY_TASKS = [
     ),
     ("coh_lq_capture4_prove", "Coherent capture equality at four entries."),
     ("coh_lq_capture8_prove", "Coherent capture equality at eight entries."),
+    (
+        "coh_lq_capture_checked_prove",
+        "Checked store groups relax local parking while the sector hold blocks memory reads.",
+    ),
     ("coh_lq_capture16_prove", "Coherent capture equality at sixteen entries."),
     (
         "coh_lq_capture_no_forward_prove",
@@ -16385,7 +16405,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "lq_capture": (
         "abc -g AND, which reads an undefined bit as 0, after cutpoint has cut every flop",
         {
-            "coh_lq_capture4_prove coh_lq_capture8_prove coh_lq_capture8_xilinx_prove coh_lq_capture16_prove coh_lq_capture_no_forward_prove coh_lq_capture_no_l0_prove coh_lq_capture_plain_prove": [
+            "coh_lq_capture4_prove coh_lq_capture8_prove coh_lq_capture_checked_prove coh_lq_capture8_xilinx_prove coh_lq_capture16_prove coh_lq_capture_no_forward_prove coh_lq_capture_no_l0_prove coh_lq_capture_plain_prove": [
                 'abc -g AND -exe "stdbuf -o0 yosys-abc"'
             ],
         },

@@ -1,6 +1,7 @@
 [tasks]
 coh_lq_capture4_prove d4 portable
 coh_lq_capture8_prove d8 portable portable8
+coh_lq_capture_checked_prove d8 portable portable8 checked
 coh_lq_capture8_xilinx_prove d8 xilinx
 coh_lq_capture16_prove d16 portable
 coh_lq_capture_no_forward_prove d8 no_forward portable portable8
@@ -10,8 +11,8 @@ coh_lq_capture_plain_prove d8 no_forward no_l0 portable portable8
 [options]
 mode prove
 depth 2
-timeout 90
-coh_lq_capture16_prove: timeout 300
+timeout 120
+coh_lq_capture16_prove: timeout 360
 aigsmt boolector
 
 [engines]
@@ -23,6 +24,7 @@ xilinx: read -define FROST_XILINX_PRIMS
 read -sv -D SYNTHESIS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv
 read -formal -sv lq_capture_equiv.sv
 chparam -set CACHE_NORMAL_MEMORY 1 -set MEM_RESPONSE_ERRORS 1 -set CACHE_UNCACHED_DATA 0 -set ENABLE_SQ_FORWARD_FAST_PATH 1 -set PREISSUE_CANDIDATES 1 -set PREISSUE_READY_PICK 1 -set PREISSUE_SEL_WIDTH 3 -set L0_CACHE_DEPTH 256 lq_capture_equiv
+checked: chparam -set STORE_STRB_PMA_CHECKED 1 lq_capture_equiv
 d4: chparam -set DEPTH 4 lq_capture_equiv
 d16: chparam -set DEPTH 16 lq_capture_equiv
 no_forward: chparam -set ENABLE_SQ_FORWARD_FAST_PATH 0 lq_capture_equiv
@@ -56,6 +58,11 @@ connect -nounset -set p_address_fault dut.coherent_address_fault
 connect -nounset -set p_protected dut.coherent_release_protected
 connect -nounset -set p_local_hold dut.coherent_local_hold
 connect -nounset -set p_sector_hold dut.coherent_sector_hold
+connect -nounset -set p_park_hold dut.coherent_park_hold
+checked: connect -nounset -set p_group dut.gen_local_store.ordinary_q
+checked: connect -nounset -set p_group_d $flatten\dut.$0\gen_local_store.ordinary_q[0:0]
+checked: connect -nounset -set p_region dut.sq_check_is_cached_region
+checked: connect -nounset -set p_inval2 dut.l0_inval2_valid
 connect -nounset -set p_older_amo dut.older_amo_write_pending
 connect -nounset -set p_resp_bypass_ok dut.resp_bypass_ok
 connect -nounset -set p_cdb_available dut.cdb_stage_slot_available
@@ -138,7 +145,8 @@ prep -top lq_capture_equiv
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
 select -assert-none t:$*ff* t:$*latch* t:$sr t:$mem* a:init
-select -assert-count 16 t:$check r:FLAVOR=assert %i
+checked: select -assert-count 19 t:$check r:FLAVOR=assert %i
+~checked: select -assert-count 18 t:$check r:FLAVOR=assert %i
 check -assert
 techmap
 opt -keepdc
