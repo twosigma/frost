@@ -750,7 +750,7 @@ bind vec_head_mmu zvvm_vhead_probe u_vhead_probe (
     .stride_span_val(stride_span)
 );
 
-bind baseline_vec_head_mmu zvvm_vhead_probe u_vhead_probe (
+bind ordinary_vec_head_mmu zvvm_vhead_probe u_vhead_probe (
     .base_states_only((6'(state_q) <= 6'(HM_PREPARED)) &&
                       (6'(prepared_resume_q) <= 6'(HM_PREPARED))),
     .st_wait(state_q == HM_WAIT),
@@ -761,7 +761,7 @@ bind baseline_vec_head_mmu zvvm_vhead_probe u_vhead_probe (
     .stride_span_val(stride_span)
 );
 
-// Compare against baseline_vec_head_mmu for all inputs with tiles disabled,
+// Compare against ordinary_vec_head_mmu for all inputs with tiles disabled,
 // or for ordinary instructions with tiles enabled at VLEN 128 and 256.
 module zvvm_vhead_off_equiv #(
     parameter  int unsigned VLEN        = 256,
@@ -1004,7 +1004,7 @@ module zvvm_vhead_off_equiv #(
       .o_vrf_write_be           (dut_vrf_write_be)
   );
 
-  baseline_vec_head_mmu #(
+  ordinary_vec_head_mmu #(
       .VLEN       (VLEN),
       .STRIDE_SPAN(STRIDE_SPAN)
   ) u_gold (
@@ -1283,12 +1283,10 @@ module zvvm_vhead_off_equiv #(
       (u_dut.rf_read_addr_q == u_gold.rf_read_addr_q) &&
       (u_dut.u_page_reuse.ent_valid_q == u_gold.u_page_reuse.ent_valid_q) &&
       (u_dut.u_page_reuse.ent_vpn_q == u_gold.u_page_reuse.ent_vpn_q) &&
-      (u_dut.u_page_reuse.ent_epoch_q == u_gold.u_page_reuse.ent_epoch_q) &&
-      (u_dut.u_page_reuse.ent_ppn_q == u_gold.u_page_reuse.ent_ppn_q) &&
+      (u_dut.u_page_reuse.ent_data_q == u_gold.u_page_reuse.ent_data_q) &&
       (u_dut.u_page_reuse.victim_q == u_gold.u_page_reuse.victim_q) &&
       (u_dut.u_page_reuse.res_hit_q == u_gold.u_page_reuse.res_hit_q) &&
-      (u_dut.u_page_reuse.res_slot_q == u_gold.u_page_reuse.res_slot_q) &&
-      (u_dut.u_page_reuse.res_ppn_q == u_gold.u_page_reuse.res_ppn_q);
+      (u_dut.u_page_reuse.res_data_q == u_gold.u_page_reuse.res_data_q);
 
   logic stride_state_eq;
   assign stride_state_eq =

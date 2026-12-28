@@ -826,9 +826,10 @@
     {
       "target": "vec_head_mmu",
       "task": "run_hold_prove",
-      "seconds": 15.0,
+      "seconds": 17.36,
       "reference_seconds": 15.0,
-      "rerun_seconds": 7.76
+      "rerun_seconds": 17.36,
+      "source": "local-vector-translation-retention"
     },
     {
       "target": "vec_head_mmu",
@@ -840,9 +841,10 @@
     {
       "target": "vec_head_mmu",
       "task": "span_lemma_prove",
-      "seconds": 19.0,
+      "seconds": 30.54,
       "reference_seconds": 19.0,
-      "rerun_seconds": 9.1
+      "rerun_seconds": 30.54,
+      "source": "local-vector-translation-retention"
     },
     {
       "target": "vec_head_mmu",
@@ -857,58 +859,66 @@
     {
       "target": "vec_head_mmu",
       "task": "index_lemma_prove",
-      "seconds": 21.0,
+      "seconds": 28.34,
       "reference_seconds": 21.0,
-      "rerun_seconds": 9.65
+      "rerun_seconds": 28.34,
+      "source": "local-vector-translation-retention"
     },
     {
       "target": "vec_head_mmu",
       "task": "page_reuse_prove",
-      "seconds": 4,
+      "seconds": 12.38,
       "reference_seconds": 4,
-      "rerun_seconds": 2.14
+      "rerun_seconds": 12.38,
+      "source": "local-vector-translation-retention"
     },
     {
       "target": "vec_head_mmu",
       "task": "page_reuse_cover",
-      "seconds": 4,
+      "seconds": 10.77,
       "reference_seconds": 4,
-      "rerun_seconds": 1.68
+      "rerun_seconds": 10.77,
+      "source": "local-vector-translation-retention"
     },
     {
       "target": "vec_head_mmu",
       "task": "reuse_evict_bmc",
-      "seconds": 380.0,
+      "seconds": 946.54,
       "reference_seconds": 380.0,
-      "rerun_seconds": 332.99
+      "rerun_seconds": 946.54,
+      "source": "local-vector-translation-retention"
     },
     {
       "target": "vec_head_mmu",
       "task": "reuse_evict_cover",
-      "seconds": 44.0,
+      "seconds": 103.41,
       "reference_seconds": 44.0,
-      "rerun_seconds": 24.37
+      "rerun_seconds": 103.41,
+      "source": "local-vector-translation-retention"
     },
     {
       "target": "vec_head_mmu",
       "task": "reuse_inval_bmc",
-      "seconds": 337.0,
+      "seconds": 611.08,
       "reference_seconds": 337.0,
-      "rerun_seconds": 181.41
+      "rerun_seconds": 611.08,
+      "source": "local-vector-translation-retention"
     },
     {
       "target": "vec_head_mmu",
       "task": "reuse_inval_cover",
-      "seconds": 128.0,
+      "seconds": 192.8,
       "reference_seconds": 128.0,
-      "rerun_seconds": 94.44
+      "rerun_seconds": 192.8,
+      "source": "local-vector-translation-retention"
     },
     {
       "target": "vec_head_mmu",
       "task": "reuse_rules_prove",
-      "seconds": 10.0,
+      "seconds": 17.6,
       "reference_seconds": 10.0,
-      "rerun_seconds": 6.49
+      "rerun_seconds": 17.6,
+      "source": "local-vector-translation-retention"
     },
     {
       "target": "vec_head_mmu_pm",
@@ -1511,27 +1521,31 @@
     },
     {
       "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[invalidation_ignored]",
-      "seconds": 10.38,
+      "seconds": 10.68,
       "reference_seconds": 10.38,
-      "rerun_seconds": 4.73
+      "rerun_seconds": 10.68,
+      "source": "local-vector-translation-retention"
     },
     {
       "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[noncanonical_page1_hit]",
-      "seconds": 9.61,
+      "seconds": 11.09,
       "reference_seconds": 9.61,
-      "rerun_seconds": 4.88
+      "rerun_seconds": 11.09,
+      "source": "local-vector-translation-retention"
     },
     {
       "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[page1_slot_reference]",
       "seconds": 151.43,
       "reference_seconds": 151.43,
-      "rerun_seconds": 106.94
+      "rerun_seconds": 62.3,
+      "source": "local-vector-translation-retention"
     },
     {
       "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[stale_hold]",
-      "seconds": 8.47,
+      "seconds": 8.71,
       "reference_seconds": 8.47,
-      "rerun_seconds": 4.64
+      "rerun_seconds": 8.71,
+      "source": "local-vector-translation-retention"
     },
     {
       "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[index_recapture]",

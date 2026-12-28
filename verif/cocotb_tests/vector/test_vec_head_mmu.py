@@ -263,46 +263,18 @@ def _frame(leaf: dict[str, int], vpn: int) -> int:
 
 
 def _reuse_walks(elements: list[list[int]], fault_vpns: set[int]) -> list[int]:
-    """Predict the walks of a translated run with the head's two-entry reuse table.
-
-    Each element lists its one or two 27-bit page numbers. Page 0 is looked up
-    before its check. Page 1 is looked up in the cycle that resolves page 0,
-    using the entries from before any fill on that edge. Fills write the victim
-    slot. A fill or taken hit makes the opposite slot the next victim, even
-    when the hit uses an evicted frame. A faulting walk ends the run without
-    filling a slot.
-    """
-    entries: list[int | None] = [None, None]
+    """Predict four round-robin entries with both lookups before either fill."""
+    entries: list[int | None] = [None] * 4
     victim = 0
     walks: list[int] = []
-
-    def lookup(vpn: int) -> int | None:
-        return 0 if entries[0] == vpn else 1 if entries[1] == vpn else None
-
-    def fill(vpn: int) -> None:
-        nonlocal victim
-        entries[victim] = vpn
-        victim ^= 1
-
     for pages in elements:
-        slot0 = lookup(pages[0])
-        if slot0 is not None:
-            victim = slot0 ^ 1
-            slot1 = lookup(pages[1]) if len(pages) == 2 else None
-        else:
-            walks.append(pages[0])
-            if pages[0] in fault_vpns:
-                break
-            slot1 = lookup(pages[1]) if len(pages) == 2 else None
-            fill(pages[0])
-        if len(pages) == 2:
-            if slot1 is not None:
-                victim = slot1 ^ 1
-            else:
-                walks.append(pages[1])
-                if pages[1] in fault_vpns:
-                    break
-                fill(pages[1])
+        missing = [vpn for vpn in pages if vpn not in entries]
+        for vpn in missing:
+            walks.append(vpn)
+            if vpn in fault_vpns:
+                return walks
+            entries[victim] = vpn
+            victim = (victim + 1) % 4
     return walks
 
 
@@ -1454,9 +1426,13 @@ async def _uncached_case(
     store_vregs: dict[int, int] | None = None,
     read_fn: Any = None,
     observe: Any = None,
+    reset_head: bool = True,
+    older_until: int = 0,
 ) -> dict[str, Any]:
     """Run one vector memory instruction through cached and/or uncached ports.
 
+    With reset_head=False the instruction follows the previous retirement.
+    older_until delays shared walks behind an older vector store.
     observe, if given, is called with the cycle number after every edge.
     """
     vlen = len(dut.i_vrf_read_data)
@@ -1473,7 +1449,7 @@ async def _uncached_case(
     put(
         dut,
         clk=0,
-        rst=1,
+        rst=int(reset_head),
         head_tag=3,
         rob_empty=0,
         head_safe=1,
@@ -1512,8 +1488,9 @@ async def _uncached_case(
         unc_resp_data=0,
         unc_resp_error=0,
     )
-    await edge(dut)
-    await edge(dut)
+    if reset_head:
+        await edge(dut)
+        await edge(dut)
     put(dut, rst=0)
 
     unc_beats: list[dict[str, int]] = []
@@ -1589,6 +1566,7 @@ async def _uncached_case(
             dut,
             walk_resp_valid=0,
             sq_committed_empty=int(cycle >= 20),
+            older_vec_store_busy=int(cycle < older_until),
             grant=0,
             commit_valid=0,
             vmu_done=0,
@@ -1599,7 +1577,9 @@ async def _uncached_case(
             int_take_armed=armed,
             flush_all=int(do_flush),
             head_safe=0 if (do_flush or irq_flushed) else 1,
-            head_is_vmem=0 if irq_flushed else 1,
+            head_is_vmem=int(
+                not irq_flushed and (completion is None or cycle <= completion + 2)
+            ),
             vrf_read_data=vregs.get(vrf_pending, 0),
         )
         if do_flush:
@@ -1656,6 +1636,7 @@ async def _uncached_case(
         if fault_cycle is None and int(dut.fault_vstart_en_q.value):
             fault_cycle = cycle
         if int(dut.o_walk_req_valid.value):
+            assert cycle >= older_until
             assert walk_resp_at is None
             walk_resp_at = (cycle + 2, int(dut.o_walk_vpn.value))
             walks.append(int(dut.o_walk_vpn.value))
@@ -1811,6 +1792,7 @@ async def _uncached_case(
         "desc_ppn1": desc_ppn1,
         "vmt_segs": vmt_segs,
         "walks": walks,
+        "completion": completion,
         "vrf_writes": vrf_writes,
         "events": events,
         "grant_stalls": grant_stalls,
@@ -2542,24 +2524,18 @@ async def test_uncached_faults_svpbmt_and_irq(dut: Any) -> None:
 
 
 def _reuse_entries(dut: Any) -> list[tuple[int, int, int] | None]:
-    """Read the head's translation reuse entries as (page, frame, epoch) or None."""
-    reuse = dut.u_page_reuse
-    valid = int(reuse.ent_valid_q.value)
-    vpns, ppns, epochs = (
-        int(x.value) for x in (reuse.ent_vpn_q, reuse.ent_ppn_q, reuse.ent_epoch_q)
-    )
-    vpn_w = len(reuse.ent_vpn_q) // 2
-    ppn_w = len(reuse.ent_ppn_q) // 2
-    epoch_w = len(reuse.ent_epoch_q) // 2
+    """Read (page, normalized frame, load/store rights) for each live entry."""
+    table = dut.u_page_reuse
+
+    def item(port: Any, index: int) -> int:
+        width = len(port) // 4
+        return (int(port.value) >> (width * index)) & ((1 << width) - 1)
+
     return [
-        (
-            (vpns >> (vpn_w * s)) & ((1 << vpn_w) - 1),
-            (ppns >> (ppn_w * s)) & ((1 << ppn_w) - 1),
-            (epochs >> (epoch_w * s)) & ((1 << epoch_w) - 1),
-        )
-        if (valid >> s) & 1
+        (item(table.o_vpn, i), item(table.o_frame, i), item(table.o_permission, i))
+        if item(table.o_valid, i)
         else None
-        for s in range(2)
+        for i in range(4)
     ]
 
 
@@ -2585,8 +2561,8 @@ async def test_reuse_fills_normalized_pages(dut: Any) -> None:
         for entry in _reuse_entries(dut):
             if entry is None:
                 continue
-            vpn, ppn, epoch = entry
-            assert epoch == int(dut.prepare_epoch_q.value), (cycle, entry)
+            vpn, ppn, permission = entry
+            assert permission == 3, (cycle, entry)
             assert seen.setdefault(vpn, ppn) == ppn, (cycle, entry, seen)
 
     res = await _uncached_case(
@@ -2605,9 +2581,12 @@ async def test_reuse_fills_normalized_pages(dut: Any) -> None:
     assert [d["ppn0"] for d in res["cached_descs"]] == [0x83200, 0x83201, 0x83203]
     assert [b["addr"] for b in res["unc_beats"]] == [ALIAS + 0xFF0]
     assert seen == {0x400: 0x83200, 0x401: 0x83201, 0x403: 0x83203}, seen
-    assert _reuse_entries(dut) == [None, None], (
-        "the reuse entries outlived the instruction"
-    )
+    assert _reuse_entries(dut) == [
+        (0x400, 0x83200, 3),
+        (0x401, 0x83201, 3),
+        (0x403, 0x83203, 3),
+        None,
+    ]
 
 
 # hm_state_e values the reuse races aim at
@@ -2616,7 +2595,7 @@ _CHECK_P0, _WALK_WAIT_P0, _CHECK_P1, _WALK_WAIT_P1, _RUN_ARM = 11, 13, 14, 16, 3
 
 @cocotb.test()
 async def test_reuse_walk_patterns(dut: Any) -> None:
-    """Every index width, one-, two- and three-page patterns walk exactly as the table predicts."""
+    """Every index width, one through five pages walk exactly as the table predicts."""
     vlen = len(dut.i_vrf_read_data)
     for store in (0, 1):
         # One page: only the first element walks. With STRIDE_SPAN a full
@@ -2645,7 +2624,7 @@ async def test_reuse_walk_patterns(dut: Any) -> None:
                 ],
                 ieew_log2=ieew_log2,
             )
-            # Three pages in turn: every element walks (16-bit and wider indices).
+            # Three pages in turn share the first three translations.
             if width > 1:
                 await _strided_case(
                     dut,
@@ -2665,7 +2644,7 @@ async def test_reuse_walk_patterns(dut: Any) -> None:
             eew_log2=2,
             base=0x3FF000,
             vl=4,
-            indices=[0x1FFE, 0x2010, 0x0FFE, 0x1FF0],
+            indices=[0x1FFE, 0x3FFE, 0x0FFE, 0x1FF0],
             ieew_log2=2,
         )
         await _strided_case(
@@ -4523,3 +4502,148 @@ async def test_mask_and_whole_store_restart(dut: Any) -> None:
                 assert beat["addr"] == 0x18000 + lane and beat["size"] == 0, where
                 assert beat["wstrb"] == 1 << lane, where
                 assert (beat["wdata"] >> (8 * lane)) & 0xFF == data[start + lane], where
+
+
+async def _retained_span(
+    dut: Any,
+    *,
+    reset: bool = False,
+    store: int = 0,
+    frame: int = 0x83000,
+    rights: dict[str, int] | None = None,
+    address: int = 0x400100,
+    **controls: Any,
+) -> dict[str, Any]:
+    """Send a second head command without disturbing the translation context."""
+    return await _uncached_case(
+        dut,
+        insn=VSE32 if store else VLE32,
+        base=address,
+        vl=4,
+        eew_log2=2,
+        store=store,
+        translate=1,
+        reset_head=reset,
+        page_map={0x400: {"ppn": frame} | (rights or {})},
+        **controls,
+    )
+
+
+@cocotb.test()
+async def test_retained_translation(dut: Any) -> None:
+    """Use both rights between instructions, while a miss still waits for stores."""
+    for store in (0, 1):
+        first = await _retained_span(dut, reset=True, store=store, older_until=40)
+        assert first["walks"] == [0x400]
+        assert _reuse_entries(dut)[0] == (0x400, 0x83000, 3)
+        second = await _retained_span(dut, store=1 - store, older_until=40)
+        assert second["walks"] == [] and second["completion"] < 40
+        assert [d["ppn0"] for d in second["cached_descs"]] == [0x83000]
+
+    # A dirty-bit or write-permission miss takes the guarded route. A
+    # subsequent successful walk for the same VPN leaves one translation.
+    for field in ("perm_d", "perm_w"):
+        first = await _retained_span(dut, reset=True, rights={field: 0})
+        assert first["walks"] == [0x400]
+        assert _reuse_entries(dut)[0] == (0x400, 0x83000, 1)
+        retry = await _retained_span(dut, store=1, older_until=40)
+        assert retry["walks"] == [0x400] and retry["exc"] is None
+        assert [e for e in _reuse_entries(dut) if e] == [(0x400, 0x83000, 3)]
+
+    # Neither execute-only nor user mappings can grant a new right.
+    for flags, leaf in (
+        ({"mxr": 1}, {"perm_x": 1, "perm_r": 0, "perm_w": 0}),
+        ({"sum_enabled": 1}, {"perm_u": 1, "perm_w": 0}),
+    ):
+        load = await _retained_span(dut, reset=True, rights=leaf, **flags)
+        assert load["exc"] is None and load["walks"] == [0x400]
+        again = await _retained_span(dut, reset=False, rights=leaf, **flags)
+        assert again["walks"] == []
+        denied = await _retained_span(dut, rights=leaf)
+        assert denied["walks"] == [0x400] and denied["exc"] == (13, 0x400100, 1, 0)
+        assert not any(_reuse_entries(dut))
+
+    # Both pages of a split span, including the P1 lookup after a P0 hit.
+    for reset in (True, False):
+        span = await _retained_span(dut, reset=reset, address=0x400FF8)
+        assert span["walks"] == ([0x400, 0x401] if reset else [])
+        assert span["desc_ppn1"] == [0x83401]
+    put(dut, head_is_vmem=0, older_vec_store_busy=0)
+
+
+@cocotb.test()
+async def test_retained_clear(dut: Any) -> None:
+    """A one-cycle change between commands cannot resurrect the old frame."""
+    for signal, value in (
+        ("tlb_invalidate", 1),
+        ("translate", 0),
+        ("eff_priv_u", 1),
+        ("mxr", 1),
+        ("sum", 1),
+        ("pm_mode", 2),
+        ("pm_mode", 3),
+        ("flush_all", 1),
+        ("rst", 1),
+        ("fatal_stop", 1),
+        ("vmu_fatal", 1),
+    ):
+        await _retained_span(dut, reset=True)
+        assert _reuse_entries(dut)[0] == (0x400, 0x83000, 3)
+        put(dut, head_is_vmem=0, **{signal: value})
+        await edge(dut)
+        assert not any(_reuse_entries(dut)), signal
+        put(dut, **{signal: int(signal == "translate")})
+        if signal in ("fatal_stop", "vmu_fatal"):
+            continue
+        for _ in range(3):
+            await edge(dut)
+        remap = await _retained_span(dut, frame=0x83100)
+        assert remap["walks"] == [0x400], signal
+        assert [d["ppn0"] for d in remap["cached_descs"]] == [0x83100], signal
+    put(dut, rst=1)
+    await edge(dut)
+
+
+@cocotb.test()
+async def test_retained_attributes_and_trim(dut: Any) -> None:
+    """Only normal cached slices survive. A suppressed first-fault trap drops them."""
+    for level, ppn, frame in (
+        (0, 0x83123, 0x83123),
+        (1, 0x83200, 0x83200),
+        (2, 0x80000, 0x80400),
+    ):
+        for reset in (True, False):
+            span = await _retained_span(
+                dut, reset=reset, frame=ppn, rights={"level": level}
+            )
+            assert span["walks"] == ([0x400] if reset else [])
+            assert [d["ppn0"] for d in span["cached_descs"]] == [frame]
+    for pbmt, frame in ((0, 0x00010), (1, ALIAS_PPN), (2, ALIAS_PPN)):
+        for reset in (True, False):
+            unc = await _retained_span(
+                dut, reset=reset, frame=frame, rights={"pbmt": pbmt}
+            )
+            assert unc["unc_beats"] and unc["walks"] and not any(_reuse_entries(dut))
+    for fault in (2, 3):
+        # A published fault drops earlier translations as well.
+        await _retained_span(dut, reset=True, address=0x401100)
+        assert _reuse_entries(dut)[0] == (0x401, 0x83401, 3)
+        bad = await _retained_span(dut, rights={"fault_kind": fault})
+        assert bad["walks"] == [0x400]
+        assert bad["exc"] is not None and not any(_reuse_entries(dut))
+    first = await _retained_span(dut, reset=True)
+    assert first["walks"] == [0x400]
+    trim = await _uncached_case(
+        dut,
+        reset_head=False,
+        insn=VLE32FF,
+        base=0x400FF8,
+        vl=4,
+        eew_log2=2,
+        store=0,
+        translate=1,
+        page_map={0x401: {"fault_kind": 2}},
+    )
+    assert trim["walks"] == [0x401]
+    assert trim["vl_trim"] == 2 and trim["exc"] is None
+    assert not any(_reuse_entries(dut))

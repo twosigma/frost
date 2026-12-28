@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_reuse_rules_prove]": {
-    "seconds": 10.0,
-    "source": "local-vector-sectors",
+    "seconds": 17.6,
+    "source": "local-vector-translation-retention",
     "memory_peak_bytes": 2661912986,
     "memory_source": "ci-51040281951",
     "previous_measurements": [
@@ -24,6 +24,11 @@
       {
         "seconds": 10.0,
         "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 17.6,
+        "source": "local-vector-translation-retention",
+        "memory_peak_bytes": 211185664
       }
     ]
   }

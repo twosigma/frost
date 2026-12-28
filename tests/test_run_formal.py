@@ -568,9 +568,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "uncached_seg_irq_bmc"): 1020,
     ("vec_head_mmu", "uncached_cover"): 1560,
     ("vec_head_mmu", "run_hold_cover"): 2460,
-    ("vec_head_mmu", "reuse_evict_bmc"): 960,
+    ("vec_head_mmu", "reuse_evict_bmc"): 2340,
     ("vec_head_mmu", "reuse_evict_cover"): 600,
-    ("vec_head_mmu", "reuse_inval_bmc"): 900,
+    ("vec_head_mmu", "reuse_inval_bmc"): 1500,
     ("vec_head_mmu", "reuse_inval_cover"): 900,
     ("vec_hold_rows", "vhold_lq_bmc"): 2280,
     ("vec_hold_rows", "vhold_sq_bmc"): 2100,
@@ -592,7 +592,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_pbmt", "prove"): 120,
     ("vec_head_pbmt", "cover"): 120,
     ("vec_head_mmu", "run_hold_prove"): 60,
-    ("vec_head_mmu", "span_lemma_prove"): 60,
+    ("vec_head_mmu", "span_lemma_prove"): 120,
     ("vec_head_mmu", "stride_lemma_prove"): 180,
     ("vec_head_mmu", "index_lemma_prove"): 120,
     ("vec_head_mmu", "page_reuse_prove"): 60,
@@ -10709,18 +10709,18 @@ SBY_TASKS = [
     ),
     (
         "page_reuse_prove",
-        "Head translation reuse by induction: entry and hit provenance, exact lookups, held "
+        "Head translation reuse by induction: unique pages, entry and hit provenance, rights, exact lookups, held "
         "copies and drop priority, depth 3.",
     ),
     (
         "page_reuse_cover",
-        "Head translation reuse reachability: hits from both entries, an evicted held copy and "
+        "Head translation reuse reachability: two hits with all four slots valid, an evicted copy and "
         "a dropped hit.",
     ),
     (
         "reuse_evict_bmc",
-        "Indexed head run whose third element reads an evicted entry's copy, any page "
-        "faulting: fresh entries, frames, order and first fault, 56 frames.",
+        "Indexed head run whose third element reads a saved copy on a fifth fill, first three pages "
+        "subject to faults. Checks freshness, frames, order and first fault over 58 frames.",
     ),
     (
         "reuse_evict_cover",
@@ -10740,7 +10740,7 @@ SBY_TASKS = [
     (
         "reuse_rules_prove",
         "Head translation reuse rules from arbitrary state: checked takes, both-page restart, "
-        "matched fills and invalidation drops, depth 2.",
+        "matched fills, rights, miss drain and context clears, depth 2.",
     ),
     (
         "pm_span_bmc",

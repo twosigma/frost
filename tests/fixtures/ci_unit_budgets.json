@@ -594,7 +594,7 @@
     "vec_head_controls_v128": 35,
     "vec_head_controls_v256": 18,
     "vec_head_controls_v512": 25,
-    "vec_head_mmu_v128": 28,
+    "vec_head_mmu_v128": 50,
     "vec_head_mmu_v256": 72,
     "vec_head_mmu_v512": 86,
     "vec_head_mmu_zvvm_tile_v128": 149,
@@ -3612,6 +3612,33 @@
         "vec_vmu_v256": 9870708736,
         "vec_vmu_v512": 9870708736
       }
+    },
+    {
+      "description": "Vector translation retention. Full clean unit runs in the project image. Times include compilation with four jobs. Keep the larger of the hosted and local estimates. Memory samples include the container file cache.",
+      "measured_seconds": {
+        "vec_head_mmu_v128": 49.63,
+        "vec_head_mmu_v256": 46.74,
+        "vec_head_mmu_v512": 74.56,
+        "vec_head_mmu_zvvm_tile_v128": 31.98,
+        "vec_head_mmu_zvvm_tile_v256": 36.0,
+        "vec_page_reuse": 15.59
+      },
+      "peak_rss_bytes": {
+        "vec_head_mmu_v128": 168390656,
+        "vec_head_mmu_v256": 170397696,
+        "vec_head_mmu_v512": 169656320,
+        "vec_head_mmu_zvvm_tile_v128": 170758144,
+        "vec_head_mmu_zvvm_tile_v256": 171409408,
+        "vec_page_reuse": 171024384
+      },
+      "sampled_cgroup_bytes": {
+        "vec_head_mmu_v128": 412225536,
+        "vec_head_mmu_v256": 425308160,
+        "vec_head_mmu_v512": 509157376,
+        "vec_head_mmu_zvvm_tile_v128": 477691904,
+        "vec_head_mmu_zvvm_tile_v256": 434040832,
+        "vec_page_reuse": 482648064
+      }
     }
   ],
   "hosted_measurements": [
@@ -3713,7 +3740,7 @@
     "Unit Tests A": 2426,
     "Unit Tests B": 7017,
     "Unit Tests C": 2483,
-    "Unit Tests D": 2367,
+    "Unit Tests D": 2373,
     "Unit Tests E": 3369,
     "Unit Tests F": 6660,
     "Unit Tests G": 2410,

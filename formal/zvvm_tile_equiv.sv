@@ -1112,7 +1112,7 @@ module zvvm_tile_walk_equiv #(
                 (u_dut.nf_q == 3'd0) && !u_dut.has_p1_q && !u_dut.has_p0_only_elems_q &&
                 !u_dut.unc_bus_hold_q && !u_dut.walk_reissue_q && !u_dut.xlate_stale_q &&
                 !u_dut.span_p1_q && !u_dut.unc_req_q && !u_dut.stride_span &&
-                (u_dut.reuse_valid == 2'b00) && (u_dut.reuse_hit == 2'b00) &&
+                (u_dut.reuse_valid == 4'b0000) && (u_dut.reuse_hit == 2'b00) &&
                 u_dut.tile_mode && (u_dut.tile_trans == prev_tile_trans_q) &&
                 (u_dut.rs1_q == prev_rs1_q) &&
                 (u_dut.u_tile_probe.tile_elem_step_q == prev_elem_step_q) &&
