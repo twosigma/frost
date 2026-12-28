@@ -49,8 +49,10 @@ def pairs(width: int) -> list[tuple[int, int, int]]:
     ]
     values += [x | sign for x in values]
     cases = [(a, b, rm) for rm in range(5) for a in values for b in values]
+    # Cross the six-bit saturation boundary in both directions for FP64.
+    last_distance = 65 if width == 64 else min(frac + 8, bias)
     for rm in range(5):
-        for distance in range(min(frac + 9, bias + 1)):
+        for distance in range(last_distance + 1):
             for tail in (0, 1, (1 << frac) - 1):
                 a = one | tail
                 b = ((bias - distance) << frac) | tail
