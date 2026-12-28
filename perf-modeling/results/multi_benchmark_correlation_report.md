@@ -34,14 +34,14 @@ records summarize their RTL traces.
 ## 3. Workload 1: CoreMark (Compute & Pipeline Steady-State)
 
 - **RTL capture**:
-  - The single iteration checks timing. The timed window agrees with the
+  - The single iteration checked timing. The timed window agreed with the
     console ticks up to probe entry and exit latency.
-  - The pipeline counters record dual dispatch, dual commit and commit
-    misprediction events. The misprediction count spans all predictors
+  - The pipeline counters recorded dual dispatch, dual commit and commit
+    misprediction events. The misprediction count spanned all predictors
     and PCs.
 - **Model Correlation**:
-  - The [archived synthetic run](coremark/calibration.json) differs from
-    the RTL timed window by **+4.22%** in IPC. The separate [synthetic
+  - The archived synthetic run differs from the RTL timed window by
+    **+4.22%** in IPC. The separate [synthetic
     fixture](coremark/model_coremark_output.json) differs by **+35.13%** in
     IPC relative to that same window and also uses a different DDR latency
     setting. These comparisons use unequal work. The [BRAM instruction
@@ -121,8 +121,8 @@ store burst:                              cycles=9253  L1D misses=506           
 | `tomasulo_perf` | 306.881 s | 1,587 |
 | `ddr_mlp_test` | 54.252 s | 1,732 |
 
-The archived CoreMark RTL manifest lacks a wall time for comparison with
-the separately recorded host throughput of the synthetic fixture.
+The CoreMark RTL capture lacks a recorded wall time for comparison with
+the synthetic fixture's host throughput.
 
 ---
 
@@ -131,7 +131,7 @@ the separately recorded host throughput of the synthetic fixture.
 | File | Description |
 |---|---|
 | `perf-modeling/frost_perf_model.py` | Architectural model. Issue scans the ROB for the oldest unresolved store, then compares each candidate load against that store's ID. |
-| `perf-modeling/results/coremark/` | Timed trace, pipeline counters, manifest with cycle boundaries, and aggregate comparison. |
+| `perf-modeling/results/coremark/model_coremark_output.json` | Synthetic CoreMark regression fixture. |
 | `perf-modeling/results/tomasulo_perf/` | Full-run trace and counters. The manifest records the memory-image hash and duration, with both boundary cycles set to zero. |
 | `perf-modeling/results/ddr_mlp_test/` | Full-run `ddr_mlp_timed.jsonl` and counters. The manifest records the memory-image hash and duration, with both boundary cycles set to zero. |
 | `perf-modeling/traces/coremark_head5k.jsonl` | 5,000 records, including the header (315 kB). |

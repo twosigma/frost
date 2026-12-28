@@ -198,7 +198,5 @@ FROST_INSTRUCTION_TRACE_PATH=tests/calibration/coremark_instructions.jsonl.gz \
 
 Add `--refresh` only after a passing comparison to update the stored figures
 and source hashes. The baseline never substitutes for replaying the stream.
-The [archived comparison](../results/coremark_bram_calibration/same_capture_comparison.json)
-and its [manifest](../results/coremark_bram_calibration/manifest.json)
-describe their recorded RTL and source revisions. Synthetic DDR pressure
-workloads use separate configuration defaults.
+
+Synthetic DDR pressure workloads use separate configuration defaults.
