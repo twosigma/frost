@@ -385,6 +385,7 @@ module axi_bram_ctrl_0 (
     input  logic [31:0] bram_rddata_a
 );
   logic aw_held_q = 1'b0, w_held_q = 1'b0, bvalid_q = 1'b0;
+  logic [ 1:0] bresp_q = '0;
   logic early_accept_q = 1'b0, late_strobe_q = 1'b0;
   logic [18:0] addr_q = '0;
   logic [31:0] data_q = '0;
@@ -411,6 +412,7 @@ module axi_bram_ctrl_0 (
       aw_held_q <= 1'b0;
       w_held_q  <= 1'b0;
       bvalid_q  <= 1'b0;
+      bresp_q   <= '0;
     end else begin
       if (s_axi_awvalid && s_axi_awready) begin
         aw_held_q <= 1'b1;
@@ -429,14 +431,16 @@ module axi_bram_ctrl_0 (
         end
       end else if (early_accept_q) begin
         bvalid_q <= 1'b1;
+        bresp_q <= xilinx_bram_loader_hold_formal.i_ctrl_bresp;
       end else if (aw_held_q && w_held_q && xilinx_bram_loader_hold_formal.i_ctrl_bvalid) begin
         late_strobe_q <= 1'b1;
         bvalid_q      <= 1'b1;
+        bresp_q       <= xilinx_bram_loader_hold_formal.i_ctrl_bresp;
       end
     end
   end
 
-  assign s_axi_bresp   = 2'd0;
+  assign s_axi_bresp   = bresp_q;
   assign s_axi_bvalid  = bvalid_q;
   assign s_axi_arready = 1'b0;
   assign s_axi_rdata   = 32'd0;
@@ -465,6 +469,7 @@ module xilinx_bram_loader_hold_formal (
     input logic        i_ctrl_awready,
     input logic        i_ctrl_wready,
     input logic        i_ctrl_bvalid,
+    input logic [ 1:0] i_ctrl_bresp,
     input logic [15:0] i_skew_late,
     input logic [15:0] i_skew_mask
 );
@@ -539,6 +544,7 @@ module xilinx_bram_loader_hold_formal (
   wire sb_active = prog_rst_n && (any_offer || sb_aw_seen_q || sb_w_seen_q);
   wire sb_key_b = prog_rst_n && b_hs && sb_aw_seen_q && sb_w_seen_q &&
       sb_aw_key_q && sb_w_key_q && !any_offer;
+  wire sb_successful_key = sb_key_b && !(|dut.axi_write_response);
   wire sb_nonkey_accept =
       mem_write ||
       (aw_acc && (dut.axi_write_address != CmdAddr)) ||
@@ -576,7 +582,7 @@ module xilinx_bram_loader_hold_formal (
         end
       end
     end else begin
-      sb_expect_e1_q       <= !img_rst_n && sb_key_b;
+      sb_expect_e1_q       <= !img_rst_n && sb_successful_key;
       sb_expect_e2_q       <= sb_expect_e1_q && !any_offer;
       sb_expect_released_q <= sb_expect_e2_q && !any_offer;
 
@@ -595,9 +601,7 @@ module xilinx_bram_loader_hold_formal (
         sb_w_seen_q  <= 1'b0;
         sb_aw_key_q  <= 1'b0;
         sb_w_key_q   <= 1'b0;
-        if (sb_key_b && !img_rst_n) begin
-          sb_key_completed_q <= 1'b1;
-        end
+        sb_key_completed_q <= sb_successful_key && !img_rst_n;
       end else begin
         if (aw_acc) begin
           sb_aw_seen_q <= 1'b1;
@@ -642,6 +646,7 @@ module xilinx_bram_loader_hold_formal (
         saw_early_strobe_skew_reset_q && !img_rst_n && !prog_rst_n
     );
     c_release_exact_e2: cover (sb_expect_released_q && img_rst_n);
+    c_failed_key_response: cover (!img_rst_n && sb_key_b && (|dut.axi_write_response));
   end
 endmodule
 """
@@ -818,7 +823,7 @@ tcl skew.tcl
 check -assert
 prep -top xilinx_bram_loader_hold_formal
 select -assert-count 8 t:$check r:FLAVOR=assert %i
-select -assert-count 4 t:$check r:FLAVOR=cover %i
+select -assert-count 5 t:$check r:FLAVOR=cover %i
 select -assert-none t:$check r:FLAVOR=assume %i
 
 [files]
@@ -844,7 +849,7 @@ def test_hold_survives_reset_skew_proof(tmp_path: Path, task: str) -> None:
     Every asynchronous reset clear and its effect are bounded to arrive within
     one CPU/4 clock (at most one mixed edge). The proof also verifies that an
     uninterrupted release key with no new offer lifts the hold exactly two
-    CPU/4 edges after its write response.
+    CPU/4 edges after its OKAY write response. Errors cannot authorize release.
     """
     result = _run_hold_sby(tmp_path, LOADER.read_text(), task)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -860,6 +865,7 @@ def test_hold_survives_reset_skew_proof(tmp_path: Path, task: str) -> None:
         "release_never",
         "release_one_cycle_late",
         "hold_returns_after_release",
+        "release_on_failed_response",
     ],
 )
 def test_hold_proof_catches_planted_faults(tmp_path: Path, fault: str) -> None:
@@ -940,6 +946,8 @@ def test_hold_proof_catches_planted_faults(tmp_path: Path, fault: str) -> None:
             "if (write_active || (image_load_reset_n && release_q)) image_load_reset_n <= 1'b0;",
             1,
         )
+    elif fault == "release_on_failed_response":
+        mutated = src.replace("(axi_write_response == 2'b00)", "1'b1", 1)
     else:
         assert fault == "release_one_cycle_late"
         mutated = src.replace(
