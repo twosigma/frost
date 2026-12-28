@@ -1372,7 +1372,10 @@ if {$step eq "synth"} {
             lappend synth_args -generic MISALIGNED_HW=0
         }
         if {[vcu118_vector_enabled] eq "1"} {
-            lappend synth_args -generic CPU_CLK_HZ=162500000 -generic VECTOR=1 -generic VECTOR_ADVERTISE=1
+            set clock_file [open [file join $script_directory .. common vcu118_vector_cpu_clock_hz.txt] r]
+            set vector_clock_hz [string trim [read $clock_file]]
+            close $clock_file
+            lappend synth_args -generic CPU_CLK_HZ=$vector_clock_hz -generic VECTOR=1 -generic VECTOR_ADVERTISE=1
             # build.py --vlen exports FROST_VLEN; the board top's default is 256.
             set vector_vlen [getenv_default FROST_VLEN 256]
             if {$vector_vlen ni {128 256 512}} {
@@ -1381,7 +1384,7 @@ if {$step eq "synth"} {
             if {$vector_vlen != 256} {
                 lappend synth_args -generic VLEN=$vector_vlen
             }
-            puts "VCU118 vector unit included (CPU_CLK_HZ=162500000, VECTOR=1, VLEN=$vector_vlen, VECTOR_ADVERTISE=1)"
+            puts "VCU118 vector unit included (CPU_CLK_HZ=$vector_clock_hz, VECTOR=1, VLEN=$vector_vlen, VECTOR_ADVERTISE=1)"
         }
     }
     # build.py resolves the board default and omits this generic on scalar builds.

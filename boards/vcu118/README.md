@@ -70,10 +70,13 @@ together. VLEN 128 requires two. See the [area comparison](../../docs/vector_fp_
 
 The opt-in vector build (`./fpga/build/build.py vcu118 --vector`) includes the
 256-bit vector unit (`VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, advertising
-`misa.V`) and selects its MMCM clock configuration in synthesis, the DDR block
-design, and the embedded boot ROM. It applies `constr/vcu118_vector.xdc` after
-`constr/vcu118.xdc` across synthesis, optimization, and placement to move the
-vector-unit hierarchy (`gen_vector_unit.u_vec_unit`, including its register
+`misa.V`). The expanded vector configuration uses a 100 MHz CPU clock in
+synthesis, the DDR block design, and the embedded boot ROM. The scalar CPU
+clock is 200 MHz. The vector build tools read
+`fpga/common/vcu118_vector_cpu_clock_hz.txt`. The checked-in vector device
+tree carries the same setting. The build applies `constr/vcu118_vector.xdc`
+after `constr/vcu118.xdc` through synthesis, optimization, and placement to
+move the vector-unit hierarchy (`gen_vector_unit.u_vec_unit`, including its register
 file) out of `pblock_slr2` into `pblock_vec_slr1` in SLR1. The XDC reuses the
 region when a checkpoint already contains it. For `--vector`, the first
 routing pass uses `AggressiveExplore`, followed by up to three
@@ -281,6 +284,14 @@ registers occupy `0x40030000` and use APLIC source 4. Both NIC engines use coher
 DMA through the shared memory hierarchy and talk to their MAC blocks across the
 same core-clock 64-bit AXI4-Stream and sideband boundary.
 
+With the 100 MHz vector CPU clock, that boundary carries up to 6.4 Gb/s of
+frame data per direction before DMA stalls and frame overhead. The QSFP
+link still operates at 10 Gb/s. Its core stream requires at least 156.25 MHz
+to carry 10 Gb/s of data at one beat per cycle. The RX FIFO absorbs bursts.
+Its high-water mark can generate IEEE 802.3x PAUSE frames for a peer that
+honors them. Sending PAUSE is opt-in. Sustained ingress that exhausts the receive
+buffers causes frame drops and increments the RX overflow counter.
+
 SW5 or loss of CPU clock lock sets a reset catcher even with CPU/4
 stopped. The first two returning CPU/4 edges reset PHY management.
 The PHY must supply a stable 625 MHz reference by the end of the
@@ -394,7 +405,7 @@ Rebuild the ROM, FSBL and U-Boot together for the selected clock. The
 STARTUPE3 clock and MISO routes cross between SLR2 and SLR1. To allow
 28.6 ns for that round trip and two CPU cycles for synchronization, the
 boot stages limit SCK to 12.5 MHz at 200 MHz (divider 8) or about
-11.61 MHz at 162.5 MHz (divider 7). A divider counts CPU cycles per
+8.33 MHz at 100 MHz (divider 6). A divider counts CPU cycles per
 half SCK period.
 
 | Stage | Flash offset | Load address | Maximum payload |

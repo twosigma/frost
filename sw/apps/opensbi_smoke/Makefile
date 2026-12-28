@@ -84,7 +84,8 @@ payload.S: payload.elf
 # One packer run writes every image. Group the outputs so parallel make cannot
 # launch competing packers that overwrite the shared DTS/DTB and shim files.
 sw.mem sw.txt sw_ddr.mem sw_ddr.txt &: payload.bin $(FW_BIN) $(OPENSBI_SMOKE_PACKER) \
-    $(BOARD_DIR)/frost_boot_image.py $(wildcard $(FROST_ROOT)/fpga/common/vcu118_metadata.py) \
+    $(BOARD_DIR)/frost_boot_image.py $(wildcard $(FROST_ROOT)/fpga/common/vcu118_metadata.py \
+        $(FROST_ROOT)/fpga/common/vcu118_vector_cpu_clock_hz.txt) \
     $(wildcard $(FROST_ROOT)/fpga/common/bf16.py $(FROST_ROOT)/fpga/common/zvvm.py) $(CONFIG_STAMP)
 	python3 $(OPENSBI_SMOKE_PACKER) \
 	    --board $(FROST_LINUX_BOARD) --mem-size $(FROST_LINUX_MEM_SIZE) \

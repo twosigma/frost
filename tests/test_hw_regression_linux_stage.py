@@ -7212,12 +7212,12 @@ def test_vcu118_vector_regression_options(
     ]
     assert hw.stage_loader_extra("hello_world", [], board="x3", vector=True) == []
 
-    # CoreMark score calculation uses 162.5 MHz on VCU118 --vector.
+    # CoreMark score calculation uses 100 MHz on VCU118 --vector.
     monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
     stage_vec = hw.build_stage("coremark", "vcu118", vector=True)
     ok, note = stage_vec.judge(
         coremark_report(
-            ticks=1625000000, clock_hz=162500000, iterations=12500, auto_iterations=True
+            ticks=1000000000, clock_hz=100000000, iterations=12500, auto_iterations=True
         )
     )
     assert ok and "1250.00" in note
@@ -7361,7 +7361,7 @@ def test_vcu118_vector_vlen_forwards_to_linux_stage_and_probe(
     bit = fake_repo / "fpga/build/vcu118/work/vcu118_frost.bit"
     bit.write_bytes(b"bit")
     vcu118_meta.write_vcu118_bitstream_metadata(
-        bit, vector=True, vlen=128, cpu_clock_hz=162_500_000
+        bit, vector=True, vlen=128, cpu_clock_hz=100_000_000
     )
     assert hw.resolve_isa_vlenb(fake_repo, "vcu118", None, vector=True) == 16
 

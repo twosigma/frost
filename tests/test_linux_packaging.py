@@ -1437,7 +1437,7 @@ def test_bf16_device_tree(monkeypatch: pytest.MonkeyPatch, rolling: str) -> None
     monkeypatch.setenv("FROST_VECTOR_ZVFH", "0")
     packer = _load_module(SBI_PACKER)
     dts = packer.gen_dts(
-        clk_hz=162_500_000,
+        clk_hz=100_000_000,
         initrd_range=None,
         bootargs="",
         model="test",
@@ -1458,7 +1458,7 @@ def test_bf16_device_tree(monkeypatch: pytest.MonkeyPatch, rolling: str) -> None
         monkeypatch.setenv(name, "0")
     monkeypatch.setenv("FROST_VECTOR_BF16_ROLLING", "0")
     dts_off = packer.gen_dts(
-        clk_hz=162_500_000,
+        clk_hz=100_000_000,
         initrd_range=None,
         bootargs="",
         model="test",
@@ -1862,7 +1862,7 @@ def test_vcu118_vector_device_tree_names_zvl_up_to_vlen(vlen: int) -> None:
     """VLEN selects both the Zvl*b names and the BF16 read schedule."""
     packer = _load_module(SBI_PACKER)
     dts = packer.gen_dts(
-        clk_hz=162_500_000,
+        clk_hz=100_000_000,
         initrd_range=None,
         bootargs="",
         model="frost",
@@ -1933,7 +1933,7 @@ def test_packer_validates_vlen_with_custom_dtb(tmp_path: Path) -> None:
         sub = tmp_path / f"dtb_{tag}"
         sub.mkdir()
         dts = packer.gen_dts(
-            clk_hz=162_500_000,
+            clk_hz=100_000_000,
             initrd_range=None,
             bootargs=packer.DEFAULT_BOOTARGS,
             model=f"test-{tag}",
@@ -2044,7 +2044,7 @@ def test_supplied_dtb_must_match_the_selected_platform(
     """Reject foreign platform, timer or NIC data at both packaging entry points."""
     packer = _load_module(SBI_PACKER)
     tree = packer.gen_dts(
-        clk_hz=162_500_000,
+        clk_hz=100_000_000,
         initrd_range=None,
         bootargs="",
         model="foreign",
@@ -2053,7 +2053,7 @@ def test_supplied_dtb_must_match_the_selected_platform(
     )
     if problem == "timebase":
         tree = tree.replace(
-            "timebase-frequency = <162500000>", "timebase-frequency = <200000000>"
+            "timebase-frequency = <100000000>", "timebase-frequency = <200000000>"
         )
     elif problem == "nic-clock":
         node, separator, tail = tree.partition("ethernet@40030000")
@@ -2062,7 +2062,7 @@ def test_supplied_dtb_must_match_the_selected_platform(
             node
             + separator
             + tail.replace(
-                "clock-frequency = <162500000>", "clock-frequency = <200000000>", 1
+                "clock-frequency = <100000000>", "clock-frequency = <200000000>", 1
             )
         )
     dtb = tmp_path / "frost.dtb"
@@ -2126,7 +2126,7 @@ def test_dtb_verifies_only_enabled_hart_zero(
     ).verify_dtb_vector_config
     vector = problem == "disabled-hart"
     tree = packer.gen_dts(
-        clk_hz=162_500_000 if vector else 200_000_000,
+        clk_hz=100_000_000 if vector else 200_000_000,
         initrd_range=None,
         bootargs="",
         model="hart-test",
@@ -2195,7 +2195,7 @@ def test_prebuilt_uses_dtb_at_shim_address(
     trees = {
         vlen: packer.compile_dtb(
             packer.gen_dts(
-                clk_hz=162_500_000,
+                clk_hz=100_000_000,
                 bootargs="",
                 initrd_range=None,
                 model="test",
@@ -2254,7 +2254,7 @@ def test_loader_rejects_vector_clock_when_vector_flag_is_omitted(
         "compile_app_for_board",
         lambda *a, **kw: pytest.fail("unexpected build"),
     )
-    monkeypatch.setenv("FROST_CPU_CLK_HZ", "162500000")
+    monkeypatch.setenv("FROST_CPU_CLK_HZ", "100000000")
     monkeypatch.setattr(
         sys, "argv", [str(LOADER), "vcu118", "linux_boot", "--build-only"]
     )
@@ -2316,7 +2316,7 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
 
     # 1. Generated DTB for VCU118 --vector vs default scalar.
     vec_dts = packer.gen_dts(
-        clk_hz=162_500_000,
+        clk_hz=100_000_000,
         initrd_range=None,
         bootargs="",
         model="t",
@@ -2356,7 +2356,7 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
             capture_output=True,
             text=True,
         ).stdout.strip()
-        assert int(val) == 162_500_000
+        assert int(val) == 100_000_000
 
     # Packer CLI --vector / --no-vector parsing.
     assert (
@@ -2433,7 +2433,7 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
             capture_output=True,
             text=True,
         ).stdout.strip()
-        assert int(val) == 162_500_000
+        assert int(val) == 100_000_000
     assert "200000000" not in vec_flash_dts
 
     # 3. sw/apps/linux_boot/Makefile forwards FROST_LINUX_VECTOR to frost_boot_image.py.
@@ -2578,7 +2578,7 @@ def test_advertised_isa_lists_agree() -> None:
         (
             "vcu118-vector-gen",
             packer.gen_dts(
-                clk_hz=162_500_000,
+                clk_hz=100_000_000,
                 initrd_range=None,
                 bootargs="",
                 model="t",
@@ -4369,7 +4369,7 @@ def test_validate_platform_dtb_rejects_nul_separated_riscv_isa(
     [
         ("x3", "1", 322_265_625),
         ("vcu118", "0", 200_000_000),
-        ("vcu118", "1", 162_500_000),
+        ("vcu118", "1", 100_000_000),
     ],
 )
 def test_linux_boot_clock_defaults(

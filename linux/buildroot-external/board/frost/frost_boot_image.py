@@ -64,6 +64,8 @@ from zvvm import (
 )  # noqa: E402
 from bf16 import EXTENSIONS as BF16_EXTENSIONS, Profile as Bf16Profile  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
+    VCU118_SCALAR_CLOCK_FREQ as VCU118_CLK_HZ,
+    VCU118_VECTOR_CLOCK_FREQ as VCU118_VECTOR_CLK_HZ,
     fdt_cpu_isa_info as fdt_cpu_isa_info,
     fdt_node_enabled,
     fdt_nodes,
@@ -220,8 +222,6 @@ DEFAULT_NFSROOT_IP = "dhcp"
 NFSROOT_OPTIONS = "vers=3,tcp,hard"
 DEFAULT_MODEL = "FROST RV64 (Sv39, OpenSBI)"
 X3_CLK_HZ = 322_265_625
-VCU118_CLK_HZ = 200_000_000
-VCU118_VECTOR_CLK_HZ = 162_500_000
 DEFAULT_SHIM_MARCH = "rv64i_zicsr"
 DEFAULT_SHIM_MABI = "lp64"
 

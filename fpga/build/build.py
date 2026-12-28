@@ -3991,7 +3991,7 @@ Examples:
         help="Include the vector unit (default VLEN 256 unless --vlen selects "
         "another, misa.V advertised) at synthesis "
         "(default: on for x3, off for vcu118). On vcu118 this places the unit in "
-        "SLR1 and selects the 162500000 Hz CPU clock. --no-vector builds x3 "
+        f"SLR1 and selects the {VCU118_VECTOR_CLOCK_FREQ} Hz CPU clock. --no-vector builds x3 "
         "without the unit; resume with the checkpoint's choice",
     )
     parser.add_argument(

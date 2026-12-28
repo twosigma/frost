@@ -118,6 +118,7 @@ from sweep_coremark_pro import (  # noqa: E402
 )
 import zvvm  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
+    VCU118_VECTOR_CLOCK_FREQ,
     fdt_cpu_isa_info,
     read_vcu118_bitstream_metadata,
     verify_dtb_vector_config,
@@ -4516,7 +4517,7 @@ def _main() -> int:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "Target an opt-in VCU118 vector build (162500000 Hz CPU clock, "
+            f"Target an opt-in VCU118 vector build ({VCU118_VECTOR_CLOCK_FREQ} Hz CPU clock, "
             "vector stages enabled, --vector forwarded to load_software.py; "
             "default: on for x3, off for vcu118)"
         ),

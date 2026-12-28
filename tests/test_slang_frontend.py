@@ -74,7 +74,7 @@ def test_vector_views_cover_build_and_simulation_settings() -> None:
         assert dict(hardware.parameters)["VECTOR_ADVERTISE"] == "1"
     assert "-DFROST_DDR_CAPACITY_LOG2_BYTES=31" in vcu118.units[0].options
     assert {
-        "CLK_FREQ_HZ": "162500000",
+        "CLK_FREQ_HZ": "100000000",
         "VLEN": "256",
         "L1I_CACHE_BYTES": "32768",
         "L2_CACHE_BYTES": "4194304",

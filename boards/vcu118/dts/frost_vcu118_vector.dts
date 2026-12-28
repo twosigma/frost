@@ -24,7 +24,7 @@
 	cpus {
 		#address-cells = <0x01>;
 		#size-cells = <0x00>;
-		timebase-frequency = <162500000>;
+		timebase-frequency = <100000000>;
 
 		cpu@0 {
 			device_type = "cpu";
@@ -152,7 +152,7 @@
 			reg-shift = <0x02>;
 			reg-io-width = <0x04>;
 			current-speed = <115200>;
-			clock-frequency = <162500000>;
+			clock-frequency = <100000000>;
 			interrupt-parent = <&aplic_s>;
 			interrupts = <1 4>;
 		};
@@ -244,7 +244,7 @@
 			interrupts = <4 4>;
 			dma-coherent;
 			local-mac-address = [02 11 22 33 44 55];
-			clock-frequency = <162500000>;
+			clock-frequency = <100000000>;
 		};
 
 		/* 1Gb SGMII Ethernet MAC (RJ-45) */
@@ -255,14 +255,14 @@
 			interrupts = <2 4>;
 			dma-coherent;
 			local-mac-address = [02 11 22 33 44 56];
-			clock-frequency = <162500000>;
+			clock-frequency = <100000000>;
 		};
 
 		/* SPI NOR Flash Controller (Micron MT25QU01G via STARTUPE3) */
 		spi@40023000 {
 			compatible = "frost,boot-spi";
 			reg = <0x40023000 0x1000>;
-			clock-frequency = <162500000>;
+			clock-frequency = <100000000>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 

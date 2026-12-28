@@ -280,7 +280,8 @@ FORCE_PACK_CONFIG:
 # not start a second run for another of them.
 sw_ddr.mem sw.mem sw_ddr.txt sw.txt &: $(PAYLOAD) $(PACK_INITRD) $(FW_JUMP) \
     $(FROST_LINUX_DTB) $(BOARD_DIR)/frost_boot_image.py \
-    $(wildcard $(FROST_ROOT)/fpga/common/vcu118_metadata.py) \
+    $(wildcard $(FROST_ROOT)/fpga/common/vcu118_metadata.py \
+        $(FROST_ROOT)/fpga/common/vcu118_vector_cpu_clock_hz.txt) \
     $(wildcard $(FROST_ROOT)/fpga/common/bf16.py $(FROST_ROOT)/fpga/common/zvvm.py) .pack-config.stamp
 	$(SHIM_CROSS) \
 	  python3 "$(BOARD_DIR)/frost_boot_image.py" \
