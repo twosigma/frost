@@ -12325,6 +12325,14 @@ SBY_TASKS = [
     ),
 ]
 
+LOCAL_FORMAL_TARGETS.append(
+    FormalTarget(
+        "vec_head_uncached_hold.sby",
+        "Uncached vector requests retain bus ownership from the first reset",
+        tasks=("v128_prove", "v128_cover", "v256_prove", "v256_cover"),
+    )
+)
+
 # The BF16 profile matrix is local until its bounds and run budgets are established.
 LOCAL_FORMAL_TARGETS.extend(
     [
@@ -33128,7 +33136,13 @@ def test_vector_memory_measured_allowances() -> None:
         ("vec_vmu_ctx", "ctx_fast_bmc"),
         ("vec_vmu_ctx", "err_fast_bmc"),
     }
-    assert local_readers == connected | ordered | shipped_long | {
+    # The ownership harness reads the live head in both configurations.
+    uncached_head = {
+        ("vec_head_uncached_hold", f"v{width}_{mode}")
+        for width in (128, 256)
+        for mode in ("prove", "cover")
+    }
+    assert local_readers == connected | ordered | shipped_long | uncached_head | {
         (target, f"bf16_{profile}_{mode}")
         for target, profile in (
             ("bf16_decode_equiv", "retire"),
