@@ -141,8 +141,12 @@ if any element is active.
 With two or four lanes, `vfredmin.vs` and `vfredmax.vs` stream up to `LANES`
 elements per cycle across all miscellaneous lanes using a bounded
 partial-accumulator pool (`LANES + 1` entries) seeded with `vs1[0]`, collapse
-remaining partials, and emit one final write when `vstart < vl`. Masking every
-element preserves raw `vs1[0]` with zero flags. Both remain exclusive among FP
+remaining partials, and emit one final write when `vstart < vl`. The four-lane
+reducer prepares candidate pairs and both sets of return positions
+while waiting for lane availability.
+Only a granted launch takes the pairs and any leftover element. Results
+already in flight can still return during a stall. Masking every element
+preserves raw `vs1[0]` with zero flags. Both remain exclusive among FP
 contexts.
 
 The [FP lane guide](../../../../../docs/vector_fp_lanes.md) lists the
