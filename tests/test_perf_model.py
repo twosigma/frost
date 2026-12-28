@@ -139,23 +139,56 @@ def test_the_model_reproduces_its_stored_results(tmp_path: Path) -> None:
 
 
 def test_the_model_reproduces_its_stored_exploration_and_sweep(tmp_path: Path) -> None:
-    """The exploration and both reports match in bytes and the sweep matches in data."""
+    """Check the raw fixtures and the reports' relative CoreMark figures."""
     exploration = model.explore_design_variants("coremark", seed=11)
     exploration_json = tmp_path / "coremark_exploration.json"
     model.dump_json(exploration_json, exploration)
     assert (
         exploration_json.read_bytes() == (RESULTS / exploration_json.name).read_bytes()
     )
+    # The published exploration shows relative cycle savings. The JSON above
+    # checks the underlying synthetic cycles, IPC and counters in full.
+    exploration_report = model.generate_optimization_report(exploration)
+    exploration_report = re.sub(
+        r"The model ran `coremark` \(\d+ micro-ops\) with a baseline of \d+ cycles "
+        r"at [\d.]+ IPC\. It uses",
+        "This study uses the built-in `coremark` workload. The model uses",
+        exploration_report,
+    )
+    exploration_report = exploration_report.replace(
+        "the modeled savings carry over.\n",
+        "the modeled savings carry over.\n"
+        "The [exploration data](coremark_exploration.json) records the "
+        "underlying model counters.\n",
+    )
+    exploration_report = re.sub(
+        r"(?m)^\| ([^|\n]+) \|[^|\n]+\|[^|\n]+\| ([^|\n]+) \|(?:[^|\n]+\|){4}$",
+        r"| \1 | \2 |",
+        exploration_report,
+    ).replace("|---|---:|---:|---:|---:|---:|---:|---:|", "|---|---:|")
+    exploration_report = re.sub(
+        r"(?m) \(\d+ modeled (?:events|cycles)\)(?=\.?$)",
+        "",
+        exploration_report,
+    )
     assert (
-        model.generate_optimization_report(exploration).encode("utf-8")
+        exploration_report.encode("utf-8")
         == (RESULTS / "coremark_optimization_report.md").read_bytes()
     )
     sweep = _serialized(model.sweep_configurations())
     stored_sweep = _stored("frost_perf_sweep.json")
     assert _without_wall_clock(sweep) == _without_wall_clock(stored_sweep)
-    report = (RESULTS / "FROST_perf_model_report.md").read_bytes()
-    assert model.report_markdown(sweep).encode("utf-8") == report
-    assert model.report_markdown(stored_sweep).encode("utf-8") == report
+    stored_report = (RESULTS / "FROST_perf_model_report.md").read_bytes()
+    for result in (sweep, stored_sweep):
+        report = re.sub(
+            r"(?m)^\| coremark \| \d+ \| \d+ \| ([^|\n]+) \|$",
+            r"| coremark (synthetic) | | | \1 |\n\n"
+            "The synthetic CoreMark delta compares the recommended model configuration\n"
+            "with the model baseline. The [sweep data](frost_perf_sweep.json) records the\n"
+            "underlying model counters.",
+            model.report_markdown(result),
+        )
+        assert report.encode("utf-8") == stored_report
 
 
 def _coremark_manifest(

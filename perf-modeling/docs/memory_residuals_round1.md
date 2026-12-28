@@ -228,9 +228,10 @@ mechanisms. None is classified as insignificant.
 
 ## Other calibrations and checks
 
-The binary-bound BRAM recapture still replays 226,801 instructions in exactly
-190,556 cycles against 200,797 RTL cycles: +5.374273% IPC, inside the retained
-10% tolerance. [bram_calibration.json](../results/l1d_lookahead/bram_calibration.json)
+The binary-bound BRAM recapture gives **+5.374273%** replay IPC error against
+the RTL run for the same instructions, within the 10% tolerance. It
+reproduces the preceding replay's cycle and retirement totals.
+[bram_calibration.json](../results/l1d_lookahead/bram_calibration.json)
 records the fresh comparator result and source hashes. Its compressed stream
 is `fa56f9eca410ea8324fe830a913c820191a21bb89f3c5d6b0a7b7b7a893968a9`.
 The original baseline stream and ELF identities are retained separately;
@@ -241,10 +242,11 @@ The L1D dependent, two-chain and four-chain spans remain 4,599, 2,296 and
 was replayed from its original captured addresses and retains its existing
 -17.7% residual; it is not retuned. The four refreshed cases are in
 [hit_path_comparison.json](../results/l1d_lookahead/hit_path_comparison.json). The older aggregate
-CoreMark comparison remains historical and is not a new measured accuracy
-claim. The default synthetic CoreMark changes from 7,054 to 7,288 cycles;
-its exploration, synthetic sweep, source audit and generated reports were
-regenerated. Synthetic fixture agreement does not waive the RTL failures.
+CoreMark comparison describes an archived run. The model predicts a longer
+execution for the default synthetic CoreMark workload than in the preceding
+configuration. The exploration, synthetic sweep, source audit and generated
+reports were regenerated. Synthetic fixture agreement does not waive the RTL
+failures.
 
 To reproduce these comparisons, use the model checkout at `9b50c2073`.
 Put outputs in a directory under the checkout so they persist after each

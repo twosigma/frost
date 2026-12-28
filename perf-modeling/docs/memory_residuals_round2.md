@@ -244,9 +244,10 @@ results. Missing capture evidence does not excuse the failed simulation gates.
 
 ## Regression checks and reproduction
 
-The binary-bound BRAM comparator still retires 226,801 instructions in
-190,556 model cycles against 200,797 RTL cycles: +5.374273% IPC, passing the
-unchanged 10% tolerance. [bram_calibration.json](../results/l1d_lookahead_r2/bram_calibration.json)
+The binary-bound BRAM comparator gives **+5.374273%** replay IPC error against
+the RTL run for the same instructions, within the 10% tolerance.
+It reproduces the preceding replay's cycle and retirement totals.
+[bram_calibration.json](../results/l1d_lookahead_r2/bram_calibration.json)
 records that rerun. The one-, two- and four-chain L1D spans remain exactly
 4,599, 2,296 and 1,146 cycles in the
 [load comparison](../results/l1d_lookahead_r2/hit_path_comparison.json).

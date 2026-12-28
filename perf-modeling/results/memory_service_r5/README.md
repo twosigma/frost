@@ -45,8 +45,8 @@ tests. See [every comparison](acceptance.md) and the
   exactly one read and no remaining store, fill or ownership records.
 - `instruction_order.json`: captured assembly identity/order and the scalar
   operation counts, showing why these bodies are not instruction replay.
-- `bram_calibration.json`: binary-bound replay remains 190,556 cycles and
-  satisfies its unchanged 10% IPC tolerance.
+- `bram_calibration.json`: binary-bound replay satisfies the unchanged 10%
+  IPC tolerance against the RTL capture.
 - `checks.json`: commands, result codes, log/source identities and disposition.
 
 The accepted input set is [the R4 archive](../x3_copy_pair/README.md). All 190

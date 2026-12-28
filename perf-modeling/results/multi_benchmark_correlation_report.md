@@ -16,39 +16,36 @@ This report records cycle-accurate Verilator RTL measurements across three compl
 2. **`tomasulo_perf`**: Microarchitectural directed benchmark measuring 14 isolated execution primitives (dependent vs. independent ALU, multiplier pipelining, store forwarding, loop buffers, FP, and atomics).
 3. **`ddr_mlp_test`**: Memory-Level Parallelism (MLP) probe measuring concurrent L1D/L2 demand misses, MSHR allocation, and single-channel 512-bit AXI DDR latency hiding.
 
-The stored aggregate CoreMark comparison gives a **+4.22% IPC difference**
-for unequal work. The Tomasulo and DDR MLP calibration records summarize
-their RTL traces.
+The archived CoreMark model's synthetic IPC is **+4.22%** relative to the
+RTL timed window for unequal work. The Tomasulo and DDR MLP calibration
+records summarize their RTL traces.
 
 ---
 
 ## 2. Multi-Benchmark Correlation Summary Table
 
-| Benchmark | RTL cycles | RTL retirements | RTL IPC | Synthetic model IPC | IPC difference |
-|---|---:|---:|---:|---:|---:|
-| **`coremark`** (timed region) | 239,452 | 234,317 | **0.9786** | **1.0199** | **+4.22%** (unequal work) |
-| **`tomasulo_perf`** (full suite) | 487,313 | 175,025 | **0.3592** | — | — |
-| **`ddr_mlp_test`** (full run) | 94,010 | 30,427 | **0.3237** | — | — |
+| Benchmark | RTL cycles | RTL retirements | RTL IPC |
+|---|---:|---:|---:|
+| **`tomasulo_perf`** (full suite) | 487,313 | 175,025 | **0.3592** |
+| **`ddr_mlp_test`** (full run) | 94,010 | 30,427 | **0.3237** |
 
 ---
 
 ## 3. Workload 1: CoreMark (Compute & Pipeline Steady-State)
 
-- **Ground Truth RTL Run**:
-  - Timed cycles (Run 2): `239,452` cycles
-  - Retirements: 234,317, or **0.9786 IPC**.
-  - The console's 239,459 ticks for one iteration give about 4.18 iterations
-    per million cycles. This single iteration is a timing check.
-  - Dual-dispatch cycles: 35.5% (85,041 cycles); Dual-commit cycles: 40.2% (96,191 cycles)
-  - Commit misprediction events: 411, or about 1.75 per thousand retirements.
-    The counters give an aggregate across predictors and PCs.
+- **RTL capture**:
+  - The single iteration checks timing. The timed window agrees with the
+    console ticks up to probe entry and exit latency.
+  - The pipeline counters record dual dispatch, dual commit and commit
+    misprediction events. The misprediction count spans all predictors
+    and PCs.
 - **Model Correlation**:
-  - [`calibration.json`](coremark/calibration.json) embeds a synthetic run
-    of 3,128 retirements in 3,067 cycles (1.0199 IPC).
-  - The current [synthetic fixture](coremark/model_coremark_output.json)
-    has 9,328 retirements in 7,054 cycles (1.3224 IPC). The
-    [BRAM instruction replay](../README.md#calibration-check-in-ci)
-    compares equal work.
+  - The [archived synthetic run](coremark/calibration.json) differs from
+    the RTL timed window by **+4.22%** in IPC. The separate [synthetic
+    fixture](coremark/model_coremark_output.json) differs by **+35.13%** in
+    IPC relative to that same window and also uses a different DDR latency
+    setting. These comparisons use unequal work. The [BRAM instruction
+    replay](../README.md#calibration-check-in-ci) compares equal work.
 - **Key Architectural Features Modeled**:
   1. **L0 Data Cache (`lq_l0_cache.sv`)**: Models the 256-dword direct-mapped cache delivering 1-cycle fast-path bypass (`cache_hit_fast_path`).
   2. **Early Load Wakeup (`EARLY_LOAD_WAKEUP = 1`)**: A nonfaulting load wakes a dependent memory operation one cycle early when a registered CDB lane is free. Integer consumers use the ordinary dependency path.
@@ -124,9 +121,8 @@ store burst:                              cycles=9253  L1D misses=506           
 | `tomasulo_perf` | 306.881 s | 1,587 |
 | `ddr_mlp_test` | 54.252 s | 1,732 |
 
-The archived CoreMark RTL manifest has no wall time for its trace. The
-current synthetic CoreMark fixture records 65,678 simulated cycles/s for
-its 9,328 operations on the host that produced it.
+The archived CoreMark RTL manifest lacks a wall time for comparison with
+the separately recorded host throughput of the synthetic fixture.
 
 ---
 
@@ -141,4 +137,4 @@ its 9,328 operations on the host that produced it.
 | `perf-modeling/traces/coremark_head5k.jsonl` | 5,000 records, including the header (315 kB). |
 | `perf-modeling/traces/tomasulo_perf_head5k.jsonl` | 5,001 records, including the header (320 kB). |
 | `perf-modeling/traces/ddr_mlp_head5k.jsonl` | 5,001 records, including the header (320 kB). |
-| `perf-modeling/results/coremark_optimization_report.md` | Synthetic CoreMark sensitivity study. Its classification thresholds flag the ROB, which stalled dispatch for 762 cycles in the modeled reference run. |
+| `perf-modeling/results/coremark_optimization_report.md` | Synthetic CoreMark sensitivity study. Its classification thresholds flag ROB occupancy as a modeled dispatch bottleneck. |
