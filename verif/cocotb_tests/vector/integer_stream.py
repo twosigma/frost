@@ -28,7 +28,7 @@ from typing import Any
 
 from .test_vec_crypto_exec import execute as crypto
 from .test_vec_engine import Model, OPS, UNARY, check_group
-from .test_vec_integer_exec import SPECS, check_operands, execute
+from .test_vec_integer_exec import SPECS, check_operands, execute, smul_saturating
 from .test_vec_unit_memorder import (
     BASE,
     CRYPTO,
@@ -561,22 +561,34 @@ async def check_reduction_spacing(h: Stream) -> None:
 
 async def check_accumulator_spacing(h: Stream) -> None:
     """Vary the age of a partial byte product when a wide accumulator reads it."""
-    beat = min(h.vlen, 256) // 8
-    # The ten-entry bypass covers distances up to ten. VLEN 512 can
-    # also reach the first register-file-only distance without bubbles.
-    ages = range(2, min(11, h.vlen // beat) + 1)
+    beat = 8 * int(h.dut.u_engine.u_int_exec.MUL_LANES.value)
+    # An e8,m8 group holds VLEN bytes. At VLEN 512 keep all ten
+    # distances, including the first register-file-only read at eleven.
+    capacity = h.vlen // beat
+    ages = range(2, 12 if h.vlen == 512 else 9)
     ops = [
         IntegerOp("mv", r, sew=8, log_lm=3, vl=h.vlen, vx=True, scalar=value)
         for r, value in ((8, 0x2D), (16, 0x43), (24, 0xC7))
     ]
+    pairs = []
     for age in ages:
-        ops.append(IntegerOp("mul", 8, 24, 16, sew=8, log_lm=3, vl=age * beat - 1))
+        # Eight lanes consume a full m8 group in eight clocks. For
+        # distances 9..11, interpose three independent beats in v4..v6.
+        extra = 3 if age > capacity else 0
+        product = len(ops)
+        vl = (age - extra) * beat - 1
+        ops.append(IntegerOp("mul", 8, 24, 16, sew=8, log_lm=3, vl=vl))
+        if extra:
+            ops.append(IntegerOp("mul", 4, 24, 16, sew=8, log_lm=2, vl=extra * beat))
+        pairs.append((product, len(ops)))
         ops.append(IntegerOp("macc", 8, 24, 16, sew=64, log_lm=3, vl=h.vlen // 8))
+    start = len(h.issues)
     await h.program(ops)
     # Both instructions read beat zero one cycle after issue. Every
     # subsequent beat advances by one cycle in these unpaused streams.
-    pairs = h.issues[-2 * len(ages) :]
-    gaps = [b[0] - a[0] for a, b in zip(pairs[::2], pairs[1::2], strict=True)]
+    issues = h.issues[start:]
+    assert len(issues) == len(ops)
+    gaps = [issues[b][0] - issues[a][0] for a, b in pairs]
     assert gaps == list(ages), gaps
     h.dut._log.info("Partial product to accumulator distances %s", gaps)
 
@@ -857,9 +869,7 @@ class ResetStream(Stream):
             "madc": bool(u.carry_mask.value)
             and int(u.fx_pipe_q.value) & 8
             and 0 < int(u.cm_be_q.value) < (1 << (self.vlen // 8)) - 1,
-            "smul": int(u.fx_valid_q.value)
-            and int(u.fx_sat.value) & int(u.fx_be_q.value)
-            and int(d.o_csr_pending.value) & 1,
+            "smul": smul_saturating(u) and int(d.o_csr_pending.value) & 1,
             "dotss": int(u.gm_valid_q.value) and int(u.byp_valid_q.value),
             "redsum": int(u.red_last_sr_q.value),
             "rgather": int(u.ga_g3_v_q.value),

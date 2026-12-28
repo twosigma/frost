@@ -3030,6 +3030,16 @@ async def fixed_beat_stream(dut: Any) -> None:
     await readback()
 
 
+def smul_saturating(unit: Any) -> bool:
+    """Recognize an enabled saturating product just before its write edge."""
+    if int(unit.MUL_LANES.value) == 8:
+        # The multiply pipeline gates overflow with validity and byte enables.
+        return bool(unit.gm_sat.value)
+    return bool(unit.fx_valid_q.value) and bool(
+        int(unit.fx_sat.value) & int(unit.fx_be_q.value)
+    )
+
+
 @cocotb.test()
 async def reset_before_arithmetic_write(dut: Any) -> None:
     """Cancel held divides or a saturating product and reuse the destination."""
@@ -3096,12 +3106,7 @@ async def reset_before_arithmetic_write(dut: Any) -> None:
                 assert not dut.aux_we.value and not dut.o_sat.value
                 if product:
                     # Reset on the last edge before the saturating write.
-                    # Eight lanes send vsmul through the multiplier stream.
-                    if int(unit.MUL_LANES.value) == 8:
-                        valid = unit.gm_valid_q.value
-                        if valid[valid.left]:
-                            break
-                    elif unit.fx_valid_q.value:
+                    if smul_saturating(unit):
                         break
                 elif int(unit.div_lane_done_q.value).bit_count() == 4 - rm:
                     break
