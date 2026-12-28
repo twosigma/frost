@@ -21,7 +21,7 @@ import subprocess
 
 import pytest
 
-from sby_config import stage_proof
+import sby_config
 
 MUTATION_TIMEOUT_S = 600
 
@@ -71,10 +71,10 @@ def test_vec_vmu_context_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     """Every context-ordering mutation must fail one of its named properties with a trace."""
     if shutil.which("sby") is None:
         pytest.skip("SymbiYosys is unavailable")
-    proof = stage_proof(ROOT / "formal/vec_vmu_ctx.sby", ROOT, tmp_path)
+    proof = sby_config.stage_proof(ROOT / "formal/vec_vmu_ctx.sby", ROOT, tmp_path)
     # The bit-level engine finds each bug within the task's bound and writes
     # its trace through the SMT witness conversion.
-    assert proof.read_text(encoding="utf-8").count("bmc: abc bmc3") == 1
+    assert sby_config.source(proof).task("ctx_bmc").engines == [["abc", "bmc3"]]
     source = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv"
     text = source.read_text(encoding="utf-8")
     old, new, properties = MUTATIONS[bug]

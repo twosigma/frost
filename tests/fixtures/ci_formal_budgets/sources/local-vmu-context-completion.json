@@ -1,0 +1,5 @@
+{
+  "local-vmu-context-completion": {
+    "description": "Full 18-frame vector memory context checks with ABC dc2 and bmc3 -c in frost. User plus system CPU seconds include the registered runner and its children. Memory records the maximum resident set size from wait4 in bytes."
+  }
+}

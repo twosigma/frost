@@ -6962,10 +6962,12 @@ The memory checks include the stride-8 decoder, bare and translated
 loads, element runs and preparation in `vec_head_stride_span`.
 In `vec_vmu_ctx`, CI keeps the ordered routing and 512-bit checks, the
 ordered error and context covers, a cover with just early loads enabled
-and `ctx_fast_cover` with all three shipped options enabled. The local
-tasks `early_bmc`, `ctx_fast_bmc` and `err_fast_bmc` use the shipped
-settings with production grants, free grants and error responses
-respectively. Their commands are contiguous. The overwrite program checks
+and `ctx_fast_cover` with all three shipped options enabled. CI also runs
+`early_bmc`, `ctx_fast_bmc` and `err_fast_bmc` with those options and
+production grants, free grants and error responses respectively. Each
+checks 18 frames, including single completion across the two contexts
+and the store record. A context cannot complete while its own write
+lands. The commands are contiguous. The overwrite program checks
 byte routing with both loads owning one destination. Stride-8 data is
 checked in `vec_sector`. The early
 `vec_unit_prepare` arithmetic BMC checks one arithmetic instruction and

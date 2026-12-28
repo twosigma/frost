@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_ctx_err_fast_bmc]": {
+    "seconds": 700.494,
+    "source": "local-vmu-context-completion",
+    "memory_peak_bytes": 545263616
+  }
+}

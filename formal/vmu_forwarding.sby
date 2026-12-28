@@ -29,8 +29,8 @@ overwrite_program_bmc: abc bmc3
 # initial byte values free in every task.
 byte_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -GEARLY_LOAD=0 -GFAST_TURN=0 -GSTRIDE_SPAN=0 -DVEC_VMU_DATA_WITNESS -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 wide_byte_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -GEARLY_LOAD=0 -GFAST_TURN=0 -GSTRIDE_SPAN=0 -DVEC_VMU_DATA_WITNESS -DVEC_VMU_ROUTE_PROOF -GVLEN=512 -GNCMD=2 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
-denied_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_FREE_GRANT riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
-error_wait_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_ERROR riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+denied_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_COMPLETION -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_FREE_GRANT riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+error_wait_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_COMPLETION -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_ERROR riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 overwrite_program_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_OVERWRITE_WITNESS -DVEC_VMU_LONG_WITNESS -DVEC_VMU_OVERWRITE_PROGRAM -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 overwrite_program_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_OVERWRITE_PROGRAM -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 hierarchy -top vec_vmu_ctx_formal
@@ -46,8 +46,8 @@ overwrite_program_bmc: select -assert-none t:$check r:FLAVOR=cover %i
 byte_cover: select -assert-count 38 t:$check r:FLAVOR=assert %i
 wide_byte_cover: select -assert-count 38 t:$check r:FLAVOR=assert %i
 overwrite_program_cover: select -assert-count 41 t:$check r:FLAVOR=assert %i
-denied_cover: select -assert-count 35 t:$check r:FLAVOR=assert %i
-error_wait_cover: select -assert-count 39 t:$check r:FLAVOR=assert %i
+denied_cover: select -assert-count 37 t:$check r:FLAVOR=assert %i
+error_wait_cover: select -assert-count 41 t:$check r:FLAVOR=assert %i
 route: select -assert-count 2 t:$check r:FLAVOR=cover %i
 control: select -assert-count 1 t:$check r:FLAVOR=cover %i
 
