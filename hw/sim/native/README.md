@@ -133,6 +133,11 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
   programming write in each parity. `main.cpp` copies every row from that
   image again on the same edge. Together this matches `load_program_images` in
   [`verif/cocotb_tests/test_real_program.py`](../../../verif/cocotb_tests/test_real_program.py).
+
+  `tests/test_native_random_start.py` overwrites the real instruction banks
+  before the reload and checks both the fetch port and the backing-word
+  readback. It covers the savable program boot and the unsavable startup smoke
+  path.
   The same visibility file exposes the simulation-only assertion probes
   on the cached tier's NIC engine and DMA bridge. The common visibility
   file exposes the SoC reset request and DMA front's reset history.
