@@ -262,6 +262,18 @@ Loads outside this case still start at the address stage (A), as do stores
 and checked sector runs. Allocation, backpressure, context ordering and
 writeback are shared by both paths.
 
+For each sector that starts in A, the unit selects two adjacent blocks
+of 32 register bytes and expands the element mask to one bit per byte.
+The byte index wraps at 1024 before division by the element size. The
+element index then wraps at VLEN. Stage M holds both blocks with the
+sector base during stalls. Its low five address bits align the mask
+before the first and last byte bounds and the stride limit apply.
+
+Load writeback rotates the sector data and byte enables together into
+register order. Bytes below the starting offset belong to the next
+32-byte block. This includes the first bytes of register zero when
+the sector base is negative.
+
 # Segment accesses to devices
 
 The vector unit checks translation, permissions and alignment for the
