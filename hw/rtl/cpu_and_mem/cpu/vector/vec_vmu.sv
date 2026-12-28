@@ -567,10 +567,18 @@ module vec_vmu #(
   always_comb begin
     for (int j = 0; j < SectorBytes; j++) begin
       logic signed [14:0] b_vrf;
+      logic [4:0] lo;
+      logic signed [9:0] high;
       logic in_bounds;
       b_vrf = $signed(m_vrf_base_rep_q[j/8]) + $signed({10'd0, 5'(j)});
-      in_bounds = (b_vrf >= $signed({2'b00, first_vrf_byte_q})) &&
-          (b_vrf <= $signed({2'b00, last_vrf_byte_q}));
+      // Keep the signed sector comparison parallel to the byte comparison.
+      // Only bytes in the first or last sector depend on the low five bits.
+      lo = b_vrf[4:0];
+      high = b_vrf[14:5];
+      in_bounds = (high > $signed({2'b00, first_vrf_byte_q[12:5]}) ||
+                   (high == $signed({2'b00, first_vrf_byte_q[12:5]}) && lo >= first_vrf_byte_q[4:0])
+          ) && (high < $signed({2'b00, last_vrf_byte_q[12:5]}) ||
+                (high == $signed({2'b00, last_vrf_byte_q[12:5]}) && lo <= last_vrf_byte_q[4:0]));
       prep_byte_mask_d[j] = in_bounds && (!stride2_q || (j < 16)) && mask_bytes[j];
     end
   end
@@ -659,6 +667,17 @@ module vec_vmu #(
   assign resp_id_rel    = i_lc_resp_id - LineIdBits'(LineIdBase);
   assign resp_slot      = resp_id_rel[SlotBits-1:0];
   assign resp_error_now = i_lc_resp_valid && i_lc_resp_error && !response_sector_q;
+
+  // An ordinary load reply may enter an idle writeback stage on
+  // arrival. First serve any previously buffered, unblocked load. A
+  // checked sector must still wait for every reply, including errors.
+  // The original slot retains the data and its forwarding obligation
+  // through the final beat even when writeback starts immediately.
+  logic wb_reply;
+  logic [SlotBits-1:0] wb_start_slot;
+  assign wb_reply = i_lc_resp_valid && !i_lc_resp_error && !response_sector_q &&
+      !buf_store_any[resp_slot] && !wb_block[buf_ctx_any[resp_slot]];
+  assign wb_start_slot = wb_pick_valid ? wb_pick_slot : resp_slot;
 
   // Four fixed word selectors compact the response's stride-8 sector.
   // Both forms use the same single write port and contiguous byte mapping.
@@ -1080,17 +1099,8 @@ module vec_vmu #(
         // 2. Load VRF writeback FSM, routed by the slot's context
         unique case (wb_state_q)
           WB_IDLE: begin
-            if (wb_pick_valid) begin
-              wb_slot_q     <= wb_pick_slot;
-              wb_ctx_q      <= buf_ctx_q[wb_pick_slot];
-              wb_vd_q       <= buf_vd_q[wb_pick_slot];
-              wb_reg_cur_q  <= buf_reg_lo_q[wb_pick_slot];
-              wb_reg_hi_q   <= buf_reg_hi_q[wb_pick_slot];
-              wb_vrf_base_q <= buf_vrf_base_q[wb_pick_slot];
-              wb_mask_q     <= buf_mask_q[wb_pick_slot];
-              wb_data_q     <= buf_data_q[wb_pick_slot];
-              wb_state_q    <= WB_BEAT;
-            end
+            wb_reg_cur_q <= buf_reg_lo_q[wb_start_slot];
+            if (wb_pick_valid || wb_reply) wb_state_q <= WB_BEAT;
           end
           WB_BEAT: begin
             xw_en_q   <= (|wb_beat_be) && !ctx_cancel_now[wb_ctx_q];
@@ -1394,8 +1404,20 @@ module vec_vmu #(
       if (m_adv) l_fwd_ready_q <= !Fwd;
       else l_fwd_ready_q <= !l_pending0;
     end
-    if ((wb_state_q == WB_IDLE) && wb_pick_valid) wb_abs_reg_q <= buf_abs_lo_q[wb_pick_slot];
-    else if ((wb_state_q == WB_BEAT) && !wb_last_beat) wb_abs_reg_q <= wb_abs_reg_q + 5'd1;
+    // Only WB_BEAT consumes this payload. Sample it whenever idle so
+    // only the state transition depends on reply and hold timing.
+    if (wb_state_q == WB_IDLE) begin
+      wb_slot_q     <= wb_start_slot;
+      wb_ctx_q      <= buf_ctx_q[wb_start_slot];
+      wb_vd_q       <= buf_vd_q[wb_start_slot];
+      wb_reg_hi_q   <= buf_reg_hi_q[wb_start_slot];
+      wb_vrf_base_q <= buf_vrf_base_q[wb_start_slot];
+      wb_mask_q     <= buf_mask_q[wb_start_slot];
+      wb_data_q     <= wb_pick_valid ? buf_data_q[wb_pick_slot] : response_load_data;
+      wb_abs_reg_q  <= buf_abs_lo_q[wb_start_slot];
+    end else if ((wb_state_q == WB_BEAT) && !wb_last_beat) begin
+      wb_abs_reg_q <= wb_abs_reg_q + 5'd1;
+    end
   end
 
   // --------------------------------------------------------------------------
@@ -1438,9 +1460,10 @@ module vec_vmu #(
   assign o_xr_en = g_rd_fire || l_stream_rd_fire;
   assign o_xr_addr = g_rd_valid_q ? g_rd_abs_q : l_abs_lo_q;
 
-  // No load ready for writeback while a load sector is outstanding.
-  // Exclude the store acknowledgements that share the slot array.
-  assign o_pmu_wait = (|ctx_live_q) && !wb_pick_valid &&
+  // An arriving reply can supply a writeback candidate just like
+  // a buffered result. Keep counting stalls on held loads, and
+  // exclude store acknowledgements that share the slot array.
+  assign o_pmu_wait = (|ctx_live_q) && !wb_pick_valid && !wb_reply &&
       (|(buf_valid_q & ~buf_ready_q & ~buf_store_q));
   assign o_xw_en = xw_en_q && !i_fatal_stop && !resp_error_now && !fatal_q &&
                    !ctx_cancel_now[xw_ctx_q];

@@ -29,6 +29,11 @@ uses the same numbers.
 | 02e | VEC_VRF_W0_W1_CONCURRENT | Both VRF write strobes on the same edge |
 | 02f | VEC_VS_CFG_OR_TRAP_EVENT | Configuration commit, explicit vstart write, VS Off to Initial or transition into Dirty, or M/S illegal instruction trap with OP-V, OP-VE or vector memory encoding in tval |
 
+For 02c an unblocked load reply that can start writeback on arrival
+counts as a candidate on that edge. If an older reader or writer holds
+that load, a reply alone does not end the wait. Store acknowledgements
+never count as candidates.
+
 A stalled queue is nonempty with no dequeue on that edge. Within 029–02b
 the priority is memory, port, then dependency. These are observed conditions.
 For example a denied early reservation need not delay a read. They are

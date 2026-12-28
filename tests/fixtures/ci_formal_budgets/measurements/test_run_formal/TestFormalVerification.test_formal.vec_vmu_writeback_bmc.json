@@ -1,0 +1,16 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_writeback_bmc]": {
+    "seconds": 42.765,
+    "source": "local-vector-load-reply",
+    "memory_peak_bytes": 531673088,
+    "memory_source": "local-vector-load-reply",
+    "observations": [
+      {
+        "seconds": 36.398,
+        "source": "local-vector-load-reply",
+        "memory_peak_bytes": 495722496,
+        "memory_source": "local-vector-load-reply"
+      }
+    ]
+  }
+}

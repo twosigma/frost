@@ -1,37 +1,43 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_cover_bmc]": {
-    "seconds": 53.256,
-    "source": "ci-51040281951",
     "memory_peak_bytes": 1039162573,
     "memory_source": "ci-51040281951",
-    "previous_measurements": [
-      {
-        "seconds": 70.0,
-        "source": "local-vector-forwarding"
-      },
-      {
-        "seconds": 61.92,
-        "source": "local-vector-byte-range"
-      },
-      {
-        "seconds": 154.723,
-        "source": "local-vector-retirement"
-      },
-      {
-        "seconds": 52.57,
-        "source": "local-vector-sectors"
-      },
-      {
-        "seconds": 154.723,
-        "source": "local-vector-sectors"
-      }
-    ],
     "observations": [
       {
         "seconds": 154.723,
         "source": "local-vector-sectors",
         "superseded": "Measured at depth 40. The covers now run at depth 27."
+      },
+      {
+        "seconds": 53.256,
+        "source": "ci-51040281951",
+        "memory_peak_bytes": 1039162573,
+        "memory_source": "ci-51040281951",
+        "previous_measurements": [
+          {
+            "seconds": 70.0,
+            "source": "local-vector-forwarding"
+          },
+          {
+            "seconds": 61.92,
+            "source": "local-vector-byte-range"
+          },
+          {
+            "seconds": 154.723,
+            "source": "local-vector-retirement"
+          },
+          {
+            "seconds": 52.57,
+            "source": "local-vector-sectors"
+          },
+          {
+            "seconds": 154.723,
+            "source": "local-vector-sectors"
+          }
+        ]
       }
-    ]
+    ],
+    "seconds": 80.039,
+    "source": "local-vector-load-reply"
   }
 }

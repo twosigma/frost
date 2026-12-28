@@ -2938,6 +2938,8 @@
   "vec_vmu_short:v512_cover": ["design 0 read 1: read_slang -DSYNTHESIS riscv_pkg.sv vec_vmu.sv vec_vmu_short_formal.sv"],
   "vec_vmu_write:cover": ["design 0 read 1: read_slang -DSYNTHESIS riscv_pkg.sv vec_vmu.sv vec_vmu_write_formal.sv"],
   "vec_vmu_write:prove": ["design 0 read 1: read_slang -DSYNTHESIS riscv_pkg.sv vec_vmu.sv vec_vmu_write_formal.sv"],
+  "vec_vmu_writeback:bmc": ["design 0 read 1: read_slang -DSYNTHESIS riscv_pkg.sv vec_vmu.sv vec_vmu_writeback_formal.sv"],
+  "vec_vmu_writeback:cover": ["design 0 read 1: read_slang -DSYNTHESIS riscv_pkg.sv vec_vmu.sv vec_vmu_writeback_formal.sv"],
   "vec_vrf_read_arbiter:port4_bmc_v128": [],
   "vec_vrf_read_arbiter:port4_bmc_v256": [],
   "vec_vrf_read_arbiter:port4_bmc_v512": [],

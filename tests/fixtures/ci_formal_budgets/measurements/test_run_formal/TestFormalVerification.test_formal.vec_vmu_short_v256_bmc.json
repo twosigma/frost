@@ -1,16 +1,22 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_short_v256_bmc]": {
-    "seconds": 108.302,
-    "source": "local-vector-short-load",
-    "memory_peak_bytes": 457670656,
-    "memory_source": "local-vector-short-load",
+    "memory_peak_bytes": 633331712,
+    "memory_source": "local-vector-load-reply",
     "observations": [
       {
         "seconds": 90.603,
         "source": "local-vector-short-select",
         "memory_peak_bytes": 656564224,
         "memory_source": "local-vector-short-select"
+      },
+      {
+        "seconds": 108.302,
+        "source": "local-vector-short-load",
+        "memory_peak_bytes": 457670656,
+        "memory_source": "local-vector-short-load"
       }
-    ]
+    ],
+    "seconds": 144.566,
+    "source": "local-vector-load-reply"
   }
 }
