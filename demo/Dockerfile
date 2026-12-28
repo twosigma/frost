@@ -34,6 +34,8 @@ COPY hw/sim/native /src/hw/sim/native
 COPY sw/common /src/sw/common
 COPY sw/lib /src/sw/lib
 COPY sw/apps/compile_app.py sw/apps/riscv_toolchain.py sw/apps/software_registry.py /src/sw/apps/
+# compile_app.py takes the native build settings from this module.
+COPY fpga/common/zvvm.py /src/fpga/common/zvvm.py
 COPY sw/apps/hello_world /src/sw/apps/hello_world
 COPY sw/apps/coremark /src/sw/apps/coremark
 COPY sw/apps/raytrace /src/sw/apps/raytrace

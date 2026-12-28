@@ -41,8 +41,8 @@
  *           ISSUE      the write is presented downstream from a request
  *                      register; its acceptance by the L2 orders it,
  *                      releases the L1D probe slot (the withheld fills then
- *                      fetch the new line), and pulses o_coh_release to the
- *                      load queue;
+ *                      fetch the new line), and pulses o_coh_release_valid
+ *                      to the load queue;
  *           RESP       the L2's completion becomes the DMA port's response.
  *   read:   PROBE      PROBE_CLEAN to the L1D: a dirty copy is written back
  *                      (and acknowledged by the L2 before the probe is) and

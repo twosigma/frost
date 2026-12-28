@@ -2380,6 +2380,16 @@ def test_keyed_tests_are_the_ones_that_pytest_collects() -> None:
         for row in matrix_rows("test-verilator")
         if row["mem_config"] == "ddr" or "cocotb_unit" in row["shard"]["pytest_mark"]
     ]
+    rows.append(
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Unit A keyword marker",
+                "pytest_mark": "cocotb_unit_a",
+                "pytest_filter": "cocotb_unit_a and test_unit and parametrize",
+            },
+        }
+    )
     selectors = [
         (
             row["shard"]["pytest_mark"],

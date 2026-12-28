@@ -103,6 +103,14 @@ def test_both_vector_options(monkeypatch: pytest.MonkeyPatch) -> None:
         defines("vec_unit_memorder_v256")
 
 
+def test_package_default() -> None:
+    """Enable stride spans in the package without a command-line override."""
+    package = (ROOT / "hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv").read_text()
+    option = package.split(f"`ifdef {SWITCH}\n", 1)[1].split("`endif\n", 1)[0]
+    fallback = option.split("`else\n", 1)[1].strip()
+    assert fallback == "localparam bit StrideSpan = 1'b1;"
+
+
 @pytest.mark.parametrize("unit", ["head_mmu", "vmu"])
 @pytest.mark.parametrize("vlen", [128, 256, 512])
 def test_unit_benches(unit: str, vlen: int) -> None:
@@ -161,7 +169,7 @@ def loop_cases(name: str, default: str) -> list[tuple[str | None, str, str]]:
 
 @pytest.mark.parametrize("name", LOOP_SWITCHES)
 def test_fpga_build_option(tmp_path: Path, name: str) -> None:
-    """The FPGA build defines the chosen value and stops on any other."""
+    """The FPGA build defaults to stride spans and checks explicit values."""
     script = (ROOT / "fpga/build/build_step.tcl").read_text()
     loops = re.findall(
         r"(?ms)^    foreach \{name default\} \{FROST_ZFBFMIN .*?^    \}$", script
@@ -170,6 +178,7 @@ def test_fpga_build_option(tmp_path: Path, name: str) -> None:
     words = loops[0].split("{name default} {")[1].split("}")[0].split()
     defaults = dict(zip(words[::2], words[1::2]))
     assert set(LOOP_SWITCHES) <= defaults.keys()
+    assert defaults[SWITCH] == "1", "The FPGA must enable stride spans by default"
     cases = loop_cases(name, defaults[name])
     harness = tmp_path / "options.tcl"
     harness.write_text(

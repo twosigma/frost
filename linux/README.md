@@ -342,8 +342,7 @@ compare the complete `vtype`, including the upper fields.
 
 On the pinned Debian kernel a debugger can read a process's vector
 registers but can write them only with the upper `vtype` bits cleared.
-The kernel rejects values above 255. Builds without the extension
-do not have this limit.
+The kernel rejects values above 255 on both base-vector and Zvvm builds.
 
 ### Other device tree properties
 
