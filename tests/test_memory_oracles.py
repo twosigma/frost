@@ -119,6 +119,53 @@ def test_only_whole_records_are_visible() -> None:
     assert q.records[0].sealed and not q.push(0, 0x55, 1)
 
 
+def test_store_observer_checks_staged_and_stored_bytes() -> None:
+    """A younger merge replaces only its enabled byte until RAM catches up."""
+    queue = oracle.StoreQueue()
+    assert not queue.push(8, 0xAABB, 3)
+    assert not queue.push(40, 0x2211, 3)
+    assert queue.push(40, 0xCC, 1)
+    ports = {
+        "store_head_index": 0,
+        "store_count": 2,
+        "store_valid": 3,
+        "store_addr": 32 << 32,
+        "store_contributors": 1 | (2 << 6),
+        "store_sealed": 0,
+        "store_head_mask": 3 << 8,
+        "store_head_data": 0xAABB << 64,
+    }
+    buffer = SimpleNamespace(
+        data_we_q=SimpleNamespace(value=1 << 8),
+        data_write_idx_q=SimpleNamespace(value=1),
+        data_write_q=SimpleNamespace(value=0xCC),
+        mask_ram=[SimpleNamespace(value=3 << 8) for _ in range(2)],
+        gen_data_byte={
+            lane: SimpleNamespace(data_ram=[SimpleNamespace(value=v) for v in values])
+            for lane, values in ((8, (0xBB, 0x11)), (9, (0xAA, 0x22)))
+        },
+    )
+    queue.observe(ports.__getitem__, 32, buffer)
+    for signal in (
+        buffer.data_write_q,
+        buffer.data_write_idx_q,
+        buffer.data_we_q,
+        buffer.gen_data_byte[9].data_ram[1],
+        buffer.gen_data_byte[8].data_ram[0],
+    ):
+        saved = signal.value
+        signal.value = 0
+        with pytest.raises(AssertionError):
+            queue.observe(ports.__getitem__, 32, buffer)
+        signal.value = saved
+
+    buffer.data_we_q.value = 0
+    with pytest.raises(AssertionError):
+        queue.observe(ports.__getitem__, 32, buffer)
+    buffer.gen_data_byte[8].data_ram[1].value = 0xCC
+    queue.observe(ports.__getitem__, 32, buffer)
+
+
 def test_cluster_ignores_live_outputs_during_reset() -> None:
     """Count a held write acknowledgement, read reply and probe only after reset."""
     home = importlib.import_module(

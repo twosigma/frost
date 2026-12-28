@@ -289,18 +289,25 @@ class StoreQueue:
             addresses, counts, seals = (
                 get("store_" + name) for name in ("addr", "contributors", "sealed")
             )
+            enables = int(buffer.data_we_q.value)
+            slot = int(buffer.data_write_idx_q.value) if enables else None
+            word = int(buffer.data_write_q.value) if enables else 0
             for r in self.records:
                 assert addresses >> (p * r.slot) & ((1 << p) - 1) == r.address, r
                 assert int(buffer.mask_ram[r.slot].value) == r.mask, r
                 assert counts >> (6 * r.slot) & 63 == r.count, r
                 assert seals >> r.slot & 1 == r.sealed, r
-                # Read each written byte from its physical RAM, including
-                # younger records whose payload has no external read port.
+                # The pending word precedes its RAM write by one edge.
+                # Check its enabled bytes and all other bytes in RAM, even
+                # on younger records without a hardware read port.
                 mask = r.mask
                 while mask:
                     lane = (mask & -mask).bit_length() - 1
-                    byte = buffer.gen_data_byte[lane].data_ram[r.slot]
-                    assert int(byte.value) == (r.data >> (8 * lane)) & 255, r
+                    if r.slot == slot and (enables >> lane) & 1:
+                        byte = (word >> (8 * (lane % 8))) & 255
+                    else:
+                        byte = int(buffer.gen_data_byte[lane].data_ram[r.slot].value)
+                    assert byte == (r.data >> (8 * lane)) & 255, (r, lane, byte)
                     mask &= mask - 1
             head = self.records[0]
             assert get("store_head_mask") == head.mask

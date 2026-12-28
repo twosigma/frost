@@ -517,9 +517,15 @@ installing store to another word. An atomic owner uses all eight bits of the
 first hold while the store records are empty.
 The first hold captures store and atomic addresses on their ownership edges
 and restores the stored sector address when atomic ownership releases.
-Sector data, byte masks and tags sit in distributed RAM read at the head and at
-the selected acquisition index while the youngest record's mask, sector address
-and contributor count stay in single-entry registers for fast combining.
+The head reads sector data, byte mask and tag from distributed RAM. The
+selected acquisition reads only the byte mask. The youngest record's mask,
+sector address and contributor count stay in registers for fast combining.
+A push or zero twin updates its mask and word interlocks immediately. One
+register stage carries the destination, 32 byte enables and a single
+64-bit word to the data RAM. Until the write reaches RAM, matching head
+bytes come from that word. This includes a merge on the edge that promotes
+the next head for a repeated Modified hit. A zero record enables all bytes
+and supplies zero at each word position.
 Per-(read slot, store record) sector matches register on read and store-record
 allocation so store-buffer blocking reduces to a two-level AND-OR over record
 validity, leaving `coherence_read_select` with only the atomic holder and two
@@ -1849,7 +1855,8 @@ tracks scratch rows through the L1D to masked writes, frozen victims, probe
 replies and load answers.
 
 The `coherence_store_buffer` target proves scalar and byte conservation by
-induction. A 48-cycle saturation case holds an older record while 33 writes
+induction. It checks the watched byte at the head and its transfer to RAM
+on the following edge. A 48-cycle saturation case holds an older record while 33 writes
 target one younger byte, then checks the split at 32 contributors and ordered
 drain of all records.
 

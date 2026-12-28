@@ -8,6 +8,7 @@ prefetch_cover scalar covers prefetch
 prove: mode prove
 install_bmc: mode bmc
 install_bmc: depth 48
+install_bmc: aigsmt boolector
 prove: depth 2
 covers: mode cover
 installs: depth 48
@@ -21,7 +22,7 @@ cover: timeout 900
 
 [engines]
 prove: smtbmc boolector
-install_bmc: smtbmc --nopresat boolector
+install_bmc: abc bmc3 -g
 covers: btor btormc
 
 [script]
@@ -111,10 +112,23 @@ scheduled: connect -set i_wa_valid 1'b0
 # (the defaults), with TAG_BITS=2; 32-byte home lines remain unproved.
 scalar: delete -input w:i_write_zero
 scalar: connect -set i_write_zero 1'b0
+# The ownership checks do not observe payload outputs. Discard unused
+# logic before expanding memories, as in the grant-line proof.
+prove: delete -output w:*
+prove: setattr -unset keep
+prove: opt_clean -purge
 memory_map -keepdc
 opt -keepdc
+# Lower the scheduled model before opening undefined bits. Otherwise
+# mapping can introduce new undefined constants during AIG export.
+# Keep the cover and byte check on the same lowered model.
+scheduled: techmap
+scheduled: opt -fast -keepdc
 setundef -anyseq
 opt_clean -purge
+prove: select -assert-count 27 t:$check r:FLAVOR=assert %i
+install_bmc: select -assert-count 7 t:$check r:FLAVOR=assert %i
+install_bmc: select -assert-count 67 t:$check r:FLAVOR=assume %i
 check -assert
 
 [files]
