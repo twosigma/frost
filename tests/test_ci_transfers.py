@@ -27,6 +27,7 @@ from pathlib import Path
 import socket
 import struct
 import subprocess
+import sys
 import threading
 from typing import Any
 import urllib.error
@@ -2645,8 +2646,54 @@ def test_ci_workflow_load_image_jobs_grant_actions_read() -> None:
             "image_sha256": "${{ needs.build-docker.outputs.image_sha256 }}",
             "image_bytes": "${{ needs.build-docker.outputs.image_bytes }}",
         }, name
+        assert steps[0]["timeout-minutes"] == 30, name
+        # Two exhausted streams and their pauses fit with room for a retry.
+        assert steps[0]["timeout-minutes"] * 60 > 2 * ci.IMAGE_TIMEOUT + sum(ci.DELAYS)
         load_jobs.append(name)
     assert len(load_jobs) >= 27
+
+
+def test_streaming_image_preserves_short_job_work_budgets() -> None:
+    """Preserve the time these jobs had for other work before image setup grew."""
+    from ci_verilator import (
+        EXTENDED_COCOTB_SHARDS,
+        extended_job_matrix,
+        toggle_job_minutes,
+    )
+
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    old_setup, new_setup = 12, 30
+    old_fixed_limits = {
+        "test-net10g": 35,
+        "test-testrig-vector": 80,
+        "coverage-report": 30,
+        "test-slang-frontend": 15,
+        "test-aplic-msi-mutations": 60,
+        "test-native": 45,
+        "test-demo-image": 40,
+        "build-frost-linux-mmu": 60,
+        "linux-boot-qemu-mmu": 22,
+    }
+    for name, old_limit in old_fixed_limits.items():
+        assert jobs[name]["timeout-minutes"] - new_setup >= old_limit - old_setup, name
+    for name, old_limit in (
+        ("test-riscv-benchmarks", 70),
+        ("test-service-captures", 75),
+    ):
+        job = jobs[name]
+        assert job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
+        for row in job["strategy"]["matrix"]["include"]:
+            assert row["timeout_minutes"] - new_setup >= old_limit - old_setup, row
+    assert (
+        jobs["test-cocotb-extended"]["timeout-minutes"]
+        == "${{ matrix.timeout_minutes }}"
+    )
+    for row in extended_job_matrix()["include"]:
+        original, _ = EXTENDED_COCOTB_SHARDS[row["shard"]]
+        if original <= 90:
+            assert row["timeout_minutes"] - new_setup >= original - old_setup, row
+    assert toggle_job_minutes(0) - new_setup >= 45 - old_setup
+    assert toggle_job_minutes(360 * 60) == 360
 
 
 @pytest.mark.parametrize(
@@ -2746,7 +2793,7 @@ def test_load_image_default_budget_survives_slow_stream_and_docker_load(
     assert ci.IMAGE_TIMEOUT == 600
     assert ci.IMAGE_READ_TIMEOUT == 180
     assert ci.DOCKER_LOAD_FINISH_TIMEOUT == 180.0
-    assert (len(ci.DELAYS) + 1) * ci.IMAGE_READ_TIMEOUT + sum(ci.DELAYS) < 12 * 60
+    assert (len(ci.DELAYS) + 1) * ci.IMAGE_READ_TIMEOUT + sum(ci.DELAYS) < 30 * 60
 
     payload = b"zstd-layer-block" * 4
     digest = hashlib.sha256(payload).hexdigest()
@@ -2954,7 +3001,8 @@ def test_load_image_retries_stream_timeout_across_attempts(
                 monkeypatch.setattr(list_response, "close", close_list)
                 return list_response
             counts["archive"] += 1
-            fail_this_attempt = exhaust_all or counts["archive"] <= len(ci.DELAYS)
+            failures = 1 if timeout_source == "stream_deadline" else len(ci.DELAYS)
+            fail_this_attempt = exhaust_all or counts["archive"] <= failures
             resp = _TimeoutResponse(
                 _make_http_response(ok_zip_raw), fail_stream=fail_this_attempt
             )
@@ -2999,20 +3047,65 @@ def test_load_image_retries_stream_timeout_across_attempts(
         assert delays == list(ci.DELAYS)
         assert events == failed_attempt_events * 3
     else:
+        failures = 1 if timeout_source == "stream_deadline" else len(ci.DELAYS)
         assert ci.load_image(digest, len(payload)) is True
-        assert counts == {"list": 3, "archive": 3}
-        assert delays == list(ci.DELAYS)
+        assert counts == {"list": failures + 1, "archive": failures + 1}
+        assert delays == list(ci.DELAYS[:failures])
         assert events == [
-            *(failed_attempt_events * 2),
+            *(failed_attempt_events * failures),
             "wait:zstd",
             "wait:docker",
             "docker image inspect frost-dev:latest",
             "close:archive",
         ]
         assert bytes(received) == payload
-    assert len(archive_responses) == 3
+    assert len(archive_responses) == counts["archive"]
     assert all(resp.closed for resp in archive_responses)
-    assert closed_lists == [1, 2, 3]
+    assert closed_lists == list(range(1, counts["list"] + 1))
+
+
+def test_load_image_retries_when_a_full_pipe_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child that never reads its stdin cannot consume the whole setup step."""
+    payload = b"archive payload" * 100_000
+    digest = hashlib.sha256(payload).hexdigest()
+    opener, counts = _make_in_memory_artifact_opener(payload)
+    actual_popen = subprocess.Popen
+    stalled: list[subprocess.Popen[bytes]] = []
+    events: list[str] = []
+    received = bytearray()
+
+    def fake_popen(cmd: list[str], **kwargs: Any) -> Any:
+        if counts["archive"] == 1:
+            proc = actual_popen(
+                [sys.executable, "-c", "import time; time.sleep(20)"], **kwargs
+            )
+            stalled.append(proc)
+            return proc
+        return _FakeProcess(
+            cmd, sink=received if cmd[0] == "zstd" else None, events=events
+        )
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        del kwargs
+        events.append(" ".join(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "org/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "11")
+    monkeypatch.setattr(ci, "IMAGE_TIMEOUT", 1)
+    monkeypatch.setattr(ci, "build_no_auth_opener", lambda: opener)
+    monkeypatch.setattr(ci.time, "sleep", lambda _: None)
+    monkeypatch.setattr(ci.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(ci.subprocess, "run", fake_run)
+
+    assert ci.load_image(digest, len(payload))
+    assert counts == {"list": 2, "archive": 2}
+    assert [proc.returncode for proc in stalled] == [-9, -9]
+    assert bytes(received) == payload
+    assert events[0] == "docker rmi -f frost-dev:latest"
 
 
 @pytest.mark.parametrize(

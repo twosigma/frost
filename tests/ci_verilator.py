@@ -55,6 +55,7 @@ UNIT_PARALLEL_3_TO_4_FACTOR = Decimal("1.15")
 UNIT_WORKERS = 4
 UNIT_MEMORY_BUDGET_BYTES = 11_500_000_000
 TOGGLE_JOB_CEILING_MINUTES = 360
+IMAGE_LOAD_RESERVE_MINUTES = 18
 
 # Each CLI shard runs its cases serially. Keep the original eight rows first
 # and schedule new rows by decreasing estimated wall time.
@@ -1041,8 +1042,9 @@ VERILATOR_MATRIX: dict[str, Any] = {
 
 
 def toggle_job_minutes(wall_seconds: int) -> int:
-    """Allow 2.2 times the planned wall time, keeping room above the 40m startup cap."""
-    return min(TOGGLE_JOB_CEILING_MINUTES, max(45, (11 * wall_seconds + 299) // 300))
+    """Reserve image setup in addition to the estimated toggle job budget."""
+    planned = max(45, (11 * wall_seconds + 299) // 300)
+    return min(TOGGLE_JOB_CEILING_MINUTES, planned + IMAGE_LOAD_RESERVE_MINUTES)
 
 
 def _toggle_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1183,7 +1185,9 @@ def extended_job_matrix() -> dict[str, list[dict[str, Any]]]:
                 "shard": shard,
                 "mem_config": "ddr" if shard == "x3-vm-ddr" else "bram",
                 "cases": " ".join(cases),
-                "timeout_minutes": minutes,
+                "timeout_minutes": (
+                    minutes + IMAGE_LOAD_RESERVE_MINUTES if minutes <= 90 else minutes
+                ),
                 "submodules": "sw/apps/riscv_tests/riscv-tests"
                 if "rv64ssvnapot_ddr" in cases
                 else "",

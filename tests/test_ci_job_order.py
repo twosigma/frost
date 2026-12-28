@@ -949,7 +949,7 @@ def test_model_hit_precedes_every_image_transfer(workflow: str, job: str) -> Non
         "Build or restore in the run's image",
         "Save Verilator model cache",
     ]
-    assert fallback[0]["timeout-minutes"] == 12
+    assert fallback[0]["timeout-minutes"] == (30 if tier_zero else 12)
     # A nonzero probe exit leaves outcome=failure even when continue-on-error
     # lets the job proceed. Ignore a stale ready=true in that case.
     assert check["if"] == "steps.model-cache.outcome == 'success'"

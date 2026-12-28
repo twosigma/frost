@@ -29,6 +29,7 @@ import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event, Timer
 import time
 from typing import Any, IO
 import urllib.error
@@ -444,9 +445,9 @@ def _stream_and_load(
             stdin=proc_zstd.stdout,
         )
     except BaseException as exc:
+        _terminate_process(proc_zstd)
         _close_pipe(proc_zstd.stdin)
         _close_pipe(proc_zstd.stdout)
-        _terminate_process(proc_zstd)
         if _isolate_local and isinstance(exc, Exception):
             raise _LocalSubprocessError(exc) from exc
         raise
@@ -456,36 +457,58 @@ def _stream_and_load(
     close_error: OSError | None = None
     wait_error: Exception | None = None
     is_transport = False
+    expired = Event()
+
+    def end_stalled_load() -> None:
+        # Killing the pipe readers also releases a blocked write or flush.
+        expired.set()
+        for child in (proc_zstd, proc_docker):
+            try:
+                child.kill()
+            except OSError:
+                pass
+
+    watchdog = Timer(max(0.0, deadline - time.monotonic()), end_stalled_load)
     try:
         assert proc_zstd.stdin is not None
         assert proc_zstd.stdout is not None
         proc_zstd.stdout.close()
-        while bytes_read < expected_bytes:
-            is_transport = True
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"Docker image stream timed out after {timeout}s")
-            to_read = min(STREAM_CHUNK_BYTES, expected_bytes - bytes_read)
-            chunk = stream.read(to_read)
-            if not chunk:
-                raise EOFError(
-                    f"Docker image stream truncated at {bytes_read} of "
-                    f"{expected_bytes} bytes"
-                )
-            is_transport = False
-            hasher.update(chunk)
-            bytes_read += len(chunk)
-            if pipe_error is None:
-                try:
-                    proc_zstd.stdin.write(chunk)
-                except BrokenPipeError as exc:
-                    pipe_error = exc
+        watchdog.start()
         try:
-            proc_zstd.stdin.close()
-        except BrokenPipeError as exc:
-            if pipe_error is None:
-                pipe_error = exc
-        except OSError as exc:
-            close_error = exc
+            while bytes_read < expected_bytes:
+                is_transport = True
+                if expired.is_set() or time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"Docker image stream timed out after {timeout}s"
+                    )
+                to_read = min(STREAM_CHUNK_BYTES, expected_bytes - bytes_read)
+                chunk = stream.read(to_read)
+                if not chunk:
+                    raise EOFError(
+                        f"Docker image stream truncated at {bytes_read} of "
+                        f"{expected_bytes} bytes"
+                    )
+                is_transport = False
+                hasher.update(chunk)
+                bytes_read += len(chunk)
+                if pipe_error is None:
+                    try:
+                        proc_zstd.stdin.write(chunk)
+                    except BrokenPipeError as exc:
+                        pipe_error = exc
+            try:
+                proc_zstd.stdin.close()
+            except BrokenPipeError as exc:
+                if pipe_error is None:
+                    pipe_error = exc
+            except OSError as exc:
+                close_error = exc
+        finally:
+            watchdog.cancel()
+            watchdog.join()
+        if expired.is_set():
+            is_transport = True
+            raise TimeoutError(f"Docker image stream timed out after {timeout}s")
         finish_budget = min(DOCKER_LOAD_FINISH_TIMEOUT, float(timeout))
         zstd_rc: int | None = None
         docker_rc: int | None = None
@@ -536,10 +559,10 @@ def _stream_and_load(
                 f"Docker image {IMAGE_TAG} missing after load: {inspect.stderr.strip()}"
             )
     except BaseException as exc:
-        _close_pipe(proc_zstd.stdin)
-        _close_pipe(proc_zstd.stdout)
         _terminate_process(proc_zstd)
         _terminate_process(proc_docker)
+        _close_pipe(proc_zstd.stdin)
+        _close_pipe(proc_zstd.stdout)
         _remove_image()
         if _isolate_local and not is_transport and isinstance(exc, Exception):
             raise _LocalSubprocessError(exc) from exc
