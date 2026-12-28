@@ -678,11 +678,13 @@ def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
             assert rel in native_makefile_text, rel
 
     # Every local repo Python module directly imported by the DDR runtime stack.
-    local_py = {
-        p.stem: p.relative_to(identity.ROOT).as_posix()
-        for base in ("tests", "verif", "sw/apps", "fpga/common")
-        for p in (identity.ROOT / base).glob("*.py")
-    }
+    local_py: dict[str, str] = {}
+    for base in ("tests", "verif", "sw/apps", "fpga/common"):
+        for path in (identity.ROOT / base).glob("*.py"):
+            relative = path.relative_to(identity.ROOT)
+            qualified = ".".join(relative.with_suffix("").parts)
+            local_py[path.stem] = relative.as_posix()
+            local_py[qualified] = relative.as_posix()
     runtime_roots = (
         identity.ROOT / "tests/test_run_cocotb.py",
         identity.ROOT / "tests/conftest.py",
@@ -698,9 +700,10 @@ def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
         for node in ast.walk(tree):
             names: list[str] = []
             if isinstance(node, ast.Import):
-                names = [a.name.split(".")[0] for a in node.names]
+                names = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom) and node.module:
-                names = [node.module.split(".")[0]]
+                names = [node.module]
+                names.extend(f"{node.module}.{alias.name}" for alias in node.names)
             for mod in names:
                 if mod in local_py:
                     assert local_py[mod] in covered, (src.name, local_py[mod])
@@ -939,15 +942,16 @@ def test_identity_digest_multi_model_and_fail_closed(tmp_path: Path) -> None:
     )
     assert app_non_rtl != filter_non_rtl
 
-    (repo / "sw/apps/compile_app.py").write_text(
-        "# compiler change\n", encoding="utf-8"
-    )
-    _git(repo, "add", "sw/apps/compile_app.py")
-    _git(repo, "commit", "-q", "-m", "edit compile_app")
-    compile_non_rtl = identity.tier1_non_rtl_inputs_digest(
-        repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
-    )
-    assert compile_non_rtl != app_non_rtl
+    helper_non_rtl = app_non_rtl
+    for helper in ("sw/apps/compile_app.py", "fpga/common/zvvm.py"):
+        (repo / helper).write_text("# build settings change\n", encoding="utf-8")
+        _git(repo, "add", helper)
+        _git(repo, "commit", "-q", "-m", f"edit {helper}")
+        previous = helper_non_rtl
+        helper_non_rtl = identity.tier1_non_rtl_inputs_digest(
+            repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
+        )
+        assert helper_non_rtl != previous, helper
 
     (repo / "tests/native_result.py").write_text(
         "COREMARK_CHECK_CYCLES = 513\n", encoding="utf-8"
@@ -957,7 +961,7 @@ def test_identity_digest_multi_model_and_fail_closed(tmp_path: Path) -> None:
     native_res_non_rtl = identity.tier1_non_rtl_inputs_digest(
         repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
     )
-    assert native_res_non_rtl != compile_non_rtl
+    assert native_res_non_rtl != helper_non_rtl
 
     (repo / "hw/sim/sim_assertions.cpp").write_text(
         "// updated assertion hook\n", encoding="utf-8"
