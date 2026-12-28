@@ -2353,7 +2353,10 @@ check. Two random programs, one through Sv39 aliases, compare every load and
 the final memory with program order. Installation tests keep an L1D
 record live across a buffer forward, a newer store and a deferred L0
 update. They check that an incomplete word pair, a cut and an unknown
-holder still block the load.
+holder still block the load. A CBO.ZERO accepted for another sector revokes
+local completion while the matching ordinary holder is live. The load
+returns the merged L0 value once its holder clears, while the zero is
+still pending.
 
 `l1d_lookup_cpu` also races plain cached stores that update or allocate L0
 dwords with coherent DMA writes to their 32-byte sector, started at a range

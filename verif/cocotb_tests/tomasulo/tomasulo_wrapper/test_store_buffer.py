@@ -816,7 +816,9 @@ async def test_older_entry_forwards(dut: Any) -> None:
 
 
 @cocotb.test()
-@cocotb.parametrize(source=["buffer", "l0", "partial", "queue", "cut", "unknown"])
+@cocotb.parametrize(
+    source=["buffer", "l0", "partial", "queue", "cut", "unknown", "zero"]
+)
 async def test_store_install(dut: Any, source: str) -> None:
     """Hold a pushed word until after the load or an explicit release."""
     tb = await start_bench(dut)
@@ -845,6 +847,33 @@ async def test_store_install(dut: Any, source: str) -> None:
         await run_load(tb, CACHED, fresh, size=3)
         return
 
+    if source == "zero":
+        # The ordinary holder alone permits a local hit. A zero accepted
+        # into another sector invalidates that permission for the live set.
+        await run_load(tb, CACHED, fresh, size=3)
+        tag = await dispatch(tb, "CBO_ZERO", OTHER)
+        assert (await wait_for_commit(tb))["tag"] == tag
+        dut.i_coherent_store_ready.value = 1
+        for _ in range(16):
+            write = tb.read_sq_mem_write()
+            if write["en"]:
+                break
+            await tb.step()
+        assert write["en"] and write["addr"] == OTHER
+        assert dut.o_coherent_write_zero.value
+        dut.i_coherent_store_push.value = 1
+        dut.i_coherent_store_push_addr.value = OTHER
+        await tb.step()
+        dut.i_coherent_store_push.value = 0
+        dut.i_coherent_store_ready.value = 0
+        dut.i_coherent_block_valid.value = (1 << 5) | (1 << 6)
+        dut.i_coherent_block_addr.value = (CACHED << (5 * 64)) | (OTHER << (6 * 64))
+        dut.i_coherent_block_word_mask.value = (1 << (5 * 8)) | (0xFF << (6 * 8))
+        tb.drive_sq_mem_write_done()
+        await tb.step()
+        tb.clear_sq_mem_write_done()
+        assert not int(dut.wbuf_count.value)
+
     if source == "queue":
         # Both the L0 and the holder are older than this store.
         fresh = 0x8765_4321_FEDC_BA98
@@ -855,16 +884,22 @@ async def test_store_install(dut: Any, source: str) -> None:
         tb.coherence_admit_requested = True
     load = await dispatch(tb, "LOAD", CACHED, size=3)
     replies: dict[int, int] = {}
-    commits = []
+    commits: list[int] = []
     for cycle in range(32):
         if cycle == 12:
             if source in ("partial", "unknown"):
                 dut.i_coherent_block_valid.value = 0
                 dut.i_coherent_store_pending.value = 0
+            if source == "zero":
+                dut.i_coherent_block_valid.value = 1 << 6
             if source == "cut":
                 assert tb.coherence_cut_owned
                 tb.coherence_admit_requested = False
                 dut.i_coh_release_valid.value = 1
+        if source == "zero" and cycle == 24:
+            assert commits == [fresh]
+            dut.i_coherent_block_valid.value = 0
+            dut.i_coherent_store_pending.value = 0
         if cycle in replies:
             tb.drive_lq_mem_response(
                 fresh, cached=True, slot=replies[cycle], dword=True
@@ -877,7 +912,7 @@ async def test_store_install(dut: Any, source: str) -> None:
             replies[cycle + 2] = request["id"]
         for cdb in _read_cdb_lanes(dut):
             if cdb.valid and cdb.tag == load:
-                assert source == "queue" or cycle >= 12
+                assert source == "queue" or cycle >= 12, (source, cycle, cdb.value)
                 assert cdb.value == fresh
         if tb.commit_valid and tb.read_commit()["tag"] == load:
             commits.append(tb.read_commit()["value"])
