@@ -38,6 +38,8 @@ from .test_vec_fp_rolling import (
     STREAM,
     geometry,
     MASK64,
+    VLEN,
+    FP32_PER_REG,
 )
 
 
@@ -60,11 +62,13 @@ async def committed_streams(dut: Any) -> None:
     ):
         b = VecUnitBench(dut)
         await b.reset()
-        model = Model(256)
+        model = Model(VLEN)
         if case == "fp64_single_flush":
             seq = [
-                Op("macc", sew=64, lm=4, vl=16, vd=16, vs2=8, vs1=4),
-                Op("macc", sew=64, lm=4, vl=16, vd=24, vs2=8, vs1=4, rm=3),
+                Op("macc", sew=64, lm=4, vl=2 * FP32_PER_REG, vd=16, vs2=8, vs1=4),
+                Op(
+                    "macc", sew=64, lm=4, vl=2 * FP32_PER_REG, vd=24, vs2=8, vs1=4, rm=3
+                ),
             ]
             data = {i: 0 for i in range(4, 32)}
             data.update(
@@ -79,12 +83,16 @@ async def committed_streams(dut: Any) -> None:
             )
         elif not case.endswith("flush"):
             seq = [
-                Op("add", sew=32, vl=8, vd=9, vs2=2, vs1=3),
+                Op("add", sew=32, vl=FP32_PER_REG, vd=9, vs2=2, vs1=3),
                 Op(
                     "add",
                     sew=32,
                     lm=2,
-                    vl={"second_word": 16, "partial_word": 9, "short_mask": 8}[case],
+                    vl={
+                        "second_word": 2 * FP32_PER_REG,
+                        "partial_word": FP32_PER_REG + 1,
+                        "short_mask": FP32_PER_REG,
+                    }[case],
                     vd=16,
                     vs2=8,
                     vs1=4,
@@ -97,7 +105,7 @@ async def committed_streams(dut: Any) -> None:
                     "wmacc",
                     sew=16,
                     lm=4,
-                    vl=48,
+                    vl=6 * FP32_PER_REG,
                     vd=16,
                     vs2=8,
                     vm=0,
@@ -108,7 +116,7 @@ async def committed_streams(dut: Any) -> None:
                     "wmacc",
                     sew=16,
                     lm=4,
-                    vl=40,
+                    vl=5 * FP32_PER_REG,
                     vd=24,
                     vs2=8,
                     vm=0,
@@ -132,7 +140,7 @@ async def committed_streams(dut: Any) -> None:
             )
         for reg, val in data.items():
             await b.write_vreg_splat(reg, val, sew=32)
-            model.regs[reg] = sum(val << (32 * k) for k in range(8))
+            model.regs[reg] = sum(val << (32 * k) for k in range(FP32_PER_REG))
 
         def vt(op: Op) -> int:
             return make_vtype(op.sew, int(op.lm).bit_length() - 1)
@@ -238,10 +246,10 @@ async def committed_streams(dut: Any) -> None:
             # read-ahead off, skip empty pairs and refill each further
             # live FP32 row via ADDRESS, READ, READ2 and CAPTURE.
             first = refs[0]
-            rows = {index // 8 for index in first.expected_beats}
+            rows = {index // FP32_PER_REG for index in first.expected_beats}
             refill = 0 if rolling_cfg else 4 * (len(rows) - 1)
             # Read-ahead on a two-beat register needs a head start.
-            setup = 4 + int(rolling_cfg and first.beat_width == 4)
+            setup = 4 + int(rolling_cfg and FP32_PER_REG == 2 * first.beat_width)
             assert pops[1][0] - pops[0][0] == setup + first.expect_steps() + refill
             assert flags == [0x10, 0]
             assert pops[0][1:] == [0xFF0F01, 0xFF0000]
@@ -277,7 +285,7 @@ def mixed_op(rng: random.Random, ordinal: int) -> Op:
         vs2 = vd
     elif ordinal % 8 >= 5:
         vs2 = 24 if vd == 16 else 16
-    vmax = lm * 256 // sew
+    vmax = lm * VLEN // sew
     vl = rng.choice((1, vmax - 1, vmax, rng.randrange(2, vmax + 1)))
     return Op(
         name,
@@ -307,12 +315,12 @@ async def mixed_retirement(dut: Any) -> None:
         rng = random.Random(seed)
         b = VecUnitBench(dut)
         await b.reset()
-        model = Model(256)
+        model = Model(VLEN)
         digest = hashlib.sha256()
         for reg in range(32):
             word = 0x9621A507 if not reg else rng.getrandbits(64)
             await b.write_vreg_splat(reg, word)
-            model.regs[reg] = sum(word << (64 * i) for i in range(4))
+            model.regs[reg] = sum(word << (64 * i) for i in range(VLEN // 64))
             digest.update(word.to_bytes(8, "little"))
         physical = model.regs.copy()
         modes, shapes = set(), set()
@@ -368,7 +376,7 @@ async def mixed_retirement(dut: Any) -> None:
                 raise AssertionError(("load not committed", seed, burst))
             await b.tick()
             await b.tick(i_commit_valid=1, i_commit_tag=0, i_head_tag=1)
-            model.regs[4] = sector
+            model.regs[4] = (model.regs[4] & ~((1 << 256) - 1)) | sector
             response = None
             loaded = False
             head = pop = 0
@@ -382,8 +390,8 @@ async def mixed_retirement(dut: Any) -> None:
                 if read(dut.vmu_xw_en):
                     assert not loaded and read(dut.vmu_xw_addr) == 4, where
                     assert read(dut.vmu_xw_be) == 0xFFFFFFFF, where
-                    assert read(dut.vmu_xw_data) == sector, where
-                    physical[4] = sector
+                    assert read(dut.vmu_xw_data) & ((1 << 256) - 1) == sector, where
+                    physical[4] = (physical[4] & ~((1 << 256) - 1)) | sector
                     loaded = True
                     loads += 1
                 if read(fp.context_done):

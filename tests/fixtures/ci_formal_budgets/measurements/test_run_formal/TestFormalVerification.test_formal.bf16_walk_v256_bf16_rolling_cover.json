@@ -1,7 +1,21 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[bf16_walk_v256_bf16_rolling_cover]": {
-    "seconds": 228.47,
-    "source": "local-bf16-read-ahead",
-    "memory_peak_bytes": 2365206528
+    "seconds": 720.768,
+    "source": "local-vector-fp-512-combined",
+    "memory_peak_bytes": 3138723840,
+    "memory_source": "local-vector-fp-512-combined",
+    "observations": [
+      {
+        "seconds": 228.47,
+        "source": "local-bf16-read-ahead",
+        "memory_peak_bytes": 2365206528
+      },
+      {
+        "seconds": 720.768,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 3138723840,
+        "memory_source": "local-vector-fp-512-combined"
+      }
+    ]
   }
 }

@@ -3021,8 +3021,8 @@ def test_vec_vlen_apps_match_registered_sources() -> None:
 def test_packed_kernel_bench_needs_vector_and_ddr() -> None:
     """vec_dot4_q4_bench loads only where a vector unit and DDR are present.
 
-    It reads the vector length at run time, so it takes no VEC_VLEN. The Tcl
-    preflight test covers its entry in load_software.tcl.
+    The loader supplies VEC_VLEN to assemble the kernels for VLEN 256 or 512.
+    The Tcl preflight test covers its entry in load_software.tcl.
     """
     app = "vec_dot4_q4_bench"
     assert app in loader.VECTOR_UNIT_APPS
@@ -3030,14 +3030,14 @@ def test_packed_kernel_bench_needs_vector_and_ddr() -> None:
     assert app in loader.valid_apps_for_board("vcu118", vector=True)
     assert app not in loader.valid_apps_for_board("vcu118")
     assert app in loader.DDR_APPS
-    assert app not in loader.VEC_VLEN_APPS
+    assert app in loader.VEC_VLEN_APPS
 
 
 def test_bf16_program_loads_on_x3_only() -> None:
     """The Python loader selects vec_bf16_test only for X3.
 
-    Its register images are sized for VLEN 256, which a VCU118 vector build
-    need not select. It runs from BRAM and takes no VEC_VLEN. The BF16 switches
+    The firmware handles VLEN 256 and 512 but the loader supports X3 only.
+    It runs from BRAM and takes no VEC_VLEN. The BF16 switches
     it checks come from EXTRA_CFLAGS, so the loader adds none. The Tcl preflight
     test covers its entry in load_software.tcl.
     """

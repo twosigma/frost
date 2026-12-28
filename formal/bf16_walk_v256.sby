@@ -21,6 +21,7 @@ cover96: mode cover
 cover96: depth 96
 cover96: vcd_sim on
 timeout 2400
+bf16_stress_cover: timeout 2640
 
 [engines]
 bmc6: smtbmc boolector

@@ -290,7 +290,7 @@ if (1) begin : g_executor
           dut.u_contexts.flags_q[k]
           }))
     `CLEARED(gold.u_forward.valid_q[k], dut.u_forward.valid_q[k])
-    for (genvar b = 0; b < 4; b++) begin : g_beat
+    for (genvar b = 0; b < VLEN / 64; b++) begin : g_beat
       `HELD(gold.u_forward.data_q[k][b], dut.u_forward.data_q[k][b])
     end
   end

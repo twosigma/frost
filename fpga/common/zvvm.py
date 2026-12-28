@@ -646,13 +646,15 @@ def elaboration_oracle(
     # Existing base rules from riscv_pkg.sv and cpu_ooo.sv.
     if vector and zvfbfwma and not (zfbfmin and zvfbfmin):
         return reject("FROST_VECTOR_ZVFBFWMA=1 requires Zfbfmin and Zvfbfmin")
-    if bf16_rolling and not (zvfbfmin and vector and vlen == 256):
-        return reject("FROST_VECTOR_BF16_ROLLING=1 requires Zvfbfmin at VLEN 256")
-    if fp_rolling and not (vector and vlen == 256):
-        return reject("FROST_VEC_FP_ROLLING=1 requires VECTOR=1 at VLEN 256")
-    if dot_fp_pair and not (vector and vlen == 256 and dot4):
+    if bf16_rolling and not (zvfbfmin and vector and vlen in (256, 512)):
         return reject(
-            "FROST_DOT_FP_PAIR=1 requires packed dots and VECTOR=1 at VLEN 256"
+            "FROST_VECTOR_BF16_ROLLING=1 requires Zvfbfmin at VLEN 256 or 512"
+        )
+    if fp_rolling and not (vector and vlen in (256, 512)):
+        return reject("FROST_VEC_FP_ROLLING=1 requires VECTOR=1 at VLEN 256 or 512")
+    if dot_fp_pair and not (vector and vlen in (256, 512) and dot4):
+        return reject(
+            "FROST_DOT_FP_PAIR=1 requires packed dots and VECTOR=1 at VLEN 256 or 512"
         )
     # Zvvm rules (independent of packed-dot and existing BF16 options).
     has_state = bool(zvvm_state or zvvm_tile or zvvm_int or zvvm_bf16)

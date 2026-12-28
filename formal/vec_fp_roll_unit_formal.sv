@@ -19,6 +19,7 @@
 // both the real vector memory path and the real arithmetic lanes connected.
 // No memory traffic is requested by this program.
 module vec_fp_roll_unit_formal #(
+    parameter int unsigned VLEN = 256,
     parameter int unsigned LANES = 4,
     parameter bit LOCAL_CHECK = 0
 ) (
@@ -27,6 +28,9 @@ module vec_fp_roll_unit_formal #(
     redirect,
     partial
 );
+  localparam int unsigned RowBeats = VLEN / (32 * LANES);
+  localparam int unsigned FirstBeats = 6 * RowBeats;
+  localparam int unsigned TotalBeats = 11 * RowBeats;
   localparam int TagW = riscv_pkg::ReorderBufferTagWidth;
   logic past = 0;
   logic [7:0] t;
@@ -41,7 +45,7 @@ module vec_fp_roll_unit_formal #(
   logic [1:0] pending;
   logic idle, flags;
   vec_unit #(
-      .VLEN(256),
+      .VLEN(VLEN),
       .VECTOR_FP_LANES(LANES),
       .CACHED_TIER_EN(1),
       .VMU_CONCURRENT(1),
@@ -68,7 +72,7 @@ module vec_fp_roll_unit_formal #(
       .i_commit_exception(0),
       .i_commit_value('0),
       .i_vcfg_commit_valid(0),
-      .i_vl(t == 3 ? 48 : 40),
+      .i_vl(t == 3 ? 16'(6 * VLEN / 32) : 16'(5 * VLEN / 32)),
       .i_vtype(vt),
       .i_vstart(0),
       .i_vxrm(0),
@@ -137,14 +141,11 @@ module vec_fp_roll_unit_formal #(
   end
   if (!LOCAL_CHECK) begin : g_trace
     logic [1:0] pops, completions;
-    logic [5:0] beats;
-    // Two widening instructions write 48 and 40 single-precision
-    // elements. Each beat selects one contiguous part of a 32-byte row.
-    localparam int unsigned FirstBeats = 48 / LANES;
-    localparam int unsigned TotalBeats = FirstBeats + 40 / LANES;
+    logic [6:0] beats;
+    // Two widening instructions write six and five FP32 rows. Each
+    // beat selects a contiguous group of lanes in one destination row.
     localparam int unsigned BeatBytes = 4 * LANES;
-    localparam int unsigned RowBeats = 32 / BeatBytes;
-    localparam logic [31:0] ByteMask = 32'({BeatBytes{1'b1}});
+    localparam logic [VLEN/8-1:0] ByteMask = (VLEN / 8)'({BeatBytes{1'b1}});
     // Issue at 5, then PRE, PRE2, SNAP. With two beats per row the
     // rolling reader needs one extra EXTRACT before the first launch.
     // Without read-ahead each of five crossings uses ADDRESS, READ,
@@ -153,7 +154,7 @@ module vec_fp_roll_unit_formal #(
         4 * (FirstBeats / RowBeats - 1);
     localparam int unsigned Second = 5 + 4 + FirstBeats + Refill;
     wire first = beats < FirstBeats;
-    wire [5:0] offset = first ? beats : beats - 6'(FirstBeats);
+    wire [6:0] offset = first ? beats : beats - 7'(FirstBeats);
     wire [31:0] destinations = pops == 0 ? 32'h00ff0000 : 32'hff000000;
     always @(posedge clk) begin
       if (rst) begin

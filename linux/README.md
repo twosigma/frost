@@ -246,7 +246,7 @@ omits each BF16 token when its RTL switch is set to `0` (`FROST_ZFBFMIN=0`,
 `FROST_VECTOR_ZVFBFMIN=0`, `FROST_VECTOR_ZVFBFWMA=0`). Disabling either
 minimum also requires `FROST_VECTOR_ZVFBFWMA=0` on vector builds.
 The default vector trees list Zfbfmin, Zvfbfmin and Zvfbfwma in both
-properties with two or four FP lanes. At VLEN 256 with Zvfbfmin the
+properties with two or four FP lanes. At VLEN 256 or 512 with Zvfbfmin the
 two-lane unit uses dedicated BF16 read-ahead by default. Four lanes use
 general FP read-ahead for eligible operations. Setting
 `FROST_VECTOR_BF16_ROLLING=0` keeps the same ISA.

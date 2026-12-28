@@ -10,12 +10,12 @@ rounded result from the older context's return or writeback path.
 Ordinary streaming instructions starting at element zero capture their first
 operand register group alongside the mask snapshot. The admission read already
 provides those addresses, including the optional VRF output register.
-With the read-ahead option enabled, two or four lanes, VLEN 256
+With the read-ahead option enabled, two or four lanes, VLEN 256 or 512
 and registered VRF data, independent elements of
 eligible multi-register operations use rolling snapshots. For multi-beat
 groups, the penultimate step saves the last beat in the lane operand registers
 and captures the next group, and the final step extracts the first beat of the
-next group. For single-beat groups under effective four-wide dispatch
+next group. For single-beat groups at VLEN 256 under effective four-wide dispatch
 (`beat_width=4`: 4-lane FP64 FMA/misc and FP32-to-FP64 widening FMA/add/sub/mul),
 `roll_single` reads ahead by three words and extracts each arriving word
 directly; a conversion producing FP64 steps at `beat_width=2` on the two full
@@ -24,11 +24,11 @@ fully masked beat advances without a launch. The mask covers the
 whole instruction. Restarted streams and other operations use a separate read
 and capture sequence at register boundaries.
 
-`FROST_VEC_FP_ROLLING` defaults to `1` on 256-bit vector cores (set it to `0`
-to disable read-ahead). The cocotb runner and synthesis build accept only an
+`FROST_VEC_FP_ROLLING` defaults to `1` on 256-bit and 512-bit vector cores.
+Set it to `0` to disable read-ahead. The cocotb runner and synthesis build accept only an
 explicit `0` or `1` when set. Leave the option unset to use the default. The
 production path passes the option through the CPU, unit, split engine and
-executor. On cores without a vector unit or at a VLEN other than 256, the
+executor. On cores without a vector unit or at VLEN 128, the
 default cleanly gates read-ahead off while an explicit `FROST_VEC_FP_ROLLING=1`
 fails elaboration of `cpu_ooo`. The engine requires predecoded overlap and
 registered conflict tracking.
@@ -37,13 +37,18 @@ The option has no effect on dot capability or the five-read, two-write VRF.
 A 256-bit destination word spans 8, 4, or 2 beats at `beat_width=2` (FP16,
 FP32, or FP64, including conversions producing FP64), and 4, 2, or 1 beats at
 effective `beat_width=4` (4-lane FMA/misc).
-With four or eight beats per word the first next-word request starts at the
+At VLEN 512, count elements using the wider of input and output.
+FP16, FP32 and FP64 occupy 16, 8 and 4 beats per word with two active
+lanes or 8, 4 and 2 with four. A four-bit position counts the longest
+word. An eight-bit remaining count covers 128 beats across eight words.
+With four or more beats per word the first next-word request starts at the
 mask snapshot, and each successful swap requests the following word if present.
-With two beats (`roll_short`: 2-lane FP64, 2-lane FP64-producing conversions,
-or 4-lane FP32 / FP16-to-FP32 widening) the reader requests words one and two
+Two beats per word (`roll_short`) occur for FP64 at four lanes at VLEN 512.
+At VLEN 256 they occur for FP64 at two lanes or FP32 at four, including
+widening into these formats. The reader requests words one and two
 at PRE2 and EXTRACT, then requests three words ahead at a crossing, always
 within the group.
-For eligible single-beat streams (`roll_single`: effective four-wide FP64 or
+For eligible single-beat streams at VLEN 256 (`roll_single`: effective four-wide FP64 or
 FP32-to-FP64 widening, `last_pair == 0`) the reader requests words one, two and
 three at PRE, PRE2 and SNAP, then requests four words ahead at each crossing,
 always within the group.

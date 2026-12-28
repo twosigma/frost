@@ -181,7 +181,7 @@ def selected_fp_switches(
     if vlen is None:
         raw_vlen = env.get("FROST_VLEN", "")
         vlen = int(raw_vlen) if raw_vlen.isdigit() else (256 if raw_vlen == "" else 0)
-    target_v256 = bool(vector) and vlen == 256
+    fp_supported = bool(vector) and vlen in (256, 512)
 
     selected: dict[str, int] = {}
     for name, default in FP_SWITCHES.items():
@@ -204,13 +204,13 @@ def selected_fp_switches(
         selected["FROST_VECTOR_DOT4"] = int(dot4)
     effective_dot4 = selected["FROST_VECTOR_DOT4"] == 1
 
-    if "FROST_VEC_FP_ROLLING" not in env and not target_v256:
+    if "FROST_VEC_FP_ROLLING" not in env and not fp_supported:
         selected["FROST_VEC_FP_ROLLING"] = 0
-    if "FROST_DOT_FP_PAIR" not in env and not (target_v256 and effective_dot4):
+    if "FROST_DOT_FP_PAIR" not in env and not (fp_supported and effective_dot4):
         selected["FROST_DOT_FP_PAIR"] = 0
     if "FROST_VECTOR_BF16_ROLLING" not in env:
         selected["FROST_VECTOR_BF16_ROLLING"] = (
-            1 if target_v256 and selected["FROST_VECTOR_ZVFBFMIN"] == 1 else 0
+            1 if fp_supported and selected["FROST_VECTOR_ZVFBFMIN"] == 1 else 0
         )
     # Scalar stamps may use zero as the absent width.
     matrix = ZvvmProfile.from_env(env, vector=vector, vlen=vlen if vector else 256)

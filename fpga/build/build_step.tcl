@@ -1272,17 +1272,14 @@ if {$step eq "synth"} {
         [lsearch -exact $current_verilog_defines FROST_DEBUG_FETCH_ILA] < 0} {
         lappend current_verilog_defines FROST_DEBUG_FETCH_ILA
     }
-    # On targets without matching hardware, omit auto-default VLEN-256 or
+    # On targets without matching hardware, omit default read-ahead or
     # packed-dot macros unless explicitly set in the environment or already
     # present on the fileset, so cpu_ooo auto-gates defaults while still
     # rejecting explicit incompatible overrides.
-    set target_v256 0
-    if {$board_name eq "x3" && [getenv_default FROST_VECTOR 1] eq "1"} {
-        set target_v256 1
-    } elseif {$board_name eq "vcu118" && [vcu118_vector_enabled] eq "1" &&
-              [getenv_default FROST_VLEN 256] eq "256"} {
-        set target_v256 1
-    }
+    set fp_supported [expr {
+        ($board_name eq "x3" && [getenv_default FROST_VECTOR 1] eq "1") ||
+        ($board_name eq "vcu118" && [vcu118_vector_enabled] eq "1" &&
+         [getenv_default FROST_VLEN 256] in {256 512})}]
     # VLEN 512 has an optional four-lane integer multiplier.
     set mul_define ""
     if {$board_name eq "vcu118" && [vcu118_vector_enabled] eq "1" &&
@@ -1306,9 +1303,9 @@ if {$step eq "synth"} {
     }
     set effective_dot4 [expr {[lsearch -exact $current_verilog_defines FROST_VECTOR_DOT4=1] >= 0}]
     foreach {opt_name supported} [list \
-        FROST_VEC_FP_ROLLING $target_v256 \
-        FROST_DOT_FP_PAIR [expr {$target_v256 && $effective_dot4}] \
-        FROST_VECTOR_BF16_ROLLING $target_v256] {
+        FROST_VEC_FP_ROLLING $fp_supported \
+        FROST_DOT_FP_PAIR [expr {$fp_supported && $effective_dot4}] \
+        FROST_VECTOR_BF16_ROLLING $fp_supported] {
         if {!$supported &&
             ![info exists ::env($opt_name)] &&
             [lsearch -exact $pre_existing_define_names $opt_name] < 0} {

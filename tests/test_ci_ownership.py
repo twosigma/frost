@@ -59,10 +59,17 @@ LOCAL_GROUPS = {
         "vec_fp_roll_stall",
         "vec_fp_refill_identity",
         "vec_fp_roll_unit",
+        "vec_fp_random_v512",
+        "vec_fp_roll_unit_v512",
         "vec_fp_transcript_v256",
+        "vec_fp_transcript_v512",
     ],
     "Exclusive-executor control for the packed dots that CI runs beside FP work": [
         "vec_dot_fp_serial",
+        "vec_dot_fp_serial_v512",
+        "vec_dot_fp_pair_v512",
+        "vec_dot_fp_pair_sum_v512",
+        "vec_dot_fp_all_v512",
     ],
     "Standalone mixed-format vector divide and square root bench": [
         "vec_fdivsqrt_multi",
@@ -189,33 +196,47 @@ LOCAL_GROUPS = {
     "Optional BF16 qualification profiles": [
         "bf16_legacy_vec_fp_lane",
         "bf16_legacy_vec_fd_fma",
-        "bf16_legacy_vec_fp_exec_v256",
-        "bf16_legacy_vec_fp_exec_reg_v256",
-        "bf16_legacy_vec_fp_overlap_v256",
-        "bf16_legacy_vec_fp_overlap_reg_v256",
         "bf16_legacy_vec_fp_contexts",
-        "bf16_legacy_vec_fp_vmu_v256",
-        "bf16_legacy_vec_engine_split_v256",
-        "bf16_legacy_vec_unit_memorder_v256",
         "bf16_legacy_vec_vrf",
         "bf16_legacy_vec_vrf_read_arbiter",
-        "bf16_legacy_vec_fp_test_v256",
-        "bf16_legacy_vec_csr_order_test_v256",
-        "bf16_legacy_vec_alloc_fault_test_v256",
-        "bf16_legacy_vec_vstart_reload_test_v256",
-        "bf16_legacy_vec_vstart_irq_test_v256",
-        "bf16_legacy_vec_dot_fp_v256",
-        "bf16_legacy_vec_perf_bench_shapes_v256",
+        *(
+            f"bf16_legacy_{name}_v{width}"
+            for name in (
+                "vec_fp_exec",
+                "vec_fp_exec_reg",
+                "vec_fp_overlap",
+                "vec_fp_overlap_reg",
+                "vec_fp_vmu",
+                "vec_engine_split",
+                "vec_unit_memorder",
+                "vec_fp_test",
+                "vec_csr_order_test",
+                "vec_alloc_fault_test",
+                "vec_vstart_reload_test",
+                "vec_vstart_irq_test",
+                "vec_dot_fp",
+                "vec_perf_bench_shapes",
+            )
+            for width in (256, 512)
+        ),
         "bf16_convert_equiv",
         "bf16_scalar_equiv",
         "vec_bf16_vmu_v256",
         "vec_bf16_vmu_default_v256",
         "vec_bf16_dot_default_v256",
+        "vec_bf16_vmu_v512",
+        "vec_bf16_widths_v512",
+        "vec_bf16_stream_rolling_v512",
+        "vec_bf16_stream_unreg_v512",
+        "vec_bf16_stream_rolling_two_v512",
+        "vec_bf16_test_absent_v512",
         "vec_bf16_stream_rolling_v256",
+        "vec_bf16_stream_rolling_two_v256",
         "vec_bf16_stream_unreg_v256",
         *(f"vec_bf16_stream_v{width}" for width in (128, 256, 512)),
         *(
-            f"vec_bf16_test{suffix}_v256"
+            f"vec_bf16_test{suffix}_v{width}"
+            for width in (256, 512)
             for suffix in (
                 "",
                 "_rolling",
@@ -238,6 +259,7 @@ LOCAL_GROUPS = {
     ],
     "Packed 4-bit kernel timing compares builds with and without dot and FP pairing": [
         "vec_dot4_q4_bench_v256",
+        "vec_dot4_q4_bench_v512",
     ],
     "Quantized kernel measurements compare two vector widths and DDR latencies": [
         "vec_dot_macs_v256",
@@ -772,10 +794,38 @@ def test_peripheral_unit_owners(toggle: bool) -> None:
 
 
 @pytest.mark.parametrize("toggle", [False, True])
+def test_vec_fp_v512_owners(toggle: bool) -> None:
+    """Keep a covered check of each 512-bit read schedule in both matrices."""
+    cases = {
+        "vec_fp_roll_stall_v512",
+        "vec_fp_refill_identity_v512",
+        "vec_dot_fp_panels_v512",
+        "vec_bf16_stream_short_v512",
+    }
+    owners = [
+        (name, row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+        for row in job_matrix(coverage_only=toggle)["include"]
+        for name in registry_tests(row)
+        if name in cases
+    ]
+    assert sorted(owners) == [
+        (name, "bram", "Unit Tests H", ["bram"]) for name in sorted(cases)
+    ]
+    for name in cases:
+        assert "-GVLEN=512" in TEST_REGISTRY[name].verilator_extra_args
+        assert TEST_REGISTRY[name].required_cases
+    assert (
+        "-GLANES=2" in TEST_REGISTRY["vec_bf16_stream_short_v512"].verilator_extra_args
+    )
+
+
+@pytest.mark.parametrize("toggle", [False, True])
 def test_dot_fp_owners(toggle: bool) -> None:
     """Cover port sharing alone and with ordinary FP read-ahead plus BF16."""
     cases = (
         "directed_conflicts",
+        "mixed_panels",
+        "partial_panels",
         "dependency_event",
         "trap_behind_blocked_write",
         "write_limit",

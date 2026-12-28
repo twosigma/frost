@@ -7425,19 +7425,18 @@ module cpu_ooo #(
   if (!Bf16SettingsBinary || (VECTOR && !riscv_pkg::Bf16ConfigValid)) begin : gen_bad_bf16
     $fatal(1, "Invalid BF16 switches or missing vector, conversion or MAC prerequisites");
   end
-  // These options have hardware only in a 256-bit vector unit. Any other core
-  // would leave them out silently, so reject the request.
-  localparam bit VectorFpOptions = VECTOR && VLEN == 256;
+  // Gate defaults by hardware support and reject incompatible explicit requests.
+  localparam bit VectorFpOptions = VECTOR && (VLEN == 256 || VLEN == 512);
   if (VEC_FP_ROLLING && vec_pkg::FpRollingExplicit && !VectorFpOptions) begin : gen_bad_fp_rolling
-    $fatal(1, "FROST_VEC_FP_ROLLING=1 requires the vector unit at VLEN 256");
+    $fatal(1, "FROST_VEC_FP_ROLLING=1 requires the vector unit at VLEN 256 or 512");
   end
   if (VEC_DOT_FP_PAIR && vec_pkg::DotFpPairExplicit &&
       !(VectorFpOptions && riscv_pkg::VectorDot4)) begin : gen_bad_dot_fp_pair
-    $fatal(1, "FROST_DOT_FP_PAIR=1 requires packed dots and the vector unit at VLEN 256");
+    $fatal(1, "FROST_DOT_FP_PAIR=1 requires packed dots and the vector unit at VLEN 256 or 512");
   end
   if (riscv_pkg::VectorBf16Rolling && riscv_pkg::VectorBf16RollingExplicit &&
       !VectorFpOptions) begin : gen_bad_bf16_rolling
-    $fatal(1, "FROST_VECTOR_BF16_ROLLING=1 requires the vector unit at VLEN 256");
+    $fatal(1, "FROST_VECTOR_BF16_ROLLING=1 requires the vector unit at VLEN 256 or 512");
   end
   if (vec_pkg::MulLanesExplicit && !(VECTOR && VLEN == 512)) begin : gen_bad_mul_lanes
     $fatal(1, "FROST_VEC_MUL_LANES requires the vector unit at VLEN 512");
@@ -7545,8 +7544,8 @@ module cpu_ooo #(
     );
     assign vec_vtype_valid = vec_tracker_valid && vec_arith_ready;
     vec_unit #(
-        .FP_ROLLING    (VECTOR && VLEN == 256 && VEC_FP_ROLLING),
-        .DOT_FP_PAIR   (VECTOR && VLEN == 256 && riscv_pkg::VectorDot4 && VEC_DOT_FP_PAIR),
+        .FP_ROLLING    (VectorFpOptions && VEC_FP_ROLLING),
+        .DOT_FP_PAIR   (VectorFpOptions && riscv_pkg::VectorDot4 && VEC_DOT_FP_PAIR),
         .VLEN          (VLEN),
         .VECTOR_FP_LANES(VECTOR_FP_LANES),
         .CACHED_TIER_EN(CACHED_TIER_EN)

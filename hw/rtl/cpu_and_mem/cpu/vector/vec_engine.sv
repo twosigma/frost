@@ -194,10 +194,10 @@ module vec_engine #(
   assign rf_wbe[1]   = i_xw_be;
 
   // Only the production split caller supplies registered hazard lookahead.
-  localparam bit Rolling = FP_ROLLING && VLEN == 256 && SPLIT_ISSUE &&
+  localparam bit Rolling = FP_ROLLING && (VLEN == 256 || VLEN == 512) && SPLIT_ISSUE &&
       FP_PREDECODED_OVERLAP && FP_REGISTERED_HAZARD;
-  localparam bit Pair = DOT_FP_PAIR && VLEN == 256 && riscv_pkg::VectorDot4 && SPLIT_ISSUE &&
-      FP_PREDECODED_OVERLAP && FP_REGISTERED_HAZARD;
+  localparam bit Pair = DOT_FP_PAIR && (VLEN == 256 || VLEN == 512) && riscv_pkg::VectorDot4 &&
+      SPLIT_ISSUE && FP_PREDECODED_OVERLAP && FP_REGISTERED_HAZARD;
   // Owners of read ports 0..3 and of write port 0.
   logic fp_rd_sel, fp_wr_sel, fp_rd_grant, fp_wr_grant, fp_rd_req_next;
   logic pmu_integer, pmu_iter, pmu_refill;

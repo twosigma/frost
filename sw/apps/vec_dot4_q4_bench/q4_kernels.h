@@ -27,8 +27,8 @@
  * one FP32 fused multiply-add per block, in the rounding mode of frm. The FP
  * flags accumulate in fflags.
  *
- * At VLEN 256, vy holds ggml Q8_0 activation blocks: an FP16 scale, then
- * 32 signed bytes. At VLEN 512, vy holds the signed bytes for all blocks,
+ * For dot4_32 and dot4_split, vy holds Q8_0 blocks with an FP16 scale and
+ * 32 signed bytes. For mv4_512, vy holds the signed bytes for all blocks,
  * then their FP16 scales.
  *
  * vx holds the weights, one tile after the other. A tile stores 512 bytes of
@@ -60,13 +60,10 @@
 
 typedef void q4_gemv_fn(int n, float *s, size_t bs, const void *vx, const void *vy, int nr, int nc);
 
-/* Eight dots per block, then its FP work. In FROST RTL simulation it runs at
- * the same speed with either FROST_DOT_FP_PAIR setting. */
+/* Eight dots per block, then its FP work. */
 q4_gemv_fn dot4_32;
 
-/* FP work of one block between the dots of the next. In FROST RTL simulation it
- * is faster than dot4_32 on a core built with FROST_DOT_FP_PAIR=1 and slower on
- * one built without it. */
+/* FP work of one block between the dots of the next. */
 q4_gemv_fn dot4_split;
 
 /* Process one 32-row tile at VLEN 512. */

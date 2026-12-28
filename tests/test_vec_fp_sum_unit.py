@@ -131,6 +131,7 @@ OPTION_BENCHES = [
         for vlen in (128, 256, 512)
     ),
     ("vec_dot_fp_pair_sum", "vec_dot_fp_pair", f"-D{SWITCH}=1"),
+    ("vec_dot_fp_pair_sum_v512", "vec_dot_fp_pair_v512", f"-D{SWITCH}=1"),
 ]
 
 

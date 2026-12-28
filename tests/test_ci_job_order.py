@@ -287,7 +287,7 @@ def test_parallel_formal_jobs_follow_their_memory_plan(
     peaks: dict[str, int | None] = {**worker_peaks}
     shards = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
     parallel = [shard for shard in shards if shard["workers"] > 1]
-    assert Counter(row["workers"] for row in shards) == {1: 7, 2: 59, 3: 7}
+    assert Counter(row["workers"] for row in shards) == {1: 7, 2: 60, 3: 7}
     assert {
         row["memory_index"]: (row["shard"], row["timeout_minutes"])
         for row in parallel

@@ -43,6 +43,29 @@ from vector_perf import (
 )
 
 
+def test_shared_serial_q4_accumulators() -> None:
+    """The common MAC image needs all four 256-bit output registers."""
+    kernels = ROOT / "sw/apps/vec_dot4_q4_bench/q4_kernels.S"
+
+    def accumulators(*flags: str) -> list[str]:
+        source = subprocess.check_output(
+            ["cpp", "-P", "-x", "assembler-with-cpp", *flags, str(kernels)],
+            text=True,
+            timeout=30,
+        )
+        body = source.split("dot4_32:", 1)[1].split(".size", 1)[0]
+        return [
+            line.split()[1].split(",")[0]
+            for line in body.splitlines()
+            if line.lstrip().startswith("vfmacc.vv")
+        ]
+
+    # vec_dot_macs links this control without a width override. Its
+    # 512-bit fixtures call another kernel. The Q4 benchmark sets both.
+    assert accumulators() == accumulators("-DVEC_VLEN=256") == ["v4", "v5", "v6", "v7"]
+    assert accumulators("-DVEC_VLEN=512") == ["v4", "v5"]
+
+
 @pytest.fixture
 def baseline() -> dict[tuple[str, int], Counts]:
     """Provide one persistent loss and one winner at each supported width."""

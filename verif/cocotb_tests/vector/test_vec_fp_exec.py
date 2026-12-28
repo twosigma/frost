@@ -2269,7 +2269,7 @@ async def interleaved_usum_corners(dut: Any) -> None:
 
 @cocotb.test()
 async def test_lanes4_2plus2_regressions(dut: Any) -> None:
-    """Verify dynamic 2-lane beat_width ops, lite-lane widening FMA, and roll_single."""
+    """Verify dynamic 2-lane beat_width ops, lite-lane widening FMA, and FP64 read-ahead."""
     start_clock_in_reset(dut, 10)
     vlen = len(dut.o_wdata)
     lanes = int(dut.LANES.value)
@@ -2356,14 +2356,18 @@ async def test_lanes4_2plus2_regressions(dut: Any) -> None:
         read_pipe = [0] * (reg_data + 1)
         got_flags = 0
         writes = 0
-        saw_roll_single = False
+        saw_short_row = False
         for cyc in range(max_cycles):
             await RisingEdge(dut.i_clk)
             await Timer(1, unit="ns")
             raddrs = [(int(dut.o_raddr.value) >> (5 * p)) & 0x1F for p in range(4)]
             sampled = sum(memory[a] << (vlen * p) for p, a in enumerate(raddrs))
-            if int(dut.roll_q.value) and int(dut.roll_single.value):
-                saw_roll_single = True
+            if int(dut.roll_q.value):
+                if vlen == 512:
+                    assert not int(dut.roll_single.value)
+                    saw_short_row |= bool(int(dut.roll_short.value))
+                else:
+                    saw_short_row |= bool(int(dut.roll_single.value))
             if int(dut.o_we.value):
                 writes += 1
                 waddr = int(dut.o_waddr.value)
@@ -2398,7 +2402,7 @@ async def test_lanes4_2plus2_regressions(dut: Any) -> None:
             assert memory[r] == model.regs[r], (
                 f"{name} sew={sew} vl={vl} vm={vm}: v{r} {memory[r]:#x} != {model.regs[r]:#x}"
             )
-        return writes, cyc, saw_roll_single
+        return writes, cyc, saw_short_row
 
     checked = 0
     # 1. Multi-beat beat_width==2 operations on LANES=4 (div/sqrt/cvt/estimate):
@@ -2466,10 +2470,10 @@ async def test_lanes4_2plus2_regressions(dut: Any) -> None:
                 )
                 checked += 1
 
-    # 3. roll_single (FP64 LMUL=2/4/8 and FP32->FP64 widening LMUL=4) with
+    # 3. One beat per FP64 row at 256, two at 512. Exercise LMUL=2/4/8 with
     #    full registers, partial tails, masks, and lane backpressure stalls.
     fp64_per_reg = vlen // 64
-    roll_single_hits = 0
+    short_row_hits = 0
     stall_sets = (
         (frozenset(), frozenset({4, 5}), frozenset({6, 9, 10}))
         if hasattr(dut, "i_block_next")
@@ -2500,11 +2504,11 @@ async def test_lanes4_2plus2_regressions(dut: Any) -> None:
                 v0=0x5A5A5A5A,
                 stall_cycles=stalls,
             )
-            roll_single_hits += int(saw_rs)
+            short_row_hits += int(saw_rs)
             checked += 1
-    if vlen == 256 and lanes == 4 and reg_data and int(dut.FP_ROLLING.value):
-        assert roll_single_hits >= 6, (
-            f"expected roll_single active, got {roll_single_hits}"
+    if vlen in (256, 512) and lanes == 4 and reg_data and int(dut.FP_ROLLING.value):
+        assert short_row_hits >= 6, (
+            f"expected FP64 read-ahead at VLEN {vlen}, got {short_row_hits}"
         )
 
     # 4. Dedicated 4-lane compare witnesses with sNaN, nonzero vstart, and
@@ -2654,11 +2658,11 @@ async def test_lanes4_2plus2_regressions(dut: Any) -> None:
                 checked += 1
 
     dut._log.info(
-        "%d 2+2 lite / dynamic beat_width / roll_single regressions passed (VLEN=%d LANES=%d roll_single=%d)",
+        "%d 2+2 lite / dynamic beat_width / FP64 regressions passed (VLEN=%d LANES=%d short rows=%d)",
         checked,
         vlen,
         lanes,
-        roll_single_hits,
+        short_row_hits,
     )
 
 
@@ -3359,7 +3363,7 @@ async def bf16_narrow_read_ahead(dut: Any) -> None:
 
     vlen = len(dut.o_wdata)
     read_ahead = (
-        vlen == 256
+        vlen in (256, 512)
         and int(dut.LANES.value) in (2, 4)
         and bool(int(dut.VRF_REG_DATA.value))
         and bool(int(dut.FP_ROLLING.value))
@@ -3429,4 +3433,26 @@ async def bf16_context_reuse(dut: Any) -> None:
                     data[offset : offset + width] = bits.to_bytes(width, "little")
             image = Image(bytes(data), (scalar,) + (0,) * 31, 9, n - 1, start, frm)
             cases.append((image, words))
+    await check_stream(dut, cases)
+
+
+@cocotb.test()
+async def bf16_wide_read_ahead(dut: Any) -> None:
+    """Check BF16 widening and both multiply-adds across destination boundaries."""
+    vlen = len(dut.o_wdata)
+    if vlen < 256 or int(dut.LANES.value) != 4 or not int(dut.Rolling.value):
+        return
+    from models.bf16_ref import Image, box
+
+    from .test_bf16_stream import check_stream
+
+    data = random.Random(0x16BF).randbytes(4 * vlen)
+    fp = (box(0x3FC0, 16),) + (0,) * 31
+    cases = []
+    for lm in (0, 1, 2):
+        vl = vlen // 16 << lm
+        # Widen v8, then accumulate v8 * v4 and v8 * f0, all into v16.
+        for word in (0x4A869857, 0xEE821857, 0xEE805857):
+            cases.append((Image(data, fp, vt=8 | lm, vl=vl), [word] * 3))
+            cases.append((Image(data, fp, vt=8 | lm, vl=vl - 3), [word ^ (1 << 25)]))
     await check_stream(dut, cases)

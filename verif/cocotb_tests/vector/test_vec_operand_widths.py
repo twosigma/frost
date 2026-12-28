@@ -116,7 +116,8 @@ async def dot_bounds(dut: Any) -> None:
                 | (24 << 7)
                 | 0x57
             )
-            for m, limit in ((7, 4), (0, 8), (1, 16), (2, 32), (3, 64)):
+            for m in (7, 0, 1, 2, 3):
+                limit = (int(dut.VLEN.value) // 64) << ((m + 1) % 8)
                 dut.i_vtype.value = 16 | m
                 for vl in (0, 1, limit - 1, limit, limit + 1, 65535):
                     for start in (0, 1, limit - 1, limit, limit + 1, 65535):
@@ -142,7 +143,7 @@ if os.getenv("FROST_TEST_BF16"):
             dut.i_vl.value = vl
             dut.i_vstart.value = start
             await Timer(1, unit="ns")
-            expected = geometry(word, vt, vl, start) is None
+            expected = geometry(word, vt, vl, start, int(dut.VLEN.value)) is None
             assert int(dut.o_illegal.value) == expected, (hex(word), vt, vl, start)
 
         for raw in (0x48069057, 0x480E9057, 0xEC001057, 0xEC005057):
@@ -150,7 +151,7 @@ if os.getenv("FROST_TEST_BF16"):
             for vt in range(512):
                 await check(bits, vt)
             for lm, (_, _, scale) in GROUPS.items():
-                n = scale * 4
+                n = scale * (int(dut.VLEN.value) // 64)
                 for vl, start in product(
                     (*range(n + 2), 65535), (*range(n + 1), 255, 65535)
                 ):

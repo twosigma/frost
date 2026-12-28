@@ -101,45 +101,40 @@ UART result.
 
 ### Packed 4-bit kernels
 
-`vec_dot4_q4_bench` multiplies a packed 4-bit matrix by 8-bit activations at
-VLEN 256 and 512. The kernels use the layout described in
-[`q4_kernels.h`](apps/vec_dot4_q4_bench/q4_kernels.h). The benchmark checks
-each FP32 result and the FP flags against a scalar reference. At VLEN 256,
-`dot4_32` finishes the dots of 32 columns before their FP work.
-`dot4_split` does that FP work between the dots of the next 32 columns.
-A core built with `FROST_DOT_FP_PAIR=1` can run an FP instruction beside a dot.
+`vec_dot4_q4_bench` uses two kernels at both widths to multiply a packed 4-bit matrix by
+8-bit activations at VLEN 256 or 512. Both read the layout described in
+[`q4_kernels.h`](apps/vec_dot4_q4_bench/q4_kernels.h) and return the same FP32
+words and FP flags. `dot4_32` finishes the dots of 32 columns before their FP
+work. `dot4_split` does that FP work between the dots of the next 32 columns.
+Both use the same 32-row tiles at either VLEN. Build with `VLEN=512`
+to use two e32 registers per tile and one e16 register for scales.
+`FROST_DOT_FP_PAIR=1` lets an independent FP instruction join a dot.
 
-At VLEN 512, the benchmark calls `mv4_512` once per 32-row weight tile.
+At VLEN 512, a third kernel calls `mv4_512` once per 32-row weight tile.
 It packs the shared activation words before their scales.
 
-At VLEN 256, the default selection times both kernels on a small matrix at
-startup and uses the faster one. Select the timed kernels with
+The default selection times every available kernel on a small matrix at
+startup and uses the fastest one. Select the timed kernels with
 `FROST_Q4_KERNEL` when building.
 
 | `FROST_Q4_KERNEL` | Kernel timed |
 |-------------------|--------------|
-| `auto` (default) | The faster kernel at VLEN 256, or the panel kernel at VLEN 512 |
-| `dot4_32` or `dot4_split` | The named VLEN 256 kernel |
+| `auto` (default) | The fastest kernel in the startup comparison |
+| `dot4_32` or `dot4_split` | The named kernel at either width |
 | `mv4_512` | The VLEN 512 panel kernel |
-| `both` | All kernels for the selected width, including a selection check at VLEN 256 |
+| `both` | All kernels for the selected width, including a selection check |
 
 Every setting first compares the kernels for the selected width with a scalar
 reference. Both memory configurations place the matrices in cached DDR. To
-compare the 256-bit kernels with FP port sharing, run the following command.
+compare the kernels with FP port sharing, run the following commands.
 
 ```bash
 FROST_DOT_FP_PAIR=1 FROST_Q4_KERNEL=both ./scripts/frost.py cocotb vec_dot4_q4_bench_v256
+FROST_DOT_FP_PAIR=1 FROST_Q4_KERNEL=both ./scripts/frost.py cocotb vec_dot4_q4_bench_v512
 ```
 
-The native simulator measured elapsed cycles for two calls after a warm-up
-in cached DDR with the default DDR profile. The VLEN 256 run times both
-kernels. The VLEN 512 run times the shared panel kernel.
-
-| VLEN | Kernel | 128 rows × 288 columns | 64 rows × 768 columns |
-| ---: | --- | ---: | ---: |
-| 256 | `dot4_32` | 14,536 | 18,844 |
-| 256 | `dot4_split` | 13,031 | 16,650 |
-| 512 | `mv4_512` | 12,413 | 15,729 |
+Each BENCH line measures two calls after one warm-up call. Compare the
+same kernel, shape and VLEN when changing execution options.
 
 ### Useful MACs per cycle
 
@@ -195,7 +190,9 @@ the current one. The layouts and schedules differ.
 - Q4_0 MV at 256 uses the [split kernel](#packed-4-bit-kernels). It
   alternates integer accumulators to overlap the previous block's FP
   work. It and the extra serial control read raw Q8_0 blocks with two
-  halfword loads per input word. At 512 the kernel alternates two
+  halfword loads per input word. The shared assembly defaults to VLEN
+  256 for this single image. The serial control accumulates all 32 rows
+  in v4 through v7. At 512 a separate kernel alternates two
   512-byte weight banks and uses one 32-output accumulator. Both widths
   correct the low nibble bias with a scalar sum inside the timed call.
 - The 512-bit Q4_0 MV and both Q8_0 MV kernels use aligned input words
@@ -715,7 +712,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `vec_index_test/` | Indexed vector loads and stores, ordered and unordered: data SEW 8 to 64 with every legal index width, reversed, scattered, page-crossing and repeated offsets, masks and `vstart`, the permitted and reserved overlaps of the destination and the index group, faults part-way through with resumption, scalar ordering, pointer masking, illegal forms, and timer interrupts, also during a gather into its own index group |
 | `vec_segment_test/` | Segment loads and stores with unit-stride, strided and indexed addressing: NF 2 to 8 at every EEW, single- and multi-register fields, segments across page boundaries, masks and `vstart`, faults reported before any field of the faulting segment with resumption, and the reserved field-group layouts |
 | `vec_ff_test/` | Fault-only-first loads against a mapped page followed by an unmapped one: a fault on element k > 0 sets `vl` to k without a trap, a fault on element 0 traps and keeps `vl`, `vstart` = k loads nothing and sets `vl` to k, masked-off elements on the unmapped page keep `vl`, segment forms, and readers of `vl` right behind the trimming load. Checks all bytes of v8 through v15 across m8 register boundaries at the configured `VEC_VLEN` |
-| `vec_bf16_test/` | Raw scalar and vector BF16 conversions and widening fused MAC. Checks boxing, precise illegal-instruction traps, restart, inactive bytes, high and low overlap and accrued flags under independent build switches. After passing, it prints the three verified BF16 switches as a `BF16 ISA` line. The vector cases need `VLEN=256`. At any other width the program reports the mismatch and stops before them. |
+| `vec_bf16_test/` | Raw scalar and vector BF16 conversions and widening fused MAC. Checks boxing, precise illegal-instruction traps, restart, inactive bytes, high and low overlap and accrued flags under independent build switches. After passing, it prints the three verified BF16 switches as a `BF16 ISA` line. The vector cases read `vlenb` and accept VLEN 256 or 512. At any other width the program reports the mismatch and stops before them. |
 | `vec_fp_test/` | Floating-point arithmetic, fused, compare, min/max, sign-injection, classify, estimate, merge, move, slide, conversion and reduction forms at SEW 16, 32 and 64 through the committed engine, with register images read through scalar moves and `fflags` checked after each instruction. Covers f-register scalar dependencies and discarded consumers, bounded softmax and layer-normalization numerical cases, compares writing their own `v0` mask, `vfmv.f.s` boxing, precise insert restart traps, active-only flags and their order, VS dirtying, FS updates from raised vector flags and `vfmv.f.s`, scalar FP CSR reads that preserve Initial or Clean and writes that set Dirty, and traps for FS or VS Off, reserved dynamic `frm` and unary encodings, widths and geometry. Checks that raising an already-sticky NV dirties Clean FS and that exact addition preserves Clean FS and NV. Inputs vary within each register to expose skipped operations. `VEC_VLEN` selects 128, 256 or 512. |
 | `vec_dot4_test/` | Packed byte dot vv and vx forms, scalar oracle, register overlap, masks, m8 instruction-boundary timer interrupts, explicit `vstart` resume and precise traps. Use `MEM_CONFIG=ddr` for the whole-register sweep. Build with `-DDOT_DISABLED=1` to check a core compiled with `FROST_VECTOR_DOT4=0` |
 | `vec_integer_test/` | 149 integer, fixed-point, mask and permutation forms through the committed engine with register images read through scalar moves. Inputs vary within each register to expose skipped operations. `VEC_VLEN` selects 128, 256 or 512 |

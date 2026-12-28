@@ -51,6 +51,7 @@ from ci_formal import (
     load_formal_budgets,
 )
 import l0_store_boundary
+import run_vec_fp_v512
 import sby_config
 import zvkt_vtox_projection
 from formal_predicates import (
@@ -351,6 +352,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
         for profile in ("ordinary", "rolling", "stress", extra)
         for mode in ("bmc", "prove", "cover")
     },
+    ("bf16_walk_v256", "bf16_stress_cover"): 2670,
     ("bf16_lane_timing", "prove"): 600,
     ("bf16_lane_timing", "cover"): 600,
     ("vec_fp_handoff", "prove"): 600,
@@ -12609,14 +12611,15 @@ LOCAL_FORMAL_TARGETS.extend(
     ]
 )
 
-# These local jobs have an explicit 2400 s SBY timeout. Let SBY stop
-# its engines and report the elapsed time before the runner intervenes.
+# These local jobs normally allow 2400 s in SBY. Keep the explicit
+# stress-cover override. Give each job 30 s to stop and report results.
 SBY_TASK_TIMEOUT_OVERRIDES_S.update(
     {
         (target.name, task): 2430
         for target in LOCAL_FORMAL_TARGETS
         if target.name.startswith("bf16_")
         for task in target.tasks
+        if (target.name, task) not in SBY_TASK_TIMEOUT_OVERRIDES_S
     }
 )
 
@@ -15565,6 +15568,10 @@ def formal_case_budget(node: str) -> TaskBudget:
 
     if node == TOOL_CHECK:
         return TaskBudget(SBY_VERSION_TIMEOUT_S)
+    if node.startswith(run_vec_fp_v512.NODE_PREFIX):
+        case = node.removeprefix(run_vec_fp_v512.NODE_PREFIX).removesuffix("]")
+        seconds = run_vec_fp_v512.HOSTED[case]
+        return TaskBudget(seconds, seconds)
     if match := ci_reuse.FORMAL_NODE.fullmatch(node):
         target, task = next(
             (target, task)
@@ -18625,7 +18632,10 @@ def test_bf16_timeout_reporting() -> None:
     for target in all_formal_targets():
         if target.name.startswith("bf16_") and target.name != "bf16_lane_timing":
             limits = _sby_task_timeouts_s(directory / target.sby_file)
-            assert limits == dict.fromkeys(target.tasks, 2400)
+            expected = dict.fromkeys(target.tasks, 2400)
+            if target.name == "bf16_walk_v256":
+                expected["bf16_stress_cover"] = 2640
+            assert limits == expected
             for task in target.tasks:
                 assert formal_task_timeout_s(target.name, task) == limits[task] + 30
 
@@ -32974,6 +32984,15 @@ def test_header_trace_neither_satisfiable_nor_breakable(tmp_path: Path) -> None:
 
 
 @pytest.mark.formal
+@pytest.mark.parametrize("case", list(run_vec_fp_v512.HOSTED))
+def test_vec_fp_512(case: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the 512-bit read and write schedules in their own CI job."""
+    monkeypatch.setenv("YOSYS_MAX_THREADS", "1")
+    target, name = case.split("-")
+    run_vec_fp_v512.run_task(target, name, run_vec_fp_v512.HOSTED[case])
+
+
+@pytest.mark.formal
 class TestFormalVerification:
     """Formal verification tests using SymbiYosys."""
 
@@ -33527,7 +33546,7 @@ def test_vector_memory_measured_allowances() -> None:
         assert formal_task_timeout_s(*key) >= allowance, key
         if key in SBY_TASK_TIMEOUT_OVERRIDES_S:
             # The BF16 runner also allows SBY to report its final result.
-            margin = 30 if key[0] == "bf16_owners_v256" else 0
+            margin = 30 if key[0] in ("bf16_owners_v256", "bf16_walk_v256") else 0
             assert SBY_TASK_TIMEOUT_OVERRIDES_S[key] == allowance + margin, key
     for row in measurements["mutations"]:
         allowance = collected_case_budget(row["case"]).effective_s

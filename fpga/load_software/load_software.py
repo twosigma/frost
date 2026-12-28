@@ -184,8 +184,8 @@ VECTOR_UNIT_APPS = frozenset(
 )
 
 # Vector-unit applications that load on X3 only, not on a VCU118 vector build.
-# vec_bf16_test keeps its register images in arrays sized for VLEN 256, and a
-# VCU118 build can select 128 or 512.
+# The board loader qualifies vec_bf16_test on X3. Its register images
+# cover VLEN 256 and 512 in simulation. VCU118 can also select 128.
 X3_ONLY_VECTOR_APPS = frozenset({"vec_bf16_test"})
 
 # Applications compiled with -DVEC_VLEN=<bits> to match the target vector
@@ -195,6 +195,7 @@ VEC_VLEN_APPS = frozenset(
     {
         "vec_arith_test",
         "vec_crypto_exec_test",
+        "vec_dot4_q4_bench",
         "vec_ff_test",
         "vec_fp_test",
         "vec_index_test",

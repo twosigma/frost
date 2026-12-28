@@ -440,6 +440,8 @@ _BF16_ARGS = tuple(f"-D{x}" for x in Bf16Profile("111").defines)
 # The cases that test_vec_dot_fp_pair runs in every build.
 _DOT_FP_CASES = (
     "directed_conflicts",
+    "mixed_panels",
+    "partial_panels",
     "dependency_event",
     "trap_behind_blocked_write",
     "write_limit",
@@ -2259,7 +2261,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         for vlen in (128, 256)
     },
     **{
-        f"vec_bf16_test{suffix}_v256": CocotbRunConfig(
+        f"vec_bf16_test{suffix}_v{width}": CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",
             hdl_toplevel_module="frost",
             app_name="vec_bf16_test",
@@ -2271,7 +2273,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ),
             verilator_extra_args=(
                 f"-GVECTOR={int(profile.vector)}",
-                "-GVLEN=256",
+                f"-GVLEN={width}",
                 *_bf16_defines(suffix, profile),
             ),
             extra_env=(
@@ -2286,9 +2288,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 ),
                 ("COCOTB_MAX_CYCLES", "5000000"),
             ),
-            include_in_pytest=suffix == "_absent",
+            include_in_pytest=suffix == "_absent" and width == 256,
         )
         for suffix, profile in _BF16_ROWS.items()
+        for width in (256, 512)
     },
     **{
         f"vec_dot4{suffix}_v{vlen}": CocotbRunConfig(
@@ -2323,23 +2326,27 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
     },
     # FROST_DOT_FP_PAIR selects the hardware and FROST_Q4_KERNEL the kernel.
-    "vec_dot4_q4_bench_v256": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="vec_dot4_q4_bench",
-        nic_mac_clocks=False,
-        description=(
-            "Packed 4-bit matrix-vector kernels at VLEN 256 in cached DDR: FP32 words and flags "
-            "against a scalar reference, then cycles per 512 weights; CLI-only"
-        ),
-        include_in_pytest=False,
-        rerun_after_reset=False,
-        verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
-        extra_env=(
-            ("FROST_COCOTB_MEM_CONFIG", "ddr"),
-            ("COCOTB_MAX_CYCLES", "5000000"),
-        ),
-    ),
+    **{
+        f"vec_dot4_q4_bench_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_dot4_q4_bench",
+            nic_mac_clocks=False,
+            description=(
+                f"Packed 4-bit matrix-vector kernels at VLEN {vlen} in cached DDR: FP32 words and flags "
+                "against a scalar reference, then cycles per 512 weights; CLI-only"
+            ),
+            include_in_pytest=False,
+            rerun_after_reset=False,
+            verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
+            extra_env=(
+                ("VLEN", str(vlen)),
+                ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+                ("COCOTB_MAX_CYCLES", "5000000"),
+            ),
+        )
+        for vlen in (256, 512)
+    },
     # Use a fixed DDR profile for matching placements. FROST_MATRIX_COMPARE=rvv
     # builds ordinary vector schedules using the same scalar product reference.
     **{
@@ -5699,15 +5706,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         for vlen in (128, 256, 512)
     },
     **{
-        key: CocotbRunConfig(
+        (key if vlen == 256 else f"{key}_v{vlen}"): CocotbRunConfig(
             python_test_module=f"cocotb_tests.vector.test_vec_fp_{module}",
             hdl_toplevel_module="vec_fp_exec",
-            description=f"{description} (two-lane control at VLEN 256)",
+            description=f"{description} at VLEN {vlen} with {lanes} lanes",
+            extra_env=(("FROST_TEST_VLEN", str(vlen)),),
             include_in_pytest=False,
             verilator_extra_args=(
                 "--assert",
-                "-GVLEN=256",
-                "-GLANES=2",
+                f"-GVLEN={vlen}",
+                f"-GLANES={lanes}",
                 "-GVRF_REG_DATA=1",
                 "-GPREDECODED_OVERLAP=1",
                 "-GREGISTERED_HAZARD=1",
@@ -5734,24 +5742,35 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "Vector FP current response identity, forced rereads and ordered sum boundaries",
             ),
         )
+        for vlen in (256, 512)
+        for lanes in (4 if vlen == 512 and module == "roll_stall" else 2,)
     },
-    "vec_fp_transcript_v256": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="vec_fp_transcript",
-        nic_mac_clocks=False,
-        description="Full FP register and fcsr transcript with serialized and uninterrupted operations",
-        verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
-        extra_env=(("COCOTB_MAX_CYCLES", "12000000"),),
-        include_in_pytest=False,
-    ),
-    "vec_fp_roll_unit": CocotbRunConfig(
-        python_test_module="cocotb_tests.vector.test_vec_fp_roll_unit",
-        hdl_toplevel_module="vec_unit",
-        description="Committed vector FP masks, younger redirects, mixed issue and delayed loads at VLEN 256",
-        include_in_pytest=False,
-        verilator_extra_args=("--assert", "-GVLEN=256"),
-    ),
+    **{
+        f"vec_fp_transcript_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_fp_transcript",
+            nic_mac_clocks=False,
+            description="Full FP register and fcsr transcript with serialized and uninterrupted operations",
+            verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
+            extra_env=(("COCOTB_MAX_CYCLES", "12000000"),),
+            include_in_pytest=False,
+        )
+        for vlen in (256, 512)
+    },
+    **{
+        (
+            "vec_fp_roll_unit" if vlen == 256 else "vec_fp_roll_unit_v512"
+        ): CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_fp_roll_unit",
+            hdl_toplevel_module="vec_unit",
+            description=f"Committed vector FP masks, younger redirects, mixed issue and delayed loads at VLEN {vlen}",
+            extra_env=(("FROST_TEST_VLEN", str(vlen)),),
+            include_in_pytest=False,
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
+        )
+        for vlen in (256, 512)
+    },
     **{
         f"vec_dot_fp_{name}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_dot_fp_pair",
@@ -5807,7 +5826,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_exec",
             description=(
                 f"FP parallel beats, scalar insert timing, divide and root reuse, snapshots, sum crossings, restart "
-                f"and BF16 narrowing across read boundaries with VRF_REG_DATA=1 at VLEN {vlen}"
+                f"and BF16 narrowing and widening across read boundaries with VRF_REG_DATA=1 at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
@@ -6097,8 +6116,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_bf16_stream",
             hdl_toplevel_module="vec_fp_exec",
             description=(
-                "BF16 two-lane read-ahead, contexts, aliases and cycle checks at VLEN 256"
-                if suffix == "_rolling"
+                f"BF16 two-lane read-ahead, contexts, aliases and cycle checks at VLEN {vlen}"
+                if suffix == "_rolling_two"
                 else f"BF16 real lanes, two contexts, alias preservation and cycle checks at VLEN {vlen}"
             ),
             verilator_extra_args=(
@@ -6106,21 +6125,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"-GVLEN={vlen}",
                 f"-GVRF_REG_DATA={reg}",
                 # Only two lanes use the dedicated BF16 reader.
-                *(("-GLANES=2",) if suffix == "_rolling" else ()),
+                *(("-GLANES=2",) if suffix == "_rolling_two" else ()),
                 *(f"-D{x}" for x in Bf16Profile("111", rolling=bool(rolling)).defines),
             ),
             extra_env=(
                 ("FROST_VECTOR_BF16_ROLLING", str(rolling)),
-                ("FROST_EXPECT_BF16_ROLLING", "1" if suffix == "_rolling" else "0"),
+                ("FROST_EXPECT_BF16_ROLLING", "1" if suffix == "_rolling_two" else "0"),
             ),
             include_in_pytest=False,
         )
         for suffix, vlen, reg, rolling in (
             ("", 256, 1, 0),
             ("_rolling", 256, 1, 1),
+            ("_rolling_two", 256, 1, 1),
             ("_unreg", 256, 0, 1),
             ("", 128, 1, 1),
-            ("", 512, 1, 1),
+            ("", 512, 1, 0),
+            ("_rolling", 512, 1, 1),
+            ("_unreg", 512, 0, 1),
+            ("_rolling_two", 512, 1, 1),
         )
     },
     "vec_fp_lane": CocotbRunConfig(
@@ -11850,6 +11873,72 @@ TEST_REGISTRY["vec_util_matrix"] = replace(
     ),
 )
 
+for _name in ("vec_bf16_widths", "vec_bf16_vmu_v256"):
+    _original = TEST_REGISTRY[_name]
+    TEST_REGISTRY[f"{_name.removesuffix('_v256')}_v512"] = replace(
+        _original,
+        description=_original.description + " at VLEN 512",
+        include_in_pytest=False,
+        unit_shard=None,
+        verilator_extra_args=tuple(
+            "-GVLEN=512" if arg == "-GVLEN=256" else arg
+            for arg in _original.verilator_extra_args
+        ),
+    )
+
+# Replay the port-sharing programs with four or eight dot beats per m4.
+for _mode in ("pair", "serial", "pair_sum", "all"):
+    _original = TEST_REGISTRY[f"vec_dot_fp_{_mode}"]
+    TEST_REGISTRY[f"vec_dot_fp_{_mode}_v512"] = replace(
+        _original,
+        description=_original.description + " at VLEN 512",
+        include_in_pytest=False,
+        unit_shard=None,
+        verilator_extra_args=tuple(
+            "-GVLEN=512" if arg == "-GVLEN=256" else arg
+            for arg in _original.verilator_extra_args
+        ),
+    )
+
+# Keep the full programs available locally. The shorter runs pin the
+# 512-bit row boundary, cancellation and both panel sizes in CI.
+for _selector, _cases in (
+    ("vec_fp_roll_stall_v512", ("backpressure", "short_group", "individual_lanes")),
+    (
+        "vec_fp_refill_identity_v512",
+        ("deadline", "ordered_control", "canceled_producer", "early_miss"),
+    ),
+):
+    TEST_REGISTRY[_selector] = replace(
+        TEST_REGISTRY[_selector],
+        include_in_pytest=True,
+        unit_shard="h",
+        required_cases=_cases,
+    )
+
+_DOT_FP_PANELS = ("directed_conflicts", "mixed_panels", "partial_panels")
+TEST_REGISTRY["vec_dot_fp_panels_v512"] = replace(
+    TEST_REGISTRY["vec_dot_fp_pair_v512"],
+    description="Packed dots beside FP panels of equal and different sizes at VLEN 512",
+    include_in_pytest=True,
+    unit_shard="h",
+    required_cases=_DOT_FP_PANELS,
+    # Match _conflicts and _panels. The cocotb makefile inserts the filter
+    # unquoted in a shell assignment. required_cases checks the exact set.
+    extra_env=(("COCOTB_TEST_FILTER", "_[cp][ao]n[a-z]+s$"),),
+)
+TEST_REGISTRY["vec_bf16_stream_short_v512"] = replace(
+    TEST_REGISTRY["vec_bf16_stream_rolling_two_v512"],
+    description="Two-lane BF16 reads at register boundaries at VLEN 512",
+    include_in_pytest=True,
+    unit_shard="h",
+    required_cases=("score_stream",),
+    extra_env=(
+        *TEST_REGISTRY["vec_bf16_stream_rolling_two_v512"].extra_env,
+        ("FROST_BF16_BOUNDARIES", "1"),
+    ),
+)
+
 # The full power-of-two raw-DDR capacity matrix. Keep the historical 64 GiB
 # entry above for existing callers; all entries use the same byte-level
 # bridge test, including the last representable line and +4 GiB separation.
@@ -11910,23 +11999,29 @@ TEST_REGISTRY["vec_bf16_dot_default_v256"] = replace(
 for _legacy in (
     "vec_fp_lane",
     "vec_fd_fma",
-    "vec_fp_exec_v256",
-    "vec_fp_exec_reg_v256",
-    "vec_fp_overlap_v256",
-    "vec_fp_overlap_reg_v256",
     "vec_fp_contexts",
-    "vec_fp_vmu_v256",
-    "vec_engine_split_v256",
-    "vec_unit_memorder_v256",
     "vec_vrf",
     "vec_vrf_read_arbiter",
-    "vec_fp_test_v256",
-    "vec_csr_order_test_v256",
-    "vec_alloc_fault_test_v256",
-    "vec_vstart_reload_test_v256",
-    "vec_vstart_irq_test_v256",
-    "vec_dot_fp_v256",
-    "vec_perf_bench_shapes_v256",
+    *(
+        f"{name}_v{width}"
+        for name in (
+            "vec_fp_exec",
+            "vec_fp_exec_reg",
+            "vec_fp_overlap",
+            "vec_fp_overlap_reg",
+            "vec_fp_vmu",
+            "vec_engine_split",
+            "vec_unit_memorder",
+            "vec_fp_test",
+            "vec_csr_order_test",
+            "vec_alloc_fault_test",
+            "vec_vstart_reload_test",
+            "vec_vstart_irq_test",
+            "vec_dot_fp",
+            "vec_perf_bench_shapes",
+        )
+        for width in (256, 512)
+    ),
 ):
     _base_config = TEST_REGISTRY[_legacy]
     TEST_REGISTRY[f"bf16_legacy_{_legacy}"] = replace(

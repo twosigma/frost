@@ -16,7 +16,7 @@
 
 from typing import Any
 import cocotb
-from .test_vec_fp_rolling import Bench, stream, emit, image
+from .test_vec_fp_rolling import Bench, stream, emit, image, VLEN
 
 
 @cocotb.test()
@@ -24,6 +24,7 @@ async def backpressure(dut: Any) -> None:
     """Throttle the real lanes, including a missed first swap and a held crossing."""
     b = Bench(dut)
     for sew, name, q in ((32, "wmacc", 2), (32, "add", 4), (16, "macc", 8)):
+        q *= VLEN // (128 * b.lanes)
         # SNAP enters STREAM directly except for two-pair read-ahead.
         first = 5 if q == 2 and b.rolling else 4
         tests = [
@@ -47,7 +48,8 @@ async def backpressure(dut: Any) -> None:
                         (
                             t
                             for t in stalls
-                            if b.trace[t][1] == 15 and (b.trace[t][2] % 4 == 0)
+                            if b.trace[t][1] == 15
+                            and (b.trace[t][2] % (2 * b.lanes) == 0)
                         ),
                         None,
                     )
@@ -126,11 +128,12 @@ async def individual_lanes(dut: Any) -> None:
     b = Bench(dut)
     for name, sew, q in (("wmacc", 32, 2), ("mul", 32, 4), ("macc", 16, 8)):
         op = stream(name, sew, 4, 0)
-        pairs = op.vl // 2
+        q *= VLEN // (128 * b.lanes)
+        pairs = op.vl // b.lanes
         first = 5 if q == 2 and b.rolling else 4
         edges = {first, *range(first + pairs - 6, first + pairs)}
         edges.update(first + k * q + j for k in range(1, pairs // q) for j in (-2, -1))
-        for lane_mask in (1, 2, 3):
+        for lane_mask in (*[1 << i for i in range(b.lanes)], (1 << b.lanes) - 1):
             for length in (1, 2, 3, 7, 24):
                 for edge in sorted(edges):
                     (rec,) = await b.run(

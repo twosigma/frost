@@ -556,7 +556,7 @@ or `--target vec_fp_release` to run a whole target.
 | --- | --- | --- |
 | `vec_fp_sum` | Ordered `prove` 3 and `cover` 24 with a queue of four beats; `counts_prove`, `slots_prove`, `bounds_prove`, `order_prove`, `data_prove` and `ports_prove` 3 with the full queue of 32 | Beats arrive with any mask, any gaps, any rounding mode and any operands, and reset can come at any time. The adder is open: it returns arbitrary values and flags 3 to 15 clocks after each launch, a time that is fixed during one sum. Addition n gets the n-th active element and the result of addition n-1, or the seed. A widening addition keeps its operands, widths and rounding mode, and nothing else launches, until the clock that returns its result has passed, as `vec_ordered_sum` requires. A waiting element launches once nothing is in flight, or in the clock that returns a same-width addition. The number of additions, the final value, the flags and the target register are checked at completion. A sum never stops while it has a beat or an addition to finish. |
 | `vec_fp_sum` (`unordered_*`) | Seven proofs at depth 2 and cover at depth 24 | Two copies share the widths, length, register data and beat schedule, with independent masks. The proofs check identical position pairs at every node, including when a node copies its only live input or stays empty. They also check operand use, flags, ownership and completion at both queue sizes. |
-| `vec_fp_release` | `prove`, `wire_prove`, `rolling_prove`, `pair_prove`, `two256_prove` and `two512_prove` 3; `bmc` 16; `cover` and `two512_cover` 24; `rolling_cover`, `pair_cover` and `two256_cover` 40; `memory_bmc` 20; `memory_cover` and `queue_cover_release` 28 | With the unit, a finished instruction reserves only its destination. The first twelve tasks check `vec_fp_exec` with free instructions, register masks, read routing, port grants, data and lane timing. While an instruction still has registers to read, it is the one unfinished owner and all of its registers stay reserved. After that its destination stays reserved until it leaves. No register is captured for a finished instruction. A request is accepted only when every earlier instruction has finished or finishes on that edge. `wire_prove` takes register data without the extra output register, `rolling_prove` reads register groups ahead and `pair_prove` waits for port grants, the last two at VLEN 256. `bmc` repeats the checks from reset, so that a fault in them gives a trace. The three memory tasks run `vec_fp_mem_overlap`'s queue configuration with contexts that release their sources: no vector load writes a register that an unfinished FP instruction reads or writes or that a finished one has yet to write, and no vector store reads a register with an FP write pending. |
+| `vec_fp_release` | `prove`, `wire_prove`, `rolling_prove`, `pair_prove`, `two256_prove` and `two512_prove` 3; `bmc` 16; `cover` and `two512_cover` 24; `rolling_cover`, `pair_cover` and `two256_cover` 40; `memory_bmc` 20; `memory_cover` and `queue_cover_release` 28 | With the unit, a finished instruction reserves only its destination. The first twelve tasks check `vec_fp_exec` with free instructions, register masks, read routing, port grants, data and lane timing. While an instruction still has registers to read, it is the one unfinished owner and all of its registers stay reserved. After that its destination stays reserved until it leaves. No register is captured for a finished instruction. A request is accepted only when every earlier instruction has finished or finishes on that edge. `wire_prove` takes register data without the extra output register, `rolling_prove` reads register groups ahead and `pair_prove` waits for port grants, the last two at VLEN 256 and replayed at VLEN 512 in `Vector FP 512`. `bmc` repeats the checks from reset, so that a fault in them gives a trace. The three memory tasks run `vec_fp_mem_overlap`'s queue configuration with contexts that release their sources: no vector load writes a register that an unfinished FP instruction reads or writes or that a finished one has yet to write, and no vector store reads a register with an FP write pending. |
 
 The `vec_fp_sum` checks hold by induction for sums of up to four times the queue
 depth in beats. The four local `lanes4_*` tasks repeat both proofs and both
@@ -579,6 +579,106 @@ destination width. The widening reference derives values and invalid from
 raw fields and checks that only active conversions contribute flags.
 The sum proof leaves addition arithmetic to `vec_ordered_add`. The executor
 benches check the beat schedule and compare results and flags with SoftFloat.
+
+### Replaying vector FP proofs at VLEN 512
+
+`tests/run_vec_fp_v512.py` stages each source configuration and its inputs
+in a private directory. It changes the top's VLEN and raises depth bounds
+for longer traces. Run a target alone to visit its applicable tasks in
+order, or supply task names after it. Use `--setup` to validate the tasks
+and prepare the SBY input without starting a solver. Use `--timeout SECONDS`
+to replace the solver limit per task. At 512, the `vec_fp_roll*` replays
+default to four hours per task. Other replays inherit the source limit.
+The source targets keep their original widths and budgets.
+
+The long reset-to-drain BMC walks at 512 use BTORMC for
+`vec_fp_roll`, `vec_fp_roll_double`, `vec_fp_roll_lanes4`,
+`vec_fp_roll_sum` and `vec_fp_roll_unit`. This avoids expanding
+each cycle of the register and operand arrays into SMT. The CSR
+walk retains ABC. Both sum BMC tasks retain `--checkall` from their
+source configuration. The 512-bit covers for `vec_fp_roll` and
+`vec_fp_roll_lanes4` also use BTORMC. Yosys replays the witnesses.
+Inductions and all remaining covers use the source engines.
+The two-lane 512-bit rolling cover can stall early beats independently
+to reach a blocked crossing after the operands swap. The four bounded
+delay schedules remain fixed.
+The unit covers use zero VRF data, now 2,560 bits across five ports. The ordinary unit safety walks keep symbolic arrays. The `zero_bmc`
+variants use the same zero-data image as coverage.
+
+The `Vector FP 512` job runs 23 replays in addition to the source
+tasks. It checks the due position in all three configurations, rolling
+and paired release, exclusion, idle integer slots, both lane counts in
+the mode proof, the integer slot handoff, the four-lane pair queue and
+the snapshot cut. Each safety task has its cover in the job where the
+source supplies one for that configuration, except for the cut, which
+runs only `prove`.
+The exclusion replay retains the 16 assertions and requires six covers.
+The seventh cover in the 256-bit source, `c_matrix`, is present only when
+the matrix instruction class exists. Zvvm supports VLEN 128 and 256.
+The 512-bit CSR replay likewise has no matrix BF16 controller. Its
+thirteen assertions exclude the three matrix controller invariants. Its
+eight rolling and seven ordinary covers exclude the matrix report.
+
+The hosted limits in `tests/run_vec_fp_v512.py` allow at least 2.42 times
+the measured container CPU seconds, in whole minutes. Each limit applies to both
+the runner and SBY. With two workers, a 12 GB memory cap and 600 seconds
+for setup, the job plan rounds up to 1,919 seconds. The job allows 78
+minutes. The driver stages a temporary proof tree for each replay.
+
+```sh
+./scripts/frost.py run env YOSYS_MAX_THREADS=1 python3 tests/run_vec_fp_v512.py vec_fp_due unpaired_prove
+```
+
+Use the same names as at 256 for `vec_fp_cut`, `vec_fp_due`,
+`vec_fp_handoff`, `vec_fp_refill_identity`, `vec_fp_release`,
+`vec_fp_roll`, `vec_fp_roll_double`, `vec_fp_roll_lanes4`,
+`vec_fp_roll_csr`, `vec_fp_roll_sum` and `vec_fp_roll_unit`. Release
+uses the rolling and paired tasks.
+The refill identity induction proves that the unmasked FP32 command
+uses four rows of `VLEN / 64` pairs. It checks that the phase copies
+match the state and that a stale tag vetoes every operand slice.
+The bounded checks exercise the physical register file.
+The lane-only `vec_fp_roll_lanes` has no VLEN.
+
+At 512 a two-lane register takes at least four beats. For this width and
+lane count `vec_fp_due` covers the first request, a crossing, an advance
+after the first row and the final crossing in place of the short-row
+entry, crossing, cancellation and restart goals. The stall witness
+checks that the due position survives and resumes. Four lanes retain
+the short-row cancellation case with FP64. A full e16 m8 group requires
+128 two-lane beats. The rolling walks allow 224 frames for the producer,
+refills and drain. The long sum cover allows 6144 frames. A 512-bit proof
+still requires the same free-value treatment and safety contracts as its
+source. Large unit walks may exceed the memory available for local runs.
+
+For port sharing, use `vec_fp_exclusive`, `vec_fp_pair_queue`,
+`vec_fp_pair_queue_lanes4`, `vec_fp_pair`, `vec_int_slot`,
+`vec_int_idle` and `vec_pair_walk`. Run `vec_fp_pair` again with
+`--two-rows` for the 32-result panel. The four-row conversion can
+need 32 beats. The cover driver permits 48 denied write clocks so
+all rows can queue together. Safety uses the source stall bound.
+The target `mutations` runs the planted faults from
+`test_vec_fp_options_mutations.py` at 512 and checks the assertion name
+and counterexample. The last-group fault issues an extra read even though
+the due position is correct. The bound check compares the requested row
+with the final group. Each of the eleven cases allows 300 seconds by default,
+including SBY setup. Use `--timeout` to set both the inner solver limit
+and the outer process limit in seconds.
+
+For BF16, use `bf16_walk_v256` and `bf16_owners_v256` as source
+names for the 512-bit driver. The watched word can be any of 16,
+and the watched mask spans all 128 elements. Replay the rolling
+bounded tasks of `bf16_off_equiv`, the mode tasks of `vec_fp_modes` and
+both orders of `vec_pair_bf16`. Only bounded checks are expected to pass
+for `bf16_off_equiv`. Induction also fails at VLEN 256. The witnesses
+`pair_first_cover` and `pair_last_cover` must each reach all
+three modes. A second program supplies two peer dots for contention.
+Free values stay symbolic. The ordinary BF16 walk disables both read-ahead
+paths. The mixed setting with only general read-ahead enabled is exercised
+by the stream simulation. The sum command bit is checked while live,
+and the sum handshake and busy state on every cycle after reset.
+Run `tests/bf16_mutations.py` with
+`--vlen 512` to use the wider stream, VMU, geometry and stress checks.
 
 ### Local FP lane checks
 
@@ -2242,7 +2342,7 @@ that lengthen the boundary tasks. The `test-formal` matrix in
 to exactly one job. Keep a job's name when its tasks change, because the name
 selects its reuse cache.
 
-The `test-formal` matrix has 73 jobs. Of these, 59 use two workers, 7 use
+The `test-formal` matrix has 74 jobs. Of these, 60 use two workers, 7 use
 three and 7 use one. The `workers` field controls concurrency. Of the jobs
 with `serial` in their names, 26 use two workers, 4 use three and 7 use one.
 
@@ -4121,7 +4221,7 @@ to check the cluster's four sources at the home interface. Its
 | `vec_fp_forward` | A symbolic owner and beat prove rounded data identity through direct return forwarding, stored reads, allocation invalidation and synchronous reset. Other owners and beats cannot corrupt the selected beat. The producer must not return into an owner allocated on the same edge. BMC and covers use 12 frames; k-induction uses four. Six covers exercise direct and stored reads, another owner returning, replacement, concurrent allocation/return and reset. Each task allows 300 seconds; runs in Vector and floating-point 2 |
 | `vec_fp_exclusive` | Port sharing and FP read-ahead exclude each other in `vec_unit` at VLEN 256 with both options enabled. For any program, stall, flush and memory traffic, induction shows that an FP instruction that joined a packed dot does not read ahead, that nothing issues beside an instruction that reads ahead, and that an FP instruction that did not join runs without integer, group, matrix or crypto work in the engine. The integer executor, register file, FP lanes and memory units have free outputs. The proof assumes the integer executor's contract, which `vec_int_idle` proves, and room in the queue for every arrival. It also assumes that a committed instruction carries the class recorded at dispatch, and `p_class` checks that each recorded class names at most one executor. A paired FP operation cannot be a divide or square root. On an iterative relaunch the FP executor owns the arithmetic ports alone. The matrix executor stays idle throughout FP ownership, including joins and iterative relaunches. Covers reach a matrix issue, a join, a dot beside a joined instruction, read-ahead and both reuse and disjoint launches with an outstanding tag. |
 | `vec_int_idle` | At VLEN 128, 256 and 512, induction proves the integer executor drains its write tags before handoff, stays idle until issue and offers handoff only when busy. Its registered idle output always matches the controller state and the pending write. Only stream instructions may replace a stream early. `vec_fixed_owner` checks this at the issue pins. The 14-frame base includes even the longest single-read reduction. The last read schedules a final write six to nine clocks later based on the vector and element widths. Two final reads cannot reserve the same cycle. The 256-bit covers reach a replacement, drain and both short and long reduction returns. |
-| `vec_fp_due` | FP read-ahead registers a clock early that the operand registers will load the next group. Induction shows that this decode equals the position computed from the next state, group and pair of `vec_fp_exec`, for every instruction, stall and reset. All tasks use VLEN 256. The default, `unpaired_` and `bf16_` tasks use four lanes. They check both BF16 conversions on the general read-ahead path, including narrowing admission, row bounds and both address strides. Each proof checks the retry bit through a stall and the fresh tag and position at the next address. Nine covers per four-lane configuration reach a narrowing group crossing, a new request during refill and each way into, through and out of the load position. The two-lane proofs require at least two beats per group and exclude narrowing on this path, including while a retry waits for ADDRESS. Their cover retains all eight other goals. Only `unpaired_` disables port sharing. The `bf16_` and `lanes2_bf16_` tasks enable the BF16 extensions and disable dedicated BF16 read-ahead, which otherwise requires two lanes. `tests/test_vec_fp_options_mutations.py` checks these properties with planted faults. |
+| `vec_fp_due` | FP read-ahead registers a clock early that the operand registers will load the next group. Induction shows that this decode equals the position computed from the next state, group and pair of `vec_fp_exec`, for every instruction, stall and reset. All source tasks use VLEN 256. Every configuration checks that each read-ahead request has another source group. The default, `unpaired_` and `bf16_` tasks use four lanes. They check both BF16 conversions on the general read-ahead path, including narrowing admission, row bounds and both address strides. Each proof checks the retry bit through a stall and the fresh tag and position at the next address. Nine covers per four-lane configuration reach a narrowing group crossing, a new request during refill and each way into, through and out of the load position. The two-lane proofs require at least two beats per group and exclude narrowing on this path, including while a retry waits for ADDRESS. Their cover retains all eight other goals. Only `unpaired_` disables port sharing. The `bf16_` and `lanes2_bf16_` tasks enable the BF16 extensions and disable dedicated BF16 read-ahead, which otherwise requires two lanes. `tests/test_vec_fp_options_mutations.py` checks these properties with planted faults. |
 | `vec_fp_mem_overlap` | Composes production `vec_unit`, production two-context `vec_vmu` and production two-owner `vec_fp_contexts` (with the registered conflict verdicts `vec_unit` uses) at VLEN 128 over registers v8..v11 under arbitrary FP execution schedules, line-client backpressure and out-of-order memory replies. This target sets `FROST_VEC_SUM_UNIT=0` and requires an empty issue queue at descriptor launch (`count_q == 0 && !cpush_valid_q`). The `vec_fp_release` memory tasks check the same queue properties with source release and older arithmetic queued at launch. The production admission checks are in `vec_issue_admission` and `vec_unit_prepare`. Ten assertions prove that every live FP context exports its read and write masks into `vec_unit`'s arithmetic reservations, no `vec_vmu` load writes a register read or written by either live FP context (actual access), no `vec_vmu` store gathers a register written by either live FP context (actual access), write-eligible loads (excluding `vmu_wb_hold` early loads) and live stores stay disjoint from conflicting arithmetic reservations, registered `conflict_q[k]` matches `conflicts(...)` for every live owner, registered `vmu_hazard_q` matches the age-qualified live verdict (`older_load_mask` excluding younger loads plus `vmu_store_mask`, which equals raw VMU occupancy under this harness's empty-VIQ launch restriction) whenever the VIQ is non-empty, `pop_fp_exec` admits only conflict-free FP operations against those older loads and active stores when `vec_fp_contexts` is ready, and FP issues keep `non_grp_*_mask_q` clear so each owner releases independently. Depth-20 BMC (`abc bmc3`, 969.232 CPU seconds, 2,400-second allowance) and 24-frame coverage (300-second allowance) with five covers reaching WAR holds on older and younger FP sources, per-context release of a held load beside a remaining FP context, disjoint load execution beside two live FP contexts, and a third FP blocked by `vmu_hazard_q`. A negative mutation (`tests/test_vec_fp_mem_overlap_mutations.py::test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask`, 600-second allowance) drops `eng_rd_mask` and removes `p_fp_masks_in_arith_res`. Only the mutation holds a reader of v8 open and offers loads of v8 to a ready client. It checks from frame 17 with every transition from reset and requires a waveform for a failure of `p_no_vmu_load_write_fp_rw`. `queue_bmc`, `queue_cover` and `queue_cover_release` let a retired span enter the second retired descriptor entry behind a waiting one, as admission allows (the `vec_unit_prepare` admission proofs check that capacity), so older FP work, two queued descriptors and both memory contexts overlap. The ten assertions then cover both entries, and two more check the summaries the head and the off-head read path consume: a store keeps `older_vec_store_busy_q` set from retirement until its write is acknowledged, and a load that has not yet written a watched register keeps an off-head read of that register blocked (`backend_vload_live`, its one-cycle copy or `backend_wr_mask_q`). Seven more covers reach two queued descriptors beside two live FP contexts with the second load naming a live FP register, a load promoted from the second entry and held only by FP sources (tracked per VMU context under `EARLY_LOAD=1`), release of that same promoted load's WAR hold beside a remaining FP context, a store or a load in the second entry behind the other kind for two cycles, a store the memory unit accepted beside its load waiting for the load's write while an FP context is live, and the older-store summary held by a store that only the memory unit's posted-store record still holds. Depth-20 BMC (9,600-second allowance) and 28-frame coverage split across `queue_cover` (the other 11 covers, 1,140-second allowance) and `queue_cover_release` (`c_q_promoted_war_release` with `skip 17` and all transitions from reset preserved, 720-second allowance). `tests/test_vec_fp_mem_overlap_mutations.py` also plants three second-entry bugs, each with a 360-second allowance, that must fail with a named assertion and a VCD trace: a store in the second entry missing from the older-store summary (`p_q_store_summary`), a load there missing from the off-head pending flag (`p_q_load_summary`), and an arithmetic check of the newest entry instead of the one the memory unit is offered, which lets a waiting load or store launch over live FP registers (`p_reservations_disjoint`). The last runs a second time with that assertion removed, when a memory access must use a register a live FP context has not finished with (`p_no_vmu_load_write_fp_rw` or `p_no_vmu_store_read_fp_wr`). `tests/test_vec_vmu_fwd_mutations.py` plants a load-to-store forwarding exemption granted by dropping the live load's report, which the reservation rule must reject in `queue_bmc` |
 | `vec_vtype_tracker` | A surviving allocation of a vector instruction other than configuration (arithmetic, floating point, cryptographic element groups, a vector-to-scalar move, a load or a store) keeps its predicted vstart clear through delayed architectural reload, including checkpoints saved while vtype is unknown. A later retiring CSR supersedes the prediction; full flush discards it, and partial recovery restores the saved ownership. The tracked vtype follows its rule in every cycle: reset, a full flush and a retiring CSR make it unknown; vsetvli and vsetivli install the vtype of their immediate, compared with the specification's rule (vill for a reserved setting or a SEW above LMUL * 64); vsetvl makes it unknown; any other cycle keeps a known vtype; an unknown vtype reloads the architectural vtype exactly when the last three cycles had no reset and no configuration instruction allocating or in flight, and none is in flight now; and a restore returns the vtype that its checkpoint's allocation produced, for one arbitrary watched checkpoint. Assumes an initial reset, no allocation during reset/recovery/CSR retirement, no checkpoint save during recovery, a checkpoint save only while slot 1 allocates (bundles dispatch whole; the core asserts it), restore only of a checkpoint saved since the last full flush, and no restore during reset, a full flush or an architectural reload. Architectural values and the delayed configuration indication are otherwise free. Bounded to 12 frames, and unbounded by property-directed reachability; covers reach reload with older nonzero architectural vstart, checkpoint restore and later CSR retirement, a legal and a vill immediate configuration, a known vtype held, a register-form configuration reloaded with a different vtype, and a restore that makes the vtype known |
 | `vec_lmul_legality_equiv` | The combinational `bmc` checks `vec_arith_legality` with the ROB head's group alignment check against `vector_arith_illegal` for every instruction and vtype at VLEN 128, 256 and 512. This includes floating point, crypto geometry and packed dot bounds for arbitrary `vl` and `vstart`. Given slot 1's legality, dispatch with VECTOR=1 must apply the arithmetic rule (also for VTOF), vill for VTOX and the restart restrictions for every operation and restart flag. Carry-less multiply, whole moves and packed dots permit element restart. Scalar inserts require a zero index. Crypto groups require multiples of four. Scalar extraction ignores the index, while population count and first-set reject a nonzero index. The `prove` task checks the registered legality and restart classes at ready against the current instruction and vtype, using the sampled restart index for packed dots. The queue must keep an unpopped, unflushed head and the tracker must keep a known vtype without allocation or flush. The core checks the live index at allocation. The `cover` task reaches ready legal and illegal results. Equivalence is relative to the reference function. |
@@ -6531,7 +6631,9 @@ The full decode matrix and baseline-executor comparison are local targets.
 Run them with `./scripts/frost.py formal --target bf16_decode_equiv` and
 `./scripts/frost.py formal --target bf16_off_equiv`. Each task list gives
 the profiles, engines and depths. SBY has
-2,400 seconds per BF16 task, with 30 more seconds in the runner for
+2,400 seconds per BF16 task by default. The stress cover of
+`bf16_walk_v256` allows 2,640 seconds in SBY. The runner allows
+30 more seconds for
 engine shutdown and the final status and timing summary (`bf16_lane_timing`
 uses 600 seconds for both limits, and `vec_pair_bf16` uses 7,200 seconds for
 both limits). A timeout leaves the task unresolved.

@@ -1,0 +1,5 @@
+{
+  "local-vec-fp-512": {
+    "description": "Each VLEN 512 task ran alone with the replay driver in a fresh frost container with four build jobs and one Yosys thread. Seconds are cgroup v2 CPU usage over the complete invocation on a shared machine, rounded up to milliseconds. Peaks are memory.peak in bytes."
+  }
+}

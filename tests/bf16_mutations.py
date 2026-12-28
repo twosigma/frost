@@ -81,16 +81,16 @@ CASES = {
     "sticky": (MAC, FMA, "!r5_zero && (x5_low <= 10'd191)", "1'b0"),
     "borrow": (MAC, FMA, "x3_s2_x + x3_s2_y + SW'(1)", "x3_s2_x + x3_s2_y"),
     "first-offset": (
-        "cocotb vec_bf16_stream_rolling_v256",
+        "cocotb vec_bf16_stream_rolling_two_v256",
         EXEC,
-        "vs2 + 5'(bf_roll_index >> (aw == 2 ? 3 : 4))",
-        "vs2 + 5'(bf_roll_index >> 3)",
+        "vs2 + 5'(bf_roll_index >> (aw == 2 ? BfShift : BfShift + 1))",
+        "vs2 + 5'(bf_roll_index >> BfShift)",
     ),
     "stall": (
         STRESS,
         EXEC,
-        "bf_roll_q && stream_step && beat_idx",
-        "bf_roll_q && state == STREAM && beat_idx",
+        "bf_roll_q && stream_step &&",
+        "bf_roll_q && state == STREAM &&",
     ),
     "scalar": (STREAM, EXEC, "scalar_q <= i_scalar;", "scalar_q <= 0;"),
     "mode": (STREAM, EXEC, " rm_q <= i_frm;", " rm_q <= 0;"),
@@ -114,6 +114,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", type=Path)
     parser.add_argument("--case", choices=CASES, action="append")
+    parser.add_argument("--vlen", type=int, choices=(256, 512), default=256)
     args = parser.parse_args()
     args.logs.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="bf16-") as tmp:
@@ -149,6 +150,9 @@ def main() -> None:
                 # build for every fault, including consecutive stream tests.
                 cwd = tree / "tests"
                 commands = [[sys.executable, f"test_run_{kind}.py", *options]]
+                if kind == "run":
+                    cwd = tree
+                    commands = [options]
                 if kind == "cocotb":
                     commands.insert(0, ["make", "clean"])
             with path.open("wb") as output:
@@ -173,6 +177,16 @@ def main() -> None:
         failures = []
         for name in args.case or CASES:
             command, filename, source, mutation = CASES[name]
+            if args.vlen == 512:
+                if command == STRESS:
+                    command = (
+                        "run env YOSYS_MAX_THREADS=1 python3 tests/run_vec_fp_v512.py "
+                        "bf16_walk_v256 bf16_stress_prove"
+                    )
+                elif command == "cocotb vec_bf16_widths":
+                    command += "_v512"
+                else:
+                    command = command.replace("_v256", "_v512")
             rtl = tree / CPU / filename
             before = rtl.read_text()
             if before.count(source) != 1:
