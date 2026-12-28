@@ -4609,7 +4609,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "home_capture_equiv.sby",
-        "Consumed home payloads match handshake-only captures, and registered "
+        "Write-back sectors preserve reply priority. Consumed home payloads "
+        "match handshake-only captures, and registered "
         "fill flags match their phase decodes across arbitrary reset and stalls. "
         "Array covers reach hit and row captures in every configuration and kept "
         "parallel captures in both banked configurations. "
@@ -17359,11 +17360,11 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_home_twin", "home_twin_small"): TwinComparison(
         primitive_points=4177,
-        all_points=61950,
+        all_points=65023,
         top="coherence_home",
         gold_inputs=(*HOME_TWIN_GOLD_READS, HOME_TWIN_SMALL_PARAMS),
         gate_inputs=(*HOME_TWIN_GATE_READS, HOME_TWIN_SMALL_PARAMS),
-        registers=319,
+        registers=322,
         clock="i_clk",
         gold_only_free=745,
         gate_only_free=745,
@@ -17374,11 +17375,11 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_home_twin", "home_twin_four"): TwinComparison(
         primitive_points=5261,
-        all_points=112256,
+        all_points=118695,
         top="coherence_home",
         gold_inputs=(*HOME_TWIN_GOLD_READS, HOME_TWIN_FOUR_PARAMS),
         gate_inputs=(*HOME_TWIN_GATE_READS, HOME_TWIN_FOUR_PARAMS),
-        registers=512,
+        registers=515,
         clock="i_clk",
         gold_only_free=1626,
         gate_only_free=1626,
@@ -17389,7 +17390,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_home_twin", "home_twin_addr40"): TwinComparison(
         primitive_points=4177,
-        all_points=63954,
+        all_points=67107,
         top="coherence_home",
         gold_inputs=(
             *HOME_TWIN_GOLD_READS,
@@ -17401,7 +17402,7 @@ TWIN_COMPARISONS = {
             HOME_TWIN_SMALL_PARAMS,
             "chparam -set ADDR_WIDTH 40 coherence_home",
         ),
-        registers=319,
+        registers=322,
         clock="i_clk",
         gold_only_free=745,
         gate_only_free=745,
@@ -18631,7 +18632,7 @@ def test_home_writeback_geometry() -> None:
     source = sby_config.source(sby)
     for task in ("coh_home_wb_prove", "coh_home_wb_cover"):
         script = [" ".join(cmd) for cmd in source.task(task).commands(sby.parent)]
-        assert "select -assert-count 107 t:$check r:FLAVOR=assert %i" in script
+        assert "select -assert-count 108 t:$check r:FLAVOR=assert %i" in script
         if task == "coh_home_wb_prove":
             assert any("-set WAYS 4 -set NUM_WB 4" in cmd for cmd in script)
             assert "prep -flatten -top coherence_home" in script
@@ -23020,9 +23021,9 @@ def test_store_home_cover_budgets() -> None:
 def test_home_twin_snapshot_budget() -> None:
     """Equivalence construction releases saved copies without changing geometry."""
     for task, blk_floor, all_floor, timeout in (
-        ("home_twin_small", 4177, 61950, 900),
-        ("home_twin_four", 5261, 112256, 3000),
-        ("home_twin_addr40", 4177, 63954, 900),
+        ("home_twin_small", 4177, 65023, 900),
+        ("home_twin_four", 5261, 118695, 3000),
+        ("home_twin_addr40", 4177, 67107, 900),
     ):
         config = formal_task_config("coherence_home_twin", task)
         options = dict(line.split(None, 1) for line in config["[options]"])
