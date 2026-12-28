@@ -1269,10 +1269,9 @@ std::string unexpected_stop(const char *what, const RunResult &r)
 }
 
 /*
- * Expected cycles, for the time-left estimate and the slow-host check only:
- * measured on the RTL as about 800 cycles a pixel for the ray tracer and
- * 216,000 cycles for the CoreMark iteration plus 108,000 around it. Nothing
- * printed as a result depends on them.
+ * The time-left display and slow-host check use estimates from RTL simulation.
+ * The ray tracer estimate is about 800 cycles a pixel. The CoreMark estimate
+ * covers the iteration and surrounding work. Results use measured counters.
  */
 const uint64_t kCyclesPerPixel = 800;
 const uint64_t kCoreMarkCyclesPerIteration = 216000;

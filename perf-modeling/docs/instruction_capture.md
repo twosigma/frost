@@ -52,11 +52,10 @@ Capture each CI comparison in its existing simulation, rather than keeping
 a full versioned stream. Compiler flags, layout, seeds and predictor state
 can change independently of the workload name. Recapture prevents an old
 binary or old prediction behavior from silently calibrating new RTL. The
-verified capture contains 226,801 instructions and occupies about 1.9 MiB
-compressed. Capture stops all signal sampling after the timed window, while warm-up
-continues to establish architectural register values before it. It adds no
-simulation and retains only one timed window;
-the CI artifact directory already contains the larger aggregate event trace.
+verified compressed capture occupies about 1.9 MiB. Warm-up establishes
+architectural register values. Capture stops signal sampling after the timed
+window and adds no simulation. It retains only the timed window alongside
+the larger aggregate event trace in the CI artifacts.
 Small synthetic instruction fixtures exercise the contract in the fast suite.
 
 This capture currently supports nontrapping scalar integer code. It fails

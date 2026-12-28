@@ -9,16 +9,15 @@ This directory provides a **fast, cycle-approximate architectural performance mo
 1. **Simulation Speedup**:
    - The archived Tomasulo and DDR MLP Verilator runs recorded about 1,587 and
      1,732 simulated cycles per second, respectively.
-   - The current synthetic CoreMark fixture recorded 65,678 simulated cycles
-     per second on its host. Instruction replay requires separate instruction
-     records with dependencies.
+   - The synthetic CoreMark fixture records host throughput for its workload.
+     Instruction replay requires separate instruction records with dependencies.
    - This speed enables broad design space sweeps and bottleneck sensitivity analyses that would be computationally prohibitive in cycle-accurate RTL.
 
 2. **RTL Cycle Correlation**:
    - CoreMark has an aggregate IPC comparison against RTL. The Tomasulo microarchitectural suite and DDR MLP stress test have validated event captures without model IPC comparisons.
-   - The archived aggregate CoreMark comparison pairs **1.0199** synthetic
-     IPC with **0.9786** RTL IPC (+4.22%) for different amounts of work. Use
-     the binary-bound BRAM comparison in section 12 for equal-work IPC.
+   - The archived CoreMark model's synthetic IPC is **+4.22%** relative to
+     the RTL timed region. The two runs execute different work. The
+     binary-bound BRAM comparison in section 12 compares equal work.
    - A VCU118 board data set (`results/vcu118_sync10i/`) compares the memory path with sequential, strided, store and chase benchmarks measured on an FPGA build under Linux (section 13).
    - Represents the Load Queue direct-mapped L0 data cache, early load wakeup (`EARLY_LOAD_WAKEUP = 1`), and the single-channel 512-bit AXI memory system. Binary-bound BRAM replay uses the production 512-entry L0 and measured three-cycle dependent hit path; the synthetic sweep defaults retain their earlier abstractions.
 
@@ -150,25 +149,27 @@ perf-modeling/
 
 ### Multi-Benchmark Verification Summary
 
-The archived RTL results and model comparison below precede the hit-path extension. They cover three benchmarks under Verilator. CoreMark has a model IPC comparison; the other two captures validate event records:
+These archived Verilator captures precede the hit-path extension. The RTL
+CoreMark run passed CRC validation. Its aggregate comparison gives a
+**+4.22%** difference in synthetic model IPC relative to the RTL timed
+region for unequal work, calculated as `100 × (model IPC / RTL IPC − 1)`.
+The other two captures validate event records.
 
-| Benchmark | Workload Characteristic | Timed RTL Cycles | Retired Uops | Hardware RTL IPC | Calibrated Model IPC | Correlation Delta | Status |
-|---|---|---:|---:|---:|---:|---:|:---:|
-| **CoreMark** | General compute / integer pipeline | 239,452 | 234,317 | **0.9786** | **1.0199** | **+4.22%** (unequal work) | PASS (CRC verified) |
-| **tomasulo_perf** | 14 directed microarchitecture benchmarks | 487,313 | 175,025 | **0.3592** | Not available | Not compared | PASS (14/14 sub-benchmarks) |
-| **ddr_mlp_test** | Memory-level parallelism & AXI queueing | 94,010 | 30,427 | **0.3237** | Not available | Not compared | PASS |
+| Benchmark | Workload Characteristic | Timed RTL Cycles | Retired Uops | RTL IPC | Status |
+|---|---|---:|---:|---:|:---:|
+| **tomasulo_perf** | 14 directed microarchitecture benchmarks | 487,313 | 175,025 | **0.3592** | PASS (14/14 sub-benchmarks) |
+| **ddr_mlp_test** | Memory-level parallelism & AXI queueing | 94,010 | 30,427 | **0.3237** | PASS |
 
 ### Recorded host throughput
 
-The host times below come from the archived RTL counters and the current
-synthetic fixture. The archived RTL CoreMark manifest has no wall time.
-Run time depends on the host and the work simulated.
+The host times below come from the archived RTL counters. The archived
+CoreMark RTL manifest lacks a wall time for comparison with the synthetic
+fixture. Run time depends on the host and the work simulated.
 
 | Benchmark / Model | Simulated cycles | Wall time | Simulated cycles/s | Retired ops/s |
 |---|---:|---:|---:|---:|
 | **tomasulo_perf (Verilator RTL)** | 487,313 | 306.881 s | 1,587 | 570 |
 | **ddr_mlp_test (Verilator RTL)** | 94,010 | 54.252 s | 1,732 | 561 |
-| **Synthetic CoreMark fixture** | 7,054 | 0.107402 s | 65,678 | 86,851 |
 
 ---
 
@@ -293,23 +294,24 @@ python3 perf-modeling/frost_perf_model.py replay \
 
 ### 3. Rapid Design Space Exploration
 Compare modeled cycles and stalls across 20+ parameter variants using a workload or replayed trace.
+Write the raw Markdown output to a temporary path for local inspection.
 
 ```bash
 python3 perf-modeling/frost_perf_model.py explore \
     --workload coremark \
     --out perf-modeling/results/coremark_exploration.json \
-    --report perf-modeling/results/coremark_optimization_report.md
+    --report /tmp/coremark_optimization_report.md
 ```
 
 ### 4. Configuration Parameter Sweep
-Run comprehensive parameter sensitivity sweeps across multiple workloads:
+Run a parameter sweep across multiple workloads and render its raw report locally.
 ```bash
 python3 perf-modeling/frost_perf_model.py sweep \
     --out perf-modeling/results/frost_perf_sweep.json
 
 python3 perf-modeling/frost_perf_model.py report \
     --sweep perf-modeling/results/frost_perf_sweep.json \
-    --out perf-modeling/results/FROST_perf_model_report.md
+    --out /tmp/FROST_perf_model_report.md
 ```
 
 ---
@@ -635,10 +637,11 @@ rank or approve hardware changes. A replay difference cannot establish the
 gain of a hardware change. In one test of this approach, replay predicted
 about three times the measured gain. A 5% increase in RTL cycles would
 move the IPC error from +0.69% to +5.72%. A 5% decrease would move it to
-−4.35%. Both would pass the 10% IPC check. In the calibrated run, integer
-ROB-head wait is 3,040 vs. 4,580 RTL cycles (33.6% low), load wait is
-16,860 vs. 17,219 (2.08% low) and store wait is 200 vs. 812 (75.4% low).
-The second list search loop (`list_find_inf`) is 415 cycles short (3.43%).
+−4.35%. Both would pass the 10% IPC check. Relative to RTL in the
+calibrated run, replay cycle error at the head of the ROB is -33.6% for
+integer waits, -2.08% for load waits, and -75.4% for store waits. The
+cycle error for the second list search loop (`list_find_inf`) is -3.43%
+relative to the corresponding RTL loop.
 
 Scalar replay distinguishes selection, execution, result arbitration and
 registered broadcast. Resident dependents can issue on either staged ALU
@@ -929,9 +932,13 @@ The Fast Python Tests job collects `tests/test_perf*.py`, including the look-ahe
 
 A model change that alters the stored results regenerates the corresponding JSON files with `run`, `explore`, `sweep`, `selftest`, and `audit`. The CoreMark fixture uses seed 11 and the default configuration. The exploration and sweep fixtures use their command defaults. Wall-clock fields are excluded from regression comparisons.
 
-The model tests compare `results/FROST_perf_model_report.md`,
-`results/coremark_optimization_report.md`, the exploration JSON and the RTL
-alignment audit byte for byte against the generator output.
+The model tests compare the exploration JSON and the RTL alignment audit
+byte for byte against the generator output. They check the published
+configuration and exploration reports against generator output with the
+synthetic CoreMark figures expressed as relative cycle changes. The
+exploration report leaves out the cycle, delta, IPC, stall, and
+backpressure columns and the micro-op and event counts, which the JSON
+comparison covers.
 
 The sweep varies L2 fill capacity starting at eight, with L1D held at eight
 endpoints. In the coherent RTL, slot 0 handles the head store and atomics.
@@ -1013,11 +1020,10 @@ unit tests retain the three measured chain spans and exercise shadows,
 port refusals, read-slot credit, fill visibility and replays, replacement-write
 ordering, and stream-report ordering.
 
-The L1D calibration capture of BRAM CoreMark contains 223,556 ticks with
-matching CRCs; its timed window is 223,549 cycles and 226,801 retired
-micro-ops. This capture predates slot-2 tagged direction overrides in PD.
-The CI model workload contains 3,219 cycles and 3,128 retired micro-ops (IPC
-0.9717), within 4.22% of that capture's RTL IPC; these are historical figures preceding the binary-bound replay calibration.
+The BRAM CoreMark capture taken for L1D calibration passed CRC validation
+and predates slot-2 tagged direction overrides in PD. The historical
+synthetic model's IPC is **-4.22%** relative to that capture's RTL timed
+region. This comparison predates binary-bound replay and uses unequal work.
 
 ## 13. Board calibration data sets
 

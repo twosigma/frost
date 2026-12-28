@@ -138,16 +138,15 @@ Use RTL simulation to size, rank or approve hardware changes. A difference
 between two replays cannot establish the gain of a hardware change. In one
 test of this approach, the predicted gain was about three times the gain
 measured in RTL. The 10% aggregate IPC check can miss regressions of a few
-percent. For this capture, a 5% increase in RTL cycles would move the IPC
-error from +0.69% to +5.72%. A 5% decrease would move it to −4.35%. Both
-would pass. Calibration covers CoreMark in block RAM only.
+percent. For the original scalar replay capture, a 5% increase in RTL cycles
+would move the IPC error from +0.69% to +5.72%. A 5% decrease would move
+it to -4.35%. Both would pass. Calibration covers CoreMark in block RAM only.
 
-Loop and unit results are diagnostics. Replay counts 3,040 cycles of integer
-ROB-head wait against 4,580 in RTL (33.6% low), 16,860 of load wait against
-17,219 (2.08% low) and 200 of store wait against 812 (75.4% low). The
-second list search loop,
-`list_find_inf` (`0x1a58`–`0x1a68`), takes 11,682 replay cycles against
-12,097 in RTL (415 cycles, or 3.43%, low).
+Loop and unit results are diagnostics. Relative to RTL, replay cycle error
+at the head of the ROB is **-33.6%** for integer waits, **-2.08%** for load
+waits and **-75.4%** for store waits. The cycle error for the second list
+search loop, `list_find_inf` (`0x1a58`–`0x1a68`), is **-3.43%** relative to
+the corresponding RTL loop.
 
 Replay starts cold and follows the architectural path. It waits for
 recorded F0, PD and execute decisions and omits wrong-path dispatches
