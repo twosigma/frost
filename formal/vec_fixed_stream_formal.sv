@@ -115,7 +115,10 @@ module vec_fixed_stream_formal #(
     endcase
   endfunction
   wire  drained = {dut.gm_read_q, dut.gm_valid_q, dut.red_read_q, dut.red_last_sr_q} == 0;
-  wire  clean = drained && !dut.fx_valid_q && dut.fx_pipe_q == 0;
+  // The idle output has its own register. Start only where it agrees with
+  // the controller, as the executor's p_idle_decode checks in simulation.
+  // The finishing output is decoded from the same idle state.
+  wire  clean = (dut.state == 0) && drained && !dut.fx_valid_q && dut.fx_pipe_q == 0;
   wire  select_fx = fixed_form(insn, width) && length <= capacity(grouping, width);
   logic watch = 0;
   logic pre, done;
