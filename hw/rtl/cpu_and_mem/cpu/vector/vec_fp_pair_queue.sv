@@ -71,13 +71,23 @@ module vec_fp_pair_queue #(
     assign ram_data[64*b+:64] = mem[head_q[1:0]];
   end
 
-  logic complete;
-  assign complete = head_q != done_q;
+  logic beat_completes;
+  assign beat_completes = i_beat && (wide_beat ? (i_beat_bank == 2'd2) : (i_beat_bank == 2'd3));
+  logic [2:0] done_d;
+  always_comb begin
+    done_d = done_q;
+    if (beat_completes) done_d = done_q + 3'd1;
+  end
+  always_ff @(posedge i_clk) begin
+    if (i_rst || i_clear) done_q <= '0;
+    else done_q <= done_d;
+  end
+
   assign o_pop = o_valid && i_grant;
   if (REG_OUT) begin : g_registered
     logic out_valid_q, load;
     logic [255:0] out_q;
-    assign load = complete && (!out_valid_q || o_pop);
+    assign load = (head_q != done_q) && (!out_valid_q || o_pop);
     always_ff @(posedge i_clk) begin
       if (i_rst || i_clear) begin
         out_valid_q <= 1'b0;
@@ -92,19 +102,24 @@ module vec_fp_pair_queue #(
     assign o_valid = out_valid_q;
     assign o_data  = out_q;
   end else begin : g_direct
-    always_ff @(posedge i_clk) begin
-      if (i_rst || i_clear) head_q <= '0;
-      else if (o_pop) head_q <= head_q + 3'd1;
+    // A completion can replace the last pop. Only the next counters
+    // determine availability. No exit from PRE is assumed. A scalar
+    // insert can skip PRE2 without affecting this comparison.
+    logic [2:0] head_d;
+    always_comb begin
+      head_d = head_q;
+      if (o_pop) head_d = head_q + 3'd1;
     end
-    assign o_valid = complete;
-    assign o_data  = ram_data;
-  end
-
-  logic beat_completes;
-  assign beat_completes = i_beat && (wide_beat ? (i_beat_bank == 2'd2) : (i_beat_bank == 2'd3));
-  always_ff @(posedge i_clk) begin
-    if (i_rst || i_clear) done_q <= '0;
-    else if (beat_completes) done_q <= done_q + 3'd1;
+    always_ff @(posedge i_clk) begin
+      if (i_rst || i_clear) begin
+        head_q  <= '0;
+        o_valid <= 1'b0;
+      end else begin
+        head_q  <= head_d;
+        o_valid <= head_d != done_d;
+      end
+    end
+    assign o_data = ram_data;
   end
 
 `ifndef SYNTHESIS
@@ -114,6 +129,7 @@ module vec_fp_pair_queue #(
   always @(posedge i_clk) begin
     if (i_rst) sim_reset_seen_q <= 1'b1;
     if (sim_reset_seen_q && !i_rst) begin
+      if (!REG_OUT) p_direct_valid : assert (o_valid == (head_q != done_q));
       p_queue_range : assert (done_q <= 3'd4 && head_q <= done_q);
       if (i_beat) p_beat_order : assert (!i_clear && done_q < 3'd4 && i_beat_reg == done_q[1:0]);
       if (i_beat) p_beat_wide : assert (!i_beat_wide || (LANES == 4 && i_beat_bank[0] == 1'b0));

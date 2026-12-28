@@ -697,8 +697,10 @@ shares the ports.
 
 The integer executor and the group pipeline also keep write port 0. A sharing
 FP instruction collects each result register in `vec_fp_pair_queue`, which
-writes it whole in a clock when neither of them writes. An instruction writes
-at most four registers and the queue holds four, so it never applies
+writes it whole in a clock when neither of them writes. The direct queue
+records availability from the next release and completion counts. A final
+beat can replace a departing register without leaving a gap. An instruction
+writes at most four registers and the queue holds four, so it never applies
 backpressure. Each granted register write removes one pending write. The
 FP context keeps the destination mask reserved until it retires.
 The arbiter uses the integer executor's read reservation and the two
