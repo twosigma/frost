@@ -5280,7 +5280,9 @@ dump alone could miss a wrong result. The test checks these cases.
 - Each extra reduction beat allows the first read one clock closer to
   a preceding product. An e8 product updates seven bytes of an e64
   accumulator. At VLEN 512 the test covers the tenth clock of forwarding
-  and the first register-file read on the eleventh.
+  and the first register-file read on the eleventh. Eight multiply
+  lanes process 64 bytes per beat. For distances 9 through 11 the test
+  inserts a three-beat product in independent registers.
 - All 16 OP-VE forms write the same destination in turn. Packed dots,
   whole moves and crypto operations also resume from a nonzero start.
 - Fixed-point cases use every supported SEW and LMUL pair under all four
@@ -5365,8 +5367,11 @@ beats, partial beats and register crossings. It starts a zero-mask
 `viota.m` on the first idle cycle after an all-ones-mask `viota.m` and checks
 both destinations after the pair.
 `reset_before_arithmetic_write` resets the pool with one to four held
-results, then cancels a saturating product. It checks a masked narrowing
-clip and an in-place fractional multiply. The clip of -257 shifted by one
+results, then cancels a saturating product. Both reset tests sample
+the saturation condition just before the write edge. Eight lanes use
+the multiply pipeline. Two or four lanes use the packed path.
+The arithmetic test then checks a masked narrowing clip and an in-place
+fractional multiply. The clip of -257 shifted by one
 returns -128 in every rounding mode. Only RDN and ROD should saturate.
 
 At VLEN 512 the benches use the configured integer multiply lane count.
