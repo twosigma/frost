@@ -9799,7 +9799,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "halt and resume at reset or during boot fetch, and MTIP progress past "
             "LR.D, SC.D and AMOADD.D, plus backing-BTB calls during recovery and the "
             "direction-history bit of a jump fetched while the backing BTB clears, "
-            "mixed-width and aliasing loops against Spike, instret, predictor updates and retired links"
+            "mixed-width and aliasing loops against Spike, branches to fall-through, "
+            "instret, predictor updates and retired links"
         ),
         verilator_extra_args=(
             "--assert",

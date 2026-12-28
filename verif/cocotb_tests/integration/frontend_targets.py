@@ -52,6 +52,31 @@ def _expanded(insn: int) -> int:
     return word
 
 
+def direction(
+    pc: int, insn: int, successor: int, regs: dict[int, int]
+) -> tuple[int, bool, bool] | None:
+    """Return the bimodal index, condition and whether both successors coincide."""
+    word = _expanded(insn)
+    if word & 127 != 0x63:
+        return None
+    a = regs[word >> 15 & 31]
+    b = regs[word >> 20 & 31]
+    # Flipping both sign bits maps signed order to unsigned order.
+    sign = 1 << 63
+    taken = {
+        0: a == b,
+        1: a != b,
+        4: (a ^ sign) < (b ^ sign),
+        5: (a ^ sign) >= (b ^ sign),
+        6: a < b,
+        7: a >= b,
+    }[word >> 12 & 7]
+    sequential = pc + (4 if insn & 3 == 3 else 2)
+    target = _direct_target(pc, word)
+    assert successor == (target if taken else sequential), hex(pc)
+    return (pc >> 1) & 1023, taken, target == sequential
+
+
 class Targets:
     """Check the retired stack and the payloads presented to the fast BTB."""
 
