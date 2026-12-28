@@ -567,11 +567,11 @@ def _check_overview(root: str, guide: str) -> None:
     block, stop, _ = root.split(start)[1].partition(end)
     assert stop
     reports = _reporting_lines(root)
-    assert len(reports) == 10
+    assert len(reports) == 13
+    assert sum(", MMU off," in line for line in reports) == 3
+    assert sum(", MMU on," in line for line in reports) == 3
     assert block.endswith("\n\n```text\n" + "\n".join(reports) + "\n```")
-    assert reports == [
-        line for line in _reporting_lines(guide) if "MMU off" not in line
-    ]
+    assert reports == _reporting_lines(guide)
 
 
 def test_published_coremark_measurements() -> None:
@@ -584,40 +584,39 @@ def test_published_coremark_measurements() -> None:
         published = path.read_text()
         assert published == expected
         assert f"`{record.commit[:12]}`" in published
-    best, best_linux = (
-        max(scores[v, "performance"] for v in cm.VARIANTS if v.startswith(places))
-        for places in (("bram-", "sv39-", "linux-"), "linux-")
-    )
+    leader = min(cm.VARIANTS, key=lambda v: (-scores[v, "performance"], v))
+    headline = [scores[leader, "performance"]]
+    if not leader.startswith("linux-"):
+        headline.append(
+            max(scores[v, "performance"] for v in cm.VARIANTS if v.startswith("linux-"))
+        )
     root = (REPO_ROOT / "README.md").read_text()
     intro = root.split("\n## ", 1)[0]
     assert re.findall(r"\b[0-9]+\.[0-9]{2}\b", intro) == [
-        f"{best:.2f}",
-        f"{best_linux:.2f}",
+        f"{score:.2f}" for score in headline
     ]
     guide = (REPO_ROOT / cm.BASELINE.with_name("README.md")).read_text()
     _check_overview(root, guide)
     assert guide.count("<!-- /coremark-details -->") == 1
-    for summary, doc, heading, count in (
-        (True, root, "## CoreMark®", 10),
-        (False, guide, "## Benchmark results", 13),
+    for summary, doc, heading in (
+        (True, root, "## CoreMark®"),
+        (False, guide, "## Benchmark results"),
     ):
         assert doc.count(heading + "\n") == 1
         section = doc.split(heading + "\n")[1].split("\n## ", 1)[0]
         # The app guide can include a separate breakdown of CPU ticks.
         lines = section[section.index("| ") :].split("\n\n", 1)[0].splitlines()
-        assert len(lines) == count + 2
+        assert len(lines) == len(cm.VARIANTS) + 2
         assert "\n".join(lines) == record.table(summary=summary)
         rows = [line.strip("|").split(" | ") for line in lines[2:]]
         values = [float(row[0 if summary else 2]) for row in rows]
         assert values == sorted(values, reverse=True)
         reports = _reporting_lines(section)
-        assert len(reports) == count
+        assert len(reports) == len(cm.VARIANTS)
         for line, score in zip(reports, values, strict=True):
             assert line.startswith(f"CoreMark/MHz 1.0 : {score:.2f} / GCC ")
         for variant in cm.VARIANTS:
             place, mode = variant.split("-", 1)
-            if summary and place == "ddr":
-                continue
             label = f"{cm.ENVIRONMENTS[place].table} | {cm.MODES[mode].table}"
             perf = scores[variant, "performance"]
             valid = scores[variant, "validation"]
@@ -926,7 +925,7 @@ def test_record_matches_guide_description(fault: str) -> None:
 @pytest.mark.parametrize(
     ("leader", "rival", "rival_iterations"),
     [
-        *((v, None, 0) for v in cm.VARIANTS if not v.startswith("ddr-")),
+        *((v, None, 0) for v in cm.VARIANTS),
         pytest.param("bram-tuned", "linux-pgo", 24008, id="exact-tie"),
         pytest.param("linux-pgo", "bram-tuned", 24002, id="rounded-tie"),
     ],
@@ -955,6 +954,7 @@ def test_publish_overview_leader(
     place, mode = leader.split("-", 1)
     where = {
         "bram": "on bare metal with on-chip memory",
+        "ddr": "on bare metal with DDR and the MMU off",
         "sv39": "on bare metal with DDR and the MMU on",
         "linux": "on Debian with cached DDR",
     }[place]
@@ -1224,9 +1224,9 @@ def test_publish_updates_all_views(tmp_path: Path) -> None:
     coremark_docs.publish(source, tmp_path)
     assert cm.Record.read(tmp_path / cm.BASELINE) == run
     root, guide = ((tmp_path / path).read_text() for path in paths)
-    assert "reaches **10.00 [CoreMark®/MHz]" in root
-    assert "| Bare metal, DDR | Tuned flags and a CoreMark profile | 12.00 |" in guide
-    assert "reaches **12.00" not in root
+    assert "reaches **12.00 [CoreMark®/MHz]" in root
+    label = "Bare metal, DDR with the MMU off | Tuned flags and a CoreMark profile"
+    assert f"| 12.00 | {label} |" in root and f"| {label} | 12.00 |" in guide
     assert "scored 5.00 with the C extension enabled" in root
     assert "and 10.00 with it disabled" in root
     assert "cached DDR4 (5.0:1)" in root
