@@ -107,15 +107,8 @@ perf-modeling/
     ├── frost_perf_rtl_alignment.json         # Static RTL alignment audit artifact
     ├── frost_perf_sweep.json                 # Baseline configuration parameter sweep
     ├── read_credits/                         # Read-window bandwidth and saturation estimates
-    ├── coremark/                             # Complete CoreMark RTL calibration evidence package
-    │   ├── manifest.json                     # Git commit, toolchain, binary checksums, and timing
-    │   ├── coremark_timed.jsonl              # 20 MB cycle-accurate JSONL execution trace
-    │   ├── pipeline_counters.json            # Hardware-measured stall, dispatch, commit, and AXI counters
-    │   ├── calibration.json                  # Model vs RTL correlation comparison record
-    │   ├── model_coremark_output.json        # Current synthetic CoreMark fixture
-    │   └── findings.md                       # Deep-dive bottleneck analysis and reproduction guide
-    ├── coremark_bram_calibration/            # BRAM instruction replay calibration
-    │   └── preservation.json                 # Exact before/after replay counters and source identities
+    ├── coremark/
+    │   └── model_coremark_output.json        # Synthetic CoreMark regression fixture
     ├── l1d_lookahead/                        # First hint audit, workload and reference windows
     ├── l1d_lookahead_r2/                     # Recall/admission probes and full residual comparison
     ├── l1d_lookahead_r3/                     # Home/L1D scheduling spans (schedule_L160_copy.json)
@@ -162,9 +155,8 @@ The other two captures validate event records.
 
 ### Recorded host throughput
 
-The host times below come from the archived RTL counters. The archived
-CoreMark RTL manifest lacks a wall time for comparison with the synthetic
-fixture. Run time depends on the host and the work simulated.
+The host times below come from the archived RTL counters. Run time depends
+on the host and the work simulated.
 
 | Benchmark / Model | Simulated cycles | Wall time | Simulated cycles/s | Retired ops/s |
 |---|---:|---:|---:|---:|
@@ -923,7 +915,7 @@ hardware comparison.
 
 ## 12. Model tests and calibration scope
 
-The Fast Python Tests job collects `tests/test_perf*.py`, including the look-ahead observer checks, plus `tests/test_instruction_trace.py` and `tests/test_calibration_trace.py`. They cover model invariants, deterministic results, trace contracts, calibration checks, memory channel service, AXI ownership, kernel addresses and dependencies, and controller saturation. The JSON files under `results/` are regression fixtures, not independent RTL validation.
+The Fast Python Tests job collects `tests/test_perf*.py`, including the look-ahead observer checks, plus `tests/test_instruction_trace.py` and `tests/test_calibration_trace.py`. They cover model invariants, deterministic results, trace contracts, calibration checks, memory channel service, AXI ownership, kernel addresses and dependencies, and controller saturation. The model tests compare generated outputs with regression fixtures under `results/`; those fixtures are not independent RTL validation.
 
 ```bash
 ./scripts/frost.py run pytest tests/test_perf*.py tests/test_instruction_trace.py \

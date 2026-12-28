@@ -413,7 +413,7 @@ DMA, identity transport, DDR service or copy execution.
 | L1D two-chain span | 0.0% | 0.0% | 2,296 cycles |
 | L1D four-chain span | 0.0% | 0.0% | 1,146 cycles |
 | L1D random-load span | -17.7% | -17.7% | 1,090 vs 1,325 cycles; existing residual retained |
-| Archived CoreMark, synthetic model IPC vs RTL | +4.22% | +4.22% | The [stored comparison](../results/coremark/calibration.json) uses unequal work. |
+| Archived CoreMark, synthetic model IPC vs RTL | +4.22% | +4.22% | The comparison uses unequal work. |
 | Tomasulo and DDR MLP event packages | N/A | N/A | Event evidence has no comparable model IPC; no new accuracy claim |
 
 The default self-test, CoreMark exploration and synthetic sweep were rerun.
@@ -423,20 +423,19 @@ The other baseline workloads are unchanged. The exploration and sweep rankings
 are unchanged. These synthetic changes are not hardware calibration errors;
 the sweep and generated report contain all refreshed results.
 
-[`preservation.json`](../results/coremark_bram_calibration/preservation.json)
-records fresh replays of the same available instruction capture with the
-main source and current source. Its `before_source_sha256` matches the main
-reference above, and all replay counters agree exactly. Its compressed digest
-is `fa56f9eca410ea8324fe830a913c820191a21bb89f3c5d6b0a7b7b7a893968a9`,
-from revision `d6e36f40d967ad03926a4312dd9bc5b06ee244a0`. Its `sw.bin` digest,
-RTL window length and retirement count match the baseline used for this
-comparison. Its ELF digest differs (`7b326d0c...` versus the baseline's
-`0057d9d3...`), and both input identities are recorded separately. The
-original baseline stream with digest `bb0ee652...` was not found locally.
-Its recorded identity and figures are preserved. Only the checked
-implementation hash changes after the exact before/after replay. This is an
-available recapture, not a claim that the missing compressed file was
-recovered.
+The BRAM preservation check replayed the same instruction capture with
+the reference and updated model sources. The reference source hash
+matched the main reference above, and all replay counters agreed
+exactly. The recaptured stream from revision
+`d6e36f40d967ad03926a4312dd9bc5b06ee244a0` had compressed digest
+`fa56f9eca410ea8324fe830a913c820191a21bb89f3c5d6b0a7b7b7a893968a9`. Its
+`sw.bin` digest, RTL window length and retirement count matched the
+baseline for this comparison. Its ELF digest differed (`7b326d0c...`
+versus the baseline's `0057d9d3...`). The original baseline stream with
+digest `bb0ee652...` was unavailable, and its recorded identity and
+figures remain preserved. Only the checked implementation hash changed
+after the exact before/after replay. This was an available recapture,
+not a claim that the missing compressed file was recovered.
 
 Reproduction uses the container commands in README section 13. The lookup
 probe exports the selected revision and cleans only its own build directory;

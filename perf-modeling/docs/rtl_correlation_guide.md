@@ -112,10 +112,9 @@ instruction and source identities.
 
 ## 5. Directory Structure & Deliverables
 
-The original CoreMark manifest records binary hashes, tool versions and
-window boundaries. The Tomasulo and DDR MLP manifests record a memory-image
-hash and duration, with both boundary cycles set to zero. Their
-`calibration.json` files summarize the aggregate traces with `model: null`.
+The Tomasulo and DDR MLP manifests record a memory-image hash and duration,
+with both boundary cycles set to zero. Their `calibration.json` files
+summarize the aggregate traces with `model: null`.
 
 New captures write to the requested paths. The aggregate trace records
 cycle-accurate events in the timed region and identifies the workload in the
