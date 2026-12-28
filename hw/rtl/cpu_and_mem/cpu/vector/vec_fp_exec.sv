@@ -1244,7 +1244,7 @@ module vec_fp_exec #(
     localparam int unsigned MmMaxFlt = (1 << MmFltBits) - 1 - LANES;
     logic [MmPoolCap*64-1:0] mm_pool;
     logic [MmTotalBits-1:0] mm_total, mm_pairs, pool_idx;
-    logic [MmCntBits-1:0] acc_dst;
+    logic [MmCntBits-1:0] append_idx, pair_idx;
     logic mm_base_v;
     logic [63:0] mm_base_val;
     logic [MmFltBits-1:0] mm_l_cnt, mm_r_cnt;
@@ -1253,7 +1253,9 @@ module vec_fp_exec #(
     assign mm_can_launch = (&lane_ready_q) && (mm_flt_q <= MmFltBits'(MmMaxFlt));
     assign mm_step = issue_q && redminmax_q && !stall_beat &&
         (!(|stream_active_q) || mm_can_launch);
-    assign mm_has_stream = issue_q && redminmax_q && !stall_beat && mm_can_launch;
+    // Pack the candidate stream independently of lane readiness. Only a
+    // granted launch consumes the pool, including its unpaired element.
+    assign mm_has_stream = issue_q && redminmax_q && !stall_beat;
     assign mm_s_act = mm_has_stream ? stream_active_q : '0;
     assign mm_r_v = mm_active_q ? lane_returns : '0;
     assign mm_emit_write = mm_active_q && mm_prod_done_q &&
@@ -1287,8 +1289,6 @@ module vec_fp_exec #(
       mm_l_a = '0;
       mm_l_b = '0;
       mm_l_cnt = '0;
-      mm_base_v = 1'b0;
-      mm_base_val = 64'd0;
       if (mm_active_q && mm_can_launch) begin
         for (int l = 0; l < LANES; l++) begin
           if (MmTotalBits'(l) < mm_pairs) begin
@@ -1298,35 +1298,42 @@ module vec_fp_exec #(
             mm_l_cnt += MmFltBits'(1);
           end
         end
-        mm_base_v = mm_total[0];
-        for (int p = 0; p <= LANES; p++) begin
-          if (mm_total[0] && mm_pairs == MmTotalBits'(p)) mm_base_val = mm_pool[2*p*64+:64];
-        end
       end
+      // One element survives if the partial count and stream have
+      // opposite parity. Compute this before selecting return slots.
+      mm_base_v   = mm_active_q && (mm_cnt_q[0] ^ (mm_has_stream && (^stream_active_q)));
+      mm_base_val = 64'd0;
+      // An odd pool keeps its last item. Appended elements follow
+      // every saved partial, in ascending lane order.
+      for (int p = 0; p < MmMaxPool; p += 2) begin
+        if (mm_cnt_q == MmCntBits'(p + 1)) mm_base_val = mm_acc_q[p];
+      end
+      for (int l = 0; l < LANES; l++) begin
+        if (mm_s_act[l]) mm_base_val = stream_a_q[l];
+      end
+      if (!mm_total[0] || mm_total > MmTotalBits'(MmPoolCap)) mm_base_val = 64'd0;
     end
 
     assign mm_flt_next = mm_flt_q + mm_l_cnt - mm_r_cnt;
 
     always_comb begin
       mm_acc_next = mm_acc_q;
-      if (mm_can_launch) begin
-        acc_dst = '0;
-        if (mm_base_v) begin
-          mm_acc_next[0] = mm_base_val;
-          acc_dst = MmCntBits'(1);
-        end
-      end else begin
-        acc_dst = mm_cnt_q;
-      end
+      if (mm_can_launch && mm_base_v) mm_acc_next[0] = mm_base_val;
+      // Returns follow that survivor on a launch. Without a grant
+      // they append to the saved partials, in the same order.
+      pair_idx   = MmCntBits'(mm_base_v);
+      append_idx = mm_cnt_q;
       for (int l = 0; l < LANES; l++) begin
         if (mm_r_v[l]) begin
           for (int p = 0; p < MmMaxPool; p++) begin
-            if (acc_dst == MmCntBits'(p)) mm_acc_next[p] = lane_results[l];
+            if (mm_can_launch ? pair_idx == MmCntBits'(p) : append_idx == MmCntBits'(p))
+              mm_acc_next[p] = lane_results[l];
           end
-          acc_dst = acc_dst + MmCntBits'(1);
+          pair_idx   = pair_idx + MmCntBits'(1);
+          append_idx = append_idx + MmCntBits'(1);
         end
       end
-      mm_cnt_next = acc_dst;
+      mm_cnt_next = (mm_can_launch ? MmCntBits'(mm_base_v) : mm_cnt_q) + MmCntBits'(mm_r_cnt);
     end
 
     always_ff @(posedge i_clk) begin
