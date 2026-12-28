@@ -219,7 +219,8 @@ module vec_unit #(
 
   // Pre-decoded register-span (2-bit log2 aligned group size) and issue-class
   // metadata for a dispatched vector arithmetic instruction under its tracked
-  // vtype:
+  // vtype. At VLEN 512, is_mx extends the eight-register destination
+  // code to sixteen. Keep it through commit, past the head check.
   //   {[is_mx (MSB when ZvvmComputeEnabled),] is_crypto, is_fp_exec, is_extra,
   //    rd_v0, has_vs2, vs2_log2[1:0], has_vs1, vs1_log2[1:0], wr_log2[1:0]}
   function automatic logic [8+ClassW:0] vec_arith_meta(input logic [31:0] insn,
@@ -355,6 +356,8 @@ module vec_unit #(
   logic [10:0] vtox_meta_q[RobDepth];
   logic [4:0] rob_vd_q[RobDepth];
   logic [1:0] rob_wlog2_q[RobDepth];
+  // Dedicated off-head copy keeps rob_meta_q a single-read table.
+  logic [RobDepth-1:0] rob_half_q;
   // Packed commit-time VIQ metadata per ROB tag (single read port at i_commit_tag):
   //   {vs2[4:0], vs1[4:0], class[ClassW-1:0], rd_v0, has_vs2, vs2_log2[1:0],
   //    has_vs1, vs1_log2[1:0]}
@@ -509,6 +512,7 @@ module vec_unit #(
       };
       rob_vd_q[alloc_q_tag] <= alloc_q_insn[11:7];
       rob_wlog2_q[alloc_q_tag] <= alloc_wlog2;
+      rob_half_q[alloc_q_tag] <= VLEN == 512 && ZvvmComputeEnabled && alloc_class[ClassW-1];
       rob_meta_q[alloc_q_tag] <= {
         alloc_q_insn[24:20],
         alloc_q_insn[19:15],
@@ -870,7 +874,11 @@ module vec_unit #(
   logic [31:0] push_wr_mask, push_rd_mask;
   assign {push_vs2, push_vs1, push_class, push_rd_v0, push_has_vs2,
           push_vs2_log2, push_has_vs1, push_vs1_log2} = cpush_meta_q;
-  assign push_wr_mask = vec_aligned_mask(cpush_vd_q, cpush_wlog2_q);
+  assign push_wr_mask = (VLEN == 512 && ZvvmComputeEnabled && push_class[ClassW-1]) ?
+      (cpush_vd_q[4] ? 32'hFFFF_0000 : 32'h0000_FFFF) :
+      vec_aligned_mask(
+      cpush_vd_q, cpush_wlog2_q
+  );
   assign push_rd_mask = (push_has_vs2 ? vec_aligned_mask(
       push_vs2, push_vs2_log2
   ) : 32'd0) | (push_has_vs1 ? vec_aligned_mask(
@@ -1701,6 +1709,8 @@ module vec_unit #(
       j_before_ov = (TagW'(j) < ov_tag_q);
       j_older = ov_no_wrap ? (j_from_head && j_before_ov) : (j_from_head || j_before_ov);
       ov_match_parts[j] = aligned_group_parts(ov_vs2, rob_vd_q[j], rob_wlog2_q[j]);
+      if (VLEN == 512 && ZvvmComputeEnabled && rob_half_q[j])
+        ov_match_parts[j][3] = ov_vs2[4] == rob_vd_q[j][4];
       hit_vs2 = rob_vload_q[j] || (rob_vwrite_q[j] && (&ov_match_parts[j]));
       hit_v0 = ov_masked && (rob_vload_q[j] || rob_wr_v0_q[j]);
       hit_vl = ov_is_mask_red && rob_vl_chg_q[j];

@@ -4643,7 +4643,8 @@ static int matrix_form_child(int op)
                 return 4;
         }
     } else {
-        if (result[2] != isa_probe_read_vlenb() / 4 || (result[2] != 4 && result[2] != 8))
+        if (result[2] != isa_probe_read_vlenb() / 4 ||
+            (result[2] != 4 && result[2] != 8 && result[2] != 16))
             return 4;
         for (unsigned i = 0; i < result[2]; i++)
             if (image[i] != (op == 7 ? 0x40000000U : 1U))

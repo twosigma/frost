@@ -17,7 +17,7 @@
 // Formal verification suite for the Zvvm 0.9.0 tile load/store datapath
 // (Zvvmtls & Zvvmttls) in vec_head_mmu.sv with default switches:
 //   1. zvvm_tile_decode_equiv: p_tile_never_ordinary across all 10 legacy
-//      decode terms, VLEN 128/256, STRIDE_SPAN 0/1.
+//      decode terms, VLEN 128/256/512, with and without STRIDE_SPAN.
 //   2. zvvm_tile_walk_equiv: inductive comparison with the separate line
 //      and element recurrences (not a closed-form multiply) at all 5 advance
 //      sites, register-flat coordinate mapping, HM_TILE_RESTART freshness and
@@ -31,60 +31,63 @@
 // Purely combinational observer bound inside vec_head_mmu so internal enum
 // comparisons and generate-block tile registers stay in vec_head_mmu scope.
 module zvvm_tile_probe #(
-    localparam int unsigned XLEN = riscv_pkg::XLEN
+    parameter  int unsigned LineW = 3,
+    localparam int unsigned XLEN  = riscv_pkg::XLEN
 ) (
-    input logic            st_idle,
-    input logic            st_wait,
-    input logic            st_decode,
-    input logic            st_stride_rd,
-    input logic            st_stride_cap,
-    input logic            st_tile_step,
-    input logic            st_tile_restart,
-    input logic            st_tile_retry,
-    input logic            st_partial_arm,
-    input logic            st_span0,
-    input logic            st_span1,
-    input logic            st_span1_add,
-    input logic            st_span2,
-    input logic            st_p1_span0,
-    input logic            st_walk_wait_p0,
-    input logic            st_walk_wait_p1,
-    input logic            st_commit_settle,
-    input logic            st_wait_retire,
-    input logic            st_prepared,
-    input logic            st_fatal,
-    input logic            st_pre_dec,
-    input logic            st_live,
-    input logic            st_stride_wait,
-    input logic            st_fault_states,
-    input logic            st_fault_pub,
-    input logic            st_commit_states,
-    input logic            st_tile_nonrun_only,
-    input logic            st_tile_run_only,
-    input logic            st_partial_or_idx,
-    input logic            st_span_check_raw,
-    input logic            st_run_seek_raw,
-    input logic            st_run_addr_raw,
-    input logic            st_run_post_addr_raw,
-    input logic            st_run_wait,
-    input logic            st_run_unc_wait,
-    input logic            st_run_unc_wb,
-    input logic            prepared_terminal_ok,
-    input logic            prepared_is_partial,
-    input logic            pre_publish_state,
-    input logic [    11:0] redir_hit,
-    input logic [     4:0] tile_e_q,
-    input logic [     2:0] tile_line_q,
-    input logic [XLEN-1:0] tile_line_addr_q,
-    input logic [XLEN-1:0] tile_elem_step_q,
-    input logic [XLEN-1:0] tile_line_step_q,
-    input logic [     4:0] run_next_e_q,
-    input logic [     2:0] run_next_line_q,
-    input logic [XLEN-1:0] run_next_line_addr_q
+    input logic             st_idle,
+    input logic             st_wait,
+    input logic             st_decode,
+    input logic             st_stride_rd,
+    input logic             st_stride_cap,
+    input logic             st_tile_step,
+    input logic             st_tile_restart,
+    input logic             st_tile_retry,
+    input logic             st_partial_arm,
+    input logic             st_span0,
+    input logic             st_span1,
+    input logic             st_span1_add,
+    input logic             st_span2,
+    input logic             st_p1_span0,
+    input logic             st_walk_wait_p0,
+    input logic             st_walk_wait_p1,
+    input logic             st_commit_settle,
+    input logic             st_wait_retire,
+    input logic             st_prepared,
+    input logic             st_fatal,
+    input logic             st_pre_dec,
+    input logic             st_live,
+    input logic             st_stride_wait,
+    input logic             st_fault_states,
+    input logic             st_fault_pub,
+    input logic             st_commit_states,
+    input logic             st_tile_nonrun_only,
+    input logic             st_tile_run_only,
+    input logic             st_partial_or_idx,
+    input logic             st_span_check_raw,
+    input logic             st_run_seek_raw,
+    input logic             st_run_addr_raw,
+    input logic             st_run_post_addr_raw,
+    input logic             st_run_wait,
+    input logic             st_run_unc_wait,
+    input logic             st_run_unc_wb,
+    input logic             prepared_terminal_ok,
+    input logic             prepared_is_partial,
+    input logic             pre_publish_state,
+    input logic [     11:0] redir_hit,
+    input logic [      4:0] tile_e_q,
+    input logic [LineW-1:0] tile_line_q,
+    input logic [ XLEN-1:0] tile_line_addr_q,
+    input logic [ XLEN-1:0] tile_elem_step_q,
+    input logic [ XLEN-1:0] tile_line_step_q,
+    input logic [      4:0] run_next_e_q,
+    input logic [LineW-1:0] run_next_line_q,
+    input logic [ XLEN-1:0] run_next_line_addr_q
 );
 endmodule
 
-bind vec_head_mmu zvvm_tile_probe u_tile_probe (
+bind vec_head_mmu zvvm_tile_probe #(
+    .LineW((VLEN == 512) ? 4 : 3)
+) u_tile_probe (
     .st_idle(state_q == HM_IDLE),
     .st_wait(state_q == HM_WAIT),
     .st_decode(state_q == HM_DECODE),
@@ -471,6 +474,8 @@ module zvvm_tile_walk_equiv #(
     localparam int unsigned XLEN        = riscv_pkg::XLEN,
     localparam int unsigned VlenBytes   = VLEN / 8,
     localparam int unsigned Log2VlenB   = $clog2(VlenBytes),
+    localparam int unsigned LineW       = (VLEN == 512) ? 4 : 3,
+    localparam int unsigned IndexW      = (VLEN == 512) ? 9 : 8,
     localparam int unsigned ElemIdxW    = $clog2(VLEN),
     localparam int unsigned TagW        = riscv_pkg::ReorderBufferTagWidth,
     localparam int unsigned VmtIdxW     = $clog2(riscv_pkg::VmtDepth)
@@ -531,7 +536,7 @@ module zvvm_tile_walk_equiv #(
   always_ff @(posedge i_clk) past_valid <= 1'b1;
 
   // anyconst-free-input-ok: only the combinational span check reads f_watch_i
-  (* anyconst *) logic [7:0] f_watch_i;
+  (* anyconst *) logic [IndexW-1:0] f_watch_i;
 
   vec_head_mmu #(
       .VLEN       (VLEN),
@@ -680,16 +685,17 @@ module zvvm_tile_walk_equiv #(
   assign st_run_active = st_run_seek || st_run_addr || st_run_post_addr;
 
   // Independent algebraic TileWalk reference computed from registered tile config.
-  logic [1:0] ref_lam_log2, ref_m_log2;
+  logic [1:0] ref_lam_log2;
+  logic [2:0] ref_m_log2;
   logic [2:0] ref_lam, ref_ls_log2;
   logic [5:0] ref_linesize, ref_nat_ld;
-  logic [3:0] ref_m;
-  logic [8:0] ref_epr, ref_vlmax;
+  logic [4:0] ref_m;
+  logic [IndexW:0] ref_epr, ref_vlmax;
   logic [63:0] ref_eff_ld, ref_ld_bytes, ref_eew_bytes, ref_elem_step, ref_line_step;
   logic [4:0] cur_e;
-  logic [2:0] cur_line;
+  logic [LineW-1:0] cur_line;
   logic [63:0] cur_line_addr_ref, cur_addr_ref;
-  logic [7:0] cur_reg_elem_ref;
+  logic [IndexW-1:0] cur_reg_elem_ref;
   logic [4:0] cur_e_hi, cur_e_lo;
   logic [15:0] cur_elem_ref;
 
@@ -698,13 +704,14 @@ module zvvm_tile_walk_equiv #(
   assign ref_lam = 3'd1 << ref_lam_log2;
   assign ref_ls_log2 = {1'b0, ref_lam_log2} + {1'b0, u_dut.emul_regs_log2_q};
   assign ref_linesize = 6'd1 << ref_ls_log2;
-  assign ref_m = (VLEN == 128) ? ((u_dut.eew_log2_q == 2'd3) ? 4'd2 : 4'd4) :
-                                 ((u_dut.eew_log2_q == 2'd3) ? 4'd4 : 4'd8);
-  assign ref_m_log2 = (VLEN == 128) ? ((u_dut.eew_log2_q == 2'd3) ? 2'd1 : 2'd2) :
-                                      ((u_dut.eew_log2_q == 2'd3) ? 2'd2 : 2'd3);
-  assign ref_epr = 9'(VlenBytes >> u_dut.eew_log2_q);
+  // Divide the number of elements in a register by the number of
+  // elements per subline. For e8 and e16 this gives the same row
+  // count as e32. A 64-bit element occupies a full row on its own.
+  assign ref_m_log2 = 3'(Log2VlenB) - {1'b0, u_dut.eew_log2_q} - {1'b0, ref_lam_log2};
+  assign ref_m = 5'd1 << ref_m_log2;
+  assign ref_epr = (IndexW + 1)'(VlenBytes >> u_dut.eew_log2_q);
   assign ref_vlmax = ref_epr << u_dut.emul_regs_log2_q;
-  assign ref_nat_ld = u_dut.tile_trans ? {2'b00, ref_m} : ref_linesize;
+  assign ref_nat_ld = u_dut.tile_trans ? {1'b0, ref_m} : ref_linesize;
   assign ref_eff_ld = (u_dut.stride_q == 64'd0) ? {58'd0, ref_nat_ld} : u_dut.stride_q;
   assign ref_eew_bytes = 64'd1 << u_dut.eew_log2_q;
   assign ref_ld_bytes = ref_eff_ld << u_dut.eew_log2_q;
@@ -713,20 +720,20 @@ module zvvm_tile_walk_equiv #(
 
   // Independent TileWalk specification recurrence (mirrors verif/models/zvvm_ref.py:TileWalk)
   // using separate line and element adders driven directly from ref_line_step / ref_elem_step,
-  // proving vec_head_mmu's single-adder hardware and precomputed run_next_*_q match across
+  // proving vec_head_mmu's walk hardware and precomputed run_next_*_q match across
   // HM_TILE_RESTART and all 5 advance sites.
   logic [4:0] spec_e_q;
-  logic [2:0] spec_line_q;
+  logic [LineW-1:0] spec_line_q;
   logic [63:0] spec_line_addr_q, spec_addr_q;
   logic spec_eol;
   logic [4:0] spec_next_e;
-  logic [2:0] spec_next_line;
+  logic [LineW-1:0] spec_next_line;
   logic [63:0] spec_next_line_addr, spec_next_addr;
   logic spec_adv_seek, spec_adv_vmu, spec_adv_unc_st, spec_adv_unc_ld, spec_adv;
 
   assign spec_eol = ({1'b0, spec_e_q} == (ref_linesize - 6'd1));
   assign spec_next_e = spec_eol ? 5'd0 : (spec_e_q + 5'd1);
-  assign spec_next_line = spec_eol ? (spec_line_q + 3'd1) : spec_line_q;
+  assign spec_next_line = spec_eol ? (spec_line_q + 1'b1) : spec_line_q;
   assign spec_next_line_addr = spec_eol ? (spec_line_addr_q + ref_line_step) : spec_line_addr_q;
   assign spec_next_addr = spec_eol ? (spec_line_addr_q + ref_line_step) :
                                      (spec_addr_q + ref_elem_step);
@@ -749,7 +756,7 @@ module zvvm_tile_walk_equiv #(
     if (!i_rst && !u_dut.fatal_q && !u_dut.flush_q && !u_dut.prepare_cancel) begin
       if (u_dut.u_tile_probe.st_tile_restart) begin
         spec_e_q         <= 5'd0;
-        spec_line_q      <= 3'd0;
+        spec_line_q      <= '0;
         spec_line_addr_q <= u_dut.rs1_q;
         spec_addr_q      <= u_dut.rs1_q;
       end else if (spec_adv) begin
@@ -763,17 +770,17 @@ module zvvm_tile_walk_equiv #(
 
   assign cur_e = u_dut.u_tile_probe.tile_e_q;
   assign cur_line = u_dut.u_tile_probe.tile_line_q;
-  assign cur_elem_ref = {11'd0, cur_e} + ({13'd0, cur_line} << ref_ls_log2);
+  assign cur_elem_ref = {11'd0, cur_e} + (16'(cur_line) << ref_ls_log2);
   assign cur_line_addr_ref = spec_line_addr_q;
   assign cur_addr_ref = spec_addr_q;
   assign cur_e_hi = cur_e >> ref_lam_log2;
   assign cur_e_lo = cur_e & (5'(ref_lam) - 5'd1);
-  assign cur_reg_elem_ref = (8'(cur_e_hi) << ({1'b0, ref_lam_log2} + {1'b0, ref_m_log2})) |
-                            (8'(cur_line) << ref_lam_log2) | 8'(cur_e_lo);
+  assign cur_reg_elem_ref = (IndexW'(cur_e_hi) << ({1'b0, ref_lam_log2} + ref_m_log2)) |
+                            (IndexW'(cur_line) << ref_lam_log2) | IndexW'(cur_e_lo);
 
   // Next element (i + 1) independent reference for post-HM_RUN_ADDR verification.
   logic [4:0] nxt_e_ref;
-  logic [2:0] nxt_line_ref;
+  logic [LineW-1:0] nxt_line_ref;
   logic [63:0] nxt_line_addr_ref, nxt_addr_ref;
   assign nxt_e_ref = spec_next_e;
   assign nxt_line_ref = spec_next_line;
@@ -797,17 +804,17 @@ module zvvm_tile_walk_equiv #(
   endfunction
 
   // Linear-span universal bijection check for symbolic element f_watch_i.
-  logic [7:0] w_line, w_e, w_e_hi, w_e_lo, w_reg_elem;
+  logic [IndexW-1:0] w_line, w_e, w_e_hi, w_e_lo, w_reg_elem;
   logic [63:0] w_mem_off;
-  logic [ 8:0] span_bytes_ref;
+  logic [IndexW:0] span_bytes_ref;
   logic [12:0] span_page_end_ref;
   logic span_wraps_ref, shape_linear_ref;
 
   assign w_line = f_watch_i >> ref_ls_log2;
-  assign w_e = f_watch_i & (8'(ref_linesize) - 8'd1);
+  assign w_e = f_watch_i & (IndexW'(ref_linesize) - 1'b1);
   assign w_e_hi = w_e >> ref_lam_log2;
-  assign w_e_lo = w_e & (8'(ref_lam) - 8'd1);
-  assign w_reg_elem = (w_e_hi << ({1'b0, ref_lam_log2} + {1'b0, ref_m_log2})) |
+  assign w_e_lo = w_e & (IndexW'(ref_lam) - 1'b1);
+  assign w_reg_elem = (w_e_hi << ({1'b0, ref_lam_log2} + ref_m_log2)) |
                       (w_line << ref_lam_log2) | w_e_lo;
   assign w_mem_off = (u_dut.tile_trans ? (mul5_u64(
       w_e[4:0], ref_eff_ld
@@ -815,13 +822,13 @@ module zvvm_tile_walk_equiv #(
       w_line[3:0], ref_eff_ld
   ) + 64'(w_e))) << u_dut.eew_log2_q;
 
-  assign span_bytes_ref = u_dut.vl_q[8:0] << u_dut.eew_log2_q;
-  assign span_page_end_ref = {1'b0, u_dut.rs1_q[11:0]} + {4'b0, span_bytes_ref};
+  assign span_bytes_ref = u_dut.vl_q[IndexW:0] << u_dut.eew_log2_q;
+  assign span_page_end_ref = {1'b0, u_dut.rs1_q[11:0]} + 13'(span_bytes_ref);
   assign span_wraps_ref = (&u_dut.rs1_q[47:12]) && span_page_end_ref[12];
   assign shape_linear_ref = u_dut.tile_trans
       ? ((ref_lam_log2 == 2'd0) &&
          ((u_dut.emul_regs_log2_q == 2'd0) ||
-          ((ref_eff_ld == {60'd0, ref_m}) && (u_dut.vl_q == {7'd0, ref_vlmax}))))
+          ((ref_eff_ld == 64'(ref_m)) && (u_dut.vl_q == 16'(ref_vlmax)))))
       : ((u_dut.emul_regs_log2_q == 2'd0) && (ref_eff_ld == {61'd0, ref_lam}));
 
   logic active_mask_bounded;
@@ -979,7 +986,7 @@ module zvvm_tile_walk_equiv #(
                   (u_dut.last_active_elem_q == (u_dut.vl_q - 16'd1));
       if (!u_dut.u_tile_probe.st_span1_add) begin
         inv_span &= (u_dut.va_first_q == pm_tval(u_dut.rs1_q, u_dut.pm_mode_q, u_dut.translate_q))
-            && (u_dut.va_last_end_q == pm_tval(u_dut.rs1_q + {55'd0, (span_bytes_ref - 9'd1)},
+            && (u_dut.va_last_end_q == pm_tval(u_dut.rs1_q + 64'(span_bytes_ref - 1'b1),
                                                u_dut.pm_mode_q, u_dut.translate_q));
       end
       if (!u_dut.u_tile_probe.st_span1_add && !u_dut.u_tile_probe.st_span2) begin
@@ -1104,7 +1111,7 @@ module zvvm_tile_walk_equiv #(
         assert (u_dut.u_tile_probe.st_run_seek_raw && u_dut.run_q && !u_dut.run_started_q &&
                 (u_dut.run_elem_q == 16'd0) && (u_dut.run_addr_q == prev_rs1_q) &&
                 (u_dut.u_tile_probe.tile_e_q == 5'd0) &&
-                (u_dut.u_tile_probe.tile_line_q == 3'd0) &&
+                (u_dut.u_tile_probe.tile_line_q == '0) &&
                 (u_dut.u_tile_probe.tile_line_addr_q == prev_rs1_q) &&
                 !u_dut.tile_span_ok && !u_dut.fault_vstart_en_q && !u_dut.fault_pending_q &&
                 !u_dut.sector_candidate_q && !u_dut.run_sector_q && !u_dut.run_stride2_q &&
@@ -1129,8 +1136,8 @@ module zvvm_tile_walk_equiv #(
                 (u_dut.elem_vrf_byte ==
                  Log2VlenB'(((8'(cur_line) << ref_lam_log2) | 8'(cur_e_lo)) << u_dut.eew_log2_q)));
         p_tile_walk_desc_fields :
-        assert ((u_dut.o_desc_first_elem == {8'd0, cur_reg_elem_ref}) &&
-                (u_dut.o_desc_last_elem == {8'd0, cur_reg_elem_ref}) &&
+        assert ((u_dut.o_desc_first_elem == 16'(cur_reg_elem_ref)) &&
+                (u_dut.o_desc_last_elem == 16'(cur_reg_elem_ref)) &&
                 (u_dut.o_desc_active_mask == {VLEN{1'b1}}) &&
                 !u_dut.o_desc_free_vmt_on_done && !u_dut.o_desc_stride2);
       end
@@ -1141,10 +1148,10 @@ module zvvm_tile_walk_equiv #(
         assert (u_dut.tile_span_ok && !u_dut.o_desc_stride2 &&
                 (u_dut.o_desc_first_elem == 16'd0) &&
                 (u_dut.o_desc_last_elem == (u_dut.vl_q - 16'd1)));
-        if ({8'd0, f_watch_i} < u_dut.vl_q) begin
+        if (16'(f_watch_i) < u_dut.vl_q) begin
           p_tile_span_equals_run :
           assert ((w_mem_off == (64'(w_reg_elem) << u_dut.eew_log2_q)) &&
-                  ((w_mem_off + ref_eew_bytes) <= {55'd0, span_bytes_ref}));
+                  ((w_mem_off + ref_eew_bytes) <= 64'(span_bytes_ref)));
         end
       end
 

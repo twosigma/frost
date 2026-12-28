@@ -674,6 +674,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_unit_prepare", "admit_owner_prove"): 180,
     ("vec_unit_prepare", "admit_cover"): 5400,
     ("zvvm_tile_equiv", "tile_walk_v256_prove"): 2760,
+    ("zvvm_tile_equiv", "tile_walk_v512_prove"): 5400,
     ("vec_vmu_ctx", "ctx_grant_bmc"): 3900,
     ("vec_vmu_ctx", "ctx_cover"): 1200,
     ("vec_vmu_ctx", "route_bmc"): 8580,
@@ -6537,6 +6538,8 @@ FORMAL_TARGETS = [
             "zvvm_default_v128_cover",
             "zvvm_default_v256_prove",
             "zvvm_default_v256_cover",
+            "zvvm_default_v512_prove",
+            "zvvm_default_v512_cover",
             "zvvm_state_v128_prove",
             "zvvm_state_v256_prove",
         ),
@@ -6552,6 +6555,8 @@ FORMAL_TARGETS = [
             "zvvm_decode_all_cover",
             "zvvm_state_v128_cover",
             "zvvm_state_v256_cover",
+            "zvvm_state_v512_prove",
+            "zvvm_state_v512_cover",
         ),
     ),
     FormalTarget(
@@ -6561,10 +6566,13 @@ FORMAL_TARGETS = [
             "tile_decode_v128_prove",
             "tile_decode_v256_prove",
             "tile_decode_v256_stride_prove",
+            "tile_decode_v512_stride_prove",
             "tile_walk_v128_prove",
             "tile_walk_v256_prove",
         ),
         local_tasks=(
+            "tile_decode_v512_prove",
+            "tile_walk_v512_prove",
             "tile_cover_redirects",
             "tile_cover_run",
         ),
@@ -12346,6 +12354,16 @@ SBY_TASKS = [
     ),
     ("zvvm_state_v256_cover", "State-only Zvvm vtype state reachability at VLEN 256"),
     (
+        "zvvm_default_v512_prove",
+        "Default Zvvm datapaths and vtype state induction at VLEN 512",
+    ),
+    ("zvvm_state_v512_prove", "State-only Zvvm vtype state induction at VLEN 512"),
+    (
+        "zvvm_default_v512_cover",
+        "Default Zvvm datapaths and vtype state reachability at VLEN 512",
+    ),
+    ("zvvm_state_v512_cover", "State-only Zvvm vtype state reachability at VLEN 512"),
+    (
         "tile_decode_v128_prove",
         "Zvvm tile decode priority over legacy terms at VLEN 128",
     ),
@@ -12354,8 +12372,16 @@ SBY_TASKS = [
         "Zvvm tile decode priority over legacy terms at VLEN 256",
     ),
     (
+        "tile_decode_v512_prove",
+        "Zvvm tile decode priority over legacy terms at VLEN 512",
+    ),
+    (
         "tile_decode_v256_stride_prove",
         "Zvvm tile decode priority with STRIDE_SPAN=1 at VLEN 256",
+    ),
+    (
+        "tile_decode_v512_stride_prove",
+        "Zvvm tile decode priority with STRIDE_SPAN=1 at VLEN 512",
     ),
     (
         "tile_walk_v128_prove",
@@ -12364,6 +12390,10 @@ SBY_TASKS = [
     (
         "tile_walk_v256_prove",
         "Zvvm tile walk recurrence, restart and span bijection induction at VLEN 256",
+    ),
+    (
+        "tile_walk_v512_prove",
+        "Zvvm tile walk recurrence, restart and span bijection induction at VLEN 512",
     ),
     (
         "tile_cover_redirects",
@@ -33503,6 +33533,8 @@ def test_vector_memory_measured_allowances() -> None:
     connected |= {
         ("zvvm_tile_equiv", "tile_cover_redirects"),
         ("zvvm_tile_equiv", "tile_cover_run"),
+        ("zvvm_tile_equiv", "tile_decode_v512_prove"),
+        ("zvvm_tile_equiv", "tile_walk_v512_prove"),
     }
     # Both local crypto covers drive the bypass through vec_unit.
     connected |= {

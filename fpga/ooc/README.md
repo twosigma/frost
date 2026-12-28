@@ -150,7 +150,7 @@ experiments, selected recovery and subsequent landing deltas distinct.
 * On h2 through h7, `--zvvm-state 0|1`, `--zvvm-tile 0|1`,
   `--zvvm-int 0|1` and `--zvvm-bf16 0|1` select the upper fields and three
   datapaths on sources that implement them. By default the three datapaths
-  are enabled at widths 128 and 256. At 512 only zero is valid. The plan
+  are enabled at widths 128, 256 and 512. The plan
   records both the request and the resolved values. Any enabled datapath
   enables state. Set all four to zero to compare against base vector state.
 * h6 selects vector floating-point options. Omitted options use the source defaults.

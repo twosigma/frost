@@ -3790,7 +3790,7 @@ Behavior:
     FROST_VEC_STRIDE_SPAN, FROST_VEC_FAST_TURN and FROST_VEC_SUM_UNIT default
     to 1 at every width. FROST_VECTOR_ZVVM_TILE, FROST_VECTOR_ZVVM_INT and
     FROST_VECTOR_ZVVM_BF16 default to 1 for vector builds at VLEN
-    128 and 256, and 0 elsewhere. Each enables the matrix vtype fields.
+    128, 256 and 512, and 0 elsewhere. Each enables the matrix vtype fields.
     FROST_VECTOR_ZVVM_STATE defaults to 0 and can request those fields alone.
     FROST_VEC_FP_ROLLING defaults to 1 on 256-bit and 512-bit vector
     targets and 0 elsewhere. FROST_DOT_FP_PAIR defaults to 1 on 256-bit

@@ -13,7 +13,7 @@ and [profile strings](README.md#profile-strings). The
 [FPGA build guide](fpga/README.md#vector-and-floating-point-switches) lists
 the scalar and vector configurations and their default switches.
 The [matrix guide](hw/rtl/cpu_and_mem/cpu/vector/README.md#integrated-matrix-extension-switches-and-vtype-state)
-describes the default Zvvm support at VLEN 128 and 256.
+describes the default Zvvm support at VLEN 128, 256 and 512.
 
 The SoC has a coherent 10GbE NIC, and Debian 13 boots from an NFS root. A
 [standalone C++ Verilator runner](hw/sim/native/README.md) simulates the RTL
@@ -51,8 +51,7 @@ load/store path for all tile loads and stores.
 2. Give VLEN 512 the same support as VLEN 256. Floating-point read-ahead,
    BF16 read-ahead and paired dot/FP execution now work at VLEN 512 as well
    as VLEN 256, with hosted VLEN 512 proofs and simulations in CI. Close
-   the remaining boot-image gaps and include VLEN 512 in the design of
-   `Zvvm`.
+   the remaining boot-image gaps. All three vector widths support `Zvvm`.
 3. Let the integer multiply lanes grow with VLEN. VLEN 512 now defaults to
    eight 64-bit integer multiply lanes (with `FROST_VEC_MUL_LANES=4` kept
    as a reduced-area option).
@@ -225,10 +224,10 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
    measured sustained DDR bandwidth to compare a wider single-core vector
    engine with the throughput gained from a second hart before prioritizing
    a second hart for AI workloads. VCU118 can use 512-bit registers.
-   Evaluate wider execution paths at that width. Compare with the matrix
-   operations available at VLEN 128 and 256. Keep tiles in the architectural
-   vector register file and use the vector memory path. Evaluate wider
-   memory transfers in hardware after RVY is integrated.
+   Compare vector and matrix throughput at VLEN 128, 256 and 512.
+   Keep tiles in the architectural vector register file and use the vector
+   memory path. Evaluate wider memory transfers in hardware after RVY is
+   integrated.
    Compare inference throughput per unit area to balance scalar,
    vector/matrix and memory resources.
 

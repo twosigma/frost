@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvvm_tile_equiv_tile_decode_v512_stride_prove]": {
+    "seconds": 15.65,
+    "source": "local-zvvm-wide",
+    "memory_peak_bytes": 2164183040
+  }
+}

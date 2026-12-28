@@ -2697,7 +2697,7 @@ Unit Tests F runs `if_stage_btb_512`. Unit Tests I runs
 | `fetch_dir_4b` | Compares the four predictions before and after commit training with a banked saturating-counter model. One-hot predictions distinguish the two word orders, including the last row wrapping to row zero. A fixed-seed stream mixes collisions with unrelated writes. |
 | `instruction_type_decoder` | Checks all 32,768 opcode, funct3 and funct5 combinations against a raw class table. Additional cases vary atomic ordering and rs2, CSR address and immediate, privileged encodings and return-stack hints. |
 | `id_stage` | Checks both registered operations against the scalar encodings in Spike's `riscv/encoding.h` with FS enabled and VS off. Rechecks accepted words with FS off. Includes fixed-bit neighbors, all rounding modes, and every OP and OP-32 function pair. Rejected words must have no operands, destination or memory queue requests. Checks the load width carried in funct3 and legality in both slots. Reserved LOAD/111 retains its raw unsigned and load flags but cannot allocate a load queue entry. Both access and page faults check the fault address and prediction match at address wrap. |
-| `id_stage_vector` | Checks OP-V, OP-VE and vector memory in both slots against Spike's fixed fields, the packed dot product encodings and a memory field table. FS off must reject floating-point arithmetic without disabling vector transfers. VS off must reject each accepted vector word. The Zvvm reference model selects matrix operations and tile transfers for the active profile. These default to enabled at VLEN 128 and 256 and disabled at VLEN 512. Register group, overlap and vtype checks occur downstream. |
+| `id_stage_vector` | Checks OP-V, OP-VE and vector memory in both slots against Spike's fixed fields, the packed dot product encodings and a memory field table. FS off must reject floating-point arithmetic without disabling vector transfers. VS off must reject each accepted vector word. The Zvvm reference model selects matrix operations and tile transfers for the active profile. These default to enabled at VLEN 128, 256 and 512. Register group, overlap and vtype checks occur downstream. |
 | `if_stage` | A nested return followed by a simulated target trap restores the outer link for the next prediction. Resets with a partial instruction and again when a stalled queue stops fetch. The replacement stream starts at an odd halfword and exercises both widths under stalls and memory gaps. Checks that a spanning branch keeps its launch direction across a simultaneous write, stall and release. Flushing a held packet discards it, and an alias fetch sees the updated counter. Filling, overwriting and emptying the return stack keeps each entry's cached-region bit matched to its return address. Over 12,000 random clocks of memory waits, stalls, redirects, faults and training, the tagged lookup of every delivered instruction equals a scalar predictor's lookup of its own PC, with the history and tables of the clock that fetched its window. The case requires each start, bank, window word and queue source in both slots, lookups that do not cover their word, allocation after a miss, and entries lost before training. For both sizes of slot 1 and of a slot-2 branch, slot 2's bimodal bit reads zero although its counter predicts taken. The entry clears `TAGE_HALFWORD_KEY` and `COLD_RETURN`; the two rows below each set one and take the core's setting of the other. |
 | `if_stage_halfword_key` | Runs the `if_stage` cases with `TAGE_HALFWORD_KEY=1`, where each halfword of a word has its own tagged entries. |
 | `if_stage_cold_return` | Runs the `if_stage` cases with `COLD_RETURN=1`, where the bench trains each jump with a recovery. Over 100 visits to one return, only the first needs a PD redirect. Each visit commits a correct return. Its fast-BTB counter stays weakly taken and the backing BTB gets no entry. An install keeps the counter of an entry that predicts taken and writes any other entry weakly taken. A return or JAL targeting another 4 GiB region gets no entry and removes the one at its index. The conflicting branch sits one fast-BTB table span away from the return PC. Promoted JAL installs write weakly taken, leave the backing BTB untouched, and push the RAS only for calls without marking them as returns. |
@@ -8771,7 +8771,7 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 626 benches, with 77 in A, 24 in B, 16 in C, 68 in D, 45 in E,
+The ten jobs run 629 benches, with 77 in A, 24 in B, 16 in C, 68 in D, 48 in E,
 121 in F, 93 in G, 132 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
@@ -8799,7 +8799,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
 | Unit Tests C | 4 | 16 | 2,551 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 68 | 2,406 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
-| Unit Tests E | 4 | 45 | 3,381 | Includes `dmmu_pa56`, tile and matrix tests |
+| Unit Tests E | 4 | 48 | 3,478 | Includes `dmmu_pa56`, tile and matrix tests at all three widths |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,410 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
 | Unit Tests H | 4 | 132 | 3,595 | Four VLEN 512 FP checks plus `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
@@ -10086,17 +10086,18 @@ normalizes those values before Make and preserves quoting in other arguments.
 If a registered case specifies `EXTRA_CFLAGS`, that setting replaces the
 caller's value before the runner synchronizes the matrix option.
 `zvvm_off_equiv` compares against frozen sources with all four switches at
-zero for VLEN 128 and 256 and with the VLEN 512 defaults.
+zero for VLEN 128, 256 and 512.
 `zvvm_decode_equiv` proves the package decode and legality predicates and
 the enabled `vec_cfg_unit`/`csr_file` `vtype` state rules. Its default cases
-check all three datapaths and the state at VLEN 128 and 256.
+check all three datapaths and the state at VLEN 128, 256 and 512.
 
-The ordinary vector build enables all three datapaths at VLEN 128 and
-256. Setting all four switches to zero selects base vector state. The
+The ordinary vector build enables all three datapaths at VLEN 128, 256
+and 512. Setting all four switches to zero selects base vector state. The
 tile-only configurations isolate transfers from both compute groups.
 
 The board program `vec_matrix_test` also runs in simulation as
-`vec_matrix_test_v128` and `vec_matrix_test_v256` (explicit selections).
+`vec_matrix_test_v128`, `vec_matrix_test_v256` and `vec_matrix_test_v512`
+(explicit selections).
 It uses the supported compute shape, e32 with λ = 1. The number of rows
 is VLEN/32. Each register group from LMUL 1 through 8 supplies full,
 partial and empty column counts. The scalar reference checks int4, int8
@@ -10114,7 +10115,11 @@ and runs the separate tile test on images with the memory extension.
 Use `vec_head_mmu_zvvm_tile_v128` or `_v256` for the address and register
 walk, `vec_unit_memorder_zvvm_tile_v128` or `_v256` for dependencies and
 `vec_tile_lsu_test_v128` or `_v256` for whole-core transfer, fault and
-interrupt checks. The programs also check adjacent scalar and tile accesses
+interrupt checks. The CLI case `vec_tile_lsu_test_v512` also checks
+the largest e8,m8 transfer, including restarts at elements 255 and 511.
+The default `vec_head_mmu_v512` and `vec_unit_memorder_v512` cases
+exercise the walker and memory ordering at full width. The
+programs also check adjacent scalar and tile accesses
 to dirty lines with no fence in between. The unit checks include a masked
 element at the end of a transposed line. Both head tests also check
 misaligned 16-, 32- and 64-bit elements across page boundaries, including
@@ -10130,7 +10135,9 @@ tests run with the matrix extension switched off. The vector unit's
 It uses ordinary vector types with the upper `vtype` fields clear.
 It does not check matrix operations or changes to those fields.
 `zvvm_tile_equiv` checks decode priority, walk progression and span
-eligibility in the vector formal job. The span-exit and run covers are
+eligibility in the vector formal job at 128 and 256 bits. The same
+job runs the 512-bit decoder with stride spans. The 512-bit walk
+and the decoder without spans are CLI tasks. The span-exit and run covers are
 explicit CLI tasks. The default PMA map reaches eleven exits. The remaining
 exit requires an uncached region directly above cached DDR.
 The `zvvm_off_equiv` tasks `zvvm_vhead_on_v128_stride_prove` and
@@ -10140,7 +10147,7 @@ instructions at the input and check both the common state and the outputs.
 Use `vec_unit_memorder_zvvm_tile_legacy_v128` and `_v256` to exercise
 the same memory checks with early loads, stride spans and fast turn off.
 
-`cpu_top_debug_zvvm_v128` and `cpu_top_debug_zvvm_v256` replay a
+`cpu_top_debug_zvvm_v128`, `_v256` and `_v512` replay a
 straight-line program with a separate software interrupt and debug halt in
 each observed operation state. Both handlers switch vector configuration
 and restore the interrupted state. The checks compare the resume PC,
@@ -10149,15 +10156,19 @@ A second program releases a burst of multiplies and scalar address
 calculations from one load. It checks that both ALU2 result slots fill,
 narrows two FP32 registers per operand, runs a BF16 matrix product and
 narrows its first two columns. It checks the stored bytes and flags.
+A third program reads both ends of a full int4 tile with
+`vmv.x.s` in all four signedness modes and both halves of the file.
 
-`vec_matrix_exec_v128` and `vec_matrix_exec_v256` check int4, int8 and
-int16 against the integer reference. The corresponding `vec_matrix_engine`
+`vec_matrix_exec_v128`, `_v256` and `_v512` check int4, int8 and
+int16 against the integer reference. Every int4 shape and signedness
+runs with the first and last aligned accumulator group. The VLEN 128
+and 256 `vec_matrix_engine`
 and `vec_matrix_unit` configurations cover shared register ports, head
 legality, format capture and dependencies on the last accumulator register.
 The memory ordering case compares loads and stores around matrix issue
 with an in-order register and memory model. It also checks that a disjoint
 load can write its result while the matrix unit owns its operands.
-The `vec_matrix_dual_unit_v128` and `vec_matrix_dual_unit_v256` handoff
+The `vec_matrix_dual_unit_v128`, `_v256` and `_v512` handoff
 case checks all registers against a sequential model after mixed vector
 and matrix work. It exercises exact and inexact division, packed
 saturation, integer multiply and dot products, and dependent AES,
@@ -10172,8 +10183,9 @@ and after retirement, then read every accumulator register.
 
 `vec_matrix_bf16_pair` checks the round-to-odd pair sum. The
 `vec_matrix_bf16_{exec,engine,unit}_v{128,256}` checks cover BF16 alone.
-The `dual` unit and engine cases use the default build. CI checks both
-widths and the disabled engine at 256. The BF16 formal selection includes
+The `dual` unit and engine cases use the default build. CI checks the
+combined executor and unit at all three widths, the engine at 128 and
+256 and the disabled engine at 256. The BF16 formal selection includes
 the pair, both lanes, a VLEN 256 sequencer partition and the shared
 integer/BF16 ownership check. Use the CLI for additional partitions,
 the debug sweeps, isolated BF16 execution and the arithmetic covers.

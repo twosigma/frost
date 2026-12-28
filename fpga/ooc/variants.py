@@ -190,7 +190,7 @@ class Case:
                 (
                     name,
                     f.has_zvvm and 2 <= h <= 7,
-                    (0, 1) if self.width != 512 else (0,),
+                    (0, 1),
                 )
                 for name in MATRIX_OPTIONS
             ),
@@ -219,9 +219,7 @@ class Case:
         matrix = {}
         if f.has_zvvm and 2 <= h <= 7:
             for name in MATRIX_OPTIONS:
-                matrix[name] = option(
-                    name, True, True, int(self.width != 512 and name != "zvvm_state")
-                )
+                matrix[name] = option(name, True, True, int(name != "zvvm_state"))
             matrix["zvvm_state"] = int(any(matrix.values()))
         return dict(
             keys="na" if h in (6, 9) else (self.keys or (2 if f.has_keys else 1)),

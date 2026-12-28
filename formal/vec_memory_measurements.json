@@ -1466,6 +1466,12 @@
     },
     {
       "target": "zvvm_tile_equiv",
+      "task": "tile_decode_v512_stride_prove",
+      "seconds": 15.65,
+      "source": "local-zvvm-wide"
+    },
+    {
+      "target": "zvvm_tile_equiv",
       "task": "tile_walk_v128_prove",
       "seconds": 342.358,
       "source": "local-zvvm-tile"

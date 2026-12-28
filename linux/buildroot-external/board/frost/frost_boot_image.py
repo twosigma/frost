@@ -134,7 +134,7 @@ ISA_STRING = "rv64imafdc_zfa_zfbfmin_zfh_zfhmin_zic64b_zicbom_zicbop_zicboz_zicc
 # with --vlen) implement V with ELEN 64 and the same vector sub-extensions
 # (Zvfbfmin, Zvfbfwma, Zvfhmin, Zvfh, Zvbb/Zvkb, Zvbc, Zvkned, Zvknha, Zvknhb,
 # Zvkg, Zvkt, the NIST aggregates Zvkn, Zvknc and Zvkng, and the
-# DOT4_EXTENSIONS names). VLEN 128 and 256 also support the Zvvm groups.
+# DOT4_EXTENSIONS names). All supported vector widths implement the Zvvm groups.
 # Default VCU118 builds are scalar. Both boards' DDR maps carry an uncached
 # alias for Svpbmt, so the boards share the scalar and the vector extension
 # lists.

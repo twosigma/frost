@@ -500,15 +500,20 @@ module vec_arith_legality #(
     localparam logic [1:0] Ec = (VLEN == 128) ? 2'd2 : 2'd3;
     logic [1:0] ov_idx;
     assign ov_idx = (VLEN == 128) ? {1'b1, &p0} : 2'd3;
-    assign mx_ok = riscv_pkg::vector_matrix_ok(i_insn, ZvvmEnabled[1], ZvvmEnabled[2]);
-    assign mx_bad = (VLEN != 128 && VLEN != 256) || vill || (i_vtype[5:3] != 3'd2) || lmul[2] ||
-        misaligned(
+    assign mx_ok  = riscv_pkg::vector_matrix_ok(i_insn, ZvvmEnabled[1], ZvvmEnabled[2]);
+    // At VLEN 512, C occupies an aligned half of the register file.
+    // Both source groups fit in the opposite half even at LMUL 8.
+    logic c_bad;
+    assign c_bad = (VLEN == 512) ?
+        ((|vd[3:0]) || (vd[4] == vs1[4]) || (vd[4] == vs2[4])) :
+        (misaligned(
         vd[2:0], Ec
-    ) || misaligned(
+    ) || eq_da[ov_idx] || eq_db[ov_idx]);
+    assign mx_bad = vill || (i_vtype[5:3] != 3'd2) || lmul[2] || c_bad || misaligned(
         vs1[2:0], p0
     ) || misaligned(
         vs2[2:0], p0
-    ) || eq_da[ov_idx] || eq_db[ov_idx];
+    );
   end else begin : gen_no_mx_legality
     assign mx_ok  = 1'b0;
     assign mx_bad = 1'b0;

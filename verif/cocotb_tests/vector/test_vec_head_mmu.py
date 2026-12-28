@@ -3313,8 +3313,6 @@ async def test_pm_tagged_irq_resume(dut: Any) -> None:
 
 def _zvvm_tile_enabled(vlen: int) -> bool:
     """Return True when FROST_VECTOR_ZVVM_TILE=1 is active in this build."""
-    if vlen not in (128, 256):
-        return False
     return ZvvmProfile.from_runner(
         os.environ,
         os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""),
@@ -3671,6 +3669,17 @@ async def test_zvvm_tile_legality_and_off_trap(dut: Any) -> None:
         (False, False, 0, 1, 11, 2, 0, 2, 0, 4),  # rs2=x11 colliding with mask
         (False, False, 0, 1, 16, 2, 0, 2, 0, 4),  # rs2=x16 colliding with FOF
     ]
+    if vlen == 512:
+        # The override occupies the ordinary nf field. e8,m8 still needs
+        # eight aligned registers even with rs2=x8 and a nonzero override.
+        cases.extend(
+            [
+                (False, False, 3, 1, 8, 24, 0, 0, 3, 32),
+                (False, False, 3, 1, 8, 28, 0, 0, 3, 32),
+                (True, False, 3, 1, 8, 20, 0, 0, 3, 32),
+                (True, False, 3, 1, 8, 16, 0, 0, 3, 511),
+            ]
+        )
     for store, tr, ov, vm, rs2, vd, vill, vsew, vlmul, vl in cases:
         insn = tile_word(store, tr, ov, vm, rs2, 10, vd)
         vtype = (vill << 8) | (vsew << 3) | vlmul
@@ -3702,13 +3711,14 @@ async def test_zvvm_tile_linear_spans_and_redirects(dut: Any) -> None:
     if not _zvvm_tile_enabled(vlen):
         return
 
-    epr32 = vlen // 32  # 4 at VLEN 128, 8 at VLEN 256
+    epr32 = vlen // 32
+    span_lmul = min(epr32, 8)
     base = 0x8300_0040
 
     # 1. All 3 linear-span forms (loads and stores, 1-page & 2-page Bare DDR):
     #    (a) vmtl/vmts m1 with natural LD (rs2=x0 and explicit LD=lam)
     #    (b) vmttl/vmtts e32/m1 with arbitrary LD (including LD=8 and LD=2^62)
-    #    (c) vmttl/vmtts e32/m=epr32 (4x4 @ VLEN128, 8x8 @ VLEN256) VL=VLMAX LD=m
+    #    (c) vmttl/vmtts e32 with 4, 8 or 16 rows and LMUL up to 8 VL=VLMAX LD=m
     span_specs = [
         # (store, tr, vsew, vlmul, vl, rs2, rs2_val, addr)
         (False, False, 0, 0, vlen // 8, 0, 0, base),
@@ -3733,17 +3743,17 @@ async def test_zvvm_tile_linear_spans_and_redirects(dut: Any) -> None:
             True,
             2,
             2 if vlen == 128 else 3,
-            epr32 * epr32,
+            epr32 * span_lmul,
             11,
             epr32,
             0x8300_0FE0,
-        ),  # 4x4 or 8x8 across page boundary!
+        ),  # Full transposed load across a page boundary.
         (
             True,
             True,
             2,
             2 if vlen == 128 else 3,
-            epr32 * epr32,
+            epr32 * span_lmul,
             0,
             0,
             0x8300_0000,
@@ -3776,7 +3786,7 @@ async def test_zvvm_tile_linear_spans_and_redirects(dut: Any) -> None:
         assert d["retired_edge"] == 1, "linear span must launch only at retirement"
         assert d["ppn0"] == (addr >> 12) and d["off"] == (addr & 0xFFF), d
         last_page = (addr + vl * (sew // 8) - 1) >> 12
-        if tr and lmul == epr32 and not store:
+        if tr and lmul == span_lmul and not store:
             assert last_page == (addr >> 12) + 1
         if last_page != addr >> 12:
             assert d["ppn1"] == last_page, d
@@ -3956,12 +3966,12 @@ async def test_zvvm_tile_linear_spans_and_redirects(dut: Any) -> None:
     assert len(res_p1_evf["cached_descs"]) == 2
     assert res_p1_evf["exc"] == (5, va0 + 0x1000, 1, 2)
 
-    # Named Case 5: split-page vmttl.v e32/m4/VL32/LD8 (VLEN 256) or e32/m4/VL16/LD4 (VLEN 128)
+    # Named Case 5: split-page vmttl.v e32,m4 at full VL and natural LD
     # where P0 is cached DDR and P1 faults -> redirects via HM_TILE_RESTART,
     # executes i=0,1,2, then faults at i=3 (offset 3*LD*4) with exact vstart=3!
     m_e32 = epr32
-    vl_case5 = 4 * m_e32  # 32 at VLEN 256, 16 at VLEN 128
-    base_case5 = va0 + 0x1000 - 3 * m_e32 * 4  # 0x...FA0 @ VLEN256, 0x...FD0 @ VLEN128
+    vl_case5 = 4 * m_e32
+    base_case5 = va0 + 0x1000 - 3 * m_e32 * 4
     res_c5 = await _tile_case(
         dut,
         insn=tile_word(False, True, 0, 1, 11, 10, 8),
@@ -4099,6 +4109,22 @@ async def test_zvvm_tile_walk_and_named_cases(dut: Any) -> None:
         ),
     ]
 
+    # Reach every row of the last register at e8,m8. At VLEN 512 the
+    # flat descriptor index is nine bits and the length needs ten.
+    for transpose in (False, True):
+        named.append(
+            (
+                f"full_e8_m8_{transpose}",
+                tile_word(False, transpose, 0, 1, 11, 10, 24),
+                8,
+                8,
+                vlen,
+                37,
+                None,
+                0,
+                base,
+            )
+        )
     for name, insn, sew, lmul, vl, rs2_val, mask, vstart, addr in named:
         tr = bool((insn >> 26) & 1)
         store = bool((insn >> 5) & 1)
@@ -4117,6 +4143,8 @@ async def test_zvvm_tile_walk_and_named_cases(dut: Any) -> None:
             vtype=vtype,
             vstart=vstart,
             mask=mask,
+            # A full e8,m8 walk at VLEN 512 visits 512 elements in order.
+            max_cycles=max(4000, 16 * vl),
             prepare_enable=1,
         )
         assert res["exc"] is None and res["retired"], (name, res)
@@ -4338,6 +4366,27 @@ async def test_zvvm_tile_pm_reuse_irq_and_bus_errors(dut: Any) -> None:
     assert res_berr["exc"] == (5, walk.addr, 1, 2), res_berr["exc"]
     assert len(res_berr["cached_descs"]) == 3  # elements 0, 1, 2 attempted; 3..5 not
 
+    if vlen == 512:
+        # Restart on the last byte of row 15. The first issued beat is
+        # element 511, even though the rs2 field aliases a whole transfer.
+        for store in (False, True):
+            base = 0x8300_0F00
+            last = base + 15 * 35 + 31
+            res = await _tile_case(
+                dut,
+                insn=tile_word(store, False, 3, 1, 8, 10, 24),
+                base=base,
+                rs2_val=35,
+                vl=512,
+                vtype=3,
+                vstart=511,
+                bus_error_elem=0,
+            )
+            assert res["exc"] == (7 if store else 5, last, 1, 511), res
+            (desc,) = res["cached_descs"]
+            assert desc["first"] == desc["last"] == 511
+            assert desc["run_element"] and not res["vmt_segs"]
+
     res_uerr = await _tile_case(
         dut,
         insn=tile_word(True, False, 0, 1, 11, 10, 8),
@@ -4486,7 +4535,7 @@ async def test_zvvm_tile_elements_across_pages(dut: Any) -> None:
                     assert not res["retired"] and len(res["cached_descs"]) == first
                     checked += 1
     dut._log.info("%d faulting pages checked", checked)
-    assert checked == {128: 116, 256: 124}[vlen]
+    assert checked == {128: 116, 256: 124, 512: 124}[vlen]
 
 
 @cocotb.test()

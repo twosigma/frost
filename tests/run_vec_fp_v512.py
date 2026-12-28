@@ -112,8 +112,8 @@ def tasks(target: str) -> list[str]:
     return names
 
 
-def script_512(target: str, script: str) -> str:
-    """Apply the width and the corresponding property counts to a replay."""
+def script_512(script: str) -> str:
+    """Apply the width while keeping all matrix properties and counts."""
     # The BF16 ownership file sets VLEN explicitly on the CPU alone.
     # Apply the override to every selected top, preserving the 128-bit
     # memory tasks in the release file.
@@ -122,27 +122,6 @@ def script_512(target: str, script: str) -> str:
         "read_slang -GVLEN=512 ",
         script.replace("-GVLEN=256", "-GVLEN=512"),
     )
-    # Zvvm is supported at 128 and 256. At 512 the matrix class
-    # and its BF16 controller do not elaborate. Check each count
-    # explicitly so a missing property still fails the build.
-    counts: list[tuple[str, str, int, int]] = []
-    if target == "vec_fp_exclusive":
-        # c_matrix is the only conditional cover. All 16 assertions remain.
-        counts = [("", "cover", 7, 6)]
-    elif target == "vec_fp_roll_csr":
-        # p_matrix_owner, p_matrix_drain, p_matrix_flags and c_matrix_report.
-        counts = [
-            ("", "assert", 16, 13),
-            ("rolling: ", "cover", 9, 8),
-            ("original: ", "cover", 8, 7),
-        ]
-    for prefix, kind, before, after in counts:
-        command = f"{prefix}select -assert-count"
-        suffix = f"t:$check r:FLAVOR={kind} %i"
-        original = f"{command} {before} {suffix}"
-        if script.count(original) != 1:
-            raise ValueError(f"{target} lacks {original}")
-        script = script.replace(original, f"{command} {after} {suffix}")
     return script
 
 
@@ -151,7 +130,7 @@ def stage(
 ) -> Path:
     """Set width, depth and solver time limits in a fresh proof tree."""
     path = sby_config.stage_proof(ROOT / f"formal/{target}.sby", ROOT, directory)
-    script = script_512(target, path.read_text())
+    script = script_512(path.read_text())
     if target in BTOR_WALKS:
         prefix = "" if target == "vec_fp_roll_double" else "bmc_mode: "
         original = f"\n{prefix}smtbmc --nopresat boolector\n"

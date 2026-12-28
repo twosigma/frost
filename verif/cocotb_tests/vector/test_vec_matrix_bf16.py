@@ -506,7 +506,7 @@ async def bf16_matrix_exec_sweep(dut: Any) -> None:
     regs = [pack_words([0x7F800001] * m_rows) for _ in range(32)]
     for r in range(4):
         regs[m_rows + r] = pack_words([pack_bf16_word(0x3F80, 0)] * m_rows)
-        regs[16 + r] = pack_words([pack_bf16_word(0x7F81, 0x7F80)] * m_rows)
+        regs[m_rows + 4 + r] = pack_words([pack_bf16_word(0x7F81, 0x7F80)] * m_rows)
     fl = await run_bf16_exec_case(
         dut,
         memory,
@@ -517,7 +517,7 @@ async def bf16_matrix_exec_sweep(dut: Any) -> None:
         frm=RNE,
         vd=0,
         vs1=m_rows,
-        vs2=16,
+        vs2=m_rows + 4,
         regs=regs,
         label="vl0_snan_quiet",
     )

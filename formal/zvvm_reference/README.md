@@ -22,7 +22,7 @@ and `baseline_int_muldiv_shim`).
 
 Keep these snapshots fixed when editing production logic. `zvvm_off_equiv`
 compares them against the current modules with all four switches set to
-zero at VLEN 128 and 256. At VLEN 512 it checks the omitted switches.
+zero at VLEN 128, 256 and 512.
 
 ## Ordinary memory comparison
 

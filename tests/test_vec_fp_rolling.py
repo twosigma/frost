@@ -211,13 +211,13 @@ def test_v512_proof_width(target: str, tmp_path: Path) -> None:
     path = fp512.stage(target, tmp_path)
     if target == "vec_fp_exclusive":
         script = path.read_text()
-        assert "select -assert-count 6 t:$check r:FLAVOR=cover %i" in script
+        assert "select -assert-count 7 t:$check r:FLAVOR=cover %i" in script
         assert "select -assert-count 16 t:$check r:FLAVOR=assert %i" in script
     if target == "vec_fp_roll_csr":
         script = path.read_text()
-        assert "select -assert-count 13 t:$check r:FLAVOR=assert %i" in script
-        assert "rolling: select -assert-count 8 t:$check r:FLAVOR=cover %i" in script
-        assert "original: select -assert-count 7 t:$check r:FLAVOR=cover %i" in script
+        assert "select -assert-count 16 t:$check r:FLAVOR=assert %i" in script
+        assert "rolling: select -assert-count 9 t:$check r:FLAVOR=cover %i" in script
+        assert "original: select -assert-count 8 t:$check r:FLAVOR=cover %i" in script
     if target.startswith("vec_fp_roll"):
         source = sby_config.source(fp512.ROOT / f"formal/{target}.sby")
         replay = sby_config.source(path)

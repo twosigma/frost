@@ -3167,7 +3167,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ),
             include_in_pytest=False,
         )
-        for vlen in (128, 256)
+        for vlen in (128, 256, 512)
     },
     **{
         f"vec_tile_lsu_test_v{vlen}": CocotbRunConfig(
@@ -3189,9 +3189,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                     f"-DVEC_VLEN={vlen}",
                 ),
             ),
-            include_in_pytest=True,
+            include_in_pytest=vlen != 512,
         )
-        for vlen in (128, 256)
+        for vlen in (128, 256, 512)
     },
     "vec_mem_source_eew_test_v128": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -5456,7 +5456,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             required_cases=("integer_matrix_sweep",),
             unit_shard="e",
         )
-        for vlen in (128, 256)
+        for vlen in (128, 256, 512)
     },
     "vec_matrix_exec_off_v256": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_matrix_int",
@@ -5580,7 +5580,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             required_cases=("bf16_matrix_exec_sweep",),
             unit_shard="e",
         )
-        for vlen in (128, 256)
+        for vlen in (128, 256, 512)
     },
     **{
         f"vec_matrix_bf16_engine_v{vlen}": CocotbRunConfig(
@@ -5653,7 +5653,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ),
             unit_shard="e",
         )
-        for vlen in (128, 256)
+        for vlen in (128, 256, 512)
     },
     "vec_div_lane": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_div_lane",
@@ -6397,7 +6397,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
             "across instructions (permissions, clears, superpage frames, canonicality and invalidation), "
             "and pointer masking (PMLEN 7 and 16 tagged spans, FF trims, uncached runs "
-            "and interrupt resumes) at VLEN 512"
+            "and interrupt resumes) and full-width matrix tile transfers at VLEN 512"
         ),
         verilator_extra_args=("--assert", "-GVLEN=512"),
     ),
@@ -9664,8 +9664,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"cpu_top_debug_zvvm_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.debug.test_debug_zvvm",
             hdl_toplevel_module="cpu_top",
-            description=f"Zvvm interrupts, debug halts, vector context restore and scalar/BF16 handoffs at VLEN {vlen} with the available datapaths enabled; CLI-only",
-            required_cases=("zvvm_redirects", "zvvm_scalar_and_bf16_handoffs"),
+            description=f"Zvvm interrupts, debug halts, vector context restore, scalar/BF16 handoffs and full int4 tiles at VLEN {vlen} with the available datapaths enabled; CLI-only",
+            required_cases=(
+                "zvvm_redirects",
+                "zvvm_scalar_and_bf16_handoffs",
+                "zvvm_full_int4_tiles",
+            ),
             include_in_pytest=False,
             extra_env=(("ZVVM_DEBUG_VLEN", str(vlen)),),
             verilator_extra_args=(
@@ -9682,7 +9686,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "-GL2_PREFETCH=0",
             ),
         )
-        for vlen in (128, 256)
+        for vlen in (128, 256, 512)
     },
     "cpu_top_debug_vector": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_vector",

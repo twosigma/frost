@@ -7444,8 +7444,8 @@ module cpu_ooo #(
   if (riscv_pkg::ZvvmRequired && !VECTOR) begin : gen_bad_zvvm_vector
     $fatal(1, "FROST_VECTOR_ZVVM_* requires VECTOR=1");
   end
-  if (riscv_pkg::ZvvmRequired && !(VLEN == 128 || VLEN == 256)) begin : gen_bad_zvvm_vlen
-    $fatal(1, "FROST_VECTOR_ZVVM_* requires VLEN 128 or 256");
+  if (riscv_pkg::ZvvmRequired && !riscv_pkg::zvvm_supported(1'b1, VLEN)) begin : gen_bad_zvvm_vlen
+    $fatal(1, "FROST_VECTOR_ZVVM_* requires VLEN 128, 256 or 512");
   end
   if (riscv_pkg::ZvvmExplicitOn[0] && !riscv_pkg::ZvvmLanded[0]) begin : gen_bad_zvvm_tile_unlanded
     $fatal(1, "FROST_VECTOR_ZVVM_TILE=1 requires the tile load/store datapath");

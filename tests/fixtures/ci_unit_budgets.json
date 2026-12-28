@@ -675,7 +675,10 @@
     "vec_bf16_stream_short_v512": 240,
     "vec_dot_fp_panels_v512": 1440,
     "vec_fp_refill_identity_v512": 180,
-    "vec_fp_roll_stall_v512": 300
+    "vec_fp_roll_stall_v512": 300,
+    "vec_matrix_exec_v512": 30,
+    "vec_matrix_dual_exec_v512": 14,
+    "vec_matrix_dual_unit_v512": 124
   },
   "hosted_parallel_measurements": {
     "run": 51719284497,
@@ -3960,7 +3963,7 @@
     "Unit Tests B": 7017,
     "Unit Tests C": 2551,
     "Unit Tests D": 2406,
-    "Unit Tests E": 3381,
+    "Unit Tests E": 3478,
     "Unit Tests F": 6660,
     "Unit Tests G": 2410,
     "Unit Tests H": 3595,
@@ -6908,19 +6911,31 @@
     }
   },
   "zvvm_measurements": {
-    "description": "Complete local runs with one simulator thread. RSS includes compilation. The parallel plan applies the serial to four-worker factor and reserves the larger top-level allowance. The two matrix unit allowances retain the longer cold builds measured before the handoff cases were added.",
+    "description": "Complete local runs with one simulator thread. RSS includes compilation. The parallel plan applies the recorded worker factor and reserves the larger top-level allowance. Cases with multiple timings retain the longer cold-build allowance.",
     "cases": {
+      "vec_head_mmu_v128": {
+        "seconds": 18.63,
+        "peak_rss_bytes": 170926080
+      },
+      "vec_head_mmu_v256": {
+        "seconds": 27.05,
+        "peak_rss_bytes": 172331008
+      },
+      "vec_head_mmu_v512": {
+        "seconds": 81.46,
+        "peak_rss_bytes": 166817792
+      },
       "vec_head_mmu_zvvm_tile_stride_span_v256": {
-        "seconds": 90.26,
-        "peak_rss_bytes": 237617152
+        "seconds": 28.7,
+        "peak_rss_bytes": 171364352
       },
       "vec_head_mmu_zvvm_tile_v128": {
-        "seconds": 148.27,
-        "peak_rss_bytes": 398929920
+        "seconds": 20.04,
+        "peak_rss_bytes": 171319296
       },
       "vec_head_mmu_zvvm_tile_v256": {
-        "seconds": 183.79,
-        "peak_rss_bytes": 411930624
+        "seconds": 25.92,
+        "peak_rss_bytes": 170020864
       },
       "vec_matrix_bf16_pair": {
         "seconds": 37.2,
@@ -6935,32 +6950,48 @@
         "peak_rss_bytes": 607649792
       },
       "vec_matrix_dual_exec_v128": {
-        "seconds": 45.34,
-        "peak_rss_bytes": 235859968
+        "seconds": 10.91,
+        "peak_rss_bytes": 169418752
       },
       "vec_matrix_dual_exec_v256": {
-        "seconds": 43.06,
-        "peak_rss_bytes": 238522368
+        "seconds": 10.27,
+        "peak_rss_bytes": 169484288
+      },
+      "vec_matrix_dual_exec_v512": {
+        "seconds": 13.85,
+        "peak_rss_bytes": 170373120
       },
       "vec_matrix_dual_unit_v128": {
-        "seconds": 73.04,
-        "peak_rss_bytes": 410468352
+        "seconds": 57.43,
+        "peak_rss_bytes": 408735744
       },
       "vec_matrix_dual_unit_v256": {
-        "seconds": 110.9,
-        "peak_rss_bytes": 590528512
+        "seconds": 84.1,
+        "peak_rss_bytes": 584863744
+      },
+      "vec_matrix_dual_unit_v512": {
+        "seconds": 123.61,
+        "peak_rss_bytes": 868323328
       },
       "vec_matrix_engine_off_v256": {
         "seconds": 181.98,
         "peak_rss_bytes": 590360576
       },
       "vec_matrix_exec_v128": {
-        "seconds": 45.31,
-        "peak_rss_bytes": 235282432
+        "seconds": 12.77,
+        "peak_rss_bytes": 170586112
       },
       "vec_matrix_exec_v256": {
-        "seconds": 30.97,
-        "peak_rss_bytes": 236683264
+        "seconds": 16.78,
+        "peak_rss_bytes": 171118592
+      },
+      "vec_matrix_exec_v512": {
+        "seconds": 29.68,
+        "peak_rss_bytes": 170491904
+      },
+      "vec_unit_memorder_v512": {
+        "seconds": 141.77,
+        "peak_rss_bytes": 869388288
       },
       "vec_unit_memorder_zvvm_tile_legacy_v128": {
         "seconds": 120.13,

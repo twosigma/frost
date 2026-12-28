@@ -96,6 +96,9 @@ enforces the same check, and each off-head task's CI reuse key includes both the
 production source and the projection checker. The projection includes the
 production port-4 arbiter and compares its request and retained grant between
 copies, alongside the off-head control and active read address.
+At VLEN 512 the copies share an arbitrary bit per ROB entry for a matrix
+destination spanning sixteen registers. When that bit is set, the high
+part of the off-head comparison checks register bit 4 alone.
 The target also checks that partial flushes pause completion and preserve older
 pending results, including a grant offered during the pause. A granted result
 may admit the next pending tag on the same edge; assertions preserve the old
@@ -612,12 +615,10 @@ the mode proof, the integer slot handoff, the four-lane pair queue and
 the snapshot cut. Each safety task has its cover in the job where the
 source supplies one for that configuration, except for the cut, which
 runs only `prove`.
-The exclusion replay retains the 16 assertions and requires six covers.
-The seventh cover in the 256-bit source, `c_matrix`, is present only when
-the matrix instruction class exists. Zvvm supports VLEN 128 and 256.
-The 512-bit CSR replay likewise has no matrix BF16 controller. Its
-thirteen assertions exclude the three matrix controller invariants. Its
-eight rolling and seven ordinary covers exclude the matrix report.
+The 512-bit exclusion replay checks all 16 assertions and seven covers,
+including `c_matrix`. The CSR replay includes the matrix BF16 controller.
+It checks 16 assertions, nine rolling covers and eight ordinary covers,
+including the matrix report.
 
 The hosted limits in `tests/run_vec_fp_v512.py` allow at least 2.42 times
 the measured container CPU seconds, in whole minutes. Each limit applies to both
@@ -5207,10 +5208,12 @@ agrees with the runner's backstop. The audit separately pins the nine local
 BF16 retirement and port tasks and checks their backstops. Of the BF16
 partitions, only those read the full CPU files staged for their targets. The
 local tasks of `vec_fp_roll_unit`, `vec_fp_roll_csr`, `vec_pair_walk` and
-the two BF16 pair orderings also read these files. The local tile covers
-and the head comparisons selected by name have separate checks. The ordered
-context comparisons and `vec_unit_prepare:arith_bmc` have separate local
-limits. CI runs all 18 frames of `vec_vmu_ctx:early_bmc`, `ctx_fast_bmc`
+the two BF16 pair orderings also read these files. The local tile covers,
+the local VLEN 512 tile decode and walk proofs, and the head comparisons
+selected by name have separate checks. The VLEN 512 tile decode with
+stride spans runs in CI. The ordered context comparisons and
+`vec_unit_prepare:arith_bmc` have separate local limits.
+CI runs all 18 frames of `vec_vmu_ctx:early_bmc`, `ctx_fast_bmc`
 and `err_fast_bmc` with ABC's `dc2` followed by `bmc3 -c`. The two
 forwarding witnesses for the free-grant and error cases use the same
 completion checks as their safety companions.
@@ -6837,5 +6840,8 @@ restriction excludes tile instructions. The induction also proves that the
 held instruction, decode entries and active walk stay on ordinary paths.
 
 `zvvm_tile_equiv` compares the controller with the tile coordinate model at
-VLEN 128 and 256, including stride spans. Use `tile_cover_redirects` and
+VLEN 128, 256 and 512, including stride spans. The regular selection
+includes the VLEN 512 stride decoder. At that width, run
+`tile_decode_v512_prove` and `tile_walk_v512_prove` separately for the
+other decoder and the walk. Use `tile_cover_redirects` and
 `tile_cover_run` for witnesses with the vector length bounded by VLMAX.

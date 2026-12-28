@@ -1481,14 +1481,13 @@ def test_matrix_projection(h, width):
     """The cuts check actual consumers and keep omitted options implicit."""
     plan = {"counts": [0] * 4, "ports": []}
     c = Case(h, width=width)
-    enabled = int(width != 512)
     assert {k: c.effective(EVERY)[k] for k in MATRIX_OPTIONS} == dict.fromkeys(
-        MATRIX_OPTIONS, enabled
+        MATRIX_OPTIONS, 1
     )
     assert not any("ZVVM" in flag for flag in c.flags(EVERY)[0])
     checks = mf.owner_checks(c, EVERY, plan)
-    assert checks["vec_head_mmu"] == {"ZvvmEnabled[0]": enabled}
-    assert checks["vec_engine"]["ZvvmEnabled"] == 7 * enabled
+    assert checks["vec_head_mmu"] == {"ZvvmEnabled[0]": 1}
+    assert checks["vec_engine"]["ZvvmEnabled"] == 7
     assert ("csr_file" in checks) == (h != 6)
     zero = Case(h, width=width, **dict.fromkeys(MATRIX_OPTIONS, 0))
     assert zero.effective(EVERY)["zvvm_state"] == 0
@@ -1496,15 +1495,11 @@ def test_matrix_projection(h, width):
     for key in MATRIX_OPTIONS:
         options = {**dict.fromkeys(MATRIX_OPTIONS, 0), key: 1}
         single = Case(h, width=width, **options)
-        if enabled:
-            assert single.effective(EVERY)["zvvm_state"] == 1
-            assert all(
-                f"{next(iter(macros))}={options[k]}" in single.flags(EVERY)[0]
-                for k, macros in MATRIX_OPTIONS.items()
-            )
-        else:
-            with pytest.raises(ValueError, match=key):
-                single.flags(EVERY)
+        assert single.effective(EVERY)["zvvm_state"] == 1
+        assert all(
+            f"{next(iter(macros))}={options[k]}" in single.flags(EVERY)[0]
+            for k, macros in MATRIX_OPTIONS.items()
+        )
 
 
 @pytest.mark.parametrize("h", [1, 8, 9])

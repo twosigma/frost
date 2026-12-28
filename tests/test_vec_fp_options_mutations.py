@@ -165,7 +165,7 @@ def stage_mutation(tmp_path: Path, bug: str, vlen: int, timeout: int) -> Path:
     mutation = (MUTATIONS_512 if vlen == 512 else MUTATIONS)[bug]
     proof = stage_proof(ROOT / f"formal/{mutation.proof}.sby", ROOT, tmp_path)
     if vlen == 512:
-        proof.write_text(script_512(mutation.proof, proof.read_text()))
+        proof.write_text(script_512(proof.read_text()))
     script, modes = re.subn(
         r"(?m)^(prove\w*): mode prove$",
         r"\1: mode bmc",

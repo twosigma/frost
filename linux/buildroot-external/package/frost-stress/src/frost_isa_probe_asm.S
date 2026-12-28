@@ -188,25 +188,27 @@ isa_probe_\name\()_insn:
     probe_tile vmttl, 0x16b57107, 0
     probe_tile vmtts, 0x16b57127, 1
 
+    /* v16 starts an aligned C group at every supported width. At
+     * VLEN 512 the group extends through v31. VL=1 writes v16 only. */
     .macro probe_mm name, word, value, type
     probe_begin \name
     li t0, \value
     vmv.v.x v2, t0
     vmv.v.x v4, t0
-    vmv.v.i v8, 0
+    vmv.v.i v16, 0
     li t0, \type
     li t1, 1
     vsetvl zero, t1, t0
     probe_op \name, \word
     vsetvli t0, zero, e32, m1, tu, mu
-    vse32.v v8, (a2)
+    vse32.v v16, (a2)
     probe_end \name
     .endm
 
-    probe_mm vwmmacc,   0xe6410457, 1, 16
-    probe_mm vqmmacc,   0xea410457, 1, 16
-    probe_mm v8wmmacc,  0xee410457, 1, 16
-    probe_mm vfwmmacc,  0x56411457, 0x3f803f80, 0x0600000000000010
+    probe_mm vwmmacc,   0xe6410857, 1, 16
+    probe_mm vqmmacc,   0xea410857, 1, 16
+    probe_mm v8wmmacc,  0xee410857, 1, 16
+    probe_mm vfwmmacc,  0x56411857, 0x3f803f80, 0x0600000000000010
     .option pop
 
 /* Zvdot4a8i (formerly `Zvqdotq`). The signed vdot4a.vv (earlier vqdot.vv)

@@ -1,9 +1,12 @@
 [tasks]
 tile_decode_v128_prove decode_prove dec_v128_s1
 tile_decode_v256_prove decode_prove dec_v256_s0
+tile_decode_v512_prove decode_prove dec_v512_s0
 tile_decode_v256_stride_prove decode_prove dec_v256_s1
+tile_decode_v512_stride_prove decode_prove dec_v512_s1
 tile_walk_v128_prove walk_prove walk_v128_s1
 tile_walk_v256_prove walk_prove walk_v256_s1
+tile_walk_v512_prove walk_prove walk_v512_s1
 tile_cover_redirects cover_redir cov_v256_m0
 tile_cover_run cover_run cov_v256_m1
 
@@ -20,6 +23,7 @@ cover_run: vcd_sim on
 decode_prove: timeout 600
 walk_v128_s1: timeout 1020
 walk_v256_s1: timeout 2760
+walk_v512_s1: timeout 5400
 cover_redir: timeout 1200
 cover_run: timeout 2220
 
@@ -33,9 +37,12 @@ cover_run: btor btormc
 walk_prove: read_verilog -formal initial_state.v
 dec_v128_s1: read_slang --single-unit --top zvvm_tile_decode_equiv -DSYNTHESIS -GVLEN=128 -GSTRIDE_SPAN=1 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
 dec_v256_s0: read_slang --single-unit --top zvvm_tile_decode_equiv -DSYNTHESIS -GVLEN=256 -GSTRIDE_SPAN=0 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
+dec_v512_s0: read_slang --single-unit --top zvvm_tile_decode_equiv -DSYNTHESIS -GVLEN=512 -GSTRIDE_SPAN=0 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
 dec_v256_s1: read_slang --single-unit --top zvvm_tile_decode_equiv -DSYNTHESIS -GVLEN=256 -GSTRIDE_SPAN=1 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
+dec_v512_s1: read_slang --single-unit --top zvvm_tile_decode_equiv -DSYNTHESIS -GVLEN=512 -GSTRIDE_SPAN=1 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
 walk_v128_s1: read_slang --single-unit --top zvvm_tile_walk_equiv -DSYNTHESIS -GVLEN=128 -GSTRIDE_SPAN=1 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
 walk_v256_s1: read_slang --single-unit --top zvvm_tile_walk_equiv -DSYNTHESIS -GVLEN=256 -GSTRIDE_SPAN=1 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
+walk_v512_s1: read_slang --single-unit --top zvvm_tile_walk_equiv -DSYNTHESIS -GVLEN=512 -GSTRIDE_SPAN=1 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
 cov_v256_m0: read_slang --single-unit --top zvvm_tile_cover -DSYNTHESIS -GVLEN=256 -GSTRIDE_SPAN=1 -GMODE=0 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
 cov_v256_m1: read_slang --single-unit --top zvvm_tile_equiv -DSYNTHESIS -GVLEN=256 -GSTRIDE_SPAN=1 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv zvvm_tile_equiv.sv
 decode_prove: hierarchy -top zvvm_tile_decode_equiv
