@@ -2341,7 +2341,9 @@ drains before the next instruction can use the executor. Fractional
 multiply reuses the packed multiply lanes. Carry, borrow and extension
 use the same beat size. A mask result accumulates a bit per element and
 writes once after the last beat. Extensions consume a fraction of a source
-register per beat. Only scalar insert retains its single-element sequence.
+register per beat. Integer scalar insert presents its low-element write
+two clocks after issue. FP scalar insert unboxes in PRE and presents its
+write three clocks after issue. Neither writes for an empty body.
 
 Integer and widening-sum reductions use a pipelined tree with two 64-bit lanes
 at VLEN 128 or four at VLEN 256 and 512. Packed mask logical forms from

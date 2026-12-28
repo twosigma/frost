@@ -5663,7 +5663,7 @@ two owners. Induction allows 600 seconds and cover allows 300 seconds.
 
 ## Vector and floating-point policy checks
 
-- `vec_scalar_insert_vstart` — Check both scalar inserts from acceptance to idle, including empty and restarted bodies.
+- `vec_scalar_insert_vstart` — Check both scalar inserts from acceptance through idle over 34 frames at VLEN 128. The integer port presents a write two cycles after acceptance, the FP port after three. The model uses only the scalar at issue, normalizes malformed narrow NaN boxes, checks the exact enabled bytes and prevents writes on empty or restarted bodies.
 - `vec_fp_ordered_more_xprop` — Check first WAIT_RESULT feedback after reset and accept, masked continuation, boundary, reset and replay.
 - `vec_int_mask_vstart` — Check fresh mask suffix state on iota, scan, ID, inactive starts, empty bodies and register crossings.
 - `restart_pkg` — Check insert restart classification and independent fetch and illegal overrides.
@@ -6556,6 +6556,10 @@ busy. The 24-frame `cover` asks for a launch into an empty queue and a
 return with more than one tag present. Induction took 48.629 CPU seconds.
 The two witnesses fired at steps 6 and 10 in 203.391 CPU seconds. They
 concern the executor interface and give no guarantee of an issue by the CPU.
+
+The full comparison also excludes scalar FP inserts. The frozen executor
+snapshots vector registers for them. The direct schedule has its own
+`vec_scalar_insert_vstart` transaction check.
 
 The full comparison still requires a matching reference schedule.
 An unmasked FP32 add can issue directly from the snapshot while the

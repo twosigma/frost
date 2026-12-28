@@ -704,7 +704,16 @@ always_comb begin
         if (gold.lane_kind_q inside {1, 2}) assert (gold.dw != 0);
         if (gold.lane_kind_q == 2) assert (!gold.u_contexts.overlap_q[gold.context_q]);
       end
-      if (gst >= 4) begin
+      // Scalar inserts bypass the register snapshots and operand muxes.
+      if (gst != 1 && gold.scalar_move) begin
+        assert (gold.idx_q == 0 && gold.limit_q <= 1);
+        assert (gold.idx_done_q == (gold.limit_q == 0));
+        assert (gold.idx_done_q ? gst == 4 : (gst inside {12, 13}) && gold.write_q);
+        assert (!gold.flags_q && !dut.flags_q);
+        assert (gold.result_q == gold.scalar_element_q && dut.result_q == dut.scalar_element_q);
+        assert (gold.result_q == dut.result_q);
+      end
+      if (gst >= 4 && !gold.scalar_move) begin
         assert (gold.mask_q == dut.mask_q);
       end
       if (gst == 17) begin
@@ -714,10 +723,11 @@ always_comb begin
                 {dut.broadcast_byte_q, dut.broadcast_limit_q, dut.broadcast_live_q,
                  dut.broadcast_last_q, dut.broadcast_pattern_q});
       end
-      if (gst inside {5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
+      if (!gold.scalar_move && (gst inside {5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}))
         assert (gold.source_idx_q == dut.source_idx_q);
-      if (gst inside {8, 9, 10, 11, 12, 13, 15}) assert (gold.regs_q == dut.regs_q);
-      if (gst inside {9, 10, 11, 12}) begin
+      if (!gold.scalar_move && (gst inside {8, 9, 10, 11, 12, 13, 15}))
+        assert (gold.regs_q == dut.regs_q);
+      if (!gold.scalar_move && (gst inside {9, 10, 11, 12})) begin
         assert ({gold.a_q, gold.b_q, gold.c_q, gold.active_q, gold.flags_q} ==
                 {dut.a_q, dut.b_q, dut.c_q, dut.active_q, dut.flags_q});
       end

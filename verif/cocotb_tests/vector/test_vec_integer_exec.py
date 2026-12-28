@@ -1042,6 +1042,10 @@ async def integer_families(dut: Any) -> None:
                 start = rng.choice([0, 1, count - 1, count, count + 1])
             elif name == "mv_s_x":
                 start = rng.choice([0, 1, vl, vl + 1])
+                # Exercise the final write at every width. Without this,
+                # a seed can exercise only empty or restarted inserts.
+                if rm == 0:
+                    vl, start = vlmax, 0
             expected_sat = execute(
                 model,
                 name,
@@ -1080,6 +1084,15 @@ async def integer_families(dut: Any) -> None:
             dut.i_valid.value = 0
             got_sat = False
             for cycle in range(100000):
+                if name == "mv_s_x":
+                    # The first sample is PRE. Only an active insert
+                    # uses the following write slot and delays idle.
+                    insert = start == 0 and vl != 0
+                    assert bool(dut.aux_we.value) == (insert and cycle == 1)
+                    if dut.aux_we.value:
+                        assert int(dut.aux_waddr.value) == vd
+                        assert int(dut.aux_wbe.value) == (1 << (sew // 8)) - 1
+                    assert bool(dut.o_idle.value) == (cycle == 1 + int(insert))
                 got_sat |= bool(int(dut.o_sat.value))
                 assert not int(dut.o_unsupported.value), name
                 if int(dut.o_idle.value):

@@ -48,6 +48,12 @@
         "memory_source": "ci-50897768355",
         "seconds": 50.457,
         "source": "local-vector-packed-fixed"
+      },
+      {
+        "seconds": 104.465,
+        "source": "local-vector-scalar-insert",
+        "memory_peak_bytes": 656207872,
+        "memory_source": "local-vector-scalar-insert"
       }
     ],
     "seconds": 147.166995,

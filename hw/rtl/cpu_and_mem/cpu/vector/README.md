@@ -584,7 +584,23 @@ a restart.
 destination registers. Low destination beat bits select the source portion.
 Ascending reads consume the source before writing an overlapping high part
 of vd. Fully masked beats retain their write slot with zero byte enables.
-Only scalar insert still takes the single-element path.
+
+## Scalar insert
+
+`vmv.s.x` and `vfmv.s.f` write only element zero. Both capture the
+scalar, destination, SEW, `vl` and `vstart` at issue. They ignore the
+vector read ports. A zero length or nonzero start suppresses the write.
+The CPU traps a nonzero start before it can reach the executor.
+
+The integer executor registers a one-cycle write request at issue for an
+active scalar insert. It registers the low bytes and byte
+enables in PRE and presents its single write two clocks after issue. Its
+active PRE counts as integer work. Only division uses the iterative
+counter.
+The FP executor unboxes the scalar in PRE, reserves its port in FORMAT
+and writes three clocks after issue. The write counts as one useful FP
+beat. A suppressed FP insert completes through ADDRESS. Neither
+operation launches an arithmetic lane.
 
 The `vec_fixed_bench` application checks results and saturation with a
 scalar reference and reports cycles for each operation and element width.

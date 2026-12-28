@@ -37,8 +37,8 @@
 // four-lane vec_div_lane pool with a registered launch stage, 0-cycle
 // masked-element skip, and a shared writeback demux. Fixed-point operations,
 // carry/borrow and extensions stream 128 or 256 destination bits per cycle.
-// Mask carries commit together after the last read. Only scalar insert
-// retains the single-element schedule.
+// Mask carries commit together after the last read. Scalar insert writes
+// the low element directly from the scalar captured at issue.
 // Register-file read addresses, read data (two cycles via vec_engine's
 // registered VRF output) and write outputs are registered. Inactive bytes are
 // held.
@@ -91,20 +91,6 @@ module vec_int_exec #(
     PRE        = 6'd1,
     PRE_RD     = 6'd2,
     SNAP       = 6'd3,
-    ADDRESS    = 6'd4,
-    READ       = 6'd5,
-    READ2      = 6'd6,
-    CAPTURE    = 6'd7,
-    EXTRACT    = 6'd8,
-    INDEX      = 6'd9,
-    GREAD      = 6'd10,
-    GREAD2     = 6'd11,
-    GCAP       = 6'd12,
-    GEXTRACT   = 6'd13,
-    LAUNCH     = 6'd14,
-    FORMAT     = 6'd19,
-    WRITE      = 6'd20,
-    ADVANCE    = 6'd21,
     SLIDE_RUN  = 6'd22,
     GATHER_RUN = 6'd23,
     GM_LAUNCH  = 6'd24,
@@ -127,15 +113,18 @@ module vec_int_exec #(
   logic [31:0] insn_q;
   logic [1:0] sew_q, rm_q;
   logic [2:0] lmul_q;
-  logic [15:0] vl_q, vstart_q, idx_q, out_idx_q, limit_q;
-  // SNAP resets the cursor. Decide from the incoming cursor before that edge.
-  wire do_insert = idx_q == 0 && vl_q != 0;
+  logic [15:0] vl_q, vstart_q, out_idx_q;
+  // Even a restart inside a nonempty body must leave element zero alone.
+  // Record the full request on acceptance. Scalar moves spend one cycle
+  // in PRE. A held multiply or reduction can never repeat this pulse.
+  logic do_insert_q;
+  wire do_insert = do_insert_q;
   // At e8 and m8 a group can hold exactly VLEN elements.
   logic [MaskBits:0] vlmax_q;
   logic [63:0] scalar_q;
   logic [VLEN-1:0] mask0_q, mask1_q, mask2_q;
   logic [2:0][VLEN-1:0] regs_q;
-  logic [63:0] a_q, result_q;
+  logic [63:0] a_q;
   logic [3:0][4:0] raddr_q;
   logic we_q;
   logic [4:0] waddr_q;
@@ -668,6 +657,12 @@ module vec_int_exec #(
       ((state == GR_FEED) && (rd_beat_q == rd_last_q));
   assign o_finishing = (state == IDLE) && we_q;
   assign accept = i_valid && (STREAM_ISSUE || o_idle);
+  always_ff @(posedge i_clk) begin
+    if (i_rst) do_insert_q <= 1'b0;
+    else
+      do_insert_q <= accept && i_insn[14:12] == 6 && i_insn[31:26] == 6'h10 &&
+        i_vstart == 0 && i_vl != 0;
+  end
   // Announce every clock in which a product stream will sample the register
   // file one clock early (every beat refreshes old vd on port 2), yielding on
   // i_pair_yield when a paired FP instruction requests the read ports and
@@ -1658,9 +1653,6 @@ module vec_int_exec #(
     red_op = ex_q.red_op;
 
   end
-  logic mask_op_sel;
-  assign mask_op_sel = mask_logic || mask_scan || iota || id_op;
-
   vec_mul_lane u_mul (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -1839,11 +1831,46 @@ module vec_int_exec #(
   // beat, packed arithmetic beat, collected divide element or scalar insert.
   assign o_pmu_integer = (fx_pipe_q[2] && (|act_q)) || pmu_red_q || pmu_mask_q ||
       pmu_perm_q || pmu_div_q ||
-      state == ML_WRITE || state == LAUNCH;
-  assign o_pmu_iter = (state >= ADDRESS && state <= ADVANCE) ||
-      (state >= DIV_ADDR && state <= DIV_WRITE);
+      state == ML_WRITE || do_insert;
+  assign o_pmu_iter = (state >= DIV_ADDR && state <= DIV_WRITE);
 
-  assign o_idle = (state == IDLE) && !we_q;
+  // Decode the next idle cycle in parallel with the controller so the
+  // register file muxes see a single flop. Returning to IDLE with a
+  // pending write still owns the ports. Keep the controller's priority
+  // for an accepted replacement, an empty body and a final write.
+  logic idle_q, idle_after_step;
+  wire pipe_write = gm_valid_q[MulStages-1] || red_last_sr_q[0] ||
+      (fx_valid_q && (carry_mask ? fx_last_q : extend_op || (|fx_be_q)));
+  always_comb begin
+    case (state)
+      PRE: begin
+        if (grp_mul_op || reduce_op || fx_op || slide_op || gather_op || compress || divide_op)
+          idle_after_step = !body && !pipe_write;
+        else if (scalar_move) idle_after_step = !do_insert;
+        else idle_after_step = (mask_logic || mask_unit_op) && !body && !pipe_write;
+      end
+      SLIDE_RUN: idle_after_step = sl_done_q && !(sl_s1_v_q ? (|sl_s1_wbe_q) : pipe_write);
+      GATHER_RUN: idle_after_step = ga_done_q && !pipe_write;
+      COMP_RUN: idle_after_step = cp_ex_v_q && cp_last && !(|cp_next_be);
+      FX_WAIT: idle_after_step = fx_valid_q && fx_last_q && !pipe_write;
+      GM_WAIT: idle_after_step = final_read_q[MulStages+1] && !pipe_write;
+      GR_WAIT: idle_after_step = final_read_q[{1'b0, red_stages_q}+4'd1] && !pipe_write;
+      MS_WAIT:
+      idle_after_step = mask_valid && (ms_wb_beat_q == ms_last_beat_q) &&
+          !mask_scan && !(|ms_wb_byte_be);
+      DIV_SNAP: idle_after_step = div_snap_pending == '0 && div_g_q == div_last_g_q && !pipe_write;
+      DIV_WRITE: idle_after_step = div_g_q == div_last_g_q && !pipe_write;
+      // ML_WRITE always reserves its write slot, even on the last beat.
+      PRE_RD, SNAP, GM_LAUNCH, GR_FEED, FX_FEED, ML_WRITE, MS_FEED, DIV_ADDR, DIV_RD, DIV_RUN:
+      idle_after_step = 1'b0;
+      default: idle_after_step = !pipe_write;  // IDLE or controller recovery
+    endcase
+  end
+  always_ff @(posedge i_clk) begin
+    if (i_rst) idle_q <= 1'b1;
+    else idle_q <= !accept && idle_after_step;
+  end
+  assign o_idle = idle_q;
   assign o_we = we_q;
   assign o_waddr = waddr_q;
   assign o_wdata = wdata_q;
@@ -1883,8 +1910,7 @@ module vec_int_exec #(
     end else begin
       // Even an all-masked extension reserves the slot. The byte enables
       // suppress its write without changing busy or finishing.
-      we_q  <= gm_valid_q[MulStages-1] || red_last_sr_q[0] ||
-          (fx_valid_q && (carry_mask ? fx_last_q : extend_op || (|fx_be_q)));
+      we_q  <= pipe_write;
       o_sat <= fx_valid_q && (|(fx_sat & fx_be_q));
       if (accept) state <= PRE;
       else
@@ -1941,6 +1967,9 @@ module vec_int_exec #(
                 div_cap_v0_q <= 1'b1;
                 state <= offset_start ? DIV_ADDR : DIV_RD;
               end
+            end else if (scalar_move) begin
+              we_q  <= do_insert;
+              state <= IDLE;
             end else if ((mask_logic || mask_unit_op) && !body) begin
               state <= IDLE;
             end else begin
@@ -2009,7 +2038,7 @@ module vec_int_exec #(
           GR_FEED: if (rd_last) state <= GR_WAIT;
           GR_WAIT: if (final_read_q[{1'b0, red_stages_q}+4'd1]) state <= IDLE;
           PRE_RD: state <= SNAP;
-          SNAP: state <= mask_logic ? ML_WRITE : mask_unit_op ? MS_FEED : ADDRESS;
+          SNAP: state <= mask_logic ? ML_WRITE : MS_FEED;
           ML_WRITE: begin
             we_q <= 1'b1;
             if (ml_beat_q == ml_last_beat_q) state <= IDLE;
@@ -2024,19 +2053,6 @@ module vec_int_exec #(
               if (ms_wb_beat_q == ms_last_beat_q) state <= IDLE;
             end
           end
-          ADDRESS: state <= (idx_q >= limit_q) ? IDLE : READ;
-          READ: state <= READ2;
-          READ2: state <= CAPTURE;
-          CAPTURE: state <= EXTRACT;
-          EXTRACT: state <= INDEX;
-          INDEX: state <= LAUNCH;
-          LAUNCH: state <= FORMAT;
-          FORMAT: begin
-            we_q  <= 1'b1;
-            state <= WRITE;
-          end
-          WRITE: state <= ADVANCE;
-          ADVANCE: state <= ADDRESS;
           DIV_ADDR: state <= DIV_RD;
           DIV_RD: state <= DIV_SNAP;
           DIV_SNAP: begin
@@ -2098,6 +2114,11 @@ module vec_int_exec #(
       waddr_q <= perm_waddr_d;
       wbe_q   <= perm_wbe_d;
       wdata_q <= perm_wdata_d;
+    end else if (state == PRE && scalar_move) begin
+      // An insert writes only enabled low bytes. Keep the unused high bits.
+      waddr_q       <= vd;
+      wdata_q[63:0] <= scalar_q;
+      wbe_q         <= (Bytes'(1) << (4'd1 << sew_q)) - Bytes'(1);
     end
 
     if (accept) begin
@@ -2116,9 +2137,7 @@ module vec_int_exec #(
       end
       vl_q <= i_vl;
       vstart_q <= i_vstart;
-      idx_q <= i_vstart;
       out_idx_q <= 0;
-      limit_q <= i_vl;
       vlmax_q <= i_lmul[2] ? ((MaskBits+1)'(Bytes) >> (4'(i_sew) + (4'd8 - {1'b0,i_lmul}))) :
             (((MaskBits+1)'(Bytes) << i_lmul[1:0]) >> i_sew);
       raddr_q[0] <= i_insn[24:20];
@@ -2325,10 +2344,6 @@ module vec_int_exec #(
         mask1_q <= i_rdata[1];
         mask0_q <= i_rdata[3];
         if (mask_logic || mask_scan) regs_q[2] <= i_rdata[2];
-        if (scalar_move) begin
-          limit_q <= do_insert ? 16'd1 : 16'd0;
-          idx_q   <= 0;
-        end
       end
       ML_WRITE: begin
         waddr_q <= vd;
@@ -2349,14 +2364,6 @@ module vec_int_exec #(
           ms_wb_beat_q <= ms_wb_beat_q + 6'd1;
         end
       end
-      // Scalar insert is the only remaining single-element operation.
-      LAUNCH:  result_q <= cut(scalar_q, sew_q);
-      FORMAT: begin
-        waddr_q <= vd;
-        wdata_q <= {Lanes{replicate64(result_q, sew_q)}};
-        wbe_q   <= (Bytes'(1) << (4'd1 << sew_q)) - Bytes'(1);
-      end
-      ADVANCE: idx_q <= idx_q + 1;
       DIV_SNAP: begin
         if (div_cap_v0_q) mask0_q <= i_rdata[3];
         regs_q[0] <= i_rdata[0];
@@ -2421,18 +2428,23 @@ module vec_int_exec #(
   always @(posedge i_clk) begin
     if (i_rst) ie_reset_seen_q <= 1'b1;
     if (ie_reset_seen_q && !i_rst) begin
+      p_idle_decode : assert (idle_q == (state == IDLE && !we_q));
       // Every sample that a product stream at element 0 consumes was announced.
       if (ex_q.start == 0 && gm_read_q[1]) begin
         p_slot_covers_consume :
         assert (rd_slot_d2_q)
         else $error("vec_int_exec: consumed register file data without a read slot");
       end
-      assert (!(state == LAUNCH && !scalar_move))
-      else $error("vec_int_exec: non-insert reached LAUNCH");
-      assert (!(state == LAUNCH && mask_op_sel))
-      else $error("vec_int_exec: mask_op_sel reached LAUNCH");
-      assert (!(state == LAUNCH && (slide_op || gather_op || compress)))
-      else $error("vec_int_exec: slide/gather/compress reached LAUNCH");
+      p_insert_eligible :
+      assert (do_insert_q == (state == PRE && scalar_move && vstart_q == 0 && vl_q != 0));
+      if (state == PRE && scalar_move) begin
+        p_insert_write_slot :
+        assert (!(gm_valid_q[MulStages-1] || red_last_sr_q[0] || fx_valid_q))
+        else $error("vec_int_exec: scalar insert write collision");
+      end
+      if (state == SNAP)
+        assert (mask_logic || mask_unit_op)
+        else $error("vec_int_exec: unexpected mask snapshot");
       assert (!fx_valid_q || (state == FX_WAIT || state == FX_FEED))
       else $error("vec_int_exec: fixed-point return outside instruction");
       assert (!fx_valid_q || !(gm_valid_q[MulStages-1] || red_last_sr_q[0]))
@@ -2441,8 +2453,6 @@ module vec_int_exec #(
       else $error("vec_int_exec: missing fractional product");
       assert (!o_sat || (we_q && (|wbe_q)))
       else $error("vec_int_exec: saturation without active write");
-      assert (!(state == LAUNCH && divide_op))
-      else $error("vec_int_exec: divide_op reached LAUNCH");
       if (state == SLIDE_RUN)
         assert (slide_op)
         else $error("vec_int_exec: non-slide op in SLIDE_RUN");

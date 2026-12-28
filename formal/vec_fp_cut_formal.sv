@@ -136,7 +136,11 @@ module vec_fp_cut_formal #(
       else
         case (reference_state)
           0: ;
-          1, 2, 5, 6, 12: reference_state <= reference_state + 1;
+          1:
+          if (dut.insn_q[31:26] == 6'h10)
+            reference_state <= dut.idx_q == 0 && dut.vl_q != 0 ? 12 : 4;
+          else reference_state <= 2;
+          2, 5, 6, 12: reference_state <= reference_state + 1;
           3:
           reference_state <= dut.broadcast_q ? 17 :
               (dut.stream_q && dut.first_snapshot_q && dut.operands_ready &&
@@ -149,11 +153,13 @@ module vec_fp_cut_formal #(
             else if (dut.operands_ready) reference_state <= 15;
           end
           9: reference_state <= dut.stream_q ? 15 : 10;
-          10: reference_state <= dut.scalar_move || dut.merge_op || dut.slide_op ? 12 : 11;
+          10: reference_state <= dut.merge_op || dut.slide_op ? 12 : 11;
           11:
           if (dut.lane_valid && !dut.ordered_continue)
             reference_state <= dut.reduction_more ? (dut.group_end ? 4 : 8) : 12;
-          13: reference_state <= dut.reduce_op ? 0 : 14;
+          // Use the live decode, as for reductions. Fast admission can
+          // bypass PRE and use an already prepared decode.
+          13: reference_state <= dut.reduce_op || dut.scalar_move ? 0 : 14;
           14: reference_state <= 4;
           15:
           if (dut.redminmax_q ? (!(|dut.stream_active_q) || dut.mm_can_launch) :

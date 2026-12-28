@@ -64,6 +64,12 @@
         "memory_source": "local-integer-transaction",
         "seconds": 522.611228,
         "source": "local-integer-transaction"
+      },
+      {
+        "seconds": 475.584,
+        "source": "local-vector-scalar-insert",
+        "memory_peak_bytes": 743084032,
+        "memory_source": "local-vector-scalar-insert"
       }
     ],
     "seconds": 544.415952,

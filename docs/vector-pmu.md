@@ -13,10 +13,10 @@ uses the same numbers.
 | Code | Event | One count |
 | --- | --- | --- |
 | 020 | VEC_ACTIVE_CYC | Non-idle arithmetic backend (including queue, push or issue), memory descriptor or busy VMU, active memory head, head check or off-head operation |
-| 021 | VEC_USEFUL_GRP_BEAT | Valid group E2 with a nonempty active mask. Also covers the disjoint non-product integer paths, one active reduction input beat (up to 256 bits; 128 bits at VLEN 128), 64-bit mask logic write, active 64-bit mask-unit beat (prefix scans, `viota.m`, `vid.v`), active full-`VLEN` slide or scalar-gather beat, active pipelined vector-gather or `vcompress.vm` element, active packed fixed-point, carry, borrow or extension beat, collected integer divide element, or scalar insert |
+| 021 | VEC_USEFUL_GRP_BEAT | Valid group E2 with a nonempty active mask. Also covers the disjoint non-product integer paths, one active reduction input beat (up to 256 bits; 128 bits at VLEN 128), 64-bit mask logic write, active 64-bit mask-unit beat (prefix scans, `viota.m`, `vid.v`), active full-`VLEN` slide or scalar-gather beat, active pipelined vector-gather or `vcompress.vm` element, active packed fixed-point, carry, borrow or extension beat, collected integer divide element, or active integer scalar insert in PRE |
 | 022 | VEC_USEFUL_MUL_BEAT | First product stage with any active element, including packed dots and widening products |
 | 023 | VEC_USEFUL_DOT4_BEAT | Subset of 022 with a packed dot tag and an active e32 accumulator |
-| 024 | VEC_USEFUL_FP_BEAT | Active stream return, active serial launch, active ordered feedback launch, addition in the sum unit, active min/max reduction stream beat, or granted register broadcast. Simultaneous ones count once |
+| 024 | VEC_USEFUL_FP_BEAT | Active stream return, active serial launch, FP scalar insert write, active ordered feedback launch, addition in the sum unit, active min/max reduction stream beat, or granted register broadcast. Simultaneous ones count once |
 | 025 | VEC_USEFUL_CRYPTO_BEAT | Active first-stage beat for carry-less multiply, AES, GHASH or SHA-2 |
 | 026 | VEC_USEFUL_VMU_LD_BEAT | Enabled VMU write to the VRF with at least one byte enabled |
 | 027 | VEC_USEFUL_VMU_ST_BEAT | Accepted coherent store sector at the line client, regardless of response time |
@@ -25,7 +25,7 @@ uses the same numbers.
 | 02a | VEC_STALL_W0_PORT_CONFLICT | Stalled queue with a different class occupying the engine, a compare blocking a group, a non-group issue interlock, or a denied port 4 request (even without a queued instruction) |
 | 02b | VEC_STALL_MEM_HAZARD_DESC | Stalled queue with a VMU register conflict or an older waiting descriptor without a group bypass |
 | 02c | VEC_STALL_MEM_STARVE_VMU | Outstanding load sector without a writeback candidate, head waiting for span admission, or page 0/1 walk request or wait |
-| 02d | VEC_STALL_EXEC_REFILL_ITER | Streaming FP address/read/capture/extract, scalar insert sequence (ADDRESS through ADVANCE), integer divide pool (DIV_ADDR through DIV_WRITE), or head memory HM_RUN state |
+| 02d | VEC_STALL_EXEC_REFILL_ITER | Streaming FP address/read/capture/extract, integer divide pool (DIV_ADDR through DIV_WRITE), or head memory HM_RUN state |
 | 02e | VEC_VRF_W0_W1_CONCURRENT | Both VRF write strobes on the same edge |
 | 02f | VEC_VS_CFG_OR_TRAP_EVENT | Configuration commit, explicit vstart write, VS Off to Initial or transition into Dirty, or M/S illegal instruction trap with OP-V, OP-VE or vector memory encoding in tval |
 

@@ -2755,6 +2755,24 @@ jobs:
               or test_formal[tomasulo_wbuf_wbuf_cover]
               or test_formal[tomasulo_wbuf_wbuf_cover_
               or test_lq_port1_amo_mutations
+          - shard: Core and vector serial 7
+            memory_index: 73
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[load_queue_bmc_age_order]
+              or test_formal[load_queue_cover_probe_launch]
+              or test_formal[store_wbuf_bmc]
+              or test_formal[tomasulo_wrapper_fp_repair_bmc_depth6]
+              or test_formal[vec_crypto_bypass_v256_cover]
+              or test_formal[zvkt_exec_int512_
+              or test_formal[vec_head_mmu_index_cover]
+              or test_formal[vec_head_mmu_index_fault_e2_bmc]
+              or test_formal[vec_head_mmu_run_hold_cover]
+              or test_formal[vec_head_mmu_uncached_irq_bmc]
+              or test_formal[vec_fp_stream_
+              or test_formal[vec_head_mmu_uncached_fault_bmc]
           - shard: Coherence L1D serial 5
             memory_index: 38
             workers: 2
@@ -2863,24 +2881,6 @@ jobs:
               or test_formal[vec_unit_prepare_admit_shape_prove]
               or test_formal[vec_unit_prepare_store_walk_cover]
               or test_formal[vec_head_mmu_uncached_cover]
-          - shard: Core and vector serial 7
-            memory_index: 73
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[load_queue_bmc_age_order]
-              or test_formal[load_queue_cover_probe_launch]
-              or test_formal[store_wbuf_bmc]
-              or test_formal[tomasulo_wrapper_fp_repair_bmc_depth6]
-              or test_formal[vec_crypto_bypass_v256_cover]
-              or test_formal[zvkt_exec_int512_cover]
-              or test_formal[vec_head_mmu_index_cover]
-              or test_formal[vec_head_mmu_index_fault_e2_bmc]
-              or test_formal[vec_head_mmu_run_hold_cover]
-              or test_formal[vec_head_mmu_uncached_irq_bmc]
-              or test_formal[vec_fp_stream_
-              or test_formal[vec_head_mmu_uncached_fault_bmc]
           - shard: Scheduling and commit 2
             memory_index: 27
             workers: 2
@@ -3238,6 +3238,16 @@ jobs:
               or test_formal[coherent_hart_cache_production_bmc_bits2]
               or test_formal[coherent_local_atomic_amo_cover]
               or test_formal[vec_vmu_ctx_ctx_fast_cover]
+          - shard: Coherence L1D serial 9
+            memory_index: 42
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: >-
+              test_formal[coherence_l1d_coh_l1d_cover]
+              or test_formal[coherence_l1d_coh_l1d_stream_free_store_acq_bmc]
+              or test_formal[coherence_l1d_coh_l1d_multi_store_bmc]
+              or test_formal[coherence_l1d_grant_line_owned_prove]
           - shard: Vector and floating-point 4
             memory_index: 32
             workers: 2
@@ -3279,18 +3289,8 @@ jobs:
               or test_formal[vec_vtype_
               or test_formal[vmu_
               or test_formal[zkt_
-              or (test_formal[zvkt_ and not test_formal[zvkt_exec_int512_cover]
+              or (test_formal[zvkt_ and not test_formal[zvkt_exec_int512_
               and not test_formal[zvkt_group_)
-          - shard: Coherence L1D serial 9
-            memory_index: 42
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: >-
-              test_formal[coherence_l1d_coh_l1d_cover]
-              or test_formal[coherence_l1d_coh_l1d_stream_free_store_acq_bmc]
-              or test_formal[coherence_l1d_coh_l1d_multi_store_bmc]
-              or test_formal[coherence_l1d_grant_line_owned_prove]
           - shard: Load and store queues serial 2
             memory_index: 77
             workers: 1

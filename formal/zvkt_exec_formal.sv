@@ -383,6 +383,10 @@ module zvkt_exec_formal #(
     always_comb begin
       if (started && !rst) begin
         assert (gen_copy[0].gen_int.dut.state == gen_copy[1].gen_int.dut.state);
+        // Equal idle bits alone would let both copies accept in a busy
+        // state during induction. Prove each registered decode as well.
+        assert (idle[0] == (gen_copy[0].gen_int.dut.state == 0 && !we[0]));
+        assert (idle[1] == (gen_copy[1].gen_int.dut.state == 0 && !we[1]));
         if (!issued)
           assert (gen_copy[0].gen_int.dut.state == 0 && gen_copy[1].gen_int.dut.state == 0);
         assert (gen_copy[0].gen_int.dut.mul_lane_ovalid == gen_copy[1].gen_int.dut.mul_lane_ovalid);
@@ -461,7 +465,8 @@ module zvkt_exec_formal #(
         assert (gen_copy[0].gen_int.dut.final_read_q == gen_copy[1].gen_int.dut.final_read_q);
         assert (!gen_copy[0].gen_int.dut.red_read_q && !gen_copy[1].gen_int.dut.red_read_q);
         assert (!gen_copy[0].gen_int.dut.red_last_sr_q && !gen_copy[1].gen_int.dut.red_last_sr_q);
-        assert (gen_copy[0].gen_int.dut.state <= 25 ||
+        assert (gen_copy[0].gen_int.dut.state <= 3 ||
+            gen_copy[0].gen_int.dut.state inside {[22:25]} ||
             gen_copy[0].gen_int.dut.state inside {29, 37, 38});
         if (gen_copy[0].gen_int.dut.state == 5'd22)
           assert (gen_copy[0].gen_int.dut.slide_op);
@@ -469,14 +474,15 @@ module zvkt_exec_formal #(
           assert (gen_copy[0].gen_int.dut.gather_op);
         if (gen_copy[0].gen_int.dut.state inside {5'd24, 5'd25})
           assert (gen_copy[0].gen_int.dut.grp_mul_op);
-        if (gen_copy[0].gen_int.dut.state == 29)
+        // Inserts leave PRE directly. Of the covered instructions only
+        // mask logic enters PRE_RD, SNAP or the mask write state.
+        if (gen_copy[0].gen_int.dut.state inside {2, 3, 29})
           assert (gen_copy[0].gen_int.dut.mask_logic);
         if (issued) begin
           assert (gen_copy[0].gen_int.dut.insn_q == gen_copy[1].gen_int.dut.insn_q);
           assert (gen_copy[0].gen_int.dut.sew_q == gen_copy[1].gen_int.dut.sew_q);
           assert (gen_copy[0].gen_int.dut.vl_q == gen_copy[1].gen_int.dut.vl_q);
-          assert (gen_copy[0].gen_int.dut.idx_q == gen_copy[1].gen_int.dut.idx_q);
-          assert (gen_copy[0].gen_int.dut.limit_q == gen_copy[1].gen_int.dut.limit_q);
+          assert (gen_copy[0].gen_int.dut.do_insert == gen_copy[1].gen_int.dut.do_insert);
           assert (gen_copy[0].gen_int.dut.insn_q == running_insn);
           assert (
               (gen_copy[0].gen_int.dut.fx_op == (carry_data || extend_data))

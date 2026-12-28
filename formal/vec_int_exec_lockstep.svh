@@ -27,7 +27,10 @@
 //   Divider results, mask, replicated data and nonzero element byte
 //   enables are symbolic. This does not prove arithmetic, selection of
 //   enabled bytes, equality of write streams or eventual completion.
-// - Outside packed arithmetic, divide, reduction, mask, permute and group
+// - A scalar insert writes in the first cycle after PRE. Compare the enabled
+//   bytes then and again against the serial write. Check idle and finishing
+//   against this schedule even when vstart suppresses the write.
+// - Outside scalar insert, packed arithmetic, divide, reduction, mask, permute and group
 //   multiply, and for empty reductions, proves exact cycle-by-cycle
 //   equality of all 10 u_int_exec outputs (o_idle, o_stream_ready,
 //   o_final_read, o_finishing, o_sat, o_we every cycle; o_raddr whenever
@@ -1355,6 +1358,9 @@ wire int_ml_eq = (gold.state == 5'd29) && (dut.state == 6'd29);
 // 3. Leaf pipeline valid vectors (generate-scoped for u_red and gen_mul)
 // ---------------------------------------------------------------------------
 wire [4:0] ist = gold.state;
+wire insert_txn = gold.scalar_move && ist >= 5'd2 && ist <= 5'd21;
+wire insert_live = gold.vstart_q == 0 && gold.vl_q != 0;
+wire [Bytes-1:0] insert_be = (Bytes'(1) << (4'd1 << gold.sew_q)) - Bytes'(1);
 wire [6:0] g_mul_v = {
   gold.u_mul.o_valid,
   gold.u_mul.s2_valid,
@@ -1911,10 +1917,26 @@ always_comb begin
       // ---------------------------------------------------------------------
       assert (!red_dut_wrote_q);
       assert (ist <= 5'd21 || ist == 5'd29);
-      assert (dut.state == {1'b0, ist});
-      assert ({gold.we_q, gold.o_sat, gold.gm_read_q, gold.red_read_q,
+      if (insert_txn) begin
+        assert (dut.state == 0 && !gold.o_sat && dut.scalar_move);
+        assert (dut.o_we == (ist == 2 && insert_live));
+        assert (dut.o_finishing == dut.o_we && dut.o_idle == !dut.o_we);
+        assert (!dut.o_stream_ready && !dut.o_final_read);
+        assert (gold.o_we == (ist == 20));
+        // No new issue before both sides are idle. The new output stays
+        // registered throughout the reference instruction.
+        if (insert_live) begin
+          assert (dut.waddr_q == gold.vd && dut.wbe_q == insert_be);
+          for (int b = 0; b < 8; b++)
+          if (insert_be[b]) assert (dut.wdata_q[8*b+:8] == gold.scalar_q[8*b+:8]);
+        end
+      end else begin
+        assert (dut.state == {1'b0, ist});
+        assert (gold.we_q == dut.we_q);
+      end
+      assert ({gold.o_sat, gold.gm_read_q, gold.red_read_q,
                gold.gm_valid_q, gold.red_last_sr_q, gold.final_read_q} ==
-              {dut.we_q, dut.o_sat, dut.gm_read_q, dut.red_read_q,
+              {dut.o_sat, dut.gm_read_q, dut.red_read_q,
                dut.gm_valid_q, dut.red_last_sr_q, dut.final_read_q});
       assert (gold.gm_read_q == 2'd0 && gold.gm_valid_q == 7'd0);
       assert (gold.red_read_q == 2'd0 && gold.red_last_sr_q == 6'd0);
@@ -1929,10 +1951,11 @@ always_comb begin
       assert (!dut.div_launch_valid_q && dut.div_lane_busy_q == 4'd0 &&
               dut.div_lane_done_q == 4'd0);
 
-      // Executor boundary output lockstep (all 10 outputs identical outside
-      // red_pre_launch / mul_pre_launch, where o_final_read may legitimately differ).
-      assert ({gold.o_idle, gold.o_stream_ready, gold.o_finishing, gold.o_sat, gold.o_we} ==
-              {dut.o_idle, dut.o_stream_ready, dut.o_finishing, dut.o_sat, dut.o_we});
+      // Scalar inserts finish earlier. Their held result still has to
+      // match the serial reference on its original write cycle below.
+      if (!insert_txn)
+        assert ({gold.o_idle, gold.o_stream_ready, gold.o_finishing, gold.o_sat, gold.o_we} ==
+                {dut.o_idle, dut.o_stream_ready, dut.o_finishing, dut.o_sat, dut.o_we});
       if (!red_pre_launch && !mul_pre_launch) assert (gold.o_final_read == dut.o_final_read);
       if (!gold.o_idle) assert (gold.o_raddr == dut.o_raddr);
       if (gold.we_q) begin
@@ -1964,16 +1987,19 @@ always_comb begin
                     (((IntMaskBits + 1)'(Bytes) << gold.lmul_q[1:0]) >> gold.sew_q)) &&
                 16'(gold.vlmax_q) <= (16'(VLEN) >> gold.sew_q) && gold.vl_q <= 16'(gold.vlmax_q));
         assert ({gold.insn_q, gold.sew_q, gold.lmul_q, gold.rm_q, gold.vl_q, gold.vstart_q,
-                 gold.idx_q, gold.out_idx_q, gold.limit_q, gold.vlmax_q, gold.scalar_q,
+                 gold.out_idx_q, gold.vlmax_q, gold.scalar_q,
                  gold.raddr_q} ==
                 {dut.insn_q, dut.sew_q, dut.lmul_q, dut.rm_q, dut.vl_q, dut.vstart_q,
-                 dut.idx_q, dut.out_idx_q, dut.limit_q, dut.vlmax_q, dut.scalar_q,
+                 dut.out_idx_q, dut.vlmax_q, dut.scalar_q,
                  dut.raddr_q});
+        if (!insert_txn || ist < 4)
+          assert (gold.idx_q == gold.vstart_q && gold.limit_q == gold.vl_q);
         if (ist == 5'd1) begin
           assert (dut.byp_valid_q[1:0] == 2'b00);
           assert (!int_stream_seen && gold.rd_first_q && gold.rd_beat_q == 0);
           assert ({gold.rd_first_q, gold.rd_beat_q} == {dut.rd_first_q, dut.rd_beat_q});
           if (gold.scalar_move) begin
+            assert (dut.do_insert == insert_live);
             assert (gold.raddr_q[0] == gold.vs2 && gold.raddr_q[1] == gold.vs1);
             assert (gold.raddr_q[2] == gold.vd && gold.raddr_q[3] == 0);
           end
@@ -2075,16 +2101,17 @@ always_comb begin
                   {dut.mask0_q, dut.mask1_q, dut.mask2_q, dut.regs_q[2]});
         end
 
-        // Scalar insert only visits element zero. Its result is
-        // replicated, but only the low element can be enabled.
+        // Only the reference visits the single-element loop.
         if (ist >= 4 && ist <= 21) begin
-          assert (gold.scalar_move && gold.limit_q <= 1);
-          if (ist == 4)
-            assert (gold.idx_q <= 1);
-            else assert (gold.idx_q == 0);
+          assert (insert_txn && gold.limit_q == 16'(insert_live));
+          assert (gold.idx_q == 0 || (ist == 4 && gold.idx_q == 1));
           if (ist >= 9 && ist <= 19) assert (gold.active_q && !gold.sat_q);
           if (ist >= 14 && ist <= 19) assert (gold.write_element_q);
-          if (ist == 19) assert (gold.result_q == dut.result_q);
+          if (ist != 4) assert (insert_live);
+          if (ist == 19) begin
+            for (int b = 0; b < 8; b++)
+            if (insert_be[b]) assert (gold.result_q[8*b+:8] == gold.scalar_q[8*b+:8]);
+          end
         end
       end
 

@@ -4420,7 +4420,9 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself.
-The list contains 24 exceptions (12/7/5). Starting short aligned loads
+The list contains 23 exceptions (12/6/5). A shorter path for writing
+element zero from a scalar recovers `dot_f64_fma_n64` at VLEN 256.
+Starting short aligned loads
 in the allocation stage recovers `dot_f32_ord_n64` and `dot_f32_fma_n64`
 at VLEN 128 and `dot_i32_vwmacc_n64` at VLEN 256. Enabling early retired
 loads, single-span stride-8 word loads and faster VMU context turnaround
@@ -5143,7 +5145,9 @@ The `vec_integer_test_v128`, `vec_integer_test_v256` and
 permutation instruction forms without vector memory, reading register images
 through scalar moves, and reserved forms, one of them right behind a legal
 form so that dispatch judges it on its own registered legality. Each
-reserved form must trap at its own PC. The common `vmv.s.x` cases require a precise
+reserved form must trap at its own PC. The executor benches check the exact write cycle and byte
+enables for `vmv.s.x` and `vfmv.s.f`. They also check that an empty body
+or nonzero start produces no register write. The common `vmv.s.x` cases require a precise
 trap on any nonzero restart and check every destination word.
 `test_vector_reference.py` checks the expected images on Spike at all three
 lengths. At VLEN 128 it also flips one expected bit and requires the program
