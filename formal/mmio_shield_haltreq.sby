@@ -1,0 +1,53 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: aigsmt boolector
+cover: mode cover
+cover: depth 20
+timeout 90
+
+[engines]
+prove: abc pdr
+cover: smtbmc boolector
+
+[script]
+read -sv -D SYNTHESIS riscv_pkg.sv data_mem_request_router.sv trap_unit.sv
+read -formal -sv -noautowire mmio_shield_haltreq.sv
+hierarchy -top mmio_shield_haltreq
+script free_undefined.ys
+prep -flatten -top mmio_shield_haltreq
+check -assert
+select -assert-none t:$assume
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-count 7 t:$check r:FLAVOR=assert %i
+select -assert-count 1 t:$check r:FLAVOR=assert %i c:p_accept_only_shielded %i
+select -assert-count 1 t:$check r:FLAVOR=assert %i c:p_no_trap_while_launched %i
+select -assert-count 1 t:$check r:FLAVOR=assert %i c:p_no_trap_on_accept %i
+select -assert-count 1 t:$check r:FLAVOR=assert %i c:p_no_double_launch %i
+select -assert-count 1 t:$check r:FLAVOR=assert %i c:p_mmio_pulse_matches_physical %i
+select -assert-count 1 t:$check r:FLAVOR=assert %i c:p_ind_launched_shielded %i
+select -assert-count 1 t:$check r:FLAVOR=assert %i c:p_ind_launched_no_park %i
+select -assert-count 5 t:$check r:FLAVOR=cover %i
+select -assert-count 1 t:$check r:FLAVOR=cover %i c:c_haltreq_cancels_parked %i
+select -assert-count 1 t:$check r:FLAVOR=cover %i c:c_haltreq_deferred_mmio %i
+select -assert-count 1 t:$check r:FLAVOR=cover %i c:c_haltreq_deferred_pbmt_io %i
+select -assert-count 1 t:$check r:FLAVOR=cover %i c:c_timer_irq_deferred_mmio %i
+select -assert-count 1 t:$check r:FLAVOR=cover %i c:c_timer_irq_deferred_pbmt_io %i
+prove: chformal -cover -remove
+memory_map -keepdc
+opt -keepdc
+prove: techmap
+prove: opt -fast -keepdc
+setundef -anyseq
+opt_clean
+check -assert
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/data_mem_request_router.sv
+../hw/rtl/cpu_and_mem/cpu/control/trap_unit.sv
+mmio_shield_haltreq.sv
+free_undefined.ys
