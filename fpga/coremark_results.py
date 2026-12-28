@@ -41,7 +41,9 @@ class _Label:
 
 ENVIRONMENTS = {
     "bram": _Label("Bare metal, on-chip memory", "on bare metal with on-chip memory"),
-    "ddr": _Label("Bare metal, DDR", "on bare metal with DDR and the MMU off"),
+    "ddr": _Label(
+        "Bare metal, DDR with the MMU off", "on bare metal with DDR and the MMU off"
+    ),
     "sv39": _Label(
         "Bare metal, DDR with the MMU on", "on bare metal with DDR and the MMU on"
     ),
@@ -451,20 +453,15 @@ class Record:
             self.ddr_mhz, ddr_mhz, rel_tol=1e-6
         )
 
-    def ranked(self, *, summary: bool = False) -> list[Measurement]:
-        """Rank by unrounded score and variant, omitting untranslated DDR in the overview."""
+    def ranked(self) -> list[Measurement]:
+        """Rank the performance runs by unrounded score, then by variant."""
         return sorted(
-            (
-                m
-                for m in self.measurements
-                if m.dataset == "performance"
-                and not (summary and m.variant.startswith("ddr-"))
-            ),
+            (m for m in self.measurements if m.dataset == "performance"),
             key=lambda m: (-m.coremark_per_mhz, m.variant),
         )
 
     def table(self, *, summary: bool = False) -> str:
-        """Render the overview or both data sets, sorting before rounding."""
+        """Render the scores alone or both data sets, sorting before rounding."""
         self.check_complete()
         if summary:
             lines = [
@@ -477,7 +474,7 @@ class Record:
                 "| --- | --- | ---: | ---: |",
             ]
         scores = {(m.variant, m.dataset): m.coremark_per_mhz for m in self.measurements}
-        for row in self.ranked(summary=summary):
+        for row in self.ranked():
             variant = row.variant
             place, mode = variant.split("-", 1)
             label = f"{ENVIRONMENTS[place].table} | {MODES[mode].table}"
