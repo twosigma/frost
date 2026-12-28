@@ -262,10 +262,11 @@ coh_home_fast_cover: select -assert-count 840 t:$check r:FLAVOR=assert %i
 coh_home_fill_cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
 coh_home_fast_cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
 cmo_base: select -assert-count 4 t:$check r:FLAVOR=cover %i
-# Two more frozen-slot triples and the three headroom checks.
-unit: select -assert-count 107 t:$check r:FLAVOR=assert %i
+# Each frozen slot also excludes a pending reply.
+unit: select -assert-count 1 c:*p_wb_no_pending t:$check %i r:FLAVOR=assert %i
+unit: select -assert-count 108 t:$check r:FLAVOR=assert %i
 wb_cov: select -assert-count 7 t:$check r:FLAVOR=cover %i
-covers: select -assert-count 293 t:$check r:FLAVOR=assert %i
+covers: select -assert-count 294 t:$check r:FLAVOR=assert %i
 covers: select -assert-count 1 t:$check r:FLAVOR=cover %i
 pfcover: select -assert-count 6 t:$check r:FLAVOR=cover %i
 dispatch_covers: select -assert-count 2 t:$check r:FLAVOR=cover %i

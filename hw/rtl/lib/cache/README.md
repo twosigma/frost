@@ -1498,6 +1498,16 @@ pending cancellations becomes eligible for U on the following cycle. A fair
 arbiter holds each U presentation through acceptance. An ordinary PutM
 owns its control through WA. DMA reads collect dirty private data; DMA
 writes merge only their selected bytes after invalidation.
+
+A single register holds the most recent recall reply and a bit per
+writeback sector marks where it belongs. A matching reply is part of the
+image immediately and takes precedence over a simultaneous array return.
+The held image incorporates it on the next edge, including after a recall
+error stops new work. A later array return can replace only sectors still
+eligible for array data. The owner must finish recall and pass through
+`FillDetach` before memory can select the frozen slot. No pending reply
+remains for that slot, so memory reads the held image directly.
+
 An L2-resident DMA read with no dirty probe data returns the resident image
 without a data-array write. Fills and dirty replies reach the array before
 the home grants the read.
