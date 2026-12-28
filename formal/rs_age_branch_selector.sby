@@ -7,8 +7,11 @@
 #     FAST_VALID=1 selector against a textbook golden reference under exhaustive
 #     all-triples transitivity on i_ready_p0, proving P0/P1 one-hot equivalence,
 #     P0 valid exactness, and dut_p1_valid == |ref_r_p1_cand|.
+#     With B2B_PORT1=0, P1's ready rows are a subset of P0's. This case runs
+#     at depths 4, 8 and 16 with PRE_SPLIT=0. At depth 16, B2B_PORT1=1 runs
+#     both pre-split settings.
 #   sel_p1_*_prove: companion prefix-induction proof closing |ref_r_p1_cand| ==
-#     |dut_p1_oh| and dut_p1_idx encoding under the same exhaustive transitivity.
+#     |dut_p1_oh| and dut_p1_idx encoding in the same three depth-16 cases.
 #   cover: reachability of branch-first + entry-0-on-P1, oldest-beats-lowest,
 #     2-wide alloc ordering, and partial-flush ordering preservation.
 [tasks]
