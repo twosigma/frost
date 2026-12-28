@@ -595,12 +595,14 @@ pairs through a two-stage registered coarse-then-fine byte barrel shifter
 (descending order for slide-up, ascending order for slide-down, keeping
 overlapping `vd == vs2` groups hazard-free and preserving undisturbed elements
 via byte enables). Scalar gathers (`vrgather.vx`, `vrgather.vi`) fetch the
-indexed element once and broadcast one full `VLEN`-bit register per cycle;
-vector gathers (`vrgather.vv`, `vrgatherei16.vv`) pipeline index extraction
-with source gather reads at one element per cycle (using a snapshotted single
-`vs2` register at `LMUL <= 1`), with constant operand-independent latency across
-slides and gathers. A slide delivers its destination group to the mask
-lookup in the extract stage. A scalar gather initializes the same group
+indexed element once from port zero and broadcast one full `VLEN`-bit
+register per cycle. Vector gathers (`vrgather.vv`, `vrgatherei16.vv`)
+pipeline index extraction and source reads at one element per cycle.
+The short path uses a saved `vs2` register at `LMUL <= 1`. The longer
+path reads the indexed register. Each path formats its own repeated
+element before the mode selects the output word. Slides and gathers
+keep operand-independent latency. A slide delivers its destination
+group to the mask lookup in the extract stage. A scalar gather initializes the same group
 register before the first write and steps it at each nonfinal write slot,
 including a fully masked slot. Both operations use the registered index
 directly to select mask bytes.
