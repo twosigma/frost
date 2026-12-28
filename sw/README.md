@@ -602,11 +602,9 @@ cycle delta and the measured spacing between UART writes. The FreeRTOS
 demo checks successful queue sends, ordered data and exclusive UART
 ownership under contention.
 
-In the BRAM regressions, `coremark_pro_core` reaches the success marker
-in about 2,700,000 simulated cycles and `coremark_pro_nnet` in about
-2,400,000.
-
-The [simulation settings](../tests/README.md#environment-and-output) list
+The BRAM regressions run `coremark_pro_core` and `coremark_pro_nnet` to
+their success markers. The
+[simulation settings](../tests/README.md#environment-and-output) list
 CoreMark-PRO's cycle budget and progress tracing controls.
 
 ```bash
