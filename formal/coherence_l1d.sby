@@ -26,6 +26,7 @@ coh_l1d_multi_grant_ep1_store_bmc multi narrow control_multi multiparts multigra
 coh_l1d_multi_grant_ep2_bmc multi narrow control_multi multiparts multigrant grantmodified grant2 padded
 coh_l1d_multi_grant_ep3_bmc multi narrow control_multi multiparts multigrant grantmodified grant3 padded
 coh_l1d_multi_acquire_bmc multi narrow control control_multi multiparts multiacquire padded
+coh_l1d_multi_acquire_prove multi narrow padded epphase acqproof
 coh_l1d_multi_prefetch_bmc turnstream multi narrow control multiparts multipath_prefetch padded
 coh_l1d_multi_prefetch_cover turnstream multi narrow multipath_prefetch padded covermode prefetchcovers word_smt
 coh_l1d_multi_path_bmc multi narrow control control_multi multiparts multipath_hit padded
@@ -184,6 +185,8 @@ local: mode prove
 local: depth 80
 sector: depth 8
 owned: mode prove
+acqproof: mode prove
+acqproof: depth 8
 owned: depth 8
 pathslots: mode prove
 pathslots: depth 4
@@ -199,6 +202,7 @@ streamstorelimit: mode prove
 streamstorelimit: depth 3
 localschedule: depth 80
 ~covermode: timeout 1200
+acqproof: timeout 840
 # Measured locally at 1,105 s at depth 80; allow 3,600 s for slower CI runners.
 coh_l1d_local_control_bmc: timeout 4200
 streamsnap: timeout 1800
@@ -353,7 +357,7 @@ coh_l1d_multi_grant_ep1_store_bmc: timeout 16620
 coh_l1d_multi_grant_ep2_bmc: timeout 8940
 # The padded case measured 80.41 s including the runner; retain 2.2x margin.
 coh_l1d_multi_grant_ep3_bmc: timeout 240
-coh_l1d_multi_acquire_bmc: timeout 16080
+coh_l1d_multi_acquire_bmc: timeout 300
 multipath_prefetch: depth 34
 prefetchcovers: skip 4
 prefetchcovers: vcd_sim on
@@ -518,6 +522,7 @@ ownedprefetch: smtbmc boolector
 turncovers: smtbmc boolector
 owner: abc pdr
 owned: smtbmc boolector
+acqproof: smtbmc boolector
 pathslots: smtbmc boolector
 streamowned: smtbmc boolector
 streamsnap: smtbmc boolector
@@ -603,6 +608,7 @@ grantdata: read -formal -sv -D STORE_DATA_PROOF coherence_read_payload.sv cohere
 local: read -formal -sv -D LOCAL_ATOMIC_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 coh_l1d_local_owned_prove: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 overlapowned: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D WRITE_OVERLAP_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+acqproof: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D WRITE_OVERLAP_PROOF -D L1D_BOUNDARY_WITNESS -D L1D_ACQUIRE_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 pathslots: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D PATH_SLOTS_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 localscheduled: read -formal -sv -D LOCAL_ATOMIC_PROOF -D LOCAL_ATOMIC_COVER coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 answer: read -formal -sv -D READ_ANSWER_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
@@ -655,9 +661,10 @@ grantmodified: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:F
 grantmodified: chformal -assert2assume c:p_bounded_rd_store_match
 control: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
 control: chformal -assert2assume c:p_bounded_rd_store_match
-# Partition coh_l1d_multi_bmc into seven disjoint subsets with no assumptions
+# Partition the three-endpoint checks into disjoint groups with no assumptions
 # between them: 12 hold/local-atomic/endpoint-distinctness + 59 early unnamed
-# (71), 9 atomic, 19 store, 14 grant, 8 acquire/request, 37 path/read/shadow +
+# (71), 9 atomic, 19 store, 14 grant, 5 acquire/request plus 3 proved by induction,
+# 37 path/read/shadow +
 # 16 unnamed path checks (53), and the remaining 38 unnamed assertions in
 # coh_l1d_multi_bmc.
 multiparts: select -assert-count 212 t:$check r:FLAVOR=assert %i
@@ -692,9 +699,9 @@ grantcontrol: chformal -assert -remove c:p_grant_keeps_modified
 grantcontrol: select -assert-count 13 t:$check r:FLAVOR=assert %i
 grantmodified: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_keeps_modified %d
 grantmodified: select -assert-count 1 t:$check r:FLAVOR=assert %i
-multiacquire: select -assert-count 8 t:$check r:FLAVOR=assert %i c:p_acquire_index c:p_acquire_read_payload c:p_acquire_read_role c:p_acquire_ready_exact c:p_acquire_request_valid c:p_request_admission c:p_request_payload c:p_request_ready_payload %u %u %u %u %u %u %u %i
-multiacquire: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_acquire_index c:p_acquire_read_payload c:p_acquire_read_role c:p_acquire_ready_exact c:p_acquire_request_valid c:p_request_admission c:p_request_payload c:p_request_ready_payload %u %u %u %u %u %u %u %i %d
-multiacquire: select -assert-count 8 t:$check r:FLAVOR=assert %i
+multiacquire: select -assert-count 5 t:$check r:FLAVOR=assert %i c:p_acquire_index c:p_acquire_ready_exact c:p_acquire_request_valid c:p_request_admission c:p_request_ready_payload %u %u %u %u %i
+multiacquire: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_acquire_index c:p_acquire_ready_exact c:p_acquire_request_valid c:p_request_admission c:p_request_ready_payload %u %u %u %u %i %d
+multiacquire: select -assert-count 5 t:$check r:FLAVOR=assert %i
 prefetchcovers: select -assert-count 214 t:$check r:FLAVOR=assert %i
 multipath_prefetch: select -assert-count 11 t:$check r:FLAVOR=assert %i c:p_prefetch_acquire_guard c:p_prefetch_acquire_pool c:p_prefetch_fill_isolation c:p_prefetch_hint_conflict c:p_prefetch_lookup_isolation c:p_prefetch_not_record c:p_prefetch_owner_conflict c:p_bounded_lookup_in_window_q_exact c:p_bounded_prefetch_acquire_window c:p_bounded_prefetch_live c:p_stream_replace_report %u %u %u %u %u %u %u %u %u %u %i
 multipath_prefetch: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_prefetch_acquire_guard c:p_prefetch_acquire_pool c:p_prefetch_fill_isolation c:p_prefetch_hint_conflict c:p_prefetch_lookup_isolation c:p_prefetch_not_record c:p_prefetch_owner_conflict c:p_bounded_lookup_in_window_q_exact c:p_bounded_prefetch_acquire_window c:p_bounded_prefetch_live c:p_stream_replace_report %u %u %u %u %u %u %u %u %u %u %i %d
@@ -1065,6 +1072,20 @@ coh_l1d_local_owned_prove: select -assert-count 31 t:$check r:FLAVOR=assert %i
 overlapowned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_tail_token %u %u %u %u %u %u %u %u %u %u %u %u %u %d
 overlapowned: select -assert-count 1 c:p_tail_token t:$check %i r:FLAVOR=assert %i
 overlapowned: select -assert-count 32 t:$check r:FLAVOR=assert %i
+# Read endpoint phases for ownership, but keep just the controller's
+# environment. Each endpoint repeats the same initial reset.
+acqproof: select -assert-count 3 c:*gen_request* t:$check r:FLAVOR=assume %i %i
+acqproof: chformal -assume -remove c:*gen_request* t:$check r:FLAVOR=assume %i %i
+acqproof: select -assert-count 34 t:$check r:FLAVOR=assume %i
+acqproof: select -assert-count 1 c:p_formal_reset t:$check r:FLAVOR=assume %i %i
+# Prove the three request checks, the 32 ownership facts and the
+# additional register invariants together.
+# Keep the array, write pipe and endpoint transitions connected.
+acqproof: select -assert-count 3 t:$check r:FLAVOR=assert %i c:p_acquire_read_payload c:p_acquire_read_role c:p_request_payload %u %u %i
+acqproof: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_tail_token c:p_acquire_read_payload c:p_acquire_read_role c:p_request_payload c:p_acquire_kinds_legal c:p_acquire_lookahead %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %i %d
+acqproof: select -assert-count 2 t:$check r:FLAVOR=assert %i c:p_acquire_kinds_legal c:p_acquire_lookahead %u %i
+acqproof: select -assert-count 37 t:$check r:FLAVOR=assert %i
+acqproof: select -assert-count 3 t:$check r:FLAVOR=assert %i c:p_acquire_read_payload c:p_acquire_read_role c:p_request_payload %u %u %i
 # Prove p_bounded_path_slots and p_bounded_path_answer_once unboundedly over
 # arbitrary array behavior, assuming only the 31 lemmas proved by
 # coh_l1d_local_multi_owned_prove on the same multi/padded configuration.
