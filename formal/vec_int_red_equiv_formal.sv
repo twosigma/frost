@@ -1455,6 +1455,8 @@ module vec_int_red_equiv_formal #(
         assert (!dut.u_div.busy_q && !dut.u_div.o_valid);
         assert (!dut.mul_lane_valid && !dut.u_mask.i_valid && !dut.u_div.i_valid && !dut.o_sat);
         assert (!dut.fx_read && !dut.fx_valid_q && !(|dut.fx_pipe_q));
+        // The idle output has its own register, which must follow the state.
+        assert (dut.idle_q == (dut.state == 6'd0 && !dut.we_q));
         if (SIDE == 1) begin
           assert (int_age_q <= 2'd2);
           if (dut.state == 6'd1) assert (int_age_q == 2'd0);
