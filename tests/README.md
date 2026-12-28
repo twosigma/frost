@@ -5766,6 +5766,11 @@ special values, flags, all five rounding modes and mid-flight pipeline reset.
 square root against SoftFloat, changing inputs while busy, launching again at
 first readiness, resetting on the second return edge and checking a fresh
 result at the documented latency.
+Run `./scripts/frost.py cocotb vec_fdivsqrt_multi` to exercise the shared
+divider locally with mixed FP16, FP32 and FP64 operands. The run checks
+operation capture while busy, reset and restart, and compares the result,
+format, exception flags and return cycle with the directed and randomized
+references.
 
 The `vec_alloc_fault_test_v128/v256/v512` programs exercise vector allocation
 exceptions through the full core on BRAM or DDR. Sixteen cases cover integer,
