@@ -660,7 +660,7 @@
     "vec_matrix_dual_exec_v128": 46,
     "vec_matrix_dual_exec_v256": 44,
     "vec_matrix_dual_unit_v128": 171,
-    "vec_matrix_dual_unit_v256": 187,
+    "vec_matrix_dual_unit_v256": 203,
     "vec_matrix_engine_off_v256": 182,
     "vec_matrix_exec_v128": 46,
     "vec_matrix_exec_v256": 31,
@@ -678,7 +678,7 @@
     "vec_fp_roll_stall_v512": 300,
     "vec_matrix_exec_v512": 30,
     "vec_matrix_dual_exec_v512": 14,
-    "vec_matrix_dual_unit_v512": 124
+    "vec_matrix_dual_unit_v512": 519
   },
   "hosted_parallel_measurements": {
     "run": 51719284497,
@@ -3963,7 +3963,7 @@
     "Unit Tests B": 7017,
     "Unit Tests C": 2551,
     "Unit Tests D": 2406,
-    "Unit Tests E": 3478,
+    "Unit Tests E": 3692,
     "Unit Tests F": 6660,
     "Unit Tests G": 2410,
     "Unit Tests H": 3595,
@@ -6962,16 +6962,16 @@
         "peak_rss_bytes": 170373120
       },
       "vec_matrix_dual_unit_v128": {
-        "seconds": 57.43,
-        "peak_rss_bytes": 408735744
+        "seconds": 133.5,
+        "peak_rss_bytes": 698060800
       },
       "vec_matrix_dual_unit_v256": {
-        "seconds": 84.1,
-        "peak_rss_bytes": 584863744
+        "seconds": 202.45,
+        "peak_rss_bytes": 1095335936
       },
       "vec_matrix_dual_unit_v512": {
-        "seconds": 123.61,
-        "peak_rss_bytes": 868323328
+        "seconds": 518.75,
+        "peak_rss_bytes": 1848012800
       },
       "vec_matrix_engine_off_v256": {
         "seconds": 181.98,

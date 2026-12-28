@@ -8834,7 +8834,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
 | Unit Tests C | 4 | 16 | 2,551 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 68 | 2,406 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
-| Unit Tests E | 4 | 48 | 3,478 | Includes `dmmu_pa56`, tile and matrix tests at all three widths |
+| Unit Tests E | 4 | 48 | 3,692 | Includes `dmmu_pa56`, tile and matrix tests at all three widths |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,410 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
 | Unit Tests H | 4 | 132 | 3,595 | Four VLEN 512 FP checks plus `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
@@ -10238,7 +10238,22 @@ and `vec_matrix_unit` configurations cover shared register ports, head
 legality, format capture and dependencies on the last accumulator register.
 The memory ordering case compares loads and stores around matrix issue
 with an in-order register and memory model. It also checks that a disjoint
-load can write its result while the matrix unit owns its operands.
+load can write its result while the matrix unit owns its operands. When
+tiles are enabled, with early loads enabled a transposed tile load
+overlaps BF16 execution and replaces source B at all three widths, a
+transposed store reads the final two accumulator registers after BF16
+execution, and a transposed tile load overlaps integer execution and
+replaces those final two accumulator registers at all three widths.
+With early loads enabled, both streams must have a load waiting to
+write a register reserved by the busy matrix engine. Both streams check
+for premature writes, compare flag values and pulse counts, require
+pending on each flag pulse and verify all 8 KiB of memory including the
+store at +0xd00. At VLEN 128 the load replacing the final pair was
+pending for the last busy cycle and requested data on the first idle
+cycle. A matrix product supplies the mask
+for the following stores. The test also checks linear `e8,m1` transfers
+and eight active positions in both masked `e8,m8` layouts, including
+element `VLEN-1`.
 The `vec_matrix_dual_unit_v128`, `_v256` and `_v512` handoff
 case checks all registers against a sequential model after mixed vector
 and matrix work. It exercises exact and inexact division, packed
