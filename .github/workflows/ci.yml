@@ -2340,6 +2340,50 @@ jobs:
               or test_formal[maintenance_
               or test_formal[store_link_
               or test_probe_launch_mutations
+          - shard: Vector and floating-point 3
+            memory_index: 31
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[vec_fp_due_
+              or test_formal[vec_fp_exclusive_
+              or test_formal[vec_fp_lane_dead_ff_equiv_widener_
+              or test_formal[vec_fp_mem_overlap_bmc]
+              or test_formal[vec_fp_mem_overlap_cover]
+              or test_formal[vec_fp_misc_
+              or test_formal[vec_ghash_
+              or test_formal[vec_head_mmu_bmc]
+              or test_formal[vec_head_mmu_cover]
+              or test_formal[vec_head_mmu_index_irq_
+              or test_formal[vec_head_mmu_index_lemma_prove]
+              or test_formal[vec_head_mmu_page_
+              or test_formal[vec_head_mmu_pm_
+              or test_formal[vec_head_mmu_reuse_inval_
+              or test_formal[vec_head_mmu_reuse_rules_prove]
+              or test_formal[vec_head_mmu_run_hold_prove]
+              or test_formal[vec_head_mmu_span_lemma_prove]
+              or test_formal[vec_head_mmu_uncached_bmc]
+              or test_formal[vec_head_mmu_uncached_seg_fault_bmc]
+              or test_formal[vec_head_mmu_uncached_seg_irq_bmc]
+              or test_formal[vec_head_pbmt_
+              or test_formal[vec_head_prepare_bounds_
+              or test_formal[vec_head_prepare_prepare_cover]
+              or test_formal[vec_i2f_
+              or test_formal[vec_int_exec_
+              or test_formal[vec_int_idle_
+              or test_formal[vec_int_mask_
+              or test_formal[vec_issue_
+              or test_formal[vec_lmul_
+              or test_formal[vec_mask_
+              or test_formal[vec_mul512_
+              or test_formal[vec_opve_
+              or test_vec_unit_arith_rejects_planted_bug[group_sources]
+              or test_vec_fp_options_mutations
+              or test_formal[vec_vrf_read_arbiter_port4_bmc_v512]
+              or test_formal[tomasulo_wrapper_cover_alu_
+              or test_formal[fp_forward_wake_slot2_program_cover]
+              or test_formal[vec_crypto_bypass_v256_nondest_cover]
           - shard: Core and vector serial 8
             memory_index: 74
             workers: 2
@@ -2643,50 +2687,6 @@ jobs:
               or test_formal[coherence_l1d_coh_l1d_zero_grants_bmc]
               or test_formal[coherence_l1d_coh_l1d_zero_lookahead_cover]
               or test_formal[coherence_l1d_coh_l1d_zero_progress_cover]
-          - shard: Vector and floating-point 3
-            memory_index: 31
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[vec_fp_due_
-              or test_formal[vec_fp_exclusive_
-              or test_formal[vec_fp_lane_dead_ff_equiv_widener_
-              or test_formal[vec_fp_mem_overlap_bmc]
-              or test_formal[vec_fp_mem_overlap_cover]
-              or test_formal[vec_fp_misc_
-              or test_formal[vec_ghash_
-              or test_formal[vec_head_mmu_bmc]
-              or test_formal[vec_head_mmu_cover]
-              or test_formal[vec_head_mmu_index_irq_
-              or test_formal[vec_head_mmu_index_lemma_prove]
-              or test_formal[vec_head_mmu_page_
-              or test_formal[vec_head_mmu_pm_
-              or test_formal[vec_head_mmu_reuse_inval_
-              or test_formal[vec_head_mmu_reuse_rules_prove]
-              or test_formal[vec_head_mmu_run_hold_prove]
-              or test_formal[vec_head_mmu_span_lemma_prove]
-              or test_formal[vec_head_mmu_uncached_bmc]
-              or test_formal[vec_head_mmu_uncached_seg_fault_bmc]
-              or test_formal[vec_head_mmu_uncached_seg_irq_bmc]
-              or test_formal[vec_head_pbmt_
-              or test_formal[vec_head_prepare_bounds_
-              or test_formal[vec_head_prepare_prepare_cover]
-              or test_formal[vec_i2f_
-              or test_formal[vec_int_exec_
-              or test_formal[vec_int_idle_
-              or test_formal[vec_int_mask_
-              or test_formal[vec_issue_
-              or test_formal[vec_lmul_
-              or test_formal[vec_mask_
-              or test_formal[vec_mul512_
-              or test_formal[vec_opve_
-              or test_vec_unit_arith_rejects_planted_bug[group_sources]
-              or test_vec_fp_options_mutations
-              or test_formal[vec_vrf_read_arbiter_port4_bmc_v512]
-              or test_formal[tomasulo_wrapper_cover_alu_
-              or test_formal[fp_forward_wake_slot2_program_cover]
-              or test_formal[vec_crypto_bypass_v256_nondest_cover]
           - shard: Coherence system 10
             memory_index: 21
             workers: 2

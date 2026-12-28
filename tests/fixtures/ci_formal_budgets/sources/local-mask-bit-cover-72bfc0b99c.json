@@ -1,0 +1,5 @@
+{
+  "local-mask-bit-cover-72bfc0b99c": {
+    "description": "Passing two-worker pytest wall durations (setup through teardown) in the pinned frost image at 72bfc0b99c. v512_cover ran concurrently in two workers (680.486 s and 697.987 s; max retained). v256_cover ran concurrently beside v512_cover (119.561 s). Isolated memory peaks are retained from ci-50897768355."
+  }
+}
