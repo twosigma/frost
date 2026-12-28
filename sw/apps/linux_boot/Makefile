@@ -18,8 +18,8 @@
 # (sw.mem, sw.txt) and a DDR image (sw_ddr.mem, sw_ddr.txt) for fpga/load_software.
 #
 # Stage 1a builds OpenSBI and userspace with Buildroot's downloaded toolchain.
-# Stage 1b fetches Debian's kernel and adds the matching FROST NIC module and
-# loader script to the initramfs; Debian's kernel lacks this driver.
+# Stage 1b fetches Debian's kernel and adds the matching FROST NIC and memory
+# error modules and their loader scripts to the initramfs.
 # Stage 2 repacks the images and DTB for FPGA_CPU_CLK_FREQ (timer and UART)
 # FROST_LINUX_BOARD and FROST_LINUX_MEM_SIZE. The loader cleans Stage 2 before each load while
 # reusing the Buildroot build and linux/debian-kernel cache.

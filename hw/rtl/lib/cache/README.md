@@ -2589,14 +2589,15 @@ requires every VALID low, so the bridge takes that reset as a second input
 (`frost`'s `i_ddr_axi_rst_n`, which X3 drives from the SmartConnect's
 CPU-side reset, the CPU clock's lock). It gates the held VALIDs off in the
 cycle the reset arrives and drops those beats, so none is presented after the
-interconnect restarts. The behavioral DDR model in simulation resets with
-the CPU, so there the CPU reset serves as both.
+interconnect restarts. The behavioral DDR model in simulation uses the
+fabric reset.
 
 Reset clears the model's outstanding transactions but preserves its memory
 contents, including the initial `sw_ddr.mem` image and completed writes.
 This also applies to the sparse storage selected by `FROST_WIDE_DDR_TEST`.
-Only TestRIG (`FROST_RVFI_DII`) skips image loading and clears memory on reset,
-so each instruction sequence starts with empty storage.
+Builds with `FROST_RVFI_DII` skip image loading and clear memory on reset,
+so each TestRIG instruction sequence starts with empty storage. The
+`axi_behavioral_memory_dii` unit test checks the same reset behavior.
 
 Size the dense array in whole lines with `DDR_MODEL_BYTES`. A positive
 non-power-of-two line count works. Out-of-storage reads return zero to
