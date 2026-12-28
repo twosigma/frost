@@ -156,10 +156,11 @@ The paired rows cover integer and FP dots, memory and strings, strided
 copies, integer sum and maximum, FP32 saxpy and FP64 axpy, FP32 GEMV and GEMM,
 softmax and layer normalization, popcount, AES, GHASH, GCM and SHA-256. They
 link the shared implementations from `vec_string`, `vec_dot_int`,
-`vec_dot_fp` and `vec_crypto`. The explicit m8 copy uses the shared LMUL-8
-64-bit-element `memcpy_m8_rvv` with an aligned 64-bit scalar tail (and an
-LMUL-8 byte-element loop fallback). Benchmark callbacks can handle
-the first byte locally and then call the shared bulk entries.
+`vec_dot_fp` and `vec_crypto`. The explicit m8 copy uses `memcpy_m8_rvv`, which
+shares the 256-to-319-byte copy sequence with `memcpy_rvv`. The sequence issues
+a 128-byte e8/m8 load and store before copying the aligned tail in 64-bit
+words. Unaligned tails use byte vectors. Benchmark callbacks can handle the
+first byte locally and then call the shared bulk entries.
 `vec_string_sweep` separately checks the shared string routines.
 
 Scalar C uses `-O2` with automatic vectorization and forced loop unrolling

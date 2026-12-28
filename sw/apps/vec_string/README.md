@@ -12,9 +12,15 @@ assembly symbols also perform those checks, preserving calls from assembly
 or C code that does not include the header. `memset_rvv` and backward
 overlapping `memmove_rvv` use e8/m8 vector loops. `memcpy_rvv` (and forward
 `memmove_rvv`) uses 64-bit word copies for naturally aligned 8-to-64-byte
-inputs, overlaps an e8/m8 vector bulk pass with a 128-byte scalar word tail
-for naturally aligned copies of at least 256 bytes, and uses the e8/m8 vector
-loop for unaligned inputs and all other sizes.
+inputs. Copies of 256 bytes or more reserve 128 bytes for the word tail and
+round the vector prefix down to a multiple of 64 bytes. A 128-byte prefix
+uses one e8/m8 strip before checking whether the tail can use 64-bit words.
+Larger aligned prefixes issue each e8/m8 load and store before advancing the
+pointers. After the aligned word tail, a remainder of one to seven bytes
+uses scalar byte copies. Longer remainders use the short word-copy loop
+(with any trailing 1 to 7 bytes handled by the byte-vector loop). The
+byte-vector loop handles other lengths and unaligned ranges that cannot use
+the fixed prefix.
 
 The length and search routines first align their input with byte reads, then
 probe eleven naturally aligned 64-bit words. Zbb byte masks locate the first

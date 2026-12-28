@@ -4452,6 +4452,11 @@ contracts and measurement boundaries. The program prints vector/scalar ratios;
 the real-program bench checks exact cycle counts after successful completion.
 Equality is not a win, and rounded ratios never decide the gate.
 
+`memcpy_m8_word_256` exercises the fixed-prefix path shared with the ordinary
+copy routine. Its vector side issues a 128-byte load and store before copying
+the aligned tail with scalar words. The scalar side uses a 64-bit word loop.
+The timed fence includes completion of both kinds of stores.
+
 The nine additional memcpy, memmove and memset probes at 16/32/64 bytes
 report measured results without a performance requirement. The three original
 early-exit workloads and all 24 admitted short-string workloads remain strict.
