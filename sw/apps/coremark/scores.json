@@ -1,5 +1,5 @@
 {
-  "commit": "7ca228a4d2e0f4c639560a38ea50c7cc9de711de",
+  "commit": "7619092d57f7a8695784371d7129eab5b6a2c8c9",
   "board": "x3",
   "vector": true,
   "cpu_mhz": 161.132812,
@@ -15,8 +15,8 @@
         "sw.txt": "7fbf432a3743fa3ce45b24ad6ec11f44987af4141bb82430571cb9c59f8e0e5c"
       },
       "iterations": 20000,
-      "ticks": 2888821417,
-      "seconds": 17.92820084961963,
+      "ticks": 2889690358,
+      "seconds": 17.933593550145453,
       "crc_valid": true,
       "crcs": [
         "e9f5",
@@ -25,7 +25,7 @@
         "8e3a"
       ],
       "final_crc": "382f",
-      "coremark_per_mhz": 6.923238619841622
+      "coremark_per_mhz": 6.921156775372402
     },
     {
       "variant": "bram-pgo",
@@ -37,8 +37,8 @@
         "sw.txt": "ab18e148856fa2549d6d69150c5c3153f9928cf6531167f4ea7c21119173dbca"
       },
       "iterations": 20000,
-      "ticks": 2916420095,
-      "seconds": 18.099479918466265,
+      "ticks": 2917040154,
+      "seconds": 18.10332804221154,
       "crc_valid": true,
       "crcs": [
         "18f2",
@@ -47,7 +47,7 @@
         "8d84"
       ],
       "final_crc": "d304",
-      "coremark_per_mhz": 6.857722601174163
+      "coremark_per_mhz": 6.856264893225737
     },
     {
       "variant": "bram-tuned",
@@ -59,8 +59,8 @@
         "sw.txt": "8f67cca0345202fece1ada466812c00381ca8d6c747a98fed8d2eb09149404a7"
       },
       "iterations": 20000,
-      "ticks": 3250605436,
-      "seconds": 20.1734544048049,
+      "ticks": 3227100856,
+      "seconds": 20.02758355635226,
       "crc_valid": true,
       "crcs": [
         "e9f5",
@@ -69,7 +69,7 @@
         "8e3a"
       ],
       "final_crc": "382f",
-      "coremark_per_mhz": 6.152699979672341
+      "coremark_per_mhz": 6.197513152653696
     },
     {
       "variant": "bram-tuned",
@@ -81,8 +81,8 @@
         "sw.txt": "aada0a3e2536a047376979eab50a75287d86b9f129f64a200baaf8c00dc8d9b4"
       },
       "iterations": 20000,
-      "ticks": 3259628046,
-      "seconds": 20.229449269463505,
+      "ticks": 3239417914,
+      "seconds": 20.10402396502582,
       "crc_valid": true,
       "crcs": [
         "18f2",
@@ -91,7 +91,7 @@
         "8d84"
       ],
       "final_crc": "d304",
-      "coremark_per_mhz": 6.1356693824446245
+      "coremark_per_mhz": 6.1739486941665405
     },
     {
       "variant": "bram-o3",
@@ -103,8 +103,8 @@
         "sw.txt": "43c7d73a2f2e33940791ae5196b5e676d0db6eb64535e6a32ed58a7242f91088"
       },
       "iterations": 20000,
-      "ticks": 3496645663,
-      "seconds": 21.70039496983395,
+      "ticks": 3446328011,
+      "seconds": 21.38812057099829,
       "crc_valid": true,
       "crcs": [
         "e9f5",
@@ -113,7 +113,7 @@
         "8e3a"
       ],
       "final_crc": "382f",
-      "coremark_per_mhz": 5.7197674364409865
+      "coremark_per_mhz": 5.8032781372417075
     },
     {
       "variant": "bram-o3",
@@ -125,8 +125,8 @@
         "sw.txt": "0f313c7b44dbec17de10edff6d0d5af0703ff13e394634a8ca73ec68c628ab1f"
       },
       "iterations": 20000,
-      "ticks": 3523493530,
-      "seconds": 21.86701446009643,
+      "ticks": 3471143844,
+      "seconds": 21.542129135064062,
       "crc_valid": true,
       "crcs": [
         "18f2",
@@ -135,7 +135,7 @@
         "8d84"
       ],
       "final_crc": "d304",
-      "coremark_per_mhz": 5.6761846814005645
+      "coremark_per_mhz": 5.7617894558218135
     },
     {
       "variant": "ddr-pgo",
@@ -148,8 +148,8 @@
         "sw_ddr.txt": "75879c3f7fbc0258709e0371bc9ce2ef4b2dd63ea3d703927dd21fb51451c788"
       },
       "iterations": 20000,
-      "ticks": 2826393580,
-      "seconds": 17.540769908490148,
+      "ticks": 2820523077,
+      "seconds": 17.504337210971034,
       "crc_valid": true,
       "crcs": [
         "e9f5",
@@ -158,7 +158,7 @@
         "8e3a"
       ],
       "final_crc": "382f",
-      "coremark_per_mhz": 7.076155331487838
+      "coremark_per_mhz": 7.090883305685501
     },
     {
       "variant": "ddr-pgo",
@@ -171,8 +171,8 @@
         "sw_ddr.txt": "297263e86443bb54103e77793e61e15cc3d0ea7a27d0bbb0808bca1236b9db41"
       },
       "iterations": 20000,
-      "ticks": 2871119097,
-      "seconds": 17.818339178490845,
+      "ticks": 2868222468,
+      "seconds": 17.800362523307793,
       "crc_valid": true,
       "crcs": [
         "18f2",
@@ -181,7 +181,7 @@
         "8d84"
       ],
       "final_crc": "d304",
-      "coremark_per_mhz": 6.965924896984516
+      "coremark_per_mhz": 6.972959811567865
     },
     {
       "variant": "ddr-tuned",
@@ -194,8 +194,8 @@
         "sw_ddr.txt": "145b83d67cd130f24b3d9b4fe8dd33a84c4ea510dadf662f28755f0a57605931"
       },
       "iterations": 20000,
-      "ticks": 3091209533,
-      "seconds": 19.18423376735956,
+      "ticks": 3066339061,
+      "seconds": 19.029886110347285,
       "crc_valid": true,
       "crcs": [
         "e9f5",
@@ -204,7 +204,7 @@
         "8e3a"
       ],
       "final_crc": "382f",
-      "coremark_per_mhz": 6.469959343257498
+      "coremark_per_mhz": 6.52243590879267
     },
     {
       "variant": "ddr-tuned",
@@ -217,8 +217,8 @@
         "sw_ddr.txt": "f9f2ba07dab72717da5e9af9f7952e66c40666b295d255c222443c4aa9800e8e"
       },
       "iterations": 20000,
-      "ticks": 3121900401,
-      "seconds": 19.3747031548112,
+      "ticks": 3101915094,
+      "seconds": 19.250673127953604,
       "crc_valid": true,
       "crcs": [
         "18f2",
@@ -227,7 +227,7 @@
         "8d84"
       ],
       "final_crc": "d304",
-      "coremark_per_mhz": 6.406354281383751
+      "coremark_per_mhz": 6.447629736444359
     },
     {
       "variant": "ddr-o3",
@@ -240,8 +240,8 @@
         "sw_ddr.txt": "fa6133d7e8a788ee11922f3bd974166ea187b382746721439d6cd2f1ee2e8e09"
       },
       "iterations": 20000,
-      "ticks": 3330977409,
-      "seconds": 20.672247741819337,
+      "ticks": 3279763391,
+      "seconds": 20.3544104412452,
       "crc_valid": true,
       "crcs": [
         "e9f5",
@@ -250,7 +250,7 @@
         "8e3a"
       ],
       "final_crc": "382f",
-      "coremark_per_mhz": 6.004243663124766
+      "coremark_per_mhz": 6.098000866428966
     },
     {
       "variant": "ddr-o3",
@@ -263,8 +263,8 @@
         "sw_ddr.txt": "eb24e4677e3b86076c387e2bbe3c67dda47d869d967fe94f36cbe1f1039d9280"
       },
       "iterations": 20000,
-      "ticks": 3352005615,
-      "seconds": 20.80275006309702,
+      "ticks": 3300903887,
+      "seconds": 20.485609641070496,
       "crc_valid": true,
       "crcs": [
         "18f2",
@@ -273,7 +273,7 @@
         "8d84"
       ],
       "final_crc": "d304",
-      "coremark_per_mhz": 5.966577117443164
+      "coremark_per_mhz": 6.0589464839513525
     },
     {
       "variant": "sv39-pgo",
@@ -286,8 +286,8 @@
         "sw_ddr.txt": "a9243420369bf2ab874cca4510f3ebb19fa0221e6e195aa6ce9df693cc749623"
       },
       "iterations": 20000,
-      "ticks": 3030816195,
-      "seconds": 18.80942905036623,
+      "ticks": 3026156491,
+      "seconds": 18.780510644846192,
       "crc_valid": true,
       "crcs": [
         "e9f5",
@@ -296,7 +296,7 @@
         "8e3a"
       ],
       "final_crc": "382f",
-      "coremark_per_mhz": 6.598882516529511
+      "coremark_per_mhz": 6.609043537398477
     },
     {
       "variant": "sv39-pgo",
@@ -309,8 +309,8 @@
         "sw_ddr.txt": "44a7be1f2f800236dc6cd1d9962053310ee8dde2cdfab8db919a0ebca91890d9"
       },
       "iterations": 20000,
-      "ticks": 3085450480,
-      "seconds": 19.14849273529714,
+      "ticks": 3085067727,
+      "seconds": 19.14611734697462,
       "crc_valid": true,
       "crcs": [
         "18f2",
@@ -319,7 +319,7 @@
         "8d84"
       ],
       "final_crc": "d304",
-      "coremark_per_mhz": 6.482035647514265
+      "coremark_per_mhz": 6.482839849823497
     },
     {
       "variant": "sv39-tuned",
@@ -332,8 +332,8 @@
         "sw_ddr.txt": "edb72e65b77425d90c811b8ef8f4f6a74f1c5bf6570a6b5ced7935b510b43150"
       },
       "iterations": 20000,
-      "ticks": 3240379239,
-      "seconds": 20.109990006256453,
+      "ticks": 3215980070,
+      "seconds": 19.95856728423507,
       "crc_valid": true,
       "crcs": [
         "e9f5",
@@ -342,7 +342,7 @@
         "8e3a"
       ],
       "final_crc": "382f",
-      "coremark_per_mhz": 6.172117065585236
+      "coremark_per_mhz": 6.218944012299181
     },
     {
       "variant": "sv39-tuned",
@@ -355,8 +355,8 @@
         "sw_ddr.txt": "dfb4f0fc378475c2c53ca9824b955744bac161a27c27680e6a04e5defcd1dee1"
       },
       "iterations": 20000,
-      "ticks": 3269806532,
-      "seconds": 20.292617570653455,
+      "ticks": 3246920832,
+      "seconds": 20.15058752900061,
       "crc_valid": true,
       "crcs": [
         "18f2",
@@ -365,7 +365,7 @@
         "8d84"
       ],
       "final_crc": "d304",
-      "coremark_per_mhz": 6.116569835025334
+      "coremark_per_mhz": 6.159682060273898
     },
     {
       "variant": "sv39-o3",
@@ -378,8 +378,8 @@
         "sw_ddr.txt": "3c35f41b142999696ab8367b2e28248d793353a06c476e403bcfbcf366994460"
       },
       "iterations": 20000,
-      "ticks": 3468217779,
-      "seconds": 21.52396979828044,
+      "ticks": 3424351248,
+      "seconds": 21.25173144747204,
       "crc_valid": true,
       "crcs": [
         "e9f5",
@@ -388,7 +388,7 @@
         "8e3a"
       ],
       "final_crc": "382f",
-      "coremark_per_mhz": 5.7666505607288165
+      "coremark_per_mhz": 5.8405223505272845
     },
     {
       "variant": "sv39-o3",
@@ -401,8 +401,8 @@
         "sw_ddr.txt": "803469cbdc368ed4bd4e58041d866ea265c869b8dca43d2ba56f8512409590cd"
       },
       "iterations": 20000,
-      "ticks": 3525286909,
-      "seconds": 21.878144278894606,
+      "ticks": 3481416905,
+      "seconds": 21.605884374437654,
       "crc_valid": true,
       "crcs": [
         "18f2",
@@ -411,7 +411,7 @@
         "8d84"
       ],
       "final_crc": "d304",
-      "coremark_per_mhz": 5.673297100709825
+      "coremark_per_mhz": 5.744787408619767
     },
     {
       "variant": "linux-pgo",
@@ -424,7 +424,7 @@
       },
       "iterations": 20000,
       "ticks": null,
-      "seconds": 19.506,
+      "seconds": 19.323,
       "crc_valid": true,
       "crcs": [
         "e9f5",
@@ -433,7 +433,7 @@
         "8e3a"
       ],
       "final_crc": "382f",
-      "coremark_per_mhz": 6.36323246725951
+      "coremark_per_mhz": 6.423495963689075
     },
     {
       "variant": "linux-pgo",
@@ -446,7 +446,7 @@
       },
       "iterations": 20000,
       "ticks": null,
-      "seconds": 19.643,
+      "seconds": 19.703,
       "crc_valid": true,
       "crcs": [
         "18f2",
@@ -455,7 +455,7 @@
         "8d84"
       ],
       "final_crc": "d304",
-      "coremark_per_mhz": 6.318852135944815
+      "coremark_per_mhz": 6.299609831313201
     },
     {
       "variant": "linux-tuned",
@@ -468,7 +468,7 @@
       },
       "iterations": 20000,
       "ticks": null,
-      "seconds": 20.641,
+      "seconds": 20.488,
       "crc_valid": true,
       "crcs": [
         "e9f5",
@@ -477,7 +477,7 @@
         "8e3a"
       ],
       "final_crc": "382f",
-      "coremark_per_mhz": 6.013333293268931
+      "coremark_per_mhz": 6.058239579576533
     },
     {
       "variant": "linux-tuned",
@@ -490,7 +490,7 @@
       },
       "iterations": 20000,
       "ticks": null,
-      "seconds": 20.819,
+      "seconds": 20.638,
       "crc_valid": true,
       "crcs": [
         "18f2",
@@ -499,7 +499,7 @@
         "8d84"
       ],
       "final_crc": "d304",
-      "coremark_per_mhz": 5.961920001266344
+      "coremark_per_mhz": 6.014207408971993
     },
     {
       "variant": "linux-o3",
@@ -512,7 +512,7 @@
       },
       "iterations": 20000,
       "ticks": null,
-      "seconds": 22.195,
+      "seconds": 22.062,
       "crc_valid": true,
       "crcs": [
         "e9f5",
@@ -521,7 +521,7 @@
         "8e3a"
       ],
       "final_crc": "382f",
-      "coremark_per_mhz": 5.592305136578688
+      "coremark_per_mhz": 5.626018153674372
     },
     {
       "variant": "linux-o3",
@@ -534,7 +534,7 @@
       },
       "iterations": 20000,
       "ticks": null,
-      "seconds": 22.496,
+      "seconds": 22.372,
       "crc_valid": true,
       "crcs": [
         "18f2",
@@ -543,7 +543,7 @@
         "8d84"
       ],
       "final_crc": "d304",
-      "coremark_per_mhz": 5.517479218810633
+      "coremark_per_mhz": 5.5480606341124625
     },
     {
       "variant": "linux-o3-rvc",
@@ -556,7 +556,7 @@
       },
       "iterations": 20000,
       "ticks": null,
-      "seconds": 21.998,
+      "seconds": 21.686,
       "crc_valid": true,
       "crcs": [
         "e9f5",
@@ -565,7 +565,7 @@
         "8e3a"
       ],
       "final_crc": "382f",
-      "coremark_per_mhz": 5.64238623994745
+      "coremark_per_mhz": 5.723564166114729
     },
     {
       "variant": "linux-o3-rvc",
@@ -578,7 +578,7 @@
       },
       "iterations": 20000,
       "ticks": null,
-      "seconds": 22.185,
+      "seconds": 21.848,
       "crc_valid": true,
       "crcs": [
         "18f2",
@@ -587,7 +587,7 @@
         "8d84"
       ],
       "final_crc": "d304",
-      "coremark_per_mhz": 5.594825896162453
+      "coremark_per_mhz": 5.681124702781216
     }
   ],
   "complete": true
