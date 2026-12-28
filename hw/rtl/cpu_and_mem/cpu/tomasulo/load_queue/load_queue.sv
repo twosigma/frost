@@ -2130,24 +2130,20 @@ module load_queue #(
       !(sq_check_is_amo_q && sq_check_is_cached_region &&
         !i_coherent_atomic_protected);
 
-  // Filter the staged sector comparisons with the live word masks in a shallow
-  // 3-LUT tree so coherent_sector_hold stays off the launch critical path:
-  //   L1: per-holder even/odd word selects (LUT6), sector hits (LUT5), and
-  //       word-enable/class/misaligned terms (LUT3-LUT5)
-  //   L2: per-holder filtered block signal, 1 LUT6 per holder
-  //   L3: two 4-holder group ORs feeding the launch gates directly.
+  // Check the addressed word in every matching holder. LR, AMO and MMIO
+  // already block on a sector hit. Separately check both words together,
+  // then qualify each group of four pair hits with the staged load size.
+  // The size comparison stays out of the per-holder logic. Both checks
+  // use live masks so a store combine can still block the load.
   (* keep = "true" *) wire sector_only;
   assign sector_only = sq_check_is_lr_q || sq_check_is_amo_q || sq_check_is_mmio_q;
-  (* keep = "true" *) wire word_lo_en;
-  assign word_lo_en = (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) || !sq_check_addr_q[2];
-  (* keep = "true" *) wire word_hi_en;
-  assign word_hi_en = (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) || sq_check_addr_q[2];
+  wire use_pair = sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE;
   (* keep = "true" *) wire misaligned_hold_lo;
   assign misaligned_hold_lo = coherent_staged_misaligned && |i_coherent_block_valid[3:0];
   (* keep = "true" *) wire misaligned_hold_hi;
   assign misaligned_hold_hi = coherent_staged_misaligned && |i_coherent_block_valid[7:4];
   logic [7:0] holder_match;
-  (* keep = "true" *) logic [7:0] sector_hits, mask_lo, mask_hi, holder_hold;
+  (* keep = "true" *) logic [7:0] sector_hits, mask_lo, mask_hi, holder_word, holder_pair;
   for (genvar h = 0; h < 8; h++) begin : gen_holder_overlap
     wire [7:0] hmask = i_coherent_block_word_mask[h];
     wire [3:0] hmask_even = {hmask[6], hmask[4], hmask[2], hmask[0]};
@@ -2155,16 +2151,20 @@ module load_queue #(
     assign sector_hits[h] = i_coherent_block_valid[h] && holder_match[h];
     assign mask_lo[h] = hmask_even[sq_check_addr_q[4:3]];
     assign mask_hi[h] = hmask_odd[sq_check_addr_q[4:3]];
-    assign holder_hold[h] = sector_hits[h] &&
-        (sector_only || (mask_lo[h] && word_lo_en) || (mask_hi[h] && word_hi_en));
+    assign holder_word[h] = sector_hits[h] &&
+        (sector_only || (sq_check_addr_q[2] ? mask_hi[h] : mask_lo[h]));
+    assign holder_pair[h] = sector_hits[h] && (mask_lo[h] || mask_hi[h]);
   end
   // L0 installs a full dword. A bypass may return an old neighboring word,
   // so suppress the fill for any same-sector bypass, even if the holder
   // drains before the response. The load itself still completes normally.
   wire fill_conflict = |sector_hits;
   logic atomic_edge_hold;
-  assign sector_hold_lo = (|holder_hold[3:0]) || misaligned_hold_lo || atomic_edge_hold;
-  assign sector_hold_hi = (|holder_hold[7:4]) || misaligned_hold_hi;
+  // A doubleword also waits for a conflict on its neighboring word.
+  assign sector_hold_lo = (|holder_word[3:0]) || (use_pair && (|holder_pair[3:0])) ||
+      misaligned_hold_lo || atomic_edge_hold;
+  assign sector_hold_hi = (|holder_word[7:4]) || (use_pair && (|holder_pair[7:4])) ||
+      misaligned_hold_hi;
   assign coherent_sector_hold = sector_hold_lo || sector_hold_hi;
   // Registered same-sector matches (REGISTERED_SECTOR_MATCH): each entry's
   // sector above the 32-byte offset and below PhysAddrBits.

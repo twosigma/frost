@@ -71,8 +71,10 @@ data and write match; capture take then selects a stored or shared update match
 at the final selector. Entry flags and payloads keep their encoded writes.
 The raw LQ compares the staged address with the holders directly. Both
 implementations qualify the sector matches with the current word masks.
-An aligned byte, halfword or word load selects one 4-byte word. A doubleword
-selects both words. Each matching record can block the load, including
+An aligned byte, halfword or word load selects one 4-byte word. Each holder
+checks that word and the pair of words in parallel. Each group of four
+holders also applies the pair result for doubleword loads.
+Each matching record can block the load, including
 after a combine adds bytes without changing the address. LR, AMO and Device
 accesses check the whole sector. Misaligned accesses wait for all records
 because they can cross a sector boundary. Holder zero covers the entire
