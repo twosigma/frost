@@ -21,10 +21,10 @@
 module vec_crypto_bypass_formal #(
     parameter int VLEN = 128,
     parameter bit COVER_MODE = 0,
-    // Only the two VLEN 512 reachability tasks set a nonzero family.
+    // Split the VLEN 128 and 512 witnesses between two cover tasks.
     parameter int COVER_FAMILY = 0,
-    localparam bit AesOnly = COVER_MODE && VLEN == 512 && COVER_FAMILY == 1,
-    localparam bit OtherOnly = COVER_MODE && VLEN == 512 && COVER_FAMILY == 2,
+    localparam bit AesOnly = COVER_MODE && COVER_FAMILY == 1,
+    localparam bit OtherOnly = COVER_MODE && COVER_FAMILY == 2,
     localparam int BypW = (VLEN == 128) ? 128 : 256
 ) (
     input logic clk,

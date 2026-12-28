@@ -5763,11 +5763,14 @@ and keep BTOR witnesses without generating VCD waveforms. The runner limits
 concurrent replays to two. Only the safety and three-command WAW runs
 substitute product payloads.
 
-At VLEN 512 the AES task selects the eight AES examples and checks
-11 goals, including both broadcast key positions. The other task checks
-52 goals for GHASH, both SHA widths, carry-less multiplication, all four
-LMUL values and writes to a different lane. Those shared goals retain
-the complete selector. Both tasks have the same 100-frame depth.
+At VLEN 128 and 512 the AES task selects the eight AES examples and
+checks 11 goals, including both broadcast key positions. The other
+task keeps the full selector for the shared goals. It checks 42 goals
+at VLEN 128 and 52 at VLEN 512, including GHASH, both SHA widths,
+carry-less multiplication and all four LMUL values. The 128-bit check
+includes an upper-half write and the 512-bit check includes writes to
+a different lane. VLEN 256 keeps one combined task. All these covers
+run to the same depth of 100 frames.
 Run `v512_aes_cover` locally. Its measured 15.94 GB peak leaves too
 little memory for other processes on a hosted worker.
 
@@ -5775,7 +5778,6 @@ CPU time includes the runner and its children from elaboration through
 witness processing. For each CPU measurement the limits allow at least
 2.2 times the recorded time with a 1.10 factor for two workers, rounded
 up to whole minutes.
-A dash marks an earlier limit without a CPU measurement.
 
 | Bypass check | CPU seconds | SBY and runner limit (s) |
 | --- | ---: | ---: |
@@ -5783,7 +5785,8 @@ A dash marks an earlier limit without a CPU measurement.
 | `v256_bmc` | 763.966 | 3,120 |
 | `v512_bmc` | 1,414.282 | 6,240 |
 | `v256_waw_bmc` | 459.377 | 2,400 |
-| `v128_cover` | — | 3,240 |
+| `v128_cover` | 1,657.020 | 4,020 |
+| `v128_aes_cover` | 2,129.813 | 5,160 |
 | `v256_cover` | 2,988.594 | 7,260 |
 | `v512_cover` | 2,593.505 | 6,300 |
 | `v512_aes_cover` | 5,887.976 | 14,280 |

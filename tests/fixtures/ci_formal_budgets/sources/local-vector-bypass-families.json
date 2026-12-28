@@ -1,0 +1,5 @@
+{
+  "local-vector-bypass-families": {
+    "description": "Full 100-frame VLEN 128 vector bypass covers with separate AES and general searches, including witness processing. User plus system CPU seconds include the registered runner and its children in frost. Memory is the maximum resident set size from wait4 in bytes."
+  }
+}

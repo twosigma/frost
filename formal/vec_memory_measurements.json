@@ -1124,8 +1124,17 @@
     {
       "target": "vec_crypto_bypass",
       "task": "v128_cover",
-      "seconds": 1147.957,
-      "source": "local-fp-area-8240602482f9"
+      "seconds": 1657.02,
+      "source": "local-vector-bypass-families",
+      "memory_peak_bytes": 3219959808,
+      "previous_seconds": 1147.957
+    },
+    {
+      "target": "vec_crypto_bypass",
+      "task": "v128_aes_cover",
+      "seconds": 2129.813,
+      "source": "local-vector-bypass-families",
+      "memory_peak_bytes": 6015889408
     },
     {
       "target": "vec_crypto_bypass",
