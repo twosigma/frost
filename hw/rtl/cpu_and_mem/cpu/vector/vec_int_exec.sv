@@ -1901,10 +1901,16 @@ module vec_int_exec #(
   // act_q follows ex_q. Keep the operation tag beside it even when the
   // next instruction is already reading. A reduction has no gm_valid tag.
   logic pmu_dot_q, pmu_red_q, pmu_mask_q, pmu_perm_q, pmu_div_q;
+  // Only the low byte can contain element enables. Capture it beside
+  // the reduction of the upper scan bits and combine on the event side.
+  logic [7:0] pmu_byte_q;
+  logic pmu_upper_q;
+  assign pmu_mask_q = pmu_upper_q || (|pmu_byte_q);
   always_ff @(posedge i_clk) begin
     pmu_dot_q <= ex_q.mul_op[3];
     pmu_red_q <= !i_rst && red_read_q[1] && (|red_act_in);
-    pmu_mask_q <= !i_rst && (state == MS_FEED) && (|ms_act);
+    pmu_byte_q <= (!i_rst && (state == MS_FEED)) ? ms_act[7:0] : 8'd0;
+    pmu_upper_q <= !i_rst && (state == MS_FEED) && (|ms_act[63:8]);
     pmu_perm_q <= !i_rst && (
         ((state == SLIDE_RUN) && sl_s1_v_q && (|sl_s1_wbe_q)) ||
         ((state == GATHER_RUN) && !ga_done_q &&
@@ -2497,6 +2503,7 @@ module vec_int_exec #(
 `ifndef SYNTHESIS
 `ifndef FORMAL
   logic ie_reset_seen_q = 1'b0;
+  logic mask_event_ref_q;
   logic perm_active_q;
   wire  perm_active = state == SLIDE_RUN || state == GATHER_RUN || state == COMP_RUN;
   logic rd_slot_q, rd_slot_d1_q, rd_slot_d2_q;
@@ -2512,11 +2519,13 @@ module vec_int_exec #(
     rd_slot_d2_q     <= !i_rst && rd_slot_d1_q;
     gm_uses_old_vd_q <= i_rst ? '0 : {gm_uses_old_vd_q[MulStages-3:0], ex_uses_old_vd};
     perm_active_q    <= !i_rst && perm_active;
+    mask_event_ref_q <= !i_rst && (state == MS_FEED) && (|ms_act);
   end
   always @(posedge i_clk) begin
     if (i_rst) ie_reset_seen_q <= 1'b1;
     if (ie_reset_seen_q && !i_rst) begin
       p_idle_decode : assert (idle_q == (state == IDLE && !we_q));
+      p_mask_feed_event : assert (pmu_mask_q == mask_event_ref_q);
       // Every sample that a product stream at element 0 consumes was announced.
       if (ex_q.start == 0 && gm_read_q[1]) begin
         p_slot_covers_consume :
