@@ -366,6 +366,8 @@ The registered BRAM tests for the architecture profile use VLEN 128 and 256.
 See the [vector performance events](docs/vector-pmu.md)
 for the work per beat and the [simulation guide](tests/README.md) for coverage
 by width.
+The [glibc comparison](docs/vector_libc.md) gives simulated cycles for
+scalar and vector string routines by length and alignment at VLEN 256.
 
 The defaults include
 [`FROST_ZFBFMIN=1`, `FROST_VECTOR_ZVFBFMIN=1`, `FROST_VECTOR_ZVFBFWMA=1` and `FROST_VECTOR_ZVFH=1`](fpga/README.md#vector-and-floating-point-switches),
