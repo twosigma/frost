@@ -6011,7 +6011,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_estimate_multi",
             description=(
                 f"FP{width} pipelined estimates: every table index, subnormal blz "
-                "boundaries, mixed-format o_fmt, flags and fixed 4-cycle throughput"
+                "boundaries, mixed-format o_fmt, flags, four-cycle latency and one issue per cycle"
             ),
             verilator_extra_args=("--assert",),
             extra_env=(("FROST_ESTIMATE_WIDTH", str(width)),),
@@ -6310,7 +6310,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 "Integer, fixed-point ties and saturation, masked register aliases, permutation results "
                 "and terminal compress writes, packed mask logic with first reads, reduction seeds "
-                "and masks at v31, overlap and vstart boundaries, whole-register bursts, mixed-width groups "
+                "and masks at v31, first-idle iota reseeding, overlap and vstart boundaries, "
+                "whole-register bursts, mixed-width groups "
                 "and continuous multiply, MAC, packed dot and reduction beats with byte enables, "
                 "packed carry, borrow and extension with exact write slots and byte enables "
                 "plus simultaneous divider returns, element routing and Zvkt operand-independent latency"
@@ -8135,6 +8136,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                         "dma_meets_the_block",
                         "stale_and_dirty_copies",
                         "streams_through_evictions",
+                        "upper_burst_starts_lower_lookup",
                         "irregular_streams_and_claims",
                         "flushed_hint_closes_the_window",
                         "reset_during_holds",

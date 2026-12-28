@@ -193,17 +193,23 @@ def _skew_entry(
     sinks: str,
     endpoints: int | None = 3,
     selector_form: str = "flat",
+    from_override: str = "",
 ) -> str:
-    """Format one report entry for a modeled three-bit Gray bus."""
+    """Format one report entry for a modeled Gray bus."""
     drivers = [f"{crossing}/gray_reg[{bit}]" for bit in sources]
     stages = [f"{crossing}/stage_q_reg[0][{bit}]" for bit in sinks]
     if selector_form == "nested":
-        pins = f'[get_pins -hierarchical -filter {{NAME =~ "*{crossing}/stage_q_reg[0]*/D"}}]'
+
+        def pin_query(bits: str) -> str:
+            return f'[get_pins -hierarchical -filter {{NAME =~ "*{crossing}/stage_q_reg[0]{bits}/D"}}]'
+
+        pins = pin_query("*")
         from_selector = (
             "[get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} "
             f"-of_objects [get_nets -of_objects {pins}]]]"
         )
-        to_selector = f"[get_cells -of_objects {pins}]"
+        dest_pins = pin_query(f"[{sinks[0]}-{sinks[-1]}]") if sinks != sources else pins
+        to_selector = f"[get_cells -of_objects {dest_pins}]"
     elif selector_form == "list":
         driver_list = " ".join(f"{{{cell}}}" for cell in drivers)
         stage_list = " ".join(f"{{{cell}}}" for cell in stages)
@@ -216,7 +222,7 @@ def _skew_entry(
     report_status = "S" + "lack (MET)"
     return (
         f"Id: {idx}\n"
-        f"set_bus_skew -from {from_selector} -to {to_selector} 3.000\n"
+        f"set_bus_skew -from {from_override or from_selector} -to {to_selector} 3.000\n"
         f"{count}{report_status} : 0.100ns\n"
     )
 
@@ -235,12 +241,16 @@ def _skew_entry(
         ("list_selectors", ""),
         ("list_missing_destination", "no skew constraint on"),
         ("nested_selectors", ""),
+        ("empty_from", "no skew constraint on"),
+        ("nested_missing_destination", "stage_q_reg[0][9]"),
+        ("unknown_query", "unreadable cell list"),
     ],
 )
 def test_vcu118_skew_coverage(tmp_path: Path, fault: str, expected: str) -> None:
     """Require one constraint containing the whole bus and all its drivers."""
     crossings = _skew_crossings()
     first, last = crossings[0], crossings[-1]
+    bits = "0123456789" if fault == "nested_missing_destination" else "012"
     sample = {
         "missing_driver": ("01", "012", 3),
         "missing_destination": ("012", "01", 3),
@@ -248,16 +258,26 @@ def test_vcu118_skew_coverage(tmp_path: Path, fault: str, expected: str) -> None
         "split_bus": ("01", "01", 2),
         "missing_count": ("012", "012", None),
         "complete_after_partial": ("01", "01", 2),
-    }.get(fault.removeprefix("list_"), ("012", "012", 3))
+        "nested_missing_destination": (bits, bits[:-1], len(bits)),
+    }.get(fault.removeprefix("list_"), (bits, bits, len(bits)))
     selector_form = {
         "list_selectors": "list",
         "list_missing_destination": "list",
         "nested_selectors": "nested",
+        "nested_missing_destination": "nested",
     }.get(fault, "flat")
+    from_override = {
+        "empty_from": "[get_cells [list]]",
+        "unknown_query": "[get_cells [fixture_query]]",
+    }.get(fault, "")
     report = tmp_path / "skew.rpt"
-    entries = [_skew_entry(1, first, *sample, selector_form=selector_form)]
+    entries = [
+        _skew_entry(
+            1, first, *sample, selector_form=selector_form, from_override=from_override
+        )
+    ]
     entries.extend(
-        _skew_entry(idx, crossing, "012", "012", selector_form=selector_form)
+        _skew_entry(idx, crossing, bits, bits, len(bits), selector_form=selector_form)
         for idx, crossing in enumerate(crossings[1:], 2)
         if fault != "missing_fifo" or crossing != last
     )
@@ -273,6 +293,11 @@ def test_vcu118_skew_coverage(tmp_path: Path, fault: str, expected: str) -> None
         + " ".join(crossings)
         + "}\n"
         + r"""
+set bus_bits [split [lindex $argv 1] ""]
+proc fixture_query {} {
+    puts "FIXTURE_QUERY_RAN"
+    return {}
+}
 proc get_pins {args} {
     set result {}
     if {[lindex $args 0] eq "-leaf"} {
@@ -281,9 +306,11 @@ proc get_pins {args} {
         }
         return $result
     }
+    set filter [lindex $args end]
     foreach crossing $::crossings {
-        if {[string first "*$crossing/stage_q_reg" [lindex $args end]] < 0} {continue}
-        foreach bit {0 1 2} {
+        if {[string first "*$crossing/stage_q_reg" $filter] < 0} {continue}
+        foreach bit $::bus_bits {
+            if {[string first {[0-8]/D} $filter] >= 0 && $bit > 8} {continue}
             lappend result [format {%s/stage_q_reg[0][%d]/D} $crossing $bit]
         }
     }
@@ -298,13 +325,14 @@ require_skew_coverage vcu118 [lindex $argv 0]
 """
     )
     result = subprocess.run(
-        ["tclsh", str(harness), str(report)],
+        ["tclsh", str(harness), str(report), bits],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
         timeout=10,
         check=False,
     )
+    assert "FIXTURE_QUERY_RAN" not in result.stdout
     if expected:
         assert result.returncode != 0, result.stdout
         assert expected in result.stderr

@@ -204,14 +204,13 @@ def documents(record: Record, root: Path) -> dict[Path, str]:
     ratio = f"{record.ddr_mhz / record.cpu_mhz:.1f}"
     scores = {row.variant: row.coremark_per_mhz for row in ranked}
     plain, compressed = scores["linux-o3"], scores["linux-o3-rvc"]
-    overview = record.ranked(summary=True)
     readme = root / "README.md"
     guide = root / BASELINE.with_name("README.md")
     summary = _section(
         readme.read_text(),
         HEADLINE_START,
         "\n\n",
-        _headline(overview),
+        _headline(ranked),
     )
     summary = _section(
         summary,
@@ -222,18 +221,16 @@ def documents(record: Record, root: Path) -> dict[Path, str]:
 These single-threaded CoreMark® 1.0 results use GCC {gcc} on one X3 build.
 Code, data and stack are together in on-chip memory (1:1 memory/core) or
 cached DDR4 ({ratio}:1). Bare-metal DDR and Debian scores depend on that ratio.
-The caches run at 1:1. Both DDR environments shown here use virtual memory.
-The bare-metal user-mode program sets up Sv39 itself. Debian runs the static
+The caches run at 1:1. With the MMU on, the bare-metal program sets up Sv39
+in machine mode, then runs CoreMark in user mode. Debian runs the static
 POSIX program.
 
 Tuned builds enable loop unrolling and change inlining, register allocation
 and scheduling. Profile-guided builds also use branch counts from CoreMark's
-separate training data. The overview compares on-chip execution with two
-user-mode environments. The [full guide](sw/apps/coremark/README.md#benchmark-results)
-adds the three bare-metal DDR builds with translation off and gives validation
-throughput for all {len(ranked)} configurations. The [record](sw/apps/coremark/scores.json)
-identifies the measured FROST revision (`{record.commit[:12]}`) and gives its
-flags, image hashes and timings.
+separate training data. The [full guide](sw/apps/coremark/README.md#benchmark-results)
+adds the validation throughput for all {len(ranked)} configurations. The
+[record](sw/apps/coremark/scores.json) identifies the measured FROST revision
+(`{record.commit[:12]}`) and gives its flags, image hashes and timings.
 
 With plain `-O3` on Debian, CoreMark scored {compressed:.2f} with the C extension enabled
 for its sources and {plain:.2f} with it disabled. All other rows use the latter
@@ -242,7 +239,7 @@ These results cannot predict your program's throughput.
 
 <details><summary>Full reporting lines</summary>
 
-{_reports(overview, ratio)}
+{_reports(ranked, ratio)}
 
 </details>""",
     )

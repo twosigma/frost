@@ -3034,7 +3034,7 @@ def test_packed_kernel_bench_needs_vector_and_ddr() -> None:
 
 
 def test_bf16_program_loads_on_x3_only() -> None:
-    """vec_bf16_test loads on X3, not on a VCU118 build, scalar or vector.
+    """The Python loader selects vec_bf16_test only for X3.
 
     Its register images are sized for VLEN 256, which a VCU118 vector build
     need not select. It runs from BRAM and takes no VEC_VLEN. The BF16 switches

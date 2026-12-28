@@ -1094,7 +1094,7 @@ Run the scalar floating-point checks with `./scripts/frost.py cocotb <target>`.
 
 | Target | Checks |
 | --- | --- |
-| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags at half, single and double precision against Berkeley SoftFloat, including boxed neighbors of exact cancellation, each upper bit of a half box, half ties on both sides of the normal boundary, RV32/RV64 clipping and multiply and divide rounding boundaries. Later exact digits cover subnormal midpoint quotients, exact binary squares and their neighbors. A separate case measures engine latency against per-operation limits, including seven cycles for normal H-to-S, H-to-D and S-to-D conversions. |
+| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags at half, single and double precision against Berkeley SoftFloat, including boxed neighbors of exact cancellation, each upper bit of a half box, half ties on both sides of the normal boundary, RV32/RV64 clipping and multiply and divide rounding boundaries. Later exact digits cover subnormal midpoint quotients, exact binary squares and their neighbors. A separate case measures engine latency against per-operation limits and requires exactly three cycles for normal H-to-S, H-to-D and S-to-D conversions. |
 | [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar FDIV and FSQRT routed to the unified radix-16/radix-8 `fp_div_unit`, including root digit transitions, the early return cycle for exact roots and quotients at later digits, and cancellation during subnormal normalization. |
 | [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Half-, single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench checks result bits, flags and seven-cycle slot order across a bubble and a reset with two operations in flight. |
 | [`fp_shim`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py) | Fast-path latency, issue after completion, result tags, flush handling and the format each unit takes from the instruction bits. |
@@ -1178,8 +1178,9 @@ aging and rearming. The second streams up to the last DDR line and checks
 accepted AXI reads and responses. The third checks that coherent DMA,
 scalar doubleword and byte stores, loads of other lines, and cache block
 maintenance preserve the expected data while L2 prefetch and L1D write
-overlap are active. DMA keeps writing until the program reaches its flag
-poll, which comes after every store.
+overlap are active. DMA repeats its writes until the first read of the flag
+retires. A fence orders the racing scalar stores before that poll. The vector
+copies follow the poll.
 
 | Peripheral test | What it checks |
 | --- | --- |
@@ -2416,11 +2417,10 @@ correcting each start by the invalidate that the previous trial measured. The
 L0 suppresses a lookup hit in the cycle a line invalidate names its line, so a
 hit, the invalidate and the flush never share a cycle. The case asserts that,
 and counts a hit one cycle before a flush and invalidate that share a cycle,
-and a hit and flush followed by the invalidate. A fault that removes the flush
-gate from the L0 fast path is caught by the RTL assertions rather than by the
-bench's own checks. The wrong path must never retire and every correct-path
-load must return the DMA data. The case ends with the queued variants of the
-`l1d_lookup_cpu` store and DMA race.
+and a hit and flush with the invalidate one cycle later. The RTL assertions
+catch a missing flush gate on the L0 fast path. The wrong path must never
+retire and every correct-path load must return the DMA data. The case ends
+with the queued variants of the `l1d_lookup_cpu` store and DMA race.
 `l0_store_drain_during_cut_hold` holds a device read ahead of a plain cached
 `sd` or `sb` to a warm L0 dword, then starts a coherent DMA write to the
 neighbouring byte right after returning that read so the store's write-buffer
@@ -5172,6 +5172,10 @@ bit or a widening invalid flag, or report division one cycle early. Each
 such run should fail its comparison. The [leading-zero proof](../formal/fp_pipe_lzc.sby)
 runs separately with `./scripts/frost.py formal --target fp_pipe_lzc`.
 
+The direct `vcompress.vm` cases exercise two complete register writes with
+the destination sharing the mask source or data source, and with v0 as the
+destination. They check both write addresses, byte masks and every register.
+
 The `vec_integer_exec_v*` engine benches compare completion times for the
 base-vector and Zvbb forms covered by Zvkt with opposite vector, mask and scalar
 operands. They separately compare all registers,
@@ -5188,6 +5192,8 @@ and unsigned clip limits and the saturation contribution to `vxsat` for every
 `vxrm`. A one-bit shift admits only remainders zero and one. Saturating
 addition and subtraction cover both sides of the limit through SEW 64,
 including the width that cannot be a narrowing destination.
+The `div_pool_4x` case checks signed-minimum division and remainder by −1
+with vector and scalar divisors at e64, including VLEN 128.
 The `packed_carry_and_extension` test checks all 84 combinations of
 encoding, mask mode and legal element width at each VLEN. It checks exact
 write and idle cycles, byte enables and all registers, including a mask
@@ -5298,6 +5304,11 @@ The divide-pool cases drive four consecutive launches with staggered radix-4
 step counts. They require all four lanes to return in the same cycle,
 track each result from its launch lane to the element selected as the
 buffers drain, and compare all registers with the element model.
+`mask_unit_64b_stream` compares each registered write address and byte
+enable for packed mask prefixes, `viota.m` and `vid.v`, including masked-off
+beats, partial beats and register crossings. It starts a zero-mask
+`viota.m` on the first idle cycle after an all-ones-mask `viota.m` and checks
+both destinations after the pair.
 `reset_before_arithmetic_write` resets the pool with one to four held
 results, then cancels a saturating product. It checks a masked narrowing
 clip and an in-place fractional multiply. The clip of -257 shifted by one
@@ -5504,7 +5515,9 @@ all rounding modes, signed special values, cancellation, alignment, ties,
 subnormals, overflow, and all-inactive signaling-NaN seeds. Reset during each
 ordered and unordered form checks that no partial result or flag survives.
 For randomized comparison and min/max tests, the length respects the chosen
-SEW and LMUL. The executor bench also drives nonzero compare starts directly.
+SEW and LMUL. Directed comparisons also place signaling NaNs before a
+nonzero start or under the mask. With finite active operands, they require
+the invalid flag to stay clear.
 
 Divide and square root checks count launches and completed beats independently.
 With operands ready, full iterations must start 14, 21 or 35 clocks apart
@@ -8107,7 +8120,7 @@ initramfs validation logic with fixtures.
 | Suite | Configurations |
 | --- | --- |
 | Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by median hosted duration ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads (`core`, `loops`, `nnet`) share the three-worker `CoreMark-PRO / long` shard and the other six share one; `lq_stale_slot_probe`, `cbo_zero_pages`, `full_line_test`, and `node_reuse_test` share the four-worker `Memory and cache benchmarks` shard; eligible indivisible single-worker coverage-off shards run with `FROST_VERILATOR_THREADS=4`; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
-| Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
+| Zicboz applications | Basic and eviction configurations have separate BRAM/DDR shards. The pages benchmark runs in `Memory and cache benchmarks`. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard. The clearing benchmark has its own shard |
 | Cocotb unit benches (ten jobs with up to 4 workers and an 11.5 GB cap each, split by the `cocotb_unit_a` through `cocotb_unit_j` marks and sized by their [measured budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
 | Architecture compliance | BRAM and DDR both include CMO's Zicboz `cbo.zero`. Zifencei, b15, Sv39 and FLI.H run in DDR. F and D share three BRAM shards. Manual `arch_ddr` adds [three DDR shards](#test_arch_compliancepy) for all 26 long or BRAM-overflowing F/D files. Only I B C in BRAM collects coverage. |
@@ -8991,8 +9004,11 @@ respectively, against unchanged floors of 6, 7 and 6.
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
 exactly one selection and a budget for every unit bench, and enforces both the
-80% limit and the 2.2-times parallel budget margin. Refresh the per-test
-measurements when workloads or compilation costs change. The unit entries in
+80% limit and the 2.2-times parallel budget margin. The reuse planner's keyword
+selection searches registry IDs and pytest marker names. The roster check
+compares that selection with pytest collection, including a filter that matches
+a unit marker. Refresh the per-test measurements when workloads or compilation
+costs change. The unit entries in
 [ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json) record the same
 parallel planned totals in `observed_seconds`, with their own source runs; the
 remaining toggle entries retain the file's original source run. All ten
@@ -9124,9 +9140,10 @@ and manual runs simulate everything.
 
 `tests/ci_sim_reuse.py` gives each job a key, a SHA-256 over:
 
-- the mode and contents of every tracked file that the job can see, and the
-  commit of every submodule. The runner `tests/test_run_cocotb.py` and the two
-  files of time budgets enter only with their modes and the parts named below;
+- the mode and contents of the tracked files selected for the job's checkout,
+  including the commit of every submodule. The runner `tests/test_run_cocotb.py`
+  and the two files of time budgets enter only with their modes and the parts
+  named below;
 - the registry entry and the scheduling budgets of each test that the job
   collects or that its scripts look up;
 - the parameters, id and marks of each collected test, and whether it skips
@@ -9280,11 +9297,12 @@ only for another marked one, and the waiting run of an RTL change keeps its
 place. The ASIC flow and the frontend equivalence workflow run after `CI` in
 groups of their own, which make no difference between marked and other pushes.
 
-A marked push may change Markdown, text, figures and recorded data in `docs/`,
+A marked push may change regular non-executable Markdown files anywhere. The
+same rule allows other supported text, figures and recorded data in `docs/`,
 `perf-modeling/docs/` and `perf-modeling/results/`, and the test files that
 `HOST_TESTS` in `tests/ci_landing_guard.py` lists. Only the Fast Python job runs
-those. Every other job names its own test files, and no other file names one of
-these.
+those tests. Every other job names its own test files, and no other file names
+one of these.
 
 Such a test must not have a mark that another job selects. A mark can come from
 any code that runs while pytest loads the file and collects its tests. The check
