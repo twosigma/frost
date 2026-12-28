@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_reuse_evict_cover]": {
-    "seconds": 103.41,
-    "source": "local-vector-translation-retention",
+    "seconds": 108.29,
+    "source": "local-indexed-register-capture",
     "memory_peak_bytes": 2661912986,
     "memory_source": "ci-51040281951",
     "previous_measurements": [
@@ -29,6 +29,15 @@
         "seconds": 103.41,
         "source": "local-vector-translation-retention",
         "memory_peak_bytes": 1409085440
+      },
+      {
+        "seconds": 103.41,
+        "source": "local-vector-translation-retention"
+      },
+      {
+        "seconds": 108.29,
+        "source": "local-indexed-register-capture",
+        "memory_peak_bytes": 713486336
       }
     ]
   }

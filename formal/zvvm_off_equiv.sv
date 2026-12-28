@@ -1200,6 +1200,7 @@ module zvvm_vhead_off_equiv #(
       (u_dut.sector_next_addr_q == u_gold.sector_next_addr_q) &&
       (u_dut.run_next_addr_q == u_gold.run_next_addr_q) &&
       (u_dut.idx_vrf_q == u_gold.idx_vrf_q) &&
+      (u_dut.idx_group_q == u_gold.idx_group_q) &&
       (u_dut.idx_vrf_cap_q == u_gold.idx_vrf_cap_q) &&
       (u_dut.vs_dirty_q == u_gold.vs_dirty_q) &&
       (u_dut.is_store_q == u_gold.is_store_q) &&

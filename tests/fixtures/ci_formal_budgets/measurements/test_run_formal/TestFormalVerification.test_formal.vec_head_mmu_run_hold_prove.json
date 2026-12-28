@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_run_hold_prove]": {
-    "seconds": 17.36,
-    "source": "local-vector-translation-retention",
+    "seconds": 17.45,
+    "source": "local-indexed-register-capture",
     "memory_peak_bytes": 2661912986,
     "memory_source": "ci-51040281951",
     "previous_measurements": [
@@ -33,6 +33,15 @@
         "seconds": 17.36,
         "source": "local-vector-translation-retention",
         "memory_peak_bytes": 219160576
+      },
+      {
+        "seconds": 17.36,
+        "source": "local-vector-translation-retention"
+      },
+      {
+        "seconds": 17.45,
+        "source": "local-indexed-register-capture",
+        "memory_peak_bytes": 231280640
       }
     ]
   }

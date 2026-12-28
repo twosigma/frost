@@ -13,7 +13,7 @@ The decoder and the original memory snapshot use `376203ecee1f71383fb5a7e0c83d7a
 - `baseline_instr_decoder.sv` (`hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv`)
 - The memory comparison now uses `ordinary_vec_head_mmu.sv`. This is the
   non-tile head from the same revision with the separate translation
-  policy change described below. The comparison shares `vec_page_reuse`
+  and index capture policies described below. The comparison shares `vec_page_reuse`
   with the production head.
 
 Each fixed snapshot keeps its original body and changes only the module name (and the
@@ -35,3 +35,9 @@ non-tile address, admission and execution paths. The comparison still
 checks every external output and the complete state of both tables,
 including the registered payloads. No tile instruction is enabled in
 this reference. The standalone page proofs check the shared helper.
+
+For indexed accesses the reference branches directly on the element's
+register offset and the saved offset. A matching active index after the
+first launch uses the original captured register. The state comparison
+includes that offset as well as all the captured data. The head tests
+and indexed proofs check register boundaries and interrupt restart.

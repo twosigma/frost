@@ -10634,11 +10634,11 @@ SBY_TASKS = [
     ),
     (
         "index_bmc",
-        "Indexed head run (uninterrupted, no fault): index reads, order, translation first, retirement, 60 frames.",
+        "Indexed head run (uninterrupted, no fault): one index register, element order, translation first, retirement, 60 frames.",
     ),
     (
         "index_fault_e0_bmc",
-        "Indexed head run (uninterrupted, element-0 page-0/1 fault): index reads, precise fault, 60 frames.",
+        "Indexed head run (uninterrupted, element-0 page-0/1 fault): index capture, precise fault, 60 frames.",
     ),
     (
         "index_fault_e2_bmc",
@@ -10692,7 +10692,7 @@ SBY_TASKS = [
     ),
     (
         "run_hold_cover",
-        "Mid-run mismatch hold, response consumption, resume to completion, and flush cancellation witnesses from reset.",
+        "Mid-run mismatch across index registers, response consumption, resume to completion and flush cancellation from reset.",
     ),
     (
         "span_lemma_prove",
@@ -10704,7 +10704,7 @@ SBY_TASKS = [
     ),
     (
         "index_lemma_prove",
-        "Indexed head helper invariants and properties by induction for every fault page and "
+        "Indexed head invariants including the retained register, by induction for every fault page and "
         "interrupt mode, depth 4.",
     ),
     (

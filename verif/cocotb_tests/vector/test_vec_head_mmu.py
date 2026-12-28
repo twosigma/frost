@@ -379,9 +379,15 @@ async def _strided_case(
     expected = []
     fault = None
     element_pages: list[list[int]] = []
+    index_reads: list[int] = []
+    expected_reads: list[int] = []
     for i in range(vstart, vl):
         if mask is not None and not (mask >> i) & 1:
             continue
+        if indices is not None:
+            reg = 16 + i * (8 << ieew_log2) // vlen
+            if reg not in expected_reads:
+                expected_reads.append(reg)
         ea = base + (i * stride if indices is None else indices[i])
         va = _pm_transform(ea & ((1 << 64) - 1), pm_mode, 1)
         last = _pm_transform((ea + nf * eew - 1) & ((1 << 64) - 1), pm_mode, 1)
@@ -549,6 +555,11 @@ async def _strided_case(
         put(dut, rf_read_data=regs.get(int(dut.o_rf_read_addr.value), 0))
         if int(dut.o_vrf_read_en.value):
             vrf_pending = int(dut.o_vrf_read_addr.value)
+            if indices is not None and vrf_pending != 0:
+                index_reads.append(vrf_pending)
+        else:
+            # Only the response cycle carries the requested register.
+            vrf_pending = -1
         if response is not None and cycle == response[0]:
             vpn = response[1]
             put(
@@ -732,6 +743,11 @@ async def _strided_case(
         await edge(dut)
     else:
         raise AssertionError("strided run did not complete")
+    if indices is not None:
+        if irq_flushed:
+            assert index_reads == expected_reads[: len(index_reads)]
+        else:
+            assert index_reads == expected_reads, (index_reads, expected_reads)
     model = _reuse_walks(element_pages, {fault_vpn} if fault_vpn is not None else set())
     if not invalidations:
         if irq_flushed:
@@ -831,7 +847,7 @@ async def test_strided_runs(dut: Any) -> None:
 
 @cocotb.test()
 async def test_indexed_runs(dut: Any) -> None:
-    """Indexed elements read their index, then run like strided ones."""
+    """Read once per active index register and use the right slice for every element."""
     vlen = len(dut.i_vrf_read_data)
     for store in (0, 1):
         for ordered in (0, 1):
@@ -858,7 +874,23 @@ async def test_indexed_runs(dut: Any) -> None:
             fault_vpn=0x402,
             vlmul=1,
         )
-        # 16-bit indices spanning two index registers, masked, from vstart.
+        # Touch all three register-offset bits. Skip three whole registers
+        # and the first index of the next. Restart inside the first one.
+        per = vlen // 64
+        count = 8 * per
+        await _strided_case(
+            dut,
+            store=store,
+            eew_log2=3,
+            base=0x400000,
+            vl=count,
+            vstart=1,
+            mask=sum(1 << i for i in range(count) if not 2 * per <= i <= 5 * per),
+            indices=[8 * ((41 * i + 7) % 509) for i in range(count)],
+            ieew_log2=3,
+            vlmul=3,
+        )
+        # 16-bit indices crossing a register boundary when VLEN permits.
         n = min(vlen // 16 + 4, 20)
         await _strided_case(
             dut,
