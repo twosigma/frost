@@ -3992,7 +3992,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_due.sby",
-        "FP read-ahead position agrees with the next state for two and four lanes. "
+        "FP read-ahead position and paired requests agree with the next state. "
         "Only four lanes use the general path for BF16 narrowing",
         tasks=(
             "prove",
