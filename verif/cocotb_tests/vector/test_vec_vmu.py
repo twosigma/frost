@@ -885,6 +885,7 @@ class DirectedLoads:
                 page_offset=desc["offset"],
                 last_elem=(desc["nbytes"] >> desc["eew"]) - 1,
                 eew_log2=desc["eew"],
+                stride2=desc.get("stride8", 0),
                 is_store=desc["store"],
                 vd_vs3=desc["vd"],
                 vmt_idx=self.offered_vmt[present],
@@ -1065,6 +1066,71 @@ async def test_overlapping_loads_of_different_widths(dut: Any) -> None:
     unit.service.drain(unit.commands)
     assert unit.regs == unit.want_regs
     assert unit.mem == unit.want_mem
+
+
+@cocotb.test()
+async def test_load_replacement_beside_partial_write(dut: Any) -> None:
+    """Reuse a context while the other load still owes its second sector."""
+    ppnbits = len(dut.i_seg0) - 15
+    fast = vector_option(dut, "FAST_TURN")
+    stride = vector_option(dut, "STRIDE_SPAN")
+    for slot in (0, 1):
+        for vd in (29, 31, 30):
+            unit = DirectedLoads(dut, random.Random(0xB50 + 32 * slot + vd))
+            await unit.reset()
+            # v31 takes the upper half of a sector. v30 starts with one
+            # word in the last lane, then three words from the next sector.
+            short = dict(command(4, ppnbits, 0, 31, 4, 16, 0), eew=2)
+            split = (
+                stride8_load(ppnbits, 30, 4, 28, 1)
+                if stride
+                else dict(command(4, ppnbits, 0, 30, 4, 28, 1), eew=2)
+            )
+            old = unit.add(split if slot else short)
+            other = unit.add(short if slot else split)
+            await unit.accept(old)
+            await unit.accept(other)
+            released, peer = (other, old) if slot else (old, other)
+            assert unit.context[released] == slot
+            for _ in range(40):
+                partial = unit.commands[peer]
+                if partial.written:
+                    break
+                await unit.step(answer=None if partial.returned else peer)
+            assert len(partial.written) == 4 and len(partial.returned) == 1
+
+            # Offer a short load before answering v31. Capture whether the
+            # old VMT completion and the replacement use the very same edge.
+            new = unit.add(dict(command(2, ppnbits, 0, vd, 8, 16, 2), eew=1))
+            blocked = vd == 30 and not unit.early
+            for cycle in range(64):
+                was_done = unit.commands[released].finished
+                release_peer = blocked and cycle >= 24
+                answer = peer if release_peer else released
+                if await unit.step(present=new, answer=answer):
+                    assert unit.commands[released].finished
+                    if blocked:
+                        assert release_peer and len(partial.written) == 16
+                    else:
+                        assert unit.context[new] == slot
+                        assert (not was_done) == (fast and (vd != 31 or unit.early))
+                    break
+            else:
+                raise AssertionError((slot, vd, unit.log))
+
+            await unit.serve(new)
+            if vd == 30 and unit.early:
+                for _ in range(12):
+                    await unit.step()
+                assert not unit.commands[new].written
+            elif vd != 30:
+                await unit.finish(new)
+                assert len(partial.written) == 4
+            await unit.serve(peer)
+            await unit.finish(peer)
+            await unit.finish(new)
+            unit.service.drain(unit.commands)
+            assert unit.regs == unit.want_regs
 
 
 @cocotb.test()

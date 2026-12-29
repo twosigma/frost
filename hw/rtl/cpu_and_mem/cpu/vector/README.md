@@ -128,11 +128,11 @@ sum holds exclusive FP context ownership through completion. Before operand
 capture finishes, the owner keeps all its reservations, including while it
 waits for the sum unit.
 Younger integer, group and crypto instructions wait until the FP executor is
-idle, or check the saved masks of an owner that shares its ports. A load's
-descriptor launches only once the issue queue is empty, so every older FP
-instruction then has an owner whose registers the load is checked against. With
-early loads a retired load may launch sooner, but it writes no register before
-every older instruction has issued and released the load's registers.
+idle, or check the saved masks of an owner that shares its ports. By default
+a retired load can enter the memory unit with older arithmetic still queued.
+Its writes wait until all older arithmetic has issued and released the
+load's registers. With `FROST_VEC_EARLY_LOAD=0` the load waits before
+entering the memory unit.
 With `SUM_UNIT=0`, FP16 sums use the exclusive serial `vec_ordered_sum` path
 (with `SUM_UNIT=1`, FP16 sums execute in `vec_fp_sum` while still keeping
 FP-context issue exclusivity). FP compares (`vmfeq`..`vmfge`)
@@ -427,9 +427,10 @@ The three inputs cannot all compete indefinitely in `vec_unit`.
   if responses overlap. That edge has neither a gather request nor a read
   from the VMU.
 - `vec_head_mmu` waits for backend idle before admitting a masked or indexed
-  operation. Early preparation is restricted to unmasked unit-stride
-  operations and, with `FROST_VEC_STRIDE_SPAN=1`, unmasked single-field
-  strided word loads. It performs no port 4 read. Serial runs wait for the VMU to
+  operation. At zero `vstart` and nonzero `vl`, early preparation accepts
+  unmasked single-field unit-stride operations, unmasked tiles and, with
+  `FROST_VEC_STRIDE_SPAN=1`, unmasked single-field strided word loads.
+  It performs no port 4 read. Serial runs wait for the VMU to
   finish before advancing to the next index or field.
 - `ov_port4_req` reserves early. The scalar extraction cannot read while
   `vmu_busy_q`, `vhead_port_claim_q` or a source hazard blocks it, even
@@ -777,9 +778,11 @@ with no register in conflict with it. A group form reads through the same
 ports, so it also waits until the integer executor is idle and the FP
 instruction has sampled its last operand. All other arithmetic waits for the
 FP instruction to drain. Each decision for the queue head is registered, and
-a pop clears it. Loads and stores follow the same rules as without sharing:
-they start after all older arithmetic has issued, when no register is in
-conflict.
+a pop clears it. Port sharing preserves the
+[early load rules](#early-retired-loads).
+A retired load may request data before older arithmetic issues. Register
+conflicts delay its writes. A store waits until older arithmetic issues
+and releases any pending writes to the store's source registers.
 
 The dot reads the VRF once per beat and announces each read a clock
 ahead on `o_rd_slot_next`. An e32 m4 dot takes four beats by default.
@@ -1027,8 +1030,8 @@ commit, when the arithmetic queue takes over the same mask.
 At issue the matrix operation waits for all older execution owners to drain,
 including a paired dot and FP instruction. The arithmetic queue reserves both
 input groups and all `VLEN / 32` accumulators, even at LMUL 1. These masks
-block conflicting early loads, store gathers and scalar reads until the last
-write. The matrix executor owns the auxiliary ports exclusively and never
+block conflicting load writes, store gathers and scalar reads until the
+last write. The matrix executor owns the auxiliary ports exclusively and never
 accepts a streaming successor. An interrupt or debug entry discards
 unretired operations. Retired work keeps its original configuration and
 finishes before a dependent context save.
