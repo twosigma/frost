@@ -16,7 +16,7 @@
 """Check run-local simulator selection, compatibility, and failure visibility."""
 
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 import functools
 import json
@@ -27,6 +27,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from typing import Any
 
@@ -2135,8 +2136,28 @@ def _available_cpu_count() -> int:
     ) or 1
 
 
+_KnobEnv = tuple[tuple[str, str], ...]
+
+
+@pytest.fixture(scope="module")
+def knob_command(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Callable[[_KnobEnv], dict]:
+    """Share Make output for identical frost probes, before any variable is removed."""
+    root = tmp_path_factory.mktemp("knobs")
+
+    @functools.cache
+    def command(env: _KnobEnv) -> dict:
+        # Expand lazily under the test's clean compiler environment. Each
+        # concurrent dry run needs its own Vtop.mk and Verilator stub.
+        work = Path(tempfile.mkdtemp(dir=root))
+        return _makefile_compile_command(work, dict(env))
+
+    return command
+
+
 def test_makefile_build_variables_cover_every_verilator_build_knob(
-    tmp_path: Path,
+    knob_command: Callable[[_KnobEnv], dict],
 ) -> None:
     """Verify command and model key consistency for every Makefile build knob."""
     _assert_makefile_frost_vars_covered()
@@ -2145,29 +2166,20 @@ def test_makefile_build_variables_cover_every_verilator_build_knob(
     )
     if shutil.which("cocotb-config") is None:
         pytest.skip("cocotb-config is not on PATH")
-    unique_envs: list[tuple[tuple[str, str], ...]] = []
-    seen_envs: set[tuple[tuple[str, str], ...]] = set()
-    for _name, base_env, toggled_env in _MAKEFILE_BUILD_KNOB_PROBES:
-        for candidate in (base_env, toggled_env):
-            key = tuple(sorted(candidate.items()))
-            if key not in seen_envs:
-                seen_envs.add(key)
-                unique_envs.append(key)
-
-    def _run_knob_env(
-        item: tuple[int, tuple[tuple[str, str], ...]],
-    ) -> tuple[tuple[tuple[str, str], ...], dict[str, Any]]:
-        idx, key = item
-        work = tmp_path / f"knob_{idx}"
-        work.mkdir()
-        return key, _makefile_compile_command(work, dict(key))
-
+    unique_envs = list(
+        dict.fromkeys(
+            tuple(sorted(env.items()))
+            for _, base, toggled in _MAKEFILE_BUILD_KNOB_PROBES
+            for env in (base, toggled)
+        )
+    )
     workers = bounded_subprocess_workers(4)
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            cmds_by_env = dict(pool.map(_run_knob_env, enumerate(unique_envs)))
+            commands = list(pool.map(knob_command, unique_envs))
     else:
-        cmds_by_env = dict(map(_run_knob_env, enumerate(unique_envs)))
+        commands = list(map(knob_command, unique_envs))
+    cmds_by_env = dict(zip(unique_envs, commands, strict=True))
 
     available_cpus = _available_cpu_count()
     for name, base_env, toggled_env in _MAKEFILE_BUILD_KNOB_PROBES:
@@ -2198,7 +2210,9 @@ def test_makefile_build_variables_cover_every_verilator_build_knob(
     ),
 )
 def test_missing_build_variable_fails_makefile_consistency_check(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, omitted: str
+    knob_command: Callable[[_KnobEnv], dict],
+    monkeypatch: pytest.MonkeyPatch,
+    omitted: str,
 ) -> None:
     """Dropping any build variable from MAKEFILE_BUILD_VARIABLES fails the consistency check."""
     _, base_env, toggled_env = next(
@@ -2210,8 +2224,8 @@ def test_missing_build_variable_fails_makefile_consistency_check(
         base_cmd = {"verilator": ["verilator", "-cc"]}
         toggled_cmd = {"verilator": ["verilator", "-cc", "--threads", "2"]}
     elif shutil.which("cocotb-config") is not None:
-        base_cmd = _makefile_compile_command(tmp_path, base_env)
-        toggled_cmd = _makefile_compile_command(tmp_path, toggled_env)
+        base_cmd = knob_command(tuple(sorted(base_env.items())))
+        toggled_cmd = knob_command(tuple(sorted(toggled_env.items())))
     else:
         base_cmd = {"verilator": ["verilator", "-cc"]}
         toggled_cmd = {"verilator": ["verilator", "-cc", f"--probe-{omitted}"]}
