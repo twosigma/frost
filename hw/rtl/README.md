@@ -324,6 +324,12 @@ each completion by interrupt, read its status and write `ACK` while idle
 before issuing the next `START`. The acknowledgement clears `DONE`, `ERROR`
 and the IRQ level.
 
+At `START`, each active range must start inside both the configured DDR
+aperture and the DMA port's address space. The exclusive end may equal
+either limit. The checks cover the destination, the source in copy mode
+and all four bytes of the optional status word. The status address must
+be word-aligned.
+
 Copy mode requires `SRC` and `DST` to have the same offset within a 32-byte
 line. The engine walks both ranges in increasing address order, completing
 each destination write before reading the next source line. Overlapping
