@@ -1,0 +1,5 @@
+{
+  "local-mul-grant-elapsed": {
+    "description": "The buffered scalar multiply covers with a differing grant bit ran individually in the frost image on a shared host. Seconds measure elapsed time for each complete test_run_formal.py command. The local-mul-grant-cgroup samples are the largest container memory.current readings in bytes at 50 ms intervals during that command."
+  }
+}

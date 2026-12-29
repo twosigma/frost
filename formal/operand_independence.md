@@ -82,8 +82,11 @@ The scalar copies have independent source registers, immediate payload words
 (including the precomputed AUIPC address), and shift-amount hints. Multiply
 streams include MUL, MULH, MULHSU, MULHU, MULW, CLMUL, CLMULH and CLMULR, with
 arbitrary interleaving. The product proof separately checks the validity of
-the actual arithmetic pipelines, rather than relying only on the shim's
-completion tracker. Buffered adapters admit arbitrary shared grants; direct
+the actual arithmetic pipelines. The direct shim compares the tag preview every cycle,
+checks it against the next valid return one edge later, and compares
+carry-less classification on valid returns. The two shims must agree
+on divider busy even though neither stream can launch a divide.
+Buffered adapters admit arbitrary shared grants. Direct
 multiply uses its production always-accepted contract.
 
 Vector instruction words, SEW, LMUL, VL, VSTART and launch/reset controls are
@@ -128,7 +131,12 @@ unchanged, with no new assumptions or operand restrictions.
 
 ## Scalar instruction inventory
 
-Every implemented member of the Zkt list reaches one of the paths below.
+The 72 implemented RV64 Zkt table entries comprise 30 base instructions,
+five products, 16 compressed forms, three Zcb forms and 18 bit operations.
+Zicond adds two separate obligations. These paths are common to all vector
+widths. The multiply shim instantiates the 256-bit configuration unit,
+which is idle for products. The proof does not elaborate that unit at the
+other widths or with vectors disabled.
 Compressed instructions expand to their ordinary scalar operation before
 execution; decompression has no data-register inputs.
 
@@ -141,6 +149,7 @@ execution; decompression has no data-register inputs.
 | C.NOP, C.ADDI, C.ADDIW, C.LUI, C.SRLI, C.SRAI, C.ANDI, C.SUB, C.XOR, C.OR, C.AND, C.SUBW, C.ADDW, C.SLLI, C.MV, C.ADD | Expansion to the covered ALU operations; HINT forms are exempt but do not require a different proof |
 | C.MUL, C.NOT, C.ZEXT.B | Expansion to MUL, XORI and ANDI respectively |
 | ROL, ROR, RORI, ROLW, RORW, RORIW; ANDN, ORN, XNOR; PACK, PACKH, PACKW; BREV8, REV8; XPERM4, XPERM8 | `zkt_scalar:alu*` |
+| CZERO.EQZ, CZERO.NEZ | `zkt_scalar:alu*` covers both input values under the separate Zicond rule below |
 | CLMUL, CLMULH | `zkt_scalar:mul*`, `zkt_products`; CLMULR is additionally checked |
 | Scalar AES, SHA-256, SHA-512, SM3, SM4; entropy-source CSR | Not implemented by this core; no passing execution claim |
 | RV32-only AES/SHA forms, ZIP and UNZIP | Outside this RV64 implementation |
@@ -157,8 +166,13 @@ Division/remainder, memory, conditional branches, ordinary CSR accesses and
 general floating-point arithmetic are outside the scalar Zkt list; the seed
 CSR exception is listed above. In particular,
 the scalar divider's leading-zero skipping is operand-dependent and is not
-covered by a Zkt guarantee. CZERO.EQZ/NEZ and implemented bit operations outside
-the Zkt list are included by the unrestricted ALU-selector proof.
+covered by a Zkt guarantee. The unrestricted ALU selector also includes
+implemented bit operations outside the Zkt list.
+
+[Zicond 1.0.0, sections 10.1.1.1 and 10.1.1.2](https://docs.riscv.org/reference/isa/v20260120/unpriv/zicond.html)
+requires the timing of CZERO.EQZ and CZERO.NEZ to be independent of the
+values of both rs1 and rs2 when Zkt is implemented. This requirement
+appears in the instruction descriptions, outside the scalar crypto tables.
 
 ## Vector instruction inventory
 
@@ -216,93 +230,51 @@ beat asserts the write strobe, even when the byte enables are all
 zero. The two-copy timing check varies the mask as well as the data
 on this path. The instruction holds the executor until its final write.
 
-## Results and limits
+## Proof and cover matrix
 
-On 2026-12-02, all 23 unbounded proof tasks and all 23 cover tasks passed
-through the registered formal runner in the pinned image. No operand-dependent
-completion or handshake was found for the covered instructions. No production
-RTL was changed.
-The default 256-bit and 512-bit slide proofs allow 600 and 660 seconds,
-respectively. The corresponding group proofs allow 660 and 840 seconds.
+CI selects 24 safety proofs and 24 separate reachability tasks. Each
+pair below has one unbounded proof and one bounded cover. The scalar
+proofs use PDR. The integer executor uses one-step induction and the
+other vector proofs and product proofs use induction over several frames.
 
-The local two-lane proofs at VLEN 256 and 512 use the same four induction
-frames and the same data cuts as the default four-lane proofs. The lane
-count sets both the executor width and the number of extra lanes checked
-for idle state. Each limit is at least the default limit and at least 2.2
-times the elapsed measurement, rounded up to whole minutes. The table
-keeps the largest elapsed time and memory reading per case. Container
-samples taken every 50 ms include other tasks running at the same time.
-
-| Local proof | Elapsed seconds | Peak bytes | Limit in seconds |
-|---|---:|---:|---:|
-| `slide256_lanes2_prove` | 216.947 | 2,792,337,408 | 600 |
-| `slide512_lanes2_prove` | 374.501 | 3,685,761,024 | 840 |
-| `group256_lanes2_prove` | 250.374 | 3,685,761,024 | 660 |
-| `group512_lanes2_prove` | 418.770 | 3,685,752,832 | 960 |
-
-The integer proofs preserve the initial state and every transition by
-one-step induction. The other induction tasks retain four frames.
-Covers use 90 frames for the integer executor.
-The VLEN 512 integer tasks include independent product masks, packed dots
-and fractional multiplies on eight lanes.
-
-Times include elaboration and round up to whole seconds. The integer
-executor and group rows retain the larger of earlier costs and the CPU
-seconds for the complete proof or cover command. Integer executor
-measurements include the direct scalar insert path. Group measurements
-include the early setup after a comparison and the mask merge checks.
-Crypto proofs and the VLEN 256 and 512 slide proofs also use CPU seconds.
-The CI budget files list each measurement and its source. The SBY and
-runner limits allow at least 2.2 times the recorded cost including
-two-worker contention. The VLEN 256 integer proof allows 480 seconds.
-The VLEN 512 integer proof allows 900 seconds.
-The scalar proofs use PDR and the other proofs use induction over
-arbitrary execution length.
-Covers are separate bounded reachability checks.
-
-| Target / task prefix | Prove (s) | Cover (s) |
-| --- | ---: | ---: |
-| `zkt_scalar` `alu` | 8 | 10 |
-| `zkt_scalar` `alu_hint` | 9 | 13 |
-| `zkt_scalar` `mul` | 39 | 41 |
-| `zkt_scalar` `mul_direct` | 5 | 8 |
-| `zkt_scalar` `mul_full` | 31 | 23 |
-| `zkt_scalar` `mul_direct_full` | 5 | 8 |
-| `zkt_products` | 3 | 3 |
-| `zkt_products` `*_cl2` | 1 | 1 |
-| `zvkt_lane` `lane` | 3 | 5 |
-| `zvkt_exec` `crypto128` | 22 | 57 |
-| `zvkt_exec` `crypto256` | 29 | 54 |
-| `zvkt_exec` `crypto512` | 26 | 64 |
-| `zvkt_exec` `int128` | 46 | 240 |
-| `zvkt_exec` `int256` | 148 | 422 |
-| `zvkt_exec` `int512` | 353 | 789 |
-| `zvkt_exec` `slide128` | 92 | 122 |
-| `zvkt_exec` `slide256` | 199 | 129 |
-| `zvkt_exec` `slide512` | 259 | 164 |
-| `zvkt_group` `group128` | 163 | 178 |
-| `zvkt_group` `group256` | 267 | 326 |
-| `zvkt_group` `group512` | 409 | 488 |
-| `zvkt_vtox` `move128` | 7 | 8 |
-| `zvkt_vtox` `move256` | 8 | 14 |
-| `zvkt_vtox` `move512` | 10 | 32 |
+| Target | Independent of VLEN | VLEN 128 | VLEN 256 | VLEN 512 |
+| --- | --- | --- | --- | --- |
+| `zkt_scalar` | 2 ALU and 4 multiply pairs | | | |
+| `zkt_products` | 2 pairs | | | |
+| `zvkt_lane` | 1 pair | | | |
+| `zvkt_exec` | | integer, crypto, slide | integer, crypto, slide | integer, crypto, slide |
+| `zvkt_group` | | group | group | group |
+| `zvkt_vtox` | | move | move | move |
 
 Slide and group proofs use two FP lanes at VLEN 128 and four at VLEN
-256 and 512. Their covers substitute idle FP units. The four-lane proof
-limits include the 1.10 factor for two workers and a 2.2 margin. The SBY files and `tests/test_run_formal.py` set the
-same task limits against `tests/fixtures/ci_formal_budgets/`.
+256 and 512. Four additional local proofs repeat the same checks with
+two FP lanes at VLEN 256 and 512. The corresponding covers substitute
+idle FP units. Integer covers allow 90 frames. The VLEN 512 integer
+tasks include independent product masks, packed dots and fractional
+multiplies on eight lanes.
 
-All 48 operand-independence cases run in the `test-formal` matrix of
-`.github/workflows/ci.yml`. Fast tests enforce unique shard selection, matching
-SBY/runner limits, and at least a 2.2-times margin against
-`tests/fixtures/ci_formal_budgets/`.
+The [registered tasks](../tests/test_run_formal.py) and SBY files specify
+the limits. The [measurement records](../tests/fixtures/ci_formal_budgets/)
+give the elapsed or CPU cost and source per CI task. Fast tests check
+unique shard selection, matching limits and the 2.2 times budget margin
+including parallel contention. Both buffered multiply covers budget
+for checking the product bit through the queue and adapter.
 
-The scalar covers require an unflushed, granted completion associated with
-differing operands; ALU witnesses use ADD so both differing source registers
-are consumed, with a valid write hint and result on that same operation. A
-separate cover stalls a buffered differing result and drains it with a later
-grant with differing payload values. An ALU payload overwrite clears the
-buffered witness and stall markers; FU valid remains unconstrained while
+## What the witnesses exercise
+
+The scalar completion covers require an unflushed grant tied to differing
+operands. The ALU uses ADD with both sources differing and a valid write
+hint. The multiply witness follows the first accepted operation after reset,
+a MUL whose two source low bits each differ between copies. Both
+grants must carry its saved tag and different result bits at bit zero. A flush or
+another launch before its FU return disqualifies this witness. These
+conditions apply only to covers. The timing assertions still compare
+arbitrary interleavings. CZERO.EQZ and CZERO.NEZ each have a grant with
+different first operands, opposite zero tests and different payloads.
+A separate cover stalls a buffered result and
+requires differing payloads at grant, checking bit zero for MUL and the
+full value for ADD. An ALU payload overwrite clears the
+buffered witness and stall markers. FU valid remains unconstrained while
 pending in the proof. Group covers allow only legal, supported, nonempty Zvkt
 group instructions in the witness history and observe actual VRF write
 strobes. They separately reach ordinary writes, compare-mask writes, active
@@ -322,9 +294,9 @@ after half selection and a nonzero byte enable at writeback. Register
 moves use operand B and arithmetic uses operand A.
 
 The RAW recovery witnesses require different lane inputs at E0
-and at least one enabled byte on the final write. Both ALU buffer
-traces capture at step 1, stall at step 2 and drain on a grant at step 3, retaining the original differing
-payload. These steps exclude the VCD's final clock-only frame.
+and at least one enabled byte on the final write. The ALU buffer
+covers capture a result, stall and then drain on a grant with the
+original differing payload.
 
 The crypto proof compares the read and destination tags, valid bits,
 write strobes, addresses, enables and handoff controls across both copies.
