@@ -93,15 +93,17 @@ flags until ordered completion, which can coincide with the final actual
 VRF write.
 The completion indication and nonzero flag publication remain registered.
 
-A dependent instruction may enter while a finished producer's results drain
-when both instructions are unmasked, same-width FP32/64 add, subtract, multiply
-or fused arithmetic. Each destination must have a one-register write mask.
+For arithmetic-to-arithmetic forwarding, a dependent instruction may enter
+while a finished producer's results drain. Both instructions must be unmasked,
+same-width FP32/64 add, subtract, multiply or fused arithmetic. Each
+destination must have a one-register write mask.
 Both instructions must have `vstart=0` and a nonzero `vl` that fits in one
 register at the selected element width. The consumer's `vl` must be at most
 the producer's.
 Multi-register masks, longer consumers, conversions, widening, narrowing,
-reductions, comparisons, broadcasts, slides, divides and estimates keep the
-existing dependency interlocks. Ordinary independent overlap remains available.
+comparisons, broadcasts, slides, divides and estimates keep the existing
+dependency interlocks. So do reductions outside the same-width sum path below.
+Ordinary independent overlap remains available.
 
 Each eligible producer retains its rounded beats in storage tagged by owner
 and beat position. A consumer identifies which of its three source registers

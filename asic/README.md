@@ -616,9 +616,9 @@ data time to settle before the synchronized request can trigger capture.
 It also covers toggle and level paths to their first receive stages. Local
 timing applies between synchronizer stages. The remaining 20% must cover
 skew and other margin. These checks alone cannot establish CDC correctness.
-The flow exempts only the asynchronous control pins of the NIC TX/RX
-`sync_core` and `sync_req` reset chains and the optional CPU boundary reset
-chains described below.
+The flow exempts the asynchronous control pins of the NIC TX/RX `sync_core`
+and `sync_req` reset chains, the SoC power-on preset, and the optional CPU
+boundary reset chains described below.
 
 `core_clk_div4` is derived from the core clock, as on the X3, so the two are
 related: both rise at time 0, and OpenSTA times the paths between them, as
@@ -1012,7 +1012,7 @@ individual processes reached these peaks, rounded to 0.1 GiB.
 | Synthesis | 15.4 GiB |
 | Floorplanning | 7.4 GiB |
 | Global placement | 22.5 GiB |
-| Detailed placement | 18.8 GiB |
+| Detailed placement | 18.7 GiB |
 | Clock tree synthesis | 20.1 GiB |
 | Global routing | 41.0 GiB |
 | Detailed routing | 37.8 GiB |

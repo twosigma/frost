@@ -89,10 +89,11 @@ Inside the [10G MAC/PCS](../../net10g/README.md#link-status-and-errors),
 `startup_request` crosses to RX and `startup_reply` returns to TX.
 TX stays in local fault until RX has answered and needs healthy status
 and an enabled full idle before accepting a packet. STATUS.TX_READY and
-LINK.TX_LINK_READY are separate indications. X3 bounds the first stages
-of all three crossings with `nic_sync_d`. The [VCU118 constraints](../../../../boards/vcu118/constr/vcu118.xdc)
-cut the paths to those first stages. The [ASIC constraints](../../../../asic/constraint.sdc)
-group the two clocks as asynchronous to each other.
+LINK.TX_LINK_READY are separate indications. X3 and the
+[VCU118 constraints](../../../../boards/vcu118/constr/vcu118.xdc) bound the
+paths to the first synchronizer stage of all three crossings. The
+[ASIC constraints](../../../../asic/constraint.sdc) apply minimum and
+maximum delays to the crossings in both directions.
 
 On the X3 the link carries Debian's NFS root over fiber. The bare-metal
 examples `sw/apps/nic_loopback` (internal loopback),
@@ -133,9 +134,11 @@ and both wrappers assert subsystem reset on monitored CPU clock lock loss; a
 reusable integration that parks the core clock without reset across the
 entire 1 ms stretched low can miss a short RX loss once the supervisor
 finishes stretching it.
-RX_SIGNAL_OK means the transceiver's RX reset is done and no loopback change
-or reset is in progress; it drops before any reset that can stop the RX
-clock.
+RX_SIGNAL_OK reports RX reset completion and permission to receive.
+The supervisor withdraws permission before a commanded reset that can stop
+the RX clock. An unexpected loss of RX reset completion is captured even
+while the clock is stopped, and RX_SIGNAL_OK falls after the clock samples
+that loss.
 
 If block lock stays absent for 100 ms, the supervisor resets the RX PCS,
 which keeps both clocks and READY, and retries after each further 100 ms
@@ -571,8 +574,8 @@ and checks for zero, so it works for
 IPv4, IPv6 and any L4 protocol, VLAN tags and short-frame padding included. The checksum is
 the bytes in the order they sit in memory, so a little-endian CPU reads the kernel's folded
 sum: in word 3 `[15:0]` in the legacy layout, in word 2 `[31:16]` (the buffer length stays in
-`[15:0]`) in the extended layout. With bit 2 clear the status write is the 4-byte word of ABI
-version 1.
+`[15:0]`) in the extended layout. With bit 2 clear, RX writes only the status word for the active
+layout, word 2 in legacy mode or word 3 in extended mode.
 
 ## Registers
 
@@ -665,8 +668,10 @@ The 33-bit management bus keeps its layout and drives its FCS field to zero;
 Each successful TX status write response increments `tx_frames` and adds the
 descriptor's declared length to `tx_bytes`, even for DONE|ERR and DONE|ERR|ABORT.
 PARAM contributes one completion and zero bytes. A failed status write
-contributes neither. The additional counters classify an error as `tx_aborted`
-if ABORT is set or `tx_desc_err` otherwise.
+contributes neither. `tx_aborted` counts successful status responses with
+ABORT. While running, `tx_desc_err` counts failed ring accesses, the first
+failed buffer response per descriptor, and malformed descriptors whose
+status write succeeds.
 A scatter-gather frame uses several descriptors, and a segmented frame
 can produce several wire frames from one descriptor chain. These counters therefore differ from
 the Linux driver's packet counters. The GMII preamble counter counts a first byte other than
@@ -679,7 +684,7 @@ default, zero). The error counter counts each burst of consecutive `rx_er` symbo
 after the SFD. Recognizing a delimiter after a tolerated error increments
 `rx_gmii_preamble_er_accepted` even if a later frame error prevents delivery.
 
-**RX ingress FIFO and its limit.** Received frames cross to the core clock through an
+**RX ingress FIFO and its limit.** Received frames cross to the SoC clock through an
 asynchronous FIFO of 68-bit words (up to 8 frame bytes each) that the SoC builds 8192 words
 deep (about 64 KiB, 16 BRAM36 per NIC). The receive MAC stores whole frames in its own buffer
 (4096 words) and presents them to the FIFO; when the FIFO is full the MAC holds them, and a

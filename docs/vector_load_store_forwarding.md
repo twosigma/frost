@@ -247,10 +247,10 @@ stay at the baseline length (**D**, model: 648, 344 and 245 cycles at VLEN
 128, 256 and 512).
 
 The record holds one captured retired store until its acknowledgements
-arrive. Its state is `rec_valid_q`, `rec_done_q`, `rec_seg0_q`, `rec_seg1_q`
-and `rec_vmt_idx_q`. Each identity and queued request retains its context bit
-(`buf_ctx_q` or `pay_ctx_q`) and has a separate record-owned bit (`buf_rec_q`
-or `pay_rec_q`).
+arrive. It keeps the segments and VMT index. The registered `rec_busy_q`
+covers both valid and done cycles. Each identity and queued request retains
+its context bit (`buf_ctx_q` or `pay_ctx_q`) and has a separate record-owned
+bit (`buf_rec_q` or `pay_rec_q`).
 
 - **Who moves:** only a store context holding a retired span
   (`ctx_store_q[c] && ctx_free_vmt_q[c]`). Serial stores (Case C partial
@@ -320,11 +320,11 @@ start only when the unit, now including the record, is empty.
 
 The store's request leaves only after the load's response for every byte it
 carries has been written, so the load is performed before the dependent store,
-as RVWMO requires for a data dependence. The VMU's reads are DMARead
-transactions answered only with the home's final grant data, so no early or
-replayed response can reach the VRF. Same-sector order against older stores,
-against the record and against older live loads is unchanged, so the
-coherence home sees the baseline's per-sector request order. Another
+as RVWMO requires for a data dependence. DMARead responses use the home's
+matching grant data and can reach the VMU before the home's release.
+Same-sector order against older stores, against the record and against older
+live loads is unchanged, so the coherence home sees the baseline's
+per-sector request order. Another
 agent's probe or write to the source can land between the load's response and
 the store's request, as it can on the baseline between the load and a later store.
 
@@ -678,12 +678,11 @@ single-warmup scalar count: 205 cycles do not beat the warmed scalar's 168.
 
 ### What stays out of scope
 
-Closing the m1 copy at VLEN 128 and 256 needs several loads into one register
-group in flight at once, which needs renaming or a writeback hold that delays a
-younger load's VRF write until an older store has captured the register. Both
-change the VMU's ordering contract far more than this rule does. Software
-unrolling into independent registers is not a substitute the benchmarks may
-use.
+Improving the original single-register m1 loop at VLEN 128 and 256 would
+require several loads in flight to the same register. Renaming or a writeback
+hold could keep a younger load from overwriting bytes before the older store
+captures them. The current paired callback uses independent registers as
+described above.
 
 ## 5. Timing risk
 

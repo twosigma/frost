@@ -53,5 +53,5 @@ work.
 The file has no general CSR, profiling-counter, or vector registers. A server
 with different remote register numbers, or a core with a different XLEN or
 FLEN, needs its own description. OpenOCD's
-[CSR exposure logic](https://github.com/openocd-org/openocd/blob/b6ee13720/src/target/riscv/riscv.c#L4231)
+[CSR exposure logic](https://github.com/openocd-org/openocd/blob/b6ee13720/src/target/riscv/riscv.c#L3959)
 shows what the server itself reports.

@@ -23,19 +23,18 @@
  * The L1D is 4-way with 1-bit per-way NRU replacement and bimodal insertion.
  * Each way has a used bit (1 = recently used, 0 = victim candidate).
  * Victim selection picks the lowest eligible invalid way, else
- * the lowest eligible way with NRU bit 0, falling back to way 0 when all ways
- * are 1. A miss fill into a full set whose NRU bits are all 1 clears the
+ * the lowest eligible way with NRU bit 0. If no eligible way has bit 0,
+ * the lowest eligible way is the victim. A miss fill into a full set
+ * whose NRU bits are all 1 clears the
  * other ways to 0. A grant_touch_q promotion of way 0 also clears the others
  * if their bits are all 1. A fill sets the filled way's NRU bit to 1 only on an
  * upgrade hit, when grant_touch_q promotes it (a read is attached to its
- * miss or another miss of its set is still not installed), or one time in 128
- * when the insertion LFSR's low 7 bits are zero; otherwise it installs with
- * bit 0. A hit sets the accessed way's NRU bit to 1. A program that pushes a
- * line out of the L1D with other lines of its set touches each of them with
- * cache_touch_line, which reads the line and then hits it so every touch
- * ends with the line's NRU bit set to 1; CACHE_EVICTING_LINES lines not
- * already cached, touched that way, evict every line the set held
- * (hw/rtl/lib/cache/README.md, "Sets and ways").
+ * miss or another miss of its set is still not installed), or when the
+ * insertion LFSR's low seven bits are zero. Otherwise it installs with bit 0. A hit sets the
+ * accessed way's NRU bit to 1. A program that pushes a line out of the L1D with other lines of its
+ * set touches each of them with cache_touch_line, which reads the line and then hits it so every
+ * touch ends with the line's NRU bit set to 1; CACHE_EVICTING_LINES lines not already cached,
+ * touched that way, evict every line the set held (hw/rtl/lib/cache/README.md, "Sets and ways").
  *
  * The hit must reach the L1D. The load queue's L0 answers a repeated read of
  * the same doubleword, and a read issued before the line's fill completes
@@ -70,7 +69,8 @@
 #define CACHE_L2_WAY_BYTES (CACHE_L2_BYTES / CACHE_L2_WAYS)
 /* Lines of a set, not already cached and each touched with
  * cache_touch_line (ending with its NRU bit set to 1), that evict any
- * previously installed line: up to ways - 1 fills take invalid or 0-NRU ways
+ * previously installed line when all ways are eligible. Up to ways - 1
+ * fills take invalid or 0-NRU ways
  * until all ways are 1, one fill evicts way 0 and clears the other ways to 0,
  * and up to ways - 1 more fills sweep those cleared ways. */
 #define CACHE_EVICTING_LINES (2u * CACHE_L1D_WAYS - 1u)
