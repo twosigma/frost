@@ -42,8 +42,10 @@ remaining parameters have module defaults `WIDTH = 32`, `SHADOW_WIDTH = 1`,
 `SHADOW_WIDTH = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 4`, plus 5
 with `MOV_LOAD_STEER`,
 `SPLIT_SHADOW_STALL = 1`, and
-`STALL_LATE_COPIES = riscv_pkg::FetchPaHoldCopies`). A nonzero depth must be a power of two of at least 2. Depth 0 removes the
-queue: ID feeds dispatch directly, dispatch back-pressure stalls the front
+`STALL_LATE_COPIES = riscv_pkg::FetchPaHoldCopies`). A nonzero depth must be
+a power of two of at least 2.
+The vector unit needs the queue. In a scalar build, depth 0 removes it.
+ID then feeds dispatch directly. Dispatch back-pressure stalls the front
 end, and ID replays its held bundle when the stall clears. One exception
 applies in that mode: if an unrelated stall already held ID when a CSR
 dispatched, ID still holds that CSR, so `ooo_pipeline_control` releases it
@@ -175,8 +177,10 @@ an initial reset; covers reach a full pop, a valid-output flush and a restart
 exception class.
 The `decoded_bundle_queue_split_stall` and
 `decoded_bundle_queue_split_stall_depth2` targets also drive the separate
-advance/hold values, early and late stall terms, and flush override, with
-three late-stall copies distributed across eleven shadow bits.
+advance/hold values, early and late stall terms, and flush override. The
+depth-four test uses a 1,588-bit packet with four late-stall copies across
+181 shadow bits. The depth-two test uses a 32-bit packet with three copies
+across eleven shadow bits.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.
