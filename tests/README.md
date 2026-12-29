@@ -4555,6 +4555,9 @@ frame, and faults and first-fault trims clear the table. Only positive
 cached translations enter. The tests distinguish 4 KiB, 2 MiB and 1 GiB
 leaves, uncached BRAM and Svpbmt NC and IO. Each index width is covered.
 A split element's fifth fill evicts its second page on the lookup edge.
+A split store also evicts a page retained by a previous load. A writable
+page can use the saved frame. A read-only page faults at element two,
+then the store resumes through an IO mapping with two masked BRAM writes.
 Each launch must use pages answered since the last invalidation, with their
 own frames. Further cases give each 4 KiB page of a 2 MiB leaf its own
 frame, fault on a noncanonical first or second page whose 27-bit page number
