@@ -16,11 +16,11 @@ Lane 0 carries the highest-priority valid completion and lane 1 the next, so
 `o_grant` is 0-, 1-, or 2-hot. Inputs `i_fu_complete_0` to `_7` and the grant
 bits are numbered by `riscv_pkg::fu_type_e` (ALU, MUL, DIV, MEM, FP_ADD,
 FP_MUL, FP_DIV, ALU2), which is not the priority order. In the wrapper the FP
-engine, OPFVF scalar-operand capture and divider complete on FP_ADD, the
-vector-config unit (with the vector unit) on FP_MUL, and the vector unit's
-off-head vector-to-scalar completions and head-executed OP-VE and vector-memory
-completions on FP_DIV's test input; the FP pipeline completes on FP_DIV when
-that input presents nothing.
+engine and divider complete on FP_ADD. The vector configuration unit uses
+FP_MUL. The vector unit's off-head vector-to-scalar results and its
+head-executed OP-VE and vector-memory completions use FP_DIV's test input.
+When that input is idle, FP_DIV takes the FP pipeline's result, including
+the scalar operand captured for OPFVF by the fast pipeline.
 
 ALU and ALU2 are the two single-cycle integer pipes fed by the dual-issue INT
 reservation station. Either can win either lane, so a stream of pure ALU work

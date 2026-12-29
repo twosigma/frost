@@ -718,6 +718,68 @@ async def test_fast_pipe_forward_wake_and_collisions(dut: Any) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(cut=[7, 8])
+async def test_older_fast_result_survives_a_younger_fma_flush(
+    dut: Any, cut: int
+) -> None:
+    """Move recovery one edge across a collision while a half root completes."""
+    dut.i_pipe_accepted.value = 0
+    iface = await setup(dut)
+
+    # The branch at 31 kills only tag 0. Its add issued before two older
+    # operations became ready. The compare and wrong-path add reach their
+    # tails together. The add wins the wake before either recovery edge.
+    compare = (30, 0, FLAG_NV)
+    add = (29, box16(0x3C01), FLAG_NX)
+    replay = (0, 0xFFFF_FFFF_FFFF_8123, 0)
+    # An early cut leaves the fast path clear. A cut on FIFO insertion
+    # instead sends the compare to the skid behind the surviving add.
+    order = [compare, add, replay] if cut == 7 else [add, compare, replay]
+    wake = {6: 0, 7: 29, 13: 0}
+    for cycle in range(19):
+        iface.clear_issue()
+        if cycle == 0:
+            drive(iface, 28, "FSQRT_H", box16(0x4000))
+        elif cycle == 1:
+            drive(iface, 0, "FADD_H", box16(0x4000), box16(0x4200))
+        elif cycle == 2:
+            drive(iface, 29, "FADD_H", box16(0x3C00), box16(0x1000), rm=3)
+        elif cycle == 6:
+            drive(iface, 30, "FLT_H", box16(0x7C01), box16(0x3C00))
+        elif cycle == 13:
+            drive(iface, 0, "FMV_X_H", box16(0x8123))
+        if cycle == cut:
+            iface.drive_partial_flush(31, 28)
+        dut.i_pipe_accepted.value = int(cycle >= 16)
+        await iface.step()
+        iface.clear_partial_flush()
+
+        root = iface.read_fu_complete()
+        assert root["valid"] == (cycle == 7), (cycle, root)
+        if root["valid"]:
+            assert (root["tag"], root["value"], root["fp_flags"]) == (
+                28,
+                box16(0x3DA8),
+                FLAG_NX,
+            )
+        assert bool(dut.o_fwd_wake_valid.value) == (cycle in wake), cycle
+        if cycle in wake:
+            assert int(dut.o_fwd_wake_tag.value) == wake[cycle], cycle
+        if cycle in (8, 14):
+            assert int(dut.o_fwd_value.value) == (add if cycle == 8 else replay)[1]
+
+        head = unpack_fu_complete(int(dut.o_pipe_complete.value))
+        assert head["valid"] == (cut + 1 <= cycle < 18), (cycle, head)
+        if head["valid"]:
+            assert not head["exception"]
+            assert (head["tag"], head["value"], head["fp_flags"]) == order[
+                max(0, cycle - 15)
+            ], (cycle, head)
+    assert not dut.o_pipe_active.value and not dut.o_pipe_busy.value
+    assert not iface.read_busy()
+
+
+@cocotb.test()
 async def test_stalled_mixed_results(dut: Any) -> None:
     """Fill every credit, then reset or drain across a wrapped recovery."""
     dut.i_pipe_accepted.value = 0
