@@ -4883,8 +4883,10 @@ from the faulting segment onward are FROST policies.
 
 The `vec_vstart_irq_test_v128`, `vec_vstart_irq_test_v256`, and
 `vec_vstart_irq_test_v512` programs take machine and delegated supervisor timer
-interrupts mid-run during long strided, indexed, segment, and fault-only-first
-loads and stores. The handlers verify `mepc`/`sepc`, `0 < vstart < vl`,
+interrupts during strided, indexed and segment loads and stores, plus
+fault-only-first loads. The supervisor cases cover a strided load and
+store, an indexed load, a two-field segment store and a fault-only-first
+load. The handlers verify `mepc`/`sepc`, `0 < vstart < vl`,
 `mstatus.VS` Dirty, latency below half the uninterrupted run, completion of elements below
 `vstart`, poisoning of prestart locations so resumption cannot rewrite them,
 fault-only-first trimming after resumption, and agreement with synchronous page
@@ -4897,10 +4899,11 @@ trap-exit path from `mtimecmp` re-arming through `mret` and add that overhead
 to each re-armed interval so short bodies advance `vstart` between consecutive
 deliveries.
 `vec_debug_partial` also asserts JTAG `haltreq`
-mid-run on strided, indexed, segment, and fault-only-first loads and stores,
-checking `dpc`, `dcsr.cause`, `vstart`, `mstatus.VS`, prestart preservation,
-and completion after `dret`, and single-steps over multi-element strided loads
-and stores to verify the whole instruction completes before halting. At each
+mid-run on strided, indexed and segment loads and stores, as well as
+fault-only-first loads. It checks `dpc`, `dcsr.cause`, `vstart`,
+`mstatus.VS`, prestart preservation and completion after `dret`. It
+single-steps over multi-element strided loads and stores to verify the
+whole instruction completes before halting. At each
 halt the test samples the prestart elements at index 0 and at `vstart` - 1: one
 element when `vstart` is 1 (both indices are 0) and two otherwise. It poisons
 each sampled element with the complement of the value it carries: the source
@@ -4919,11 +4922,13 @@ verifies restart with preserved `vstart`, and checks post-step `SSIP`
 delivery.
 
 The `vec_uncached_test_v128`, `vec_uncached_test_v256`, and
-`vec_uncached_test_v512` programs exercise every vector load and store form
-(unit-stride, mask, whole-register, strided, ordered and unordered indexed,
-segment, and fault-only-first) against low BRAM, side-effecting MMIO devices
-(`FIFO0`, `FIFO1`, `MTIME`), and Svpbmt NC/IO pages. They check exact element
-order, zero duplicate or speculative device pops, program order with scalar
+`vec_uncached_test_v512` programs exercise unit-stride, mask, whole-register,
+strided, indexed and segment transfers and fault-only-first loads. Targets
+include low BRAM, side-effecting MMIO devices (`FIFO0`, `FIFO1`, `MTIME`)
+and Svpbmt NC/IO pages. Low-BRAM indexed cases use 16-bit indices for
+ordinary loads and stores and 32-bit indices for segments. A mixed gather
+uses 64-bit indices across DDR, BRAM and both FIFOs. The programs check
+element order, zero duplicate or speculative device pops, program order with scalar
 MMIO, low-BRAM L0 coherence and LR/SC invalidation, alignment/PMA/permission
 faults with `vstart`, mixed cached/uncached crossings, and mid-run timer
 interrupts during uncached runs. The `vec_uncached_grant_test_v128`,

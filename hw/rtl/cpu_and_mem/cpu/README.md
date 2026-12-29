@@ -2254,10 +2254,14 @@ below. Software enables vector state through `mstatus.VS` and reads
 | 256 | 32 | `Zvl256b` |
 | 512 | 64 | `Zvl512b` |
 
-The device tree includes all smaller length guarantees down to Zvl32b.
-It also advertises V, Zvbb, Zvbc, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x,
-Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb
-and Zvkt.
+The device tree includes all smaller length guarantees down to `Zvl32b`.
+The X3 and VCU118 vector trees advertise V and share the extension list
+[`X3_VECTOR_EXTENSIONS`](../../../../linux/buildroot-external/board/frost/frost_boot_image.py).
+By default it includes both packed dot-product names (`Zvdot4a8i` and
+`Zvqdotq`), `Zvfbfmin`, `Zvfbfwma` and all six Zvvm extensions.
+The generator adjusts the length guarantees and filters optional names
+for the selected build and publication settings. See
+[Advertised ISA](../../../../linux/README.md#advertised-isa).
 
 With `VECTOR=1`, the test setting `VECTOR_ADVERTISE=0` hides the unit
 from software probing `misa` while keeping its instructions and CSRs.

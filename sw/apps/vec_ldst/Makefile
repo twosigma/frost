@@ -12,7 +12,8 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Unit-stride, mask, whole-register, strided, indexed, segment and fault-only-first vector loads and stores, with precise-fault checks.
+# Unit-stride, mask, whole-register, strided, indexed and segment loads and
+# stores, plus fault-only-first loads and precise-fault checks.
 # Vector-length agnostic: it reads vlenb at run time. VLEN selects the
 # -march vector length floor (128, 256 or 512); the program runs on any
 # hardware vector length at or above it.

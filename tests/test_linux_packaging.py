@@ -2729,7 +2729,11 @@ def test_advertised_isa_lists_agree() -> None:
         max_zvl(packer.vector_length_extensions(packer.X3_ISA_EXTENSIONS, vlen))
         for vlen in loader.SUPPORTED_VECTOR_VLENS
     )
-    cpu_guide = (REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/README.md").read_text()
+    guide_path = REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/README.md"
+    cpu_guide = guide_path.read_text()
+    source = re.search(r"\[`X3_VECTOR_EXTENSIONS`\]\(([^)]+)\)", cpu_guide)
+    assert source is not None
+    assert (guide_path.parent / source[1]).resolve() == SBI_PACKER
     register_sizes = re.findall(
         r"^\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*`Zvl(\d+)b`\s*\|$", cpu_guide, re.M
     )

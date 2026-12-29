@@ -2891,9 +2891,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_vstart_irq_test",
         nic_mac_clocks=False,
         description=(
-            "M-mode and S-mode interrupts mid-run on strided, indexed, segment and "
-            "fault-only-first vector loads and stores: vstart, prestart preservation, "
-            "bounded latency on every delivery, three-interrupt restart and fault agreement; VLEN 256"
+            "M-mode and S-mode interrupts during strided, indexed and segment vector "
+            "loads and stores, plus fault-only-first loads. Checks vstart, prestart preservation, "
+            "bounded latency on every delivery, three-interrupt restart and fault agreement at VLEN 256"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
         rerun_after_reset=False,
