@@ -3642,6 +3642,164 @@ def test_uboot_ramdisk_wraps_the_composed_modules(tmp_path: Path) -> None:
     assert not (app / "rootfs.uimg").exists()
 
 
+def test_linux_boot_make_rebuilds_initrd_for_module_overrides(tmp_path: Path) -> None:
+    """Prebuilt module overrides track literal names, digests, errors, and default return."""
+    helper = _load_module(DEBIAN_KERNEL)
+    app = _linux_boot_tree(tmp_path)
+    mkimage = tmp_path / "mkimage"
+    mkimage.write_text(
+        "#!/usr/bin/env python3\n"
+        "from pathlib import Path\nimport sys\n"
+        "Path(sys.argv[-1]).write_bytes(Path(sys.argv[-2]).read_bytes())\n"
+    )
+    mkimage.chmod(0o755)
+
+    net_a = tmp_path / "net_a.ko"
+    net_b = tmp_path / "net_b.ko"
+    mem_a = tmp_path / "mem_a.ko"
+    net_a.write_bytes(b"net10g-build-A")
+    net_b.write_bytes(b"net10g-build-B")
+    mem_a.write_bytes(b"memerr-build-A")
+    os.utime(net_b, (1_000_000, 1_000_000))
+
+    def build(
+        *,
+        net: str | None,
+        mem: str | None,
+        target: str = "rootfs.uimg",
+        extra: tuple[str, ...] = (),
+        env_extra: dict[str, str] | None = None,
+        expect_ok: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        env = _linux_boot_env(app)
+        if net is None:
+            env.pop("FROST_NET10G_MODULE", None)
+        else:
+            env["FROST_NET10G_MODULE"] = net
+        if mem is None:
+            env.pop("FROST_MEMERR_MODULE", None)
+        else:
+            env["FROST_MEMERR_MODULE"] = mem
+        if env_extra:
+            env.update(env_extra)
+        result = subprocess.run(
+            ["make", "-C", str(app), target, f"MKIMAGE={mkimage}", *extra],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if expect_ok:
+            assert result.returncode == 0, result.stdout + result.stderr
+        else:
+            assert result.returncode != 0
+        return result
+
+    def member_bytes(path: Path, driver_name: str) -> bytes:
+        members = {
+            name: data for name, _, data in helper.cpio_members(path.read_bytes())
+        }
+        return members[f"lib/modules/{helper.KERNEL_RELEASE}/{driver_name}.ko"]
+
+    # Dry run must not create the override stamp.
+    build(net=str(net_a), mem=str(mem_a), extra=("-n",))
+    assert not (app / ".initrd-modules.stamp").exists()
+
+    build(net=str(net_a), mem=str(mem_a))
+    assert member_bytes(app / "rootfs.cpio", "frost_net10g") == b"net10g-build-A"
+    assert member_bytes(app / "rootfs.uimg", "frost_net10g") == b"net10g-build-A"
+    assert member_bytes(app / "rootfs.cpio", "frost_memerr") == b"memerr-build-A"
+
+    # Unchanged inputs must not rebuild rootfs.cpio.
+    cpio_mtime = (app / "rootfs.cpio").stat().st_mtime_ns
+    build(net=str(net_a), mem=str(mem_a))
+    assert (app / "rootfs.cpio").stat().st_mtime_ns == cpio_mtime
+
+    # Switching FROST_NET10G_MODULE to an older file must rebuild both archives.
+    build(net=str(net_b), mem=str(mem_a))
+    assert member_bytes(app / "rootfs.cpio", "frost_net10g") == b"net10g-build-B"
+    assert member_bytes(app / "rootfs.uimg", "frost_net10g") == b"net10g-build-B"
+
+    # Overwriting FROST_MEMERR_MODULE in place with an old mtime must also rebuild.
+    mem_a.write_bytes(b"memerr-build-B")
+    os.utime(mem_a, (1_000_000, 1_000_000))
+    build(net=str(net_b), mem=str(mem_a))
+    assert member_bytes(app / "rootfs.cpio", "frost_memerr") == b"memerr-build-B"
+
+    # A literal '-' file must be hashed by redirection, not as stdin.
+    dash = app / "-"
+    dash.write_bytes(b"first")
+    build(net="-", mem=str(mem_a), target=str(app / "rootfs.cpio"))
+    assert member_bytes(app / "rootfs.cpio", "frost_net10g") == b"first"
+    dash.write_bytes(b"second")
+    os.utime(dash, (1_000_000, 1_000_000))
+    build(net="-", mem=str(mem_a), target=str(app / "rootfs.cpio"))
+    assert member_bytes(app / "rootfs.cpio", "frost_net10g") == b"second"
+
+    # An inherited path containing '$' must not undergo Make variable expansion.
+    dollar = tmp_path / "a$b.ko"
+    dollar.write_bytes(b"dollar-v1")
+    build(net=str(dollar), mem=str(mem_a))
+    assert member_bytes(app / "rootfs.cpio", "frost_net10g") == b"dollar-v1"
+    dollar.write_bytes(b"dollar-v2")
+    os.utime(dollar, (1_000_000, 1_000_000))
+    build(net=str(dollar), mem=str(mem_a))
+    assert member_bytes(app / "rootfs.cpio", "frost_net10g") == b"dollar-v2"
+
+    # A failing sha256sum must abort the stamp and preserve the previous stamp.
+    stamp_before = (app / ".initrd-modules.stamp").read_bytes()
+    bad_bin = tmp_path / "bad_bin"
+    bad_bin.mkdir()
+    bad_sha = bad_bin / "sha256sum"
+    bad_sha.write_text("#!/bin/sh\nexit 1\n")
+    bad_sha.chmod(0o755)
+    build(
+        net=str(net_a),
+        mem=str(mem_a),
+        target=".initrd-modules.stamp",
+        env_extra={"PATH": f"{bad_bin}:{os.environ.get('PATH', '')}"},
+        expect_ok=False,
+    )
+    assert (app / ".initrd-modules.stamp").read_bytes() == stamp_before
+
+    # Unsetting overrides returns the stamp to default state.
+    build(net=None, mem=None, target=".initrd-modules.stamp")
+    assert (app / ".initrd-modules.stamp").read_text() == (
+        "FROST_NET10G_MODULE=default\nFROST_MEMERR_MODULE=default\n"
+    )
+
+    # A missing override must fail repeatedly without corrupting the stamp.
+    missing = tmp_path / "does_not_exist.ko"
+    build(net=str(missing), mem=str(mem_a), expect_ok=False)
+    build(net=str(missing), mem=str(mem_a), expect_ok=False)
+
+    subprocess.run(
+        ["make", "-C", str(app), "clean"], env=_linux_boot_env(app), check=True
+    )
+    assert not (app / ".initrd-modules.stamp").exists()
+
+    # The stamp and its temporary files are ignored by git.
+    gitignore = (REPO_ROOT / "sw/apps/linux_boot/.gitignore").read_text().splitlines()
+    assert ".initrd-modules.stamp" in gitignore
+    assert ".initrd-modules.stamp.*" in gitignore
+    if (REPO_ROOT / ".git").exists():
+        ignored = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(REPO_ROOT),
+                "check-ignore",
+                "sw/apps/linux_boot/.initrd-modules.stamp",
+                "sw/apps/linux_boot/.initrd-modules.stamp.tmp",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert ignored.returncode == 0, ignored.stderr
+
+
 def test_linux_boot_make_substitutes_the_kernel_and_initramfs(tmp_path: Path) -> None:
     """Pass FROST_LINUX_KERNEL and FROST_LINUX_INITRD through to the packer.
 

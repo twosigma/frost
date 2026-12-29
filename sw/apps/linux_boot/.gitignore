@@ -11,3 +11,5 @@ frost.dtb
 
 .pack-config.stamp
 .pack-config.stamp.tmp
+.initrd-modules.stamp
+.initrd-modules.stamp.*

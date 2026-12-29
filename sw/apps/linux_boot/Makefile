@@ -240,11 +240,45 @@ $(DEBIAN_IMAGE):
 	python3 "$(DEBIAN_KERNEL)" fetch
 
 # Stage 1b: the test initramfs with the driver modules for Debian's kernel, and
-# the init scripts that insmod them, appended. The drivers' sources are
-# prerequisites so an edited driver is rebuilt into its module.
+# the init scripts that insmod them, appended. The drivers' sources and the
+# prebuilt-module override stamp are prerequisites so edits or module override
+# changes rebuild the composed initramfs. Read overrides from the shell
+# environment (matching debian_kernel.py) and redirect into sha256sum so literal
+# names like '-' or 'a$b.ko' are hashed directly without pipeline status masking.
+.initrd-modules.stamp: FORCE_INITRD_MODULES
+	@set -e; \
+	test ! -d "$@"; \
+	tmp=$$(umask 077 && mktemp -- "$@.XXXXXX"); \
+	trap 'rm -f -- "$$tmp"' EXIT; \
+	trap 'exit 1' HUP INT QUIT TERM; \
+	for var in FROST_NET10G_MODULE FROST_MEMERR_MODULE; do \
+	    case "$$var" in \
+	        FROST_NET10G_MODULE) val=$$FROST_NET10G_MODULE ;; \
+	        FROST_MEMERR_MODULE) val=$$FROST_MEMERR_MODULE ;; \
+	    esac; \
+	    if [ -n "$$val" ]; then \
+	        if [ ! -f "$$val" ] || [ ! -r "$$val" ]; then \
+	            printf 'ERROR: %s=%s is not a readable file\n' "$$var" "$$val" >&2; \
+	            exit 1; \
+	        fi; \
+	        digest=$$(sha256sum < "$$val") || exit 1; \
+	        digest=$${digest%% *}; \
+	        printf '%s=prebuilt:%s:%s\n' "$$var" "$$digest" "$$val" >> "$$tmp"; \
+	    else \
+	        printf '%s=default\n' "$$var" >> "$$tmp"; \
+	    fi; \
+	done; \
+	if ! cmp -s -- "$$tmp" "$@"; then \
+	    chmod "$$(printf '%03o' $$((0666 & ~0$$(umask))))" -- "$$tmp"; \
+	    mv -f -- "$$tmp" "$@"; \
+	fi
+
+.PHONY: FORCE_INITRD_MODULES
+FORCE_INITRD_MODULES:
+
 $(INITRD_IMG): $(BR2_INITRD) $(DEBIAN_KERNEL) $(DRIVER_DIR)/frost_net10g.c \
     $(DRIVER_DIR)/Makefile $(MEMERR_DIR)/frost_memerr.c $(MEMERR_DIR)/Makefile \
-    | $(DEBIAN_IMAGE)
+    .initrd-modules.stamp | $(DEBIAN_IMAGE)
 	python3 "$(DEBIAN_KERNEL)" $(MODULE_CROSS) initramfs \
 	  --base "$(BR2_INITRD)" --out "$@"
 
@@ -291,7 +325,8 @@ sw_ddr.mem sw.mem sw_ddr.txt sw.txt &: $(PAYLOAD) $(PACK_INITRD) $(FW_JUMP) \
 # Clean the board images and composed initramfs before each load. Keep the
 # Buildroot build and Debian kernel cache for repacking on another board.
 clean:
-	rm -f .pack-config.stamp .pack-config.stamp.tmp sw.mem sw64.mem sw.txt sw_ddr.mem sw_ddr.txt rootfs.cpio rootfs.uimg \
+	rm -f .pack-config.stamp .pack-config.stamp.tmp .initrd-modules.stamp \
+	      sw.mem sw64.mem sw.txt sw_ddr.mem sw_ddr.txt rootfs.cpio rootfs.uimg \
 	      shim.elf shim.bin frost_boot_shim.S \
 	      frost.dts frost.dtb
 
