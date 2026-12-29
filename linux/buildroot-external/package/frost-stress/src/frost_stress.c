@@ -380,8 +380,14 @@ static int child_counter_deltas(uint64_t *cycles, uint64_t *instret, uint64_t *t
     int released = write(go[1], &byte, 1) == 1;
     close(go[1]);
     int status = 0;
-    if (waitpid(pid, &status, 0) == pid && WIFEXITED(status) && released && fd_cycles >= 0 &&
-        fd_instr >= 0) {
+    int reaped = waitpid(pid, &status, 0) == pid;
+    if (reaped) {
+#ifdef __riscv
+        /* Unambiguous RV64I marker carrying waitpid status for the observer. */
+        __asm__ volatile("andi zero, %0, 127" : : "r"(status));
+#endif
+    }
+    if (reaped && WIFEXITED(status) && released && fd_cycles >= 0 && fd_instr >= 0) {
         uint64_t c = 0, i = 0;
         uint64_t t1 = read_time64();
         /* Disable first: the counts of an exited child are already folded in,
