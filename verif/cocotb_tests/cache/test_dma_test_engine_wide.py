@@ -128,12 +128,15 @@ async def test_wide_copy_status_and_range(dut: Any) -> None:
     assert capacity in (1 << bits for bits in range(30, 38)), hex(capacity)
     base = int(dut.APERTURE_BASE.value)
     end = base + capacity
-    src, dst, status = end - 96, end - 64, end - 32
+    src, dst = end - 96, end - 64
+    status_line, status = end - 32, end - 4
     low_addr = base + 0x40
     mem = MemoryPort(dut, end)
     mem.line(src)[:] = bytes(range(32))
     low_sentinel = bytes([0xA5] * 32)
     mem.line(low_addr)[:] = low_sentinel
+    status_sentinel = bytes(range(0xC0, 0xE0))
+    mem.line(status_line)[:] = status_sentinel
     assert await rd64(dut, 0x28) == 2
     await wr32(dut, 0x28, 1)
     assert await rd64(dut, 0x28) == 3
@@ -150,9 +153,9 @@ async def test_wide_copy_status_and_range(dut: Any) -> None:
     await wr32(dut, 0x00, 1)
     assert (await wait_done(dut)) & 0x2
     assert mem.line(dst) == bytes(range(32))
-    assert mem.line(status)[:4] == bytes.fromhex("78563412")
+    assert mem.line(status_line) == status_sentinel[:28] + bytes.fromhex("78563412")
     assert mem.line(low_addr) == low_sentinel
-    assert src in mem.issued and dst in mem.issued and status in mem.issued
+    assert src in mem.issued and dst in mem.issued and status_line in mem.issued
 
     async def reject(
         test_src: int, test_dst: int, test_status: int, length: int
