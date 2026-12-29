@@ -16,9 +16,9 @@
 
 // Formal harness for nic_dma_front.
 // Verifies aperture enforcement, unique DMA ID allocation, per-engine SIDE_CAP
-// bounds, same-line read/write ordering exclusion, exact owner/kind/tag routing
-// on completions and refusals, response conservation across stop drains
-// (including requests presented during raw i_stop), STARVATION_LIMIT TX
+// bounds, same-line read/write ordering exclusion, known-owner completion
+// routing and idle accounting. Covers follow tagged local errors after a
+// refusal and a raw stop. The harness also checks STARVATION_LIMIT TX
 // fairness, and HOLD_LIMIT peer-engine backpressure. The DUT also checks
 // retry entry, priority selection and growth after a failed retry run.
 module nic_dma_front_formal #(
@@ -399,7 +399,41 @@ module nic_dma_front_formal #(
     end
   end
 
+`ifdef FV092
+  logic [2:0] fv92_step;
+  // After both descriptor replies, hold the same conflict for the
+  // entire window. The peer has credit, no buffered request and no
+  // local error when it asks to enter. Keep the traffic inputs free.
+  wire  [1:0] probe_blocked;
+  for (genvar e = 0; e < 2; e++) begin : g_conflict_history
+    localparam int Peer = 1 - e;
+    logic [HOLD_LIMIT-1:0] held_q = '0;
+    wire conflict = !i_rst && !i_stop && !stop_d && !f_buf_ambig && fv92_step == 5 &&
+        f_buf_valid[e] && !f_buf_valid[Peer] && f_exact_conflict_q[e];
+    always_ff @(posedge i_clk) begin
+      held_q <= {held_q[HOLD_LIMIT-2:0], conflict && !i_dma_resp_valid && !i_req_valid};
+    end
+    assign probe_blocked[e] = &held_q && conflict && i_req_valid[Peer] &&
+        f_eng_outstanding[Peer] < SIDE_CAP && !dut.err_pending_q[Peer];
+  end
+`else
+  // Isolate the readiness drop from unrelated causes. TX had
+  // credit and did not use it on the previous cycle.
+  logic peer_ready_q = 1'b0;
   always_ff @(posedge i_clk) begin
+    peer_ready_q <= !i_rst && !i_stop && o_req_ready[1] && !i_req_valid[1];
+  end
+  wire [1:0] probe_blocked = {
+    1'b0,
+    peer_ready_q && !stop_d && !i_stop && i_req_valid[1] && f_in_aperture(
+        i_req_addr[1]
+    ) && f_exact_conflict_q[0]
+  };
+`endif
+
+  logic [2:0] recent_q = '0;
+  always_ff @(posedge i_clk) begin
+    recent_q <= i_rst ? '0 : {recent_q[1:0], 1'b1};
     if (f_past_valid && !i_rst) begin
       // Reach TX winning arbitration via STARVATION_LIMIT while RX is also buffered.
       c_tx_starvation_grant :
@@ -408,24 +442,39 @@ module nic_dma_front_formal #(
 
       // Reach HOLD_LIMIT saturation blocking the opposite engine's o_req_ready.
       c_hold_limit_blocks_peer :
-      cover (!f_buf_ambig && f_buf_valid[0] && (f_exact_hold_cnt[0] == HoldBits'(HOLD_LIMIT)) &&
-             !o_req_ready[1]);
+      cover (probe_blocked[0] && !f_buf_ambig && f_buf_valid[0] &&
+             (f_exact_hold_cnt[0] == HoldBits'(HOLD_LIMIT)) && !o_req_ready[1]);
 
-      // Reach out-of-aperture local error response delayed behind a same-cycle DMA response.
+      // The refusal is pending one cycle after admission. A successful
+      // RX reply then takes its slot, delaying the local error one cycle.
       c_refusal_queued_behind_resp :
-      cover ($past(
-          !i_rst && i_req_valid[0] && o_req_ready[0] && !f_in_aperture(
-              i_req_addr[0]
-          ) && i_dma_resp_valid
-      ) && o_resp_valid[0] && o_resp_error[0]);
+      cover (recent_q[1] && $past(
+          i_req_valid[0] && o_req_ready[0] && !f_in_aperture(i_req_addr[0]), 2
+      ) && $past(
+          i_dma_resp_valid && f_dma_owner_known[i_dma_resp_id] &&
+                   !f_dma_owner[i_dma_resp_id] && o_resp_valid[0] && !o_resp_error[0]
+      ) && !i_dma_resp_valid && o_resp_valid[0] && o_resp_error[0] && o_resp_kind[0] == $past(
+          i_req_kind[0], 2
+      ) && o_resp_tag[0] == $past(
+          i_req_tag[0], 2
+      ));
 
-      // Reach request accepted during raw i_stop (!stop_d) withdrawn and drained to o_idle.
+      // Accept at t, withdraw at t+1, answer at t+2, then observe idle.
       c_raw_stop_accept_withdraw_to_idle :
-      cover ($past(
-          !i_rst && i_stop && !stop_d && i_req_valid[0] && o_req_ready[0] && f_in_aperture(
-              i_req_addr[0]
-          ),
-          2
+      cover (recent_q[2] && $past(
+          o_idle && i_stop && !stop_d && load_in_ap[0], 3
+      ) && $past(
+          stop_d && !o_dma_req_valid && !o_idle, 2
+      ) && $past(
+          !i_dma_resp_valid && o_resp_valid[0] && o_resp_error[0]
+      ) && $past(
+          o_resp_kind[0]
+      ) == $past(
+          i_req_kind[0], 3
+      ) && $past(
+          o_resp_tag[0]
+      ) == $past(
+          i_req_tag[0], 3
       ) && o_idle);
 
       // Reach all NUM_ENTRIES DMA slots simultaneously active across both engines.
@@ -439,7 +488,6 @@ module nic_dma_front_formal #(
     f_buf_addr[0][4:0] == 0 && f_buf_write == 0 &&
     f_buf_kind[0] == 1 && f_buf_kind[1] == 1 &&
     f_buf_tag[0] < 2 && f_buf_tag[1] < 2 && f_buf_tag[0] != f_buf_tag[1];
-  logic [2:0] fv92_step;
   logic [IdBits-1:0] fv92_rx, fv92_tx;
   logic fv92_rx_error;
   logic [1:0][LINE_BYTES*9-1:0] fv92_write;
@@ -492,9 +540,8 @@ module nic_dma_front_formal #(
           end
           5: begin
             cover (fv92_step == 5);
-            cover (f_buf_valid[1] && f_exact_hold_cnt[1] == HoldBits'(HOLD_LIMIT)
-                 && i_req_valid[0] && !f_buf_valid[0] && !o_req_ready[0]
-                 && f_eng_outstanding[0] < SIDE_CAP && !dut.err_pending_q[0]);
+            cover (probe_blocked[1] && f_exact_hold_cnt[1] == HoldBits'(HOLD_LIMIT) &&
+                   !o_req_ready[0]);
           end
           default: fv92_step <= 0;
         endcase
