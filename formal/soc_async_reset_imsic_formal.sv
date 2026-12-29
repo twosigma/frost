@@ -14,8 +14,8 @@
  *    limitations under the License.
  */
 
-// Verify soc_top's ASYNC_CPU_CLOCK=1 imsic_sel_q reset guard against the real
-// async_fifo when soc_cpu_rst extends past rst_core.
+// Exercise the split-clock profile's write-side reset guard with both FIFO
+// clocks tied together. The extra reset extension is a synthetic stress case.
 module soc_async_reset_imsic_formal (
     input logic        i_clk,
     input logic        i_rst_core,
@@ -52,6 +52,14 @@ module soc_async_reset_imsic_formal (
     prev_local_fire  <= i_local_fire;
   end
 
+  // The SoC registers both sources of AXI reset into rst_core on the
+  // same edge. Its FIFO write reset is the OR of those two registers.
+  // Classify complete histories without restricting the safety checks.
+  wire resets_match = (!i_soc_axi_rst || i_rst_core) &&
+      i_soc_cpu_rst == (i_rst_core || i_soc_axi_rst);
+  logic matched_q = 1'b1;
+  always_ff @(posedge i_clk) matched_q <= matched_q && resets_match;
+
   // Model independent soc_cpu_rst that may remain asserted even after rst_core drops.
   // Keep both sides of async_fifo paired on every reset assertion (never resetting
   // only one side), while allowing i_cpu_rst to stay asserted after release so the
@@ -76,7 +84,7 @@ module soc_async_reset_imsic_formal (
   // Mirror soc_top.sv's local_fire FSM and acceptance guard for pending IMSIC stores.
   always_comb begin
     if (f_init_done) begin
-      // After local_fire completes in state 4, soc_top returns to state 0 before another fire.
+      // After local_fire completes in state 4, soc_top leaves state 4.
       if (prev_local_fire) assume (i_local_state != 3'd4);
       // Byte write enables only assert on an accepted local write in state 4.
       if (i_data_we != 8'h00) begin
@@ -158,7 +166,22 @@ module soc_async_reset_imsic_formal (
       p_no_stale_imsic_cpu_write_after_reset : assert (!prev_soc_cpu_rst || !imsic_cpu_write);
       c_ext_reset_fire_then_release :
       cover (saw_ext_fire_full && !i_soc_cpu_rst && !imsic_cpu_write);
-      c_post_reset_imsic_write : cover (!i_soc_cpu_rst && imsic_cpu_write && msi_ready);
+    end
+  end
+
+  always @(posedge i_clk) begin
+    if (f_init_done) begin
+      // A core-only reset can allow local fire. The select and write
+      // strobes must clear before the FIFO comes out of reset.
+      c_core_reset_release :
+      cover (matched_q && resets_match && !i_soc_cpu_rst && !imsic_sel_q && !imsic_cpu_write &&
+             $past(
+          i_rst_core && !i_soc_axi_rst && i_local_fire && local_imsic_pending && i_data_we == 8'h0F
+      ));
+      c_post_reset_imsic_write :
+      cover (matched_q && resets_match && !i_soc_cpu_rst && !i_cpu_rst && $past(
+          !i_soc_cpu_rst && !i_cpu_rst && i_local_fire && local_imsic_pending
+      ) && imsic_cpu_write && imsic_write && msi_ready);
     end
   end
 endmodule : soc_async_reset_imsic_formal
