@@ -1082,7 +1082,8 @@ bits in one cycle. `walk_request_select` picks the requester from
 registered state: the data side while its S1 holds an op without a walk, the
 instruction side otherwise. An instruction request that the data side turned
 away, in a cycle where the port was ready and the data op did not ask, goes
-first in the next cycle. `test_data_walk_train` checks 2,048 consecutive
+first on the next ready cycle if it is still waiting.
+`test_data_walk_train` checks 2,048 consecutive
 accepted D walks followed by one idle-select handoff across stalls; in `cpu_ooo`,
 the single-outstanding page-table walker lowers `i_ready` after each miss,
 `dmmu` asserts `o_walk_hold` only once per `S1` miss until accepted (`s1_walk_asked_q`),

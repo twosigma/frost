@@ -4602,9 +4602,10 @@ FORMAL_TARGETS = [
         "l2tlb.sby",
         "Second-level TLB hits are backed by a fill no flush has removed, return the "
         "filled data, and never run during a flush; the shared walk port selects "
-        "its VPN from registered state and delays an instruction walk one cycle "
-        "at most",
+        "its VPN from registered state, retains reply ownership and gives a refused "
+        "instruction request the next ready opportunity",
         tasks=("bmc", "cover", "walk_select_prove", "walk_select_cover"),
+        local_tasks=("cancel_prove", "cancel_cover"),
     ),
     FormalTarget(
         "ptw_banks.sby",
@@ -11288,10 +11289,12 @@ SBY_TASKS = [
     # Parameter-shape variants (chparam'd tops): the ITLB shape of the TLB.
     ("bmc_itlb", "Bounded checking of 16-entry 2-port ITLB fetch verdicts"),
     ("cover_itlb", "Cover checking in the 16-entry 2-port ITLB shape"),
-    ("walk_select_prove", "Induction proof of the shared walk port's VPN select"),
+    ("cancel_prove", "Check pending walks and cancellation at production size"),
+    ("cancel_cover", "Cancel a pending walk while the walker stays silent"),
+    ("walk_select_prove", "Induction on walk selection, priority and reply ownership"),
     (
         "walk_select_cover",
-        "Cover a select refusal and the instruction priority after it",
+        "Cover a delayed owner and a contested instruction retry through a stall",
     ),
     ("bmc_nopwc", "Bounded checking of the page-table walker without its walk cache"),
     ("bmc_replace", "Bounded checking through replacement in one-entry walk caches"),
@@ -12762,7 +12765,7 @@ LOCAL_FORMAL_TARGETS.extend(
         ),
         FormalTarget(
             "l2tlb_reach.sby",
-            "First retry after invalidation, global survival, consecutive hits and discarded walks",
+            "First retry after invalidation, global survival, consecutive hits and discard collision",
             tasks=("cover", "bmc_geometry", "cover_geometry"),
         ),
         FormalTarget(
