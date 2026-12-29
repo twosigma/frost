@@ -480,6 +480,15 @@ full FIFO overwrites the oldest word and increments the count past capacity.
 Further pushes can wrap the count to zero. Software must keep at most 512
 words queued in each FIFO.
 
+On VCU118 (`ENABLE_1G_ETH=1`), the boot controller's SRAM programming port
+(`0x40023010`/`0x40023014`) writes low BRAM through port A while the hart
+executes. Present limitation: VCU118 boot SRAM writes through port A do not
+invalidate CPU reservations. Keep the writer off every byte of the target
+from `LR.W` or `LR.D` through its `SC`. After programming, wait for bit 1 of
+`0x40023004` to clear and execute `FENCE I,R` before reading the data. Begin
+any LR/SC update with a fresh `LR`. Executing new code also requires
+`FENCE.I`.
+
 [`mmio.h`](lib/include/mmio.h) defines `volatile` accessors named after the
 native registers, `UART_TX` through `UART_TX_STATUS`. Use naturally aligned
 accesses. In `cpu_top` and the full SoC, alignment is always checked regardless
