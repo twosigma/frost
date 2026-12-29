@@ -23,6 +23,7 @@ import cocotb
 from cocotb.triggers import RisingEdge
 
 from cocotb_tests.test_real_program import cpu_clock
+from cocotb_tests.vector.element_order import ElementOrder
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_interface import unpack_commit
 
 SRC, DST, COPY = 0x83400000, 0x83410000, 0x83420000
@@ -91,13 +92,15 @@ def check_quiet(
 
 
 class VectorMemoryWatch:
-    """Check the whole-register transfers of vec_order_test, from ROB to home."""
+    """Check whole-register transfers, DMA races and translated vector fields."""
 
     def __init__(self, dut: Any) -> None:
         """Bind explicit paths only, sampling before rising-edge updates settle."""
         self.dut = dut
         top = dut.cpu_and_memory_subsystem
         self.cpu = top.cpu.hart.cpu_inst
+        self.adapter = top.cpu.hart.uncached_adapter
+        self.soc = top.soc
         self.rob = self.cpu.u_tomasulo.u_rob
         self.serializer = self.rob.rob_serializer_inst
         self.dma = top.soc.gen_cached_tier.dma_engine.engine
@@ -111,6 +114,7 @@ class VectorMemoryWatch:
     def clear(self) -> None:
         """Build separate instruction and DMA sequences from the C program."""
         self.cycle = 0
+        self.elements = ElementOrder(self.length)
         self.table: dict[int, Owner] = {}
         self.vector: dict[int, Access] = {}
         self.device: dict[int, Access] = {}
@@ -316,6 +320,12 @@ class VectorMemoryWatch:
                     self.clear()
                 continue
             self.cycle += 1
+            # The scalar comparison after the last DMA readback drains all
+            # owners before the first translated element run.
+            if not (self.program or self.table or self.device or self.transfers):
+                assert not d.i_dma_resp_valid.value and not d.o_dma_req_valid.value
+                self.elements.sample(c, self.unit.u_head_mmu, self.adapter, self.soc)
+                continue
             self.retirement()
             # The home reports its admission one cycle later. Both line
             # clients use DMARead/Write. src distinguishes hart from device.
@@ -459,6 +469,8 @@ class VectorMemoryWatch:
         assert not self.vector and not self.device, "unfinished coherent requests"
         assert not self.table and not self.program and not self.transfers
         self.check_images()
+        self.elements.verify()
+        cocotb.log.info("Matched %d translated vector fields", self.elements.replies)
         assert self.count["vector_req"] == self.count["vector_resp"] > 0
         assert (
             self.count["dma_read"] + self.count["dma_write"] == self.count["dma_resp"]

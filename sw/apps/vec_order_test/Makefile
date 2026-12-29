@@ -12,5 +12,6 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-SRC_C := ../../lib/src/uart.c main.c
+SRC_C := ../../lib/src/uart.c main.c element_order.c
+INCLUDE_DIR := ../vec_common
 include ../../common/common.mk

@@ -19,6 +19,8 @@
  * DMA copies overlap vector reads and writes on shared and separate lines.
  * Racing reads must see a complete old or new image of each sector. The
  * simulation observer resolves the winner from home admission order.
+ * After readback, fault and retry translated loads and stores in both
+ * memory regions, checking element order independently of DMA.
  */
 #include "csr.h"
 #include "dma_engine.h"
@@ -35,6 +37,8 @@
 #define NEW 0x83441000ul
 #define VA 0x00400000ul
 #define PTE(pa) (((pa) >> 12) << 10)
+int element_order(unsigned long root, unsigned long va, volatile uint64_t *leaf);
+
 static unsigned long bytes;
 static unsigned failures;
 static volatile uint64_t *const src = (volatile uint64_t *) SRC;
@@ -256,6 +260,7 @@ int main(void)
     concurrent_dma(2);
     dma_read_race();
     concurrent_dma(3);
+    check(element_order(ROOT, VA, (volatile uint64_t *) L0), "element order and restart");
     uart_printf(failures ? "<<FAIL>>\n" : "<<PASS>>\n");
     for (;;) {
     }

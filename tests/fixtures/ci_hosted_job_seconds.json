@@ -80,7 +80,7 @@
       "Vector programs, FP software shapes VLEN256": 194,
       "Vector programs, utilization": 3500,
       "Vector programs, FP software shapes VLEN512": 212,
-      "Vector programs, memory and strides": 5930,
+      "Vector programs, memory and strides": 6186,
       "Vector programs, scalar comparisons": 1320,
       "Vector strings 001": 9889,
       "Vector strings 002": 9889,
@@ -135,7 +135,7 @@
       "Vector crypto interrupts": 1494,
       "Vector programs": 805,
       "Vector programs, CSR ordering": 500,
-      "Vector programs, memory and strides": 3083,
+      "Vector programs, memory and strides": 3164,
       "Zicboz": 206,
       "Zicboz eviction": 454,
       "Vector programs, BF16": 697
