@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_wfi_head_ready_cover]": {
-    "seconds": 7.291,
-    "source": "ci-50453837634",
+    "seconds": 17,
+    "source": "local-formal-wake-recovery",
     "memory_peak_bytes": 956723610,
     "memory_source": "ci-51040281951",
     "observations": [
