@@ -14,9 +14,8 @@
 
 """Full-line stores through the L1D and the home (see the cache README).
 
-Each stream test drives scalar stores the way the store queue launches them: on the
-cycle after the readiness they use, at the store queue's cadence, with
-i_write_more set while another committed store follows. A 64-byte block that
+The stream helper normally sets i_write_more before another list entry. It can
+suppress the hint or set it on the last write to model a squash. A 64-byte block that
 the stores cover completely acquires with GetMZero and installs without a
 memory read. A partial block fills as before. The stream tests check final
 values through the L1D and the agent port. The directed pair case checks

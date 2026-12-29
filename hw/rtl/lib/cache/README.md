@@ -1293,6 +1293,10 @@ active fills, puts and victim conflicts. Streaming DMA reads and writes
 probe private caches and merge dirty bytes just like allocating requests.
 Misses still fetch and install cache lines.
 
+A miss can retry indefinitely if other requests keep every way of its set
+pinned or claim the available victim on each retry, even when every earlier
+holder eventually releases its way.
+
 `L2_NUM_MSHR` fill controls own memory-read IDs 0 to `L2_NUM_MSHR - 1`. A
 fill has three read waiter seats. A demand fill's primary request, the
 request whose decision allocated it, takes the first; a prefetch's fill

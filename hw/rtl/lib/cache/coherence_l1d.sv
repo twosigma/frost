@@ -117,8 +117,10 @@ module coherence_l1d #(
     // The write is a cbo.zero of the 64-byte block at i_address, one
     // operation that becomes the block's two sector records.
     input logic i_write_zero = 1'b0,
-    // With a scalar write: another committed cached store follows it in the
-    // store queue, so the youngest record may still collect bytes.
+    // A buffered drain can have another dword or plain entry waiting. On the
+    // direct path an unsent plain store can be speculative. This hint only
+    // extends gathering. With full-line stores enabled the hint expires after
+    // three idle cycles. Only i_next_same can claim combining credit.
     input logic i_write_more = 1'b0,
     // The store queue's next write is a committed scalar store to the 32-byte
     // sector of its last write, so it combines into the youngest record.
