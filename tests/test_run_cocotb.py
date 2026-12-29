@@ -8928,7 +8928,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="dtm_core",
         description=(
             "Debug transport requests, zero capture after power-on and hard reset, "
-            "soft and TAP resets during reads, sticky status and replacement requests"
+            "soft and TAP resets during reads, sticky status across idle edges "
+            "and replacement requests"
         ),
     ),
     "debug_fetch_barrier": CocotbRunConfig(
