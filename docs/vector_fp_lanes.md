@@ -40,10 +40,11 @@ rounded result and the exception flags.
 See the [execution details](../hw/rtl/cpu_and_mem/cpu/vector/README.md)
 and [operand forwarding](vector_fp_forward.md).
 
-BF16 widening conversion uses two lanes. BF16 multiply-accumulate can use
-all the selected lanes. At VLEN 256 and 512 the two-lane configuration
-uses dedicated BF16 read-ahead for eligible streams. Four lanes use
-general FP read-ahead for widening, narrowing and multiply-accumulate.
+BF16 conversions use two lanes. BF16 multiply-accumulate can use all the
+selected lanes. At VLEN 256 and 512, `FROST_VECTOR_BF16_ROLLING` enables
+the dedicated reader on two-lane builds with Zvfbfmin. Without the dedicated
+reader, `FROST_VEC_FP_ROLLING` can serve widening and multiply-accumulate
+on either lane configuration, and narrowing on four-lane builds.
 For narrowing, each FP32 source register fills half a BF16 destination
 register. Device-tree generation lists all enabled BF16 extensions in
 both ISA properties, independently of read-ahead and lane count.

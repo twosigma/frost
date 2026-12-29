@@ -883,7 +883,7 @@ can be used independently. F and the half-width transfers they need are always p
 | `FROST_ZFBFMIN` | 1 | `fcvt.s.bf16` and `fcvt.bf16.s` through the scalar FP engine |
 | `FROST_VECTOR_ZVFBFMIN` | 1 | `vfwcvtbf16.f.f.v` and `vfncvtbf16.f.f.w` with VECTOR |
 | `FROST_VECTOR_ZVFBFWMA` | 1 | `vfwmaccbf16.vv` and `vfwmaccbf16.vf` with both minima |
-| `FROST_VECTOR_BF16_ROLLING` | follows `FROST_VECTOR_ZVFBFMIN` | Look ahead one group with Zvfbfmin on two-lane builds at VLEN 256 and 512 |
+| `FROST_VECTOR_BF16_ROLLING` | follows `FROST_VECTOR_ZVFBFMIN` at VLEN 256 and 512 with vectors, disabled otherwise | Look ahead one group with Zvfbfmin on two-lane builds |
 | `FROST_VECTOR_ZVFH` | 1 | Vector binary16 arithmetic, independent of BF16 and Zvfhmin |
 
 Elaboration of `cpu_ooo` fails if a switch is not `0` or `1`, if
@@ -909,8 +909,9 @@ at VLEN 256 and 512. A stream must start at zero and use more than one
 register of 32-bit elements (more than eight or sixteen elements,
 respectively). The penultimate pair starts at element 4 or 12 of the row.
 It saves the final operands and installs the next row if the owner and
-group match. Four lanes use the general `FROST_VEC_FP_ROLLING` path
-for both BF16 conversions and both MAC forms. Narrowing consumes four
+group match. When the dedicated path is disabled, the general
+`FROST_VEC_FP_ROLLING` path covers widening and both MAC forms. It also
+covers narrowing on four-lane builds. Narrowing consumes four
 or eight pairs per FP32 source register. The source address advances
 every group and the BF16 destination address advances every second
 group. The executor checks both strides before installing the data.
