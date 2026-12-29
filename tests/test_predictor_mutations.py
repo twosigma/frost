@@ -270,6 +270,7 @@ def test_failed_assertions_reads_complete_engine_names() -> None:
             "engine_0: ##   0:00:06  Assert failed in pd_history_twin: p_pd_redirect$other",
             "engine_0: ##   0:00:06  Assert failed in pd_history_twin: p_pd_redirect[1]",
             "INFO: Assert failed in pd_history_twin: p_pd_redirect",
+            "INFO: diagnostic mentions engine_0: ##   0:00:06  Assert failed in pd_history_twin: p_pd_redirect",
         ]
     )
     similar_leaves = {

@@ -31,7 +31,7 @@ try:
 except ImportError:
     _YamlLoader = yaml.SafeLoader
 
-_WORKFLOW_CACHE: dict[tuple[Path, int, int], dict[str, Any]] = {}
+_WORKFLOW_CACHE: dict[Path, tuple[bytes, dict[str, Any]]] = {}
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
 COVERAGE_AXES = {
@@ -46,20 +46,17 @@ UPLOAD_STEP = "Upload the job's coverage"
 
 
 def workflow(path: Path = WORKFLOW) -> dict[str, Any]:
-    """Read the given workflow."""
+    """Read the workflow and reuse the parsed copy for identical source bytes."""
     resolved = path.resolve()
-    stat = resolved.stat()
-    key = (resolved, stat.st_mtime_ns, stat.st_size)
-    cached = _WORKFLOW_CACHE.get(key)
-    if cached is None:
-        parsed: dict[str, Any] = yaml.load(
-            resolved.read_text(encoding="utf-8"), Loader=_YamlLoader
-        )
+    contents = resolved.read_bytes()
+    cached = _WORKFLOW_CACHE.get(resolved)
+    if cached is None or cached[0] != contents:
+        parsed: dict[str, Any] = yaml.load(contents.decode("utf-8"), Loader=_YamlLoader)
+        cached = (contents, parsed)
         if len(_WORKFLOW_CACHE) >= 32:
             _WORKFLOW_CACHE.clear()
-        _WORKFLOW_CACHE[key] = parsed
-        cached = parsed
-    return copy.deepcopy(cached)
+        _WORKFLOW_CACHE[resolved] = cached
+    return copy.deepcopy(cached[1])
 
 
 def workflow_jobs(path: Path = WORKFLOW) -> dict[str, Any]:
