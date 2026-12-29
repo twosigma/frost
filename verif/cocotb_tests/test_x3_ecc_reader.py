@@ -70,6 +70,7 @@ STATUS_UE = 0x1
 STATUS_CE = 0x2
 CE_CNT_MAX = 255
 RESP_OKAY = 0
+RESP_EXOKAY = 1
 RESP_SLVERR = 2
 RESP_DECERR = 3
 
@@ -738,27 +739,36 @@ async def test_checking_off(dut: Any) -> None:
 
 
 @cocotb.test()
-@cocotb.parametrize(response=(RESP_SLVERR, RESP_DECERR))
-async def test_error_response_stops(dut: Any, response: int) -> None:
-    """A response other than OKAY stops the reader, its polls and o_active."""
+@cocotb.parametrize(
+    response=(RESP_EXOKAY, RESP_SLVERR, RESP_DECERR),
+    fail_read=(0, 5),
+)
+async def test_error_response_stops(dut: Any, response: int, fail_read: int) -> None:
+    """Any response other than OKAY stops the reader, its polls and o_active."""
     rng = random.Random(0xECC6)
     await _start(dut)
     model = EccRegisters()
-    slave = AxiLiteSlave(dut, model, rng, fail_read=5, read_error_response=response)
+    slave = AxiLiteSlave(
+        dut, model, rng, fail_read=fail_read, read_error_response=response
+    )
     reports = Reports(dut)
     for _ in range(20 * POLL_CYCLES):
         await RisingEdge(dut.i_clk)
-        if slave.reads > 5:
+        if fail_read == 0:
+            assert not int(dut.o_active.value), "active despite S_ON_OFF error"
+        if slave.reads > fail_read:
             break
-    assert slave.reads == 6, "the failing read never happened"
+    assert slave.reads == fail_read + 1, "the failing read never happened"
     for _ in range(5 * POLL_CYCLES):
         await RisingEdge(dut.i_clk)
     polls = reports.polls
+    if fail_read == 0:
+        assert polls == 0, "S_ON_OFF failure must complete zero polls"
     for _ in range(3 * POLL_CYCLES):
         await RisingEdge(dut.i_clk)
     slave.stop()
     reports.stop()
-    assert slave.reads == 6, "the reader kept reading after an error response"
+    assert slave.reads == fail_read + 1, "the reader kept reading after an error"
     assert not int(dut.o_active.value), "still active after an error response"
     assert reports.polls == polls, "a stopped reader still reports polls"
 
