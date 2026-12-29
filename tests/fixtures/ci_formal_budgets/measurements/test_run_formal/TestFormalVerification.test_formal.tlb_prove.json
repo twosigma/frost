@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tlb_prove]": {
-    "seconds": 34.07,
-    "source": "local-sby-additions",
+    "seconds": 62,
+    "source": "local-formal-watched-lookup",
     "memory_peak_bytes": 1460638925,
     "memory_source": "ci-51040281951"
   }

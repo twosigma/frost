@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tlb_cover_itlb]": {
-    "seconds": 19.92,
-    "source": "ci-46807564232",
+    "seconds": 46,
+    "source": "local-formal-watched-lookup",
     "memory_peak_bytes": 1460638925,
     "memory_source": "ci-51040281951"
   }
