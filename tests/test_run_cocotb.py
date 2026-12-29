@@ -6539,7 +6539,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_head_mmu",
             description=(
                 "Vector head preparation, cached decode admission, cancelled walk ownership, flush, trap, "
-                "interrupt boundaries, head-move holds and response drain for "
+                "interrupt boundaries, held index reads, uncached store grant loss "
+                "and response drain for "
                 "single elements and checked sectors"
             ),
             # The bench drives the ROB head directly, including mid-run mismatches.
