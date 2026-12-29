@@ -4551,6 +4551,11 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover"),
     ),
     FormalTarget(
+        "csr_vector_updates.sby",
+        "Hold VL with any idle record and check concurrent vector flags, FRM and status",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "csr_file.sby",
         "CSR state and access behavior with profiling counters on or off, and "
         "with the vector state",
@@ -15820,6 +15825,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         + ["caller256_lanes4_prove", "cover"],
         "vec_fp_exclusive": ["prove", "cover"],
         "vec_int_idle": ["prove", "cover", "v128_prove", "v512_prove"],
+        "csr_vector_updates": ["prove", "cover"],
         "l2tlb_scan": ["prove", "cover"],
         "trap_unit": ["bmc", "cover", "cover_d20", "prove"],
         "lq_l0_store_update": ["bmc", "cover"],
@@ -16167,6 +16173,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "coherence_l1d_put",
         "coherence_l1d_return",
         "coherence_l1d_store_grant",
+        "csr_vector_updates",
         "data_mem_response_mux",
         "decode_targets",
         "divider_reach",
