@@ -1220,6 +1220,7 @@ async def test_csr_refresh_does_not_stall_other_control_takes(dut: Any) -> None:
         await FallingEdge(dut.i_clk)
         dut.i_csr_irq_update.value = 1
         dut.i_debug_mode.value = int(debug)
+        await Timer(1, unit="ns")
         assert not int(dut.o_trap_drain_wait.value)
         getattr(dut, start).value = 1
         await Timer(1, unit="ns")
