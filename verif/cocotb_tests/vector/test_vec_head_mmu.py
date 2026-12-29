@@ -4926,6 +4926,83 @@ async def test_indexed_segments_after_index_reload(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_split_store_evicts_retained_second_page(dut: Any) -> None:
+    """Keep the second page's own store rights when the first page evicts it."""
+    for writable in (1, 0):
+        pages = {0x401: {"ppn": 0x83123, "perm_w": writable}}
+        for vpn in range(0x401, 0x405):
+            warm = await _uncached_case(
+                dut,
+                reset_head=vpn == 0x401,
+                insn=VLE32,
+                base=vpn << 12,
+                vl=4,
+                eew_log2=2,
+                store=0,
+                translate=1,
+                page_map=pages,
+            )
+            assert warm["walks"] == [vpn] and warm["exc"] is None
+        assert _reuse_entries(dut)[0] == (0x401, 0x83123, 1 + 2 * writable)
+
+        # The page-0 walk wraps the replacement pointer. The page-1
+        # snapshot must survive with exactly the rights the load saved.
+        span = await _uncached_case(
+            dut,
+            reset_head=False,
+            insn=VSE32,
+            base=0x400FF8,
+            vl=4,
+            eew_log2=2,
+            store=1,
+            translate=1,
+            page_map=pages,
+            older_until=40,
+        )
+        assert not span["unc_beats"]
+        assert len(span["cached_descs"]) == 1
+        desc = span["cached_descs"][0]
+        assert (desc["ppn0"], desc["off"], desc["first"]) == (0x83400, 0xFF8, 0)
+        if writable:
+            assert span["walks"] == [0x400] and span["exc"] is None
+            assert desc["last"] == 3 and span["desc_ppn1"] == [0x83123]
+            assert _reuse_entries(dut)[0] == (0x400, 0x83400, 3)
+            continue
+
+        assert span["walks"] == [0x400, 0x401]
+        assert desc["last"] == 1 and span["exc"] == (15, 0x401000, 1, 2)
+        assert not any(_reuse_entries(dut))
+
+        # Remap the faulting page to IO in low BRAM and resume at element 2.
+        put(dut, head_is_vmem=0, tlb_invalidate=1, flush_all=1)
+        await edge(dut)
+        put(dut, tlb_invalidate=0, flush_all=0)
+        resumed = await _uncached_case(
+            dut,
+            reset_head=False,
+            insn=VSE32,
+            base=0x400FF8,
+            vl=4,
+            vstart=2,
+            eew_log2=2,
+            store=1,
+            translate=1,
+            page_map={0x401: {"ppn": 0x18, "pbmt": 2}},
+            port_ready_mod=5,
+            store_vregs={8: 0xAABBCCDD_11223344_00000000_00000000},
+        )
+        assert resumed["exc"] is None and not resumed["cached_descs"]
+        assert set(resumed["walks"]) == {0x401} and not any(_reuse_entries(dut))
+        beats = resumed["unc_beats"]
+        assert [(b["addr"], b["wstrb"], b["pbmt"]) for b in beats] == [
+            (0x18000, 0x0F, 1),
+            (0x18004, 0xF0, 1),
+        ]
+        assert beats[0]["wdata"] & 0xFFFFFFFF == 0x11223344
+        assert beats[1]["wdata"] >> 32 == 0xAABBCCDD
+
+
+@cocotb.test()
 async def test_retained_clear(dut: Any) -> None:
     """A one-cycle change between commands cannot resurrect the old frame."""
     for signal, value in (
