@@ -22979,6 +22979,23 @@ def test_coherence_l1d_arbitration_and_progress() -> None:
     assert [line for line in burst if line.startswith("chformal ")] == [
         "chformal -cover -remove"
     ]
+    assert proof[-6:] == [
+        "opt_clean -purge",
+        "opt -keepdc",
+        "setundef -undriven -anyseq",
+        "setundef -anyseq",
+        "opt_clean",
+        "check -assert",
+    ]
+    for script in (proof, local["cover"].sections(root)["[script]"]):
+        assert any("L1D_REPLY_OPPORTUNITIES" in line for line in script)
+    assert not any("L1D_REPLY_OPPORTUNITIES" in line for line in burst)
+    harness = (root / "coherence_l1d_progress_formal.sv").read_text()
+    checks = (root / "coherence_l1d_arbitration.svh").read_text()
+    for channel in ("g", "u", "wa"):
+        stalled = f"!rst && {channel}_valid && !{channel}_ready"
+        assert f"{channel}_held_q <= {stalled};" in harness
+        assert f"assert (!{channel}_valid || {channel}_ready);" in checks
 
 
 def test_coherence_l1d_filter_overlap_memory_passes() -> None:
