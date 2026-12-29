@@ -300,6 +300,49 @@ rows and 0.6–51.3% for four rows against the packed row kernels in
 the same executable. These numbers exclude the change of activation
 layout. Reuse the prepared input across groups to amortize that cost.
 
+### Streaming packed weights
+
+`vec_dot_stream` compares two orders for the same signed 4-bit matrix
+and one Q8_0 input. Each block covers 32 columns in a tile of 32 rows.
+`tiles` puts the scales after the payload of each tile. `stream` puts all
+payloads first and all scales last, in matching tile, block and row
+order. Both use exactly 18 bytes per row and block. In the stream the
+next tile can start loading during the last block of this tile. The
+last tile skips that refill.
+
+At VLEN 256 the comparison runs `dot4_split` and `dot4_stream`. At
+VLEN 512 it runs `mv4_512` once per tile and `mv4_stream_512` once
+for the matrix. See the [packing contract](apps/vec_dot4_q4_bench/q4_kernels.h).
+Each call needs the layout for exactly the rows it will process.
+For example, to split work between two calls, pack a separate payload
+and scale array for each. A pointer into the middle of a longer
+stream would select the wrong scales.
+
+Run this native check from the repository root with packed dots
+enabled. Substitute 512 for 256 to change register width.
+
+```bash
+./scripts/frost.py run make -C hw/sim/native run APP=vec_dot_stream \
+    ASSERTIONS=1 RUNTIME_DDR=1 FROST_VERILATOR_EXTRA_ARGS="-GVECTOR=1 -GVLEN=256" \
+    MAX_CYCLES=1500000
+```
+
+Each `Q4` data row prints the layout, columns, rows, multiply beats,
+dot beats, DDR prefetch and demand reads, FP beats, port and issue
+conflicts, cycles and VMU starvation. The cycle count covers the call
+through the store drain. The input starts warm and the two weight
+copies start cold. Input and weight packing happen outside the
+measurement. Compare layouts at the same shape. A single tile has no
+next tile to preload and can take more cycles in the stream kernel.
+Keep the tile kernel for that case.
+
+The test checks every FP32 bit against signed products rounded after
+each block, the accrued FP flags, 16 guard words on each side and
+the multiply and dot beat counts. The first 32-by-32 control identifies
+the number of products per full beat. One, two and three blocks
+exercise both register rotations and the refill boundaries before the
+longer scans. Check for the final `<<PASS>>`.
+
 ### Attention and vector reductions
 
 `vec_decode` checks a 48-feature attention head with FP16 or FP32 key
@@ -767,6 +810,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `vec_dot4_q4_bench/` | Packed 4-bit matrix-vector kernels at VLEN 256 and 512. The benchmark checks every FP32 word, the FP flags and the vector CSRs against a scalar reference for one to four blocks of 32 columns in all five rounding modes. It times two matrices. [`FROST_Q4_KERNEL`](#packed-4-bit-kernels) selects the kernel to time |
 | `vec_dot_macs/` | [Useful MACs per cycle](#useful-macs-per-cycle) for Q4_0 and Q8_0 matrix-vector and matrix-matrix products at VLEN 256 and 512 |
 | `vec_dot_rows/` | [Short row groups](#short-row-groups) for Q4_0 and Q8_0 with widening multiplies and packed dots across rows or across blocks |
+| `vec_dot_stream/` | [Streaming packed weights](#streaming-packed-weights) across 32-row tiles with one scale array for a 4-bit matrix |
 | `vec_decode/` | [Attention and vector reductions](#attention-and-vector-reductions) with FP16 and FP32 inputs and per-stage cycle counts |
 | `vector_memory_probe/` | Native simulation of reads, copies, mixed traffic and scalar pointer tours at VLEN 256 and 512 with the DDR image seeded by capture_vector_memory.py. |
 | `fs_off_test/` | F, D, Zfh and Zfa instructions with `mstatus.FS` Off: illegal-instruction ahead of access and misaligned faults, no device read by a trapping FP load, and `mstatus.FS` writes, through `mstatus` or `sstatus`, that apply from the next instruction, including retention of a NaN payload and `fcsr` through Off and Initial. Checks FP dirty state for every half-precision instruction, halfword store forwarding, Zcd denials and, with FS enabled, FCLASS.H, reserved half-precision encodings and FCVTMOD rounding controls |
