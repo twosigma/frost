@@ -39,6 +39,7 @@ import traceback
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -233,12 +234,89 @@ def template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return root
 
 
+@pytest.fixture(scope="module")
+def template_keys(template: Path) -> reuse.KeyMaker:
+    """Keep the small repository's scans of the runner host modules."""
+    return maker(template)
+
+
 @pytest.fixture
-def repository(template: Path, tmp_path: Path) -> Path:
+def share_module_scans(
+    template_keys: reuse.KeyMaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seed the per-checkout scans only for identical copies of the host code.
+
+    Imports and path literals resolve against tracked names. Registry lookups
+    can select all registered names. Each job reads its own working tree and
+    computes its own closure, keys and evidence.
+    """
+    source = template_keys.checkout
+    modules = {f"tests/{name}" for name in MODULES}
+    scan = reuse.Checkout.references
+    lookups = reuse.KeyMaker.used_tests
+
+    def matches(checkout: reuse.Checkout, path: str) -> bool:
+        return (
+            path in modules
+            and checkout.entries.keys() == source.entries.keys()
+            and checkout.text(path) == source.text(path)
+        )
+
+    def references(
+        checkout: reuse.Checkout, path: str, *, imports_only: bool = False
+    ) -> set[str]:
+        if (
+            not imports_only
+            and path not in checkout._references
+            and matches(checkout, path)
+        ):
+            checkout._references[path] = scan(source, path).copy()
+        return scan(checkout, path, imports_only=imports_only)
+
+    def used_tests(keys: reuse.KeyMaker, path: str) -> set[str]:
+        if (
+            path not in keys._uses
+            and keys.registry.keys() == template_keys.registry.keys()
+            and matches(keys.checkout, path)
+        ):
+            keys._uses[path] = lookups(template_keys, path).copy()
+        return lookups(keys, path)
+
+    monkeypatch.setattr(reuse.Checkout, "references", references)
+    monkeypatch.setattr(reuse.KeyMaker, "used_tests", used_tests)
+
+
+@pytest.fixture
+def repository(template: Path, tmp_path: Path, share_module_scans: None) -> Path:
     """Return a copy of the small repository."""
     root = tmp_path / "checkout"
     shutil.copytree(template, root)
     return root
+
+
+def test_template_module_scans(repository: Path) -> None:
+    """A copy shares parsing but observes edits and newly tracked imports."""
+    path = "tests/ci_sim_reuse.py"
+    first = maker(repository)
+    refs = first.checkout.references(path)
+    assert "scripts/frost.py" in refs
+    assert not first.used_tests(path)
+    second = maker(repository)
+    with patch.object(ast, "parse", wraps=ast.parse) as parse:
+        assert second.checkout.references(path) == refs
+        assert not second.used_tests(path)
+        parse.assert_not_called()
+    assert "scripts/frost.py" not in second.checkout.references(path, imports_only=True)
+
+    # A working tree edit can leave both the file times and HEAD unchanged.
+    original = (repository / path).read_text()
+    keep_times(repository / path, "import helper\nTEST_REGISTRY['cpu']\n")
+    changed = maker(repository)
+    assert changed.checkout.references(path) == {"tests/helper.py"}
+    assert changed.used_tests(path) == {"cpu"}
+    keep_times(repository / path, original)
+    edit(repository, "tests/json.py", "")
+    assert "tests/json.py" in maker(repository).checkout.references(path)
 
 
 def test_import_only_closure_follows_relative_imports(repository: Path) -> None:
@@ -736,12 +814,13 @@ def test_key_holds_every_field_of_a_registry_entry(repository: Path) -> None:
 
 
 def test_key_is_independent_of_the_checkout_path(
-    repository: Path, tmp_path: Path
+    template: Path, tmp_path: Path
 ) -> None:
     """The runner host and the image have the checkout in different places."""
+    # Discover every dependency independently in both locations.
     other = tmp_path / "another/place"
-    shutil.copytree(repository, other)
-    assert key(other) == key(repository)
+    shutil.copytree(template, other)
+    assert key(other) == key(template)
 
 
 def test_key_holds_every_bench_of_an_entry(repository: Path) -> None:
@@ -1355,7 +1434,7 @@ def main_template(template: Path, tmp_path_factory: pytest.TempPathFactory) -> P
 
 
 @pytest.fixture
-def main(main_template: Path, tmp_path: Path) -> Path:
+def main(main_template: Path, tmp_path: Path, share_module_scans: None) -> Path:
     """Return the small repository at a commit that picks no canary."""
     root = tmp_path / "checkout"
     shutil.copytree(main_template, root)
