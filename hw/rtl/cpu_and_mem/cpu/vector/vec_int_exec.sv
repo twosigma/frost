@@ -1037,7 +1037,7 @@ module vec_int_exec #(
   logic cp_iss_q, cp_cap_q, cp_r1_v_q, cp_ex_v_q;
   // Compress datapath flops (reset-free).
   logic [VLEN-1:0] cp_buf_q;
-  logic [Bytes-1:0] cp_be_q;
+  logic [Bytes-1:0] cp_be_q, cp_elem_be_q;
 
   // Combinational slide/gather/compress datapath helpers.
   logic [63:0] sl_off_val_d;
@@ -1055,7 +1055,7 @@ module vec_int_exec #(
   logic [Bytes-1:0] sl_s1_wbe_d, sl_s1_zero_d, sl_s1_ins_d;
   (* keep = "true" *) perm_masks_t perm_masks;
   (* keep = "true" *) logic [Bytes-1:0] perm_in_range;
-  logic [Bytes-1:0] ga_sc_wbe, ga_elem_be, cp_elem_be;
+  logic [Bytes-1:0] ga_sc_wbe, ga_elem_be;
   logic sl_ex_gt_roff, sl_ex_eq_roff, sl_ex_gt_dlim, sl_ex_eq_dlim;
 
   logic [MaskBits-1:0] perm_next_idx, ga_wb_idx;
@@ -1068,7 +1068,7 @@ module vec_int_exec #(
   logic [Bytes-1:0] perm_wbe_d;
   logic ga_src_valid_d, ga_wb_v, ga_wb_act, ga_wb_last;
 
-  logic cp_m1, cp_sel, cp_full, cp_last;
+  logic cp_m1_q, cp_sel, cp_full, cp_last;
   // Share the four partial reads. Keep the last mask selection
   // for the byte enables separate from the wide data mux.
   (* keep = "true" *)logic [3:0] cp_mask_bits;
@@ -1076,6 +1076,28 @@ module vec_int_exec #(
   (* keep = "true" *) logic cp_mask_data, cp_mask_off;
   logic [Bytes-1:0] cp_next_be;
   logic perm_wb_fire;
+
+  // Look up vs1 as the index moves to execute. On the snapshot
+  // edge the new mask is still on the read port.
+  always_ff @(posedge i_clk) begin
+    if (cp_r1_v_q) cp_m1_q <= cp_cap_q ? i_rdata[1][perm_r1_idx_q] : mask1_q[perm_r1_idx_q];
+  end
+
+  // The count addresses the destination register. Rotate the byte
+  // enables by one element on each selection, including a flush.
+  // The top byte marks the last slot at every element width.
+  always_ff @(posedge i_clk) begin
+    if (state == PRE) begin
+      cp_elem_be_q <= perm_byte_en('0, sew_q);
+    end else if (cp_ex_v_q && cp_m1_q) begin
+      unique case (sew_q)
+        2'd0:    cp_elem_be_q <= {cp_elem_be_q[Bytes-2:0], cp_elem_be_q[Bytes-1]};
+        2'd1:    cp_elem_be_q <= {cp_elem_be_q[Bytes-3:0], cp_elem_be_q[Bytes-1-:2]};
+        2'd2:    cp_elem_be_q <= {cp_elem_be_q[Bytes-5:0], cp_elem_be_q[Bytes-1-:4]};
+        default: cp_elem_be_q <= {cp_elem_be_q[Bytes-9:0], cp_elem_be_q[Bytes-1-:8]};
+      endcase
+    end
+  end
 
   if (Lanes == 2) begin : gen_sl_coarse_l2
     assign sl_s1_next = sl_coarse[0] ? sl_comb_in[64+:(VLEN+56)] : sl_comb_in[0+:(VLEN+56)];
@@ -1180,7 +1202,6 @@ module vec_int_exec #(
 
     cp_out_dbyte = (MaskBits + 3)'(out_idx_q[MaskBits-1:0]) << sew_q;
     ga_elem_be = perm_byte_en(ga_wb_dbyte[ByteBits-1:0], sew_q);
-    cp_elem_be = perm_byte_en(cp_out_dbyte[ByteBits-1:0], sew_q);
 
     // Each operation formats its source independently. The state selects
     // complete bytes after lane selection, element extraction and replication.
@@ -1198,16 +1219,15 @@ module vec_int_exec #(
     cp_rep_word = {Lanes{replicate64(cp_src_elem, sew_q)}};
     sl_rep_word = {Lanes{replicate64(scalar_q, sew_q)}};
 
-    cp_m1 = mask1_q[perm_ex_idx_q];
     cp_mask_quarter = perm_ex_idx_q[MaskBits-1-:2];
     for (int q = 0; q < 4; q++) begin
       cp_mask_bits[q] = mask0_q[{2'(q), perm_ex_idx_q[MaskBits-3:0]}];
     end
     cp_mask_data = cp_mask_bits[cp_mask_quarter];
     cp_mask_off = !cp_mask_bits[cp_mask_quarter];
-    cp_sel = cp_m1 && (insn_q[25] || cp_mask_data);
-    cp_next_be = cp_be_q | ((cp_m1 && (insn_q[25] || !cp_mask_off)) ? cp_elem_be : '0);
-    cp_full = cp_m1 && cp_elem_be[Bytes-1];
+    cp_sel = cp_m1_q && (insn_q[25] || cp_mask_data);
+    cp_next_be = cp_be_q | ((cp_m1_q && (insn_q[25] || !cp_mask_off)) ? cp_elem_be_q : '0);
+    cp_full = cp_m1_q && cp_elem_be_q[Bytes-1];
     cp_last = perm_ex_idx_q == vl_m1[MaskBits-1:0];
 
     perm_wb_fire = ((state == SLIDE_RUN) && sl_s1_v_q) ||
@@ -1225,7 +1245,7 @@ module vec_int_exec #(
         perm_wdata_d[8*b+:8] = sl_s1_ins_q[b] ? sl_rep_word[8*b+:8] :
             (sl_s1_zero_q[b] ? 8'd0 : sl_s2_shifted[8*b+:8]);
       end else if (state == COMP_RUN) begin
-        perm_wdata_d[8*b+:8] = (cp_sel && cp_elem_be[b]) ? cp_rep_word[8*b+:8] : cp_buf_q[8*b+:8];
+        perm_wdata_d[8*b+:8] = (cp_sel && cp_elem_be_q[b]) ? cp_rep_word[8*b+:8] : cp_buf_q[8*b+:8];
       end else begin
         perm_wdata_d[8*b+:8] = ga_rep_word[8*b+:8];
       end
@@ -2566,11 +2586,11 @@ module vec_int_exec #(
             cp_be_q <= '0;
           end else begin
             for (int b = 0; b < Bytes; b++) begin
-              if (cp_sel && cp_elem_be[b]) cp_buf_q[8*b+:8] <= cp_rep_word[8*b+:8];
+              if (cp_sel && cp_elem_be_q[b]) cp_buf_q[8*b+:8] <= cp_rep_word[8*b+:8];
             end
             cp_be_q <= cp_next_be;
           end
-          if (cp_m1) out_idx_q <= out_idx_q + 16'd1;
+          if (cp_m1_q) out_idx_q <= out_idx_q + 16'd1;
         end
       end
       SNAP: begin
@@ -2738,6 +2758,12 @@ module vec_int_exec #(
                  state == SLIDE_RUN || state == GATHER_RUN || state == COMP_RUN) &&
                 (gm_valid_q[MulStages-1] || red_last_sr_q[0])))
       else $error("vec_int_exec: mask/perm write collided with product/reduction write");
+      if (state == COMP_RUN && cp_ex_v_q) begin
+        assert (cp_m1_q === mask1_q[perm_ex_idx_q])
+        else $error("vec_int_exec: compress selection out of step");
+        assert (cp_elem_be_q == perm_byte_en(cp_out_dbyte[ByteBits-1:0], sew_q))
+        else $error("vec_int_exec: compress byte enables out of step");
+      end
       // A final permute write can be visible after the state returns to IDLE.
       p_perm_write_mask :
       assert (!((perm_active || perm_active_q) && we_q && (wbe_q == '0)))

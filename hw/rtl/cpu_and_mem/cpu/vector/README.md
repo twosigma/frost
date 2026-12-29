@@ -710,7 +710,11 @@ directly to select mask bytes.
 
 `vcompress.vm` captures `vs1` once and scans one `vs2`
 element per cycle into a `VLEN`-bit staging buffer, flushing each full or final
-partial destination register with exact non-zero byte enables.
+partial destination register with exact non-zero byte enables. The selection
+bit travels with the source index. The first lookup uses the incoming mask
+and later lookups use the snapshot. A rotating byte mask tracks the next
+slot, while the selection count supplies the destination register number.
+
 The VRF output register holds the incoming word while the executor holds
 the current word. The first beat uses that incoming word directly. A
 widening MAC fetches the next old destination at the halfway point of the
