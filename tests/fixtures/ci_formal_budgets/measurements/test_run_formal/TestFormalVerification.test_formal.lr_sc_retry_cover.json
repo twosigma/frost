@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lr_sc_retry_cover]": {
+    "seconds": 51.718,
+    "source": "local-lr-sc-retry",
+    "memory_peak_bytes": 694034432,
+    "memory_source": "local-lr-sc-retry"
+  }
+}

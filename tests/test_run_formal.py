@@ -2244,6 +2244,11 @@ FORMAL_TARGETS = [
         tasks=("amo_bmc", "sc_bmc", "amo_cover", "sc_cover", "reservation_prove"),
     ),
     FormalTarget(
+        "lr_sc_retry.sby",
+        "A bounded LR/SC loop retries after interference and returns success on a quiet line.",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
         "coherence_store_home.sby",
         "Production private and home caches preserve streamed bytes through replacement and DMA.",
         tasks=(
@@ -16129,6 +16134,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "lq_state_pins",
         "lq_local_store_ext",
         "lq_units",
+        "lr_sc_retry",
         "mmio_read_pins",
         "mmio_shield_haltreq",
         "nic_reset_split_equiv",

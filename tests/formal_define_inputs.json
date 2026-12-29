@@ -1932,6 +1932,8 @@
   "lq_units:cover": ["design 0 read 2: read -sv -DSYNTHESIS load_queue.sv"],
   "lq_units:load_lanes_cover": [],
   "lq_units:prove": ["design 0 read 2: read -sv -DSYNTHESIS load_queue.sv"],
+  "lr_sc_retry:bmc": [],
+  "lr_sc_retry:cover": [],
   "ma_engine:bmc": [],
   "ma_engine:cover": [],
   "ma_engine:ma_request_cover": ["design 0 read 4: read -formal -DMA_ENGINE_REQUEST_PROOF -sv ma_engine.sv"],
