@@ -3835,7 +3835,7 @@ each invocation:
 
 ```bash
 ./scripts/frost.py run make -C tests clean
-./scripts/frost.py run python3 tests/test_arch_compliance.py --all
+./scripts/frost.py cocotb arch_compliance --all
 ```
 
 The examples below leave out the clean step. Each runner's pytest entry
@@ -3850,7 +3850,7 @@ point is marked `slow`:
 Runs the selected riscv-arch-test programs and two local companions. Most
 signatures use a committed Spike reference under
 `sw/apps/arch_test/references/`, which mirrors the suite's directory layout.
-Eight DDR misalignment tests compare with Sail. The Sv39 and FLI.H tests use
+Eight DDR misalignment tests compare with Sail. Sv39, FLI.H and Zcmop use
 independent X3 expectations in `sw/apps/arch_test/target_reference.py`.
 At the end of a test, `RVMODEL_HALT` (`sw/apps/arch_test/model_test.h`)
 prints `<<PASS>>` over the UART, and the bench then reads the signature from
@@ -3864,7 +3864,7 @@ BRAM tier. Both startup stubs initialize `a4`, which the pinned suite's
 initial state match Spike without assuming GPRs clear on reset.
 The extensions are I, M, A, F, D, C, B (including Zbc), K (Zbkb and Zbkx),
 Zicond, Zifencei, privilege, D_Zcd, hints, CMO (`cbo.zero`), F_Zfa, D_Zfa, Zfh,
-and Zimop; Zcf exists only on RV32. Most tests come from the suite's
+Zimop and Zcmop. Zcf exists only on RV32. Most tests come from the suite's
 `rv64i_m` directory; F and D also run the RV64-compatible tests that the suite
 keeps directly under `rv32i_m/F/src` and `rv32i_m/D/src`. Zfh runs 82 of its
 RV64-compatible files from both directories: every move, load, store, sign
@@ -3906,24 +3906,37 @@ Each cocotb shortcut cleans the simulator build before starting the runner.
   A local companion adds signed zero, infinity, NaN, halfway, underflow and
   overflow cases for both precisions under all five rounding modes. Spike
   supplies the results and FCSR words. Reference paths retain the subdirectory.
-* `vm_sv39` runs 16 of the 36 programs. The target header in
+* `vm_sv39` runs 34 of the 36 programs. The target header in
   `sw/apps/arch_test/sv39` maps code at its link address and uses the pinned
   PTE flags, levels, loads, stores, jumps and CSR sequences. M records every
   trap, including the return ECALLs. The checker verifies the cause, exact
   fault PC, trap value, return address and signature data for S and U tests
   of canonical addresses, invalid and non-leaf PTEs, reserved RWX, MPRV and
   MXR, plus S-mode SUM, TVM and satp access. It uses X3's nine ASID bits.
+  The target logs the address and readback of each test PTE in the unused
+  framework trap buffer. A missing mapping and a malformed leaf can cause
+  the same trap, so the checker compares both the mapping and the trap log.
+  Svade checks both A and D at each level. Other cases cover RSW and global
+  mappings, U access to supervisor pages, misaligned superpages, reserved
+  bits 60 through 54, PBMT with PBMTE clear, MPRV with SUM set and clear,
+  Bare and both ends of the virtual address space. The NAPOT source assumes
+  a core without Svnapot. Its encoding is valid on X3, so the target checks
+  successful access to the first subpage of a 64 KiB mapping. The global
+  tests leave mappings unchanged and allow a full flush. Only the two
+  supervisor big-endian programs are excluded because the core fixes SBE
+  to zero.
   Even files with zero `inst_` labels cost at least one unit when sharding.
 * `Zfa_H` enables V at VLEN 256. It checks all 32 NaN-boxed FLI.H constants,
   flags, FS updates, VS Off, execution with a reserved rounding mode and
   illegal traps for FS Off and a reserved encoding.
 
 ```bash
-./scripts/frost.py run python3 tests/test_arch_compliance.py --extensions I M A
-./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv64i_m/I/src/addw-01.S
-./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv32i_m/F/src/fadd_b1-01.S
-./scripts/frost.py run python3 tests/test_arch_compliance.py --extensions I --mem-config icache
-./scripts/frost.py run python3 tests/test_arch_compliance.py --extensions F D --mem-config bram --shard 1/3
+./scripts/frost.py cocotb arch_compliance --extensions I M A
+./scripts/frost.py cocotb arch_compliance --extensions Zcmop --mem-config bram
+./scripts/frost.py cocotb arch_compliance --test rv64i_m/I/src/addw-01.S
+./scripts/frost.py cocotb arch_compliance --test rv32i_m/F/src/fadd_b1-01.S
+./scripts/frost.py cocotb arch_compliance --extensions I --mem-config icache
+./scripts/frost.py cocotb arch_compliance --extensions F D --mem-config bram --shard 1/3
 ```
 
 | Memory tier | Code | Data and signature |
@@ -3943,6 +3956,11 @@ without a reviewed reference fails. Run
 `sw/apps/arch_test/generate_references.py` in the frost image to generate
 Spike references. The X3 oracles for Sv39 and FLI.H use linked instruction
 addresses and independently specified results and trap streams.
+The eight RV64 Zcmop files each copy the signature pointer to the register
+under test before each of seven C.MOP instructions. The runner checks the
+linked instruction encodings and compares all seven pointers with the address
+of the first data slot in that executable, including the x1 alias case.
+Both canaries and the alignment padding must match.
 
 In the `ddr` tier the misaligned-access engine performs misaligned loads and
 stores, which the pinned Spike cannot model, while low BRAM still traps them.
@@ -3966,8 +3984,9 @@ matrix excludes this directory. Five upstream tests have no signature:
 `vandn.vx`, `vrol.vx` and `vror.vx` overwrite their data pointer, and
 `vsha2ch-e32` and `vsha2cl-e32` use reserved overlapping registers. The
 suite skips cases whose AVL times SEW exceeds VLEN. That guard skips
-all 17 cases in each of the three e64 SHA files at VLEN 128. Each also
-has a destination overlap reachable at VLEN 256. Use the separate
+all 17 cases in each of the three e64 SHA files at VLEN 128. Standalone
+`--test` rejects those unchanged signatures. Each also has a destination
+overlap reachable at VLEN 256. Use the separate
 [vector profile checks](#vector-profile-checks) for SHA-512.
 
 Enable `arch_zvk` in regular manual CI to run the counted DDR shards at
@@ -3975,21 +3994,22 @@ VLEN 128, 256 and 512. Those shards apply local operand corrections, use
 width-matched Spike references and check retirements. The VLEN 128 SHA-512
 fill controls require zero retirements and an unchanged signature.
 
-Regular CI assigns 717 files to BRAM and 422 to DDR, including the
-26 cases in the b15, Sv39 and FLI.H DDR samples. Ordinary stores
+Regular CI assigns 725 files to BRAM and 448 to DDR, including the
+44 cases in the b15, Sv39 and FLI.H DDR samples. Ordinary stores
 cannot reach the separate instruction BRAM, so CI runs Zifencei in DDR.
 The runner reports Zifencei as SKIP in BRAM so `--all --mem-config bram`
 passes. Three BRAM jobs share F and D through `--shard K/3`. They attempt
 all 322 files within the case limit. Of those, 308 fit and the 14 in
 `FD_BRAM_OVERFLOW` may skip on linker overflow. Any other F/D BRAM overflow
-fails CI. The I B C BRAM group collects line and branch coverage and cover
-points. The `icache` tier runs locally.
+fails CI. Seven I files also overflow BRAM (the six conditional branches
+and JAL). Their DDR runs must pass. The I B C BRAM group collects line
+and branch coverage and cover points. The `icache` tier runs locally.
 
 Enable `arch_ddr` on a regular manual CI run to check the twelve files
 above the case limit (`FD_LONG`) and all fourteen BRAM overflows in DDR.
 Together the BRAM and optional DDR shards cover all 334 supported F/D
 files. Each of the three existing DDR jobs adds one `FD_DDR_SHARDS`
-selection, for 448 DDR files in total including the 26 DDR samples. The shards
+selection, for 474 DDR files in total including the 44 DDR samples. The shards
 have four long files each and are balanced by measured wall time.
 Every named file must pass against its complete committed Spike signature.
 A SKIP fails the shard.
@@ -3999,7 +4019,7 @@ Run the same selection locally with
 set -e
 for shard in 1/3 2/3 3/3; do
     ./scripts/frost.py run make -C tests clean
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --mem-config ddr --fd-ddr-shard "$shard"
+    ./scripts/frost.py cocotb arch_compliance --mem-config ddr --fd-ddr-shard "$shard"
 done
 ```
 

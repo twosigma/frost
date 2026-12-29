@@ -100,9 +100,10 @@ all: $(VERILOG_HEX_FILE) $(DWORD_HEX_FILE) $(DDR_VERILOG_HEX_FILE) $(DISASSEMBLY
 
 # Compile defines the test declares in its RVTEST_CASE strings (riscof's
 # `def NAME=True` clauses): TEST_CASE_1 gates the body, and tests that need
-# the framework trap handler add rvtest_mtrap_routine. Tests without the
-# handler leave mtvec at 0, so FROST does not check their accesses for
-# alignment. Lazily expanded so clean works without TEST_SRC.
+# the framework trap handler add rvtest_mtrap_routine. The SoC checks
+# alignment even with mtvec at zero. The memory region and hardware
+# misalignment support determine whether an access completes or traps.
+# Lazily expanded so clean works without TEST_SRC.
 TEST_DEFINES = $(shell grep -ohE 'def +[A-Za-z_0-9]+ *= *True' $(TEST_SRC) \
 	| sed -E 's/def +([A-Za-z_0-9]+) *= *True/-D\1=True/' | sort -u)
 

@@ -971,10 +971,10 @@ jobs:
           - {extensions: I B C, mem_config: bram, coverage: 1, timeout_minutes: 123}
           # On arch_zvk dispatches the disjoint shards share one build per width.
           - {extensions: B C A K Zicond Zifencei privilege D_Zcd, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 128, fd_ddr_shard: 1/3}
-          - {extensions: M A K Zicond privilege D_Zcd hints CMO Zimop, mem_config: bram, coverage: 0}
+          - {extensions: M A K Zicond privilege D_Zcd hints CMO Zimop Zcmop, mem_config: bram, coverage: 0}
           - {extensions: F_Zfa D_Zfa Zfh, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 256, fd_ddr_shard: 2/3}
           - {extensions: F_Zfa D_Zfa Zfh, mem_config: bram, coverage: 0}
-          - {extensions: I M hints CMO Zimop, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 512, fd_ddr_shard: 3/3}
+          - {extensions: I M hints CMO Zimop Zcmop, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 512, fd_ddr_shard: 3/3}
           - {extensions: b15 vm_sv39, mem_config: ddr, coverage: 0}
           - {extensions: Zfa_H, mem_config: ddr, coverage: 0}
     # The job fetches only the submodules it builds against; the entrypoint

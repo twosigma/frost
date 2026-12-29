@@ -203,11 +203,11 @@ flowchart LR
     Sail --> Compare
 ```
 
-The pinned signature suites compare architectural results with Spike references
-committed to the repository, so Spike is needed only to regenerate them. The
-architecture tests of misaligned loads and stores in the DDR tier, where
-FROST performs those accesses in hardware, compare with references from the
-Sail model instead.
+Most architecture tests compare signatures with committed Spike references.
+The eight DDR misalignment tests use committed Sail results. Sv39, FLI.H
+and Zcmop use target-specific expectations derived from the linked program
+and architectural rules. The counted Zvk shards run Spike at the selected
+vector length and check active instruction retirements.
 
 ## Directory Structure
 

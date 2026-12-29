@@ -238,11 +238,8 @@ SUPPORTED_EXTENSIONS = [
     "D_Zfa",
     "Zfh",
     "Zimop",
-    # No Zcmop: each c.mop.n case copies the signature pointer into x[n]
-    # (TEST_CMOP_OP: mv destreg, swreg) and stores it, so its signature holds
-    # link-map addresses that differ between the Spike and FROST builds.
-    # c.mop.1-15 are compared with Sail in verif/testrig/traces and checked
-    # by the full-core mops and exhaustive rvc_decompressor tests.
+    # Zcmop stores the signature address. The runner checks the linked
+    # FROST address with target_reference.py instead of a fixed Spike pin.
 ]
 
 # Allowed filename prefixes for extensions where only a subset of tests
@@ -549,12 +546,12 @@ def main() -> int:
     parser.add_argument("--verbose", "-v", action="store_true")
     args = parser.parse_args()
 
-    targets = {"vm_sv39", "Zfa_H"}
+    targets = {"vm_sv39", "Zfa_H", "Zcmop"}
     if targets.intersection(args.extensions or ()) or (
         args.test and targets.intersection(Path(args.test).parts)
     ):
         parser.error(
-            "Sv39 and FLI.H use target_reference.py, outside the Spike selector"
+            "Sv39, FLI.H and Zcmop use target_reference.py outside the Spike selector"
         )
 
     if not shutil.which(os.environ.get("FROST_SPIKE", "spike")):

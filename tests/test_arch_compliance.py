@@ -19,17 +19,17 @@
 The ISA runners share build directories, so clean tests/ before each run. From
 the repository root:
 
-    ./scripts/frost.py run make -C tests clean
+    ./scripts/frost.py cocotb arch_compliance --extensions Zcmop --mem-config bram
     ./scripts/frost.py cocotb arch_compliance --extensions b15 vm_sv39 --mem-config ddr
     ./scripts/frost.py cocotb arch_compliance --extensions Zfa_H --mem-config ddr
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --extensions I M
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --all
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv64i_m/I/src/addw-01.S
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv32i_m/F/src/fadd_b1-01.S
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --mem-config ddr --fd-ddr-shard 1/3
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --zvk-shard bits --mem-config ddr --vlen 256
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --zvk-shard aes --mem-config ddr --vlen 512
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --zvk-shard keys sha vx --mem-config ddr --vlen 256
+    ./scripts/frost.py cocotb arch_compliance --extensions I M
+    ./scripts/frost.py cocotb arch_compliance --all
+    ./scripts/frost.py cocotb arch_compliance --test rv64i_m/I/src/addw-01.S
+    ./scripts/frost.py cocotb arch_compliance --test rv32i_m/F/src/fadd_b1-01.S
+    ./scripts/frost.py cocotb arch_compliance --mem-config ddr --fd-ddr-shard 1/3
+    ./scripts/frost.py cocotb arch_compliance --zvk-shard bits --mem-config ddr --vlen 256
+    ./scripts/frost.py cocotb arch_compliance --zvk-shard aes --mem-config ddr --vlen 512
+    ./scripts/frost.py cocotb arch_compliance --zvk-shard keys sha vx --mem-config ddr --vlen 256
 
 For the counted Zvk checks, enable arch_zvk on a regular manual CI run.
 Three DDR jobs run --zvk-shard bits aes keys sha vx, one width per job.
@@ -189,7 +189,7 @@ ZVK_UNPINNED = {
 
 # The suite's extension directories that FROST runs.
 DDR_ONLY = {"b15", "vm_sv39", "Zfa_H"}
-TARGET_REFERENCES = {"vm_sv39", "Zfa_H"}
+TARGET_REFERENCES = {"vm_sv39", "Zfa_H", "Zcmop"}
 SUPPORTED_EXTENSIONS = [
     "b15",
     "vm_sv39",
@@ -216,11 +216,7 @@ SUPPORTED_EXTENSIONS = [
     "D_Zfa",
     "Zfh",
     "Zimop",
-    # No Zcmop: each c.mop.n case copies the signature pointer into x[n]
-    # (TEST_CMOP_OP: mv destreg, swreg) and stores it, so its signature holds
-    # link-map addresses that differ between the Spike and FROST builds.
-    # c.mop.1-15 are compared with Sail in verif/testrig/traces and checked
-    # by the full-core mops and exhaustive rvc_decompressor tests.
+    "Zcmop",
 ]
 
 # Extensions FROST implements only in part: extension -> test-name prefixes to
@@ -547,7 +543,10 @@ def compile_test(
     rel_src = test_src.relative_to(ARCH_TEST_APP_DIR)
     arch = [f"ARCH={VECTOR_ARCH}"] if extension in VECTOR_EXTENSIONS else []
     if extension == "vm_sv39":
-        arch.append("INCLUDES=-I. -Isv39")
+        includes = "INCLUDES=-I. -Isv39"
+        if test_src.name.startswith("vm_misaligned_"):
+            includes += " -DFROST_MISALIGNED_SUPERPAGE"
+        arch.append(includes)
     if zvk_vlen is not None:
         arch.append(f"ZVK_VLEN={zvk_vlen}")
     result = subprocess.run(
@@ -867,6 +866,8 @@ def run_single_test(
         return TestResult(test_name, extension, "SKIP", "DDR-only architecture sample")
     if extension == "vm_sv39" and test_src.name not in target_reference.VM_SOURCES:
         return TestResult(test_name, extension, "FAIL", "No reviewed Sv39 oracle")
+    if extension == "Zcmop" and test_src.name not in target_reference.ZCMOP_SOURCES:
+        return TestResult(test_name, extension, "FAIL", "No reviewed Zcmop oracle")
 
     ref_path = reference or get_reference_path(test_src, mem_config)
     if not ref_path.exists():
@@ -933,13 +934,16 @@ def run_single_test(
 
     if extension in TARGET_REFERENCES:
         symbols = elf_symbols(ARCH_TEST_APP_DIR / "sw.elf")
-        expected_sig = (
-            target_reference.vm_signature(
+        if extension == "vm_sv39":
+            expected_sig = target_reference.vm_signature(
                 test_src.name, symbols, ARCH_TEST_APP_DIR / "sw.S"
             )
-            if extension == "vm_sv39"
-            else target_reference.fli_h_signature(symbols)
-        )
+        elif extension == "Zcmop":
+            expected_sig = target_reference.zcmop_signature(
+                test_src.name, symbols, ARCH_TEST_APP_DIR / "sw.S"
+            )
+        else:
+            expected_sig = target_reference.fli_h_signature(symbols)
     else:
         expected_sig = load_reference(ref_path)
     if not expected_sig:
@@ -1900,6 +1904,24 @@ def test_zvk_verdict(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     assert result.status == "FAIL" and "Simulation error" in result.message
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [("--extensions", "Zcmop"), ("--test", "rv64i_m/Zcmop/src/c.mop.1-01.S")],
+)
+def test_link_dependent_signature_has_no_spike_pin(
+    arguments: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Reject both routes before the generator creates an unusable reference."""
+    generator = _reference_generator()
+    monkeypatch.setattr(sys, "argv", ["generate_references.py", *arguments])
+    with pytest.raises(SystemExit) as error:
+        generator.main()
+    assert error.value.code == 2
+    assert "target_reference.py" in capsys.readouterr().err
+
+
 def test_optional_vector_suite_matches_references() -> None:
     """The vector crypto tests have references and a matching reference build.
 
@@ -1997,8 +2019,8 @@ def check_source_inventory() -> None:
     assert Counter(
         c.outcome for c in cases if c.family == "vm_sv39" and c.tier == "ddr"
     ) == {
-        "PASS": 16,
-        "EXCLUDED": 20,
+        "PASS": 34,
+        "EXCLUDED": 2,
     }
 
 
@@ -2151,13 +2173,13 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
         assert all(files.values())
         assert (
             sum(len(src) for ext, src in files.items() if ext not in DDR_ONLY)
-            == {"bram": 717, "ddr": 396}[mem_config]
+            == {"bram": 725, "ddr": 404}[mem_config]
         )
         if mem_config == "ddr":
             check_source_inventory()
             assert {ext: len(files[ext]) for ext in DDR_ONLY} == {
                 "b15": 9,
-                "vm_sv39": 16,
+                "vm_sv39": 34,
                 "Zfa_H": 1,
             }
         suite_guard.check_pin(suite_guard.ACT, ARCH_TEST_DIR)
@@ -2181,7 +2203,7 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
                 for src in paths
             }
             routed = {SUITE_ROOT / name for name in extra}
-            assert len(ordinary | routed) == 422
+            assert len(ordinary | routed) == 430
             assert routed <= {
                 src
                 for ext in ("F", "D")

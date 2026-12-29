@@ -21,8 +21,9 @@
 // the test code at its DDR link address so EPCs are directly comparable.
 // The suite's SKIP_MEPC and SKIP_MTVAL do not apply to our trap log.
 //
-// The fixed-width instructions place rvtest_data_1 at page offset 0x404.
-// Its successful execution adds eight to ra before returning.
+// In the three-level permission tests the fixed-width instructions
+// place rvtest_data_1 at page offset 0x404. It adds eight to ra on success.
+// The superpage alignment, NAPOT and boundary tests use separate pages.
 .option norvc
 .option norelax
 #define RVTEST_ISA(...)
@@ -42,6 +43,7 @@
 #define PTE_W 4
 #define PTE_X 8
 #define PTE_U 16
+#define PTE_G 32
 #define PTE_A 64
 #define PTE_D 128
 #define MSTATUS_MPRV 0x20000
@@ -62,10 +64,14 @@
 rvtest_init:
 rvtest_code_begin:
     la s8, trap_log
+    la s9, mtrap_sigptr
     la t0, machine_trap
     csrw mtvec, t0
     csrw medeleg, zero
     csrw mstatus, zero
+    // The suite treats PBMT encodings as reserved.
+    li t0, (1 << 62)
+    csrc menvcfg, t0
     li a2, 0
     li ra, 0
 .endm
@@ -84,6 +90,16 @@ rvtest_code_begin:
 // Every transition back to M also witnesses the preceding privilege level.
 #define RVTEST_GOTO_MMODE ecall
 
+// The stock trap buffer is spare because machine_trap uses trap_log.
+// Capture the slot and actual value before subsequent setups overwrite it.
+// Missing mappings can fault just like malformed leaves.
+.macro record_test_pte
+    ld t2, 0(t0)
+    sd t0, 0(s9)
+    sd t2, 8(s9)
+    addi s9, s9, 16
+.endm
+
 .macro set_pte target, flags, va, level
     .if \level == 2
         la t0, root_pt
@@ -99,13 +115,31 @@ rvtest_code_begin:
     // leaves map the enclosing naturally aligned physical superpage.
     .ifnc \target,rvtest_slvl2_pg_tbl
         .ifnc \target,rvtest_slvl1_pg_tbl
-            srli t1, t1, (12 + 9 * \level)
-            slli t1, t1, (12 + 9 * \level)
+#ifdef FROST_MISALIGNED_SUPERPAGE
+            // Preserve the test page's raw PPN for both misaligned leaves.
+            .ifnc \target,rvtest_data_1
+#endif
+                srli t1, t1, (12 + 9 * \level)
+                slli t1, t1, (12 + 9 * \level)
+#ifdef FROST_MISALIGNED_SUPERPAGE
+            .endif
+#endif
         .endif
     .endif
     srli t1, t1, 2
-    ori t1, t1, \flags
+    // Include the full upper PTE field, including N and PBMT.
+    li t2, \flags
+    or t1, t1, t2
     sd t1, 0(t0)
+    .ifc \target,rvtest_data_1
+        record_test_pte
+    .endif
+    .ifc \target,rvtest_data_1_l0_rw
+        record_test_pte
+    .endif
+    .ifc \target,rvtest_data_1_l0_x
+        record_test_pte
+    .endif
     .ifc \target,rvtest_code_begin
         la t0, root_pt
         sd t1, 16(t0)
@@ -157,7 +191,7 @@ finished:
 #define RVTEST_PTE_IDENT_MAP(...) .zero 4096
 #define RVTEST_DATA_END
 // Room for the largest selection (15 cases x 4 traps). Keep the original
-// signature and its canaries intact and compare the unused tail as well.
+// signature bounds and canaries intact. Check both unused log tails.
 #undef RVMODEL_DATA_END
 #define RVMODEL_DATA_END .balign 16; trap_log: .zero 2048; .global end_signature; end_signature:
 

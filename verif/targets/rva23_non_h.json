@@ -1488,6 +1488,7 @@
         "existing": [
           "verif/cocotb_tests/if_stage/test_rvc_decompressor.py",
           "verif/cocotb_tests/test_mops.py",
+          "sw/apps/arch_test/target_reference.py",
           "verif/testrig/traces/zcb_zimop_zcmop_ntl.S",
           "sw/apps/rva23_u_exec/ops.inc",
           "verif/cocotb_tests/rva23_u_exec.py",
@@ -1790,7 +1791,7 @@
         "routes": [
           "T7"
         ],
-        "gap": "The FROST DDR companion checks immediate Sv39-to-Bare data and fetch changes. The pinned ACT Bare cases require PMP and riscv-tests physical setup alone does not check this transition."
+        "gap": "The FROST DDR companion checks immediate Sv39-to-Bare data and fetch changes. The ACT header omits PMP setup. Neither ACT's Bare cases nor the riscv-tests physical setup checks this transition."
       }
     },
     {
@@ -4961,7 +4962,7 @@
         "T9",
         "T10"
       ],
-      "reason": "Pinned ACT has filtered scalar coverage, missing profile suites, limited nested FP sampling and large FP exclusions in CI. Zcmop signatures depend on link addresses. Vector references use VLEN=128, not the target VLEN=256."
+      "reason": "Pinned ACT has filtered scalar coverage, missing profile suites, limited nested FP sampling and large FP exclusions in CI. Committed vector references use VLEN=128. The counted Zvk shards generate width-specific Spike results separately."
     },
     {
       "id": "legal-nondeterminism",
