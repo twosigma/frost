@@ -727,8 +727,11 @@ Packed dots accept an element restart and use the MAC reservations below.
 The vector issue queue records source and destination groups and stream
 eligibility at insertion. A registered check on the waiting head lets a
 nonempty stream starting at zero follow another such stream on the same
-edge as the older instruction's last read. Explicit sources, including
-the reduction seed and `v0` when masked, must be clear of earlier writes.
+edge as the older instruction's last read. The integer executor records
+whether the next product or reduction beat is the last one. When a paired
+read pauses a multiply, the address and last-beat flag both hold.
+Explicit sources, including the reduction seed and `v0` when masked,
+must be clear of earlier writes.
 When an instruction needs its old destination, that input must also be
 clear, except for in-place late-`z` MACs (`vmacc`, `vnmsac`, `vdot4*`, and
 `vwmacc*`; never `vmadd`/`vnmsub` or non-MAC widening products). The Stage-5
