@@ -17,7 +17,7 @@
 Sweeps vwmmacc.vv (int16), vqmmacc.vv (int8), and v8wmmacc.vv (int4) across
 all four {altfmt_B, altfmt_A} signedness combinations, LMUL 1..8, N = 0..M
 (including VL = 0 and partial tails), vs1 == vs2 aliasing, vd == v0, and
-boundary overflow wrap against models.zvvm_ref.int_gemm.
+packed row borrows and boundary overflow wrap against models.zvvm_ref.int_gemm.
 """
 
 import os
@@ -143,6 +143,35 @@ def fill_pattern(rng: random.Random, vlen: int, mode: str) -> list[int]:
     return [reg for _ in range(32)]
 
 
+def row_limits(rows: int, w: int, altfmt: int, vd: int) -> list[int]:
+    """Put adjacent rows at product limits and straddle a 32-bit carry."""
+    bits = 32 // w
+    mask = (1 << bits) - 1
+    top = 1 << (bits - 1)
+    # A negative low product borrows from the high product in every
+    # packed multiply. Signed A puts opposite extrema in adjacent rows.
+    if altfmt & 2:
+        b = mask
+        even, odd = (mask, mask) if altfmt & 1 else (-top, top - 1)
+    else:
+        b = -top
+        even, odd = (mask, mask) if altfmt & 1 else (top - 1, -top)
+
+    def repeat(value: int) -> int:
+        return (value & mask) * (0xFFFFFFFF // mask)
+
+    regs = [0] * 32
+    for row in range(rows):
+        a = odd if row & 1 else even
+        shift = 32 * row
+        regs[0] |= repeat(a) << shift
+        regs[1] |= repeat(b) << shift
+        # Seed C so adjacent columns finish at zero and all ones.
+        for col in range(rows):
+            regs[vd + col] |= ((-w * a * b - (col & 1)) & 0xFFFFFFFF) << shift
+    return regs
+
+
 @cocotb.test()
 async def integer_matrix_sweep(dut: Any) -> None:
     """Verify exact arithmetic, latency, write masks, and tail preservation."""
@@ -169,6 +198,10 @@ async def integer_matrix_sweep(dut: Any) -> None:
 
     rng = random.Random(7091 + vlen)
     cases: list[tuple[str, int, int, int, int, int, int, int, str]] = []
+
+    for op, w in INT_OPS:
+        for altfmt in range(4):
+            cases.append((op, w, altfmt, 0, 1, m_rows, 32 - m_rows, 0, "limits"))
 
     # Full systematic sweep: every op x altfmt x LMUL x N.
     for op, w in INT_OPS:
@@ -211,7 +244,10 @@ async def integer_matrix_sweep(dut: Any) -> None:
     checked = 0
     for op, w, altfmt, lmul_code, lmul, n_cols, vd, vs1, mode in cases:
         same_ab = mode == "same_ab"
-        if same_ab:
+        if mode == "limits":
+            vs2 = 1
+            regs = row_limits(m_rows, w, altfmt, vd)
+        elif same_ab:
             vs2 = vs1
             regs = fill_pattern(rng, vlen, "random")
         elif mode == "banks":
@@ -251,6 +287,8 @@ async def integer_matrix_sweep(dut: Any) -> None:
         )
 
         assert not matrix_dispatch_illegal(vlen, 0, 2, lmul_code, vd, vs1, vs2, 0)
+        if mode == "limits":
+            assert ref[vd:] == [0, (1 << vlen) - 1] * (m_rows // 2)
         insn = matrix_word(op, vd, vs1, vs2)
         writes.clear()
         assert int(dut.o_idle.value) == 1
