@@ -89,6 +89,7 @@ class IntAluShimInterface:
         use_imm: bool = False,
         pc: int = 0,
         link_addr: int = 0,
+        csr_imm: int = 0,
     ) -> None:
         """Drive rs_issue_t and the CDB-valid and shift-amount hints.
 
@@ -107,6 +108,7 @@ class IntAluShimInterface:
             use_imm=use_imm,
             pc=pc,
             link_addr=link_addr,
+            csr_imm=csr_imm,
         )
         self.dut.i_rs_issue.value = packed
         self.dut.i_shift_amount_hint.value = (

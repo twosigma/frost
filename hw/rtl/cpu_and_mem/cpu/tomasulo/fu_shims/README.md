@@ -136,6 +136,11 @@ multiplies in the station issue past them, and every divide the station
 presents starts at once unless a flush in the same cycle squashes it. A
 station full of waiting divides does stop dispatch.
 
+The first clock edge in DONE records a computed quotient and remainder
+even if the adapter has to wait. Killing the divide on that edge blocks
+the write. A later kill discards the held completion and preserves the
+memo entry for a matching divide or remainder.
+
 With `VECTOR` set (and vector register width `VLEN`, default 256), the shim also runs `vsetvli`, `vsetivli` and `vsetvl`
 through `vec_cfg_unit`: their result (`vl` for rd, plus the new `vtype` and
 VLMAX for the commit) is registered the cycle after issue and held until the
@@ -331,7 +336,9 @@ that reads those bits must also check the count.
 
 Each shim has a cocotb target of the same name. `int_alu_shim_shift_hint` and
 `int_muldiv_shim_full_width` rerun the ALU and MUL/DIV tests with
-`USE_SHIFT_AMOUNT_HINT=1` and `SHORT_WORD_OPS=0`. Both buffered MUL/DIV
+`USE_SHIFT_AMOUNT_HINT=1` and `SHORT_WORD_OPS=0`. Both ALU targets check
+consecutive exception and ordinary completions, including the fault address,
+cause, CSR operands and vector scalar operand. Both buffered MUL/DIV
 configurations check the unsigned tiled reduction and its valid bits on
 every cycle of a `MULHU` stream. The `int_muldiv_shim` formal
 target checks tracker alignment with the integer and carry-less multiplier
