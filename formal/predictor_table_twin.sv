@@ -33,6 +33,8 @@ module predictor_table_twin (
       .state(new_state)
   );
 
+  wire copies_agree = ref_out.write_data[0][ref_state.write_bank][0] ==
+      ref_out.write_data[0][ref_state.write_bank][1];
   logic started = 1'b0;
   always @(posedge i_clk) begin
     started <= 1'b1;
@@ -66,8 +68,21 @@ module predictor_table_twin (
     cover (!new_out.bank1.alt_tagged && new_out.bank1_upper.alt_tagged &&
            new_out.bank1_upper.taken != new_out.bank1_upper.alt_tagged_taken);
 `endif
-    c_provider : cover ((|ref_state.provider) && ref_state.train_valid && (|ref_out.write_enable));
-    c_allocation : cover (!(|ref_state.provider) && (|ref_out.write_enable));
+    // An overwritten provider can write the row back unchanged.
+    // Observe an update of both RAM copies of an owned provider.
+    c_provider :
+    cover (started && ref_state.train_valid && ref_state.provider[0] && ref_state.owned[0] &&
+           (&ref_out.write_enable[0][ref_state.write_bank]) &&
+           ref_out.write_data[0][ref_state.write_bank][0] != ref_state.current_rows[0] &&
+           copies_agree);
+    // A miss can write only usefulness bits. Install a valid entry
+    // in an empty row of the first table on training after startup.
+    c_allocation :
+    cover (started && ref_state.train_valid && ref_state.mispredicted &&
+           !(|ref_state.provider) && ref_state.current_rows[0] == '0 &&
+           (&ref_out.write_enable[0][ref_state.write_bank]) &&
+           ref_out.write_data[0][ref_state.write_bank][0][predictor_table_twin_pkg::EntryBits-1] &&
+           copies_agree);
   end
 endmodule
 

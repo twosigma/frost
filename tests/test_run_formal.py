@@ -18242,13 +18242,13 @@ PREDICTOR_ASSERTION_TASKS = {
         (
             "tage_predictor_twin",
             ("predictor_table_twin.sv",),
-            "93e10ffda309c7f1f18a6c2beea7d458fd329404843eecee6be68f99d96c4f7e",
+            "35740ffe011c4d63d60d907621799e25f45ca49bf941cdbeeb6ba9021b8e333e",
             (5, 2, 5),
         ),
         (
             "ittage_predictor_twin",
             ("predictor_table_twin.sv",),
-            "bfd93bd773c620f482ad5df6a3bafe77432a91c673a8066aaae1e8c69492c5a5",
+            "e58523a04efedcd53e89a530106c0a342c2040e6d1cc45ead7edb57aa73b80b6",
             (5, 2, 5),
         ),
     )
@@ -18258,7 +18258,7 @@ PREDICTOR_ASSERTION_TASKS = {
 PREDICTOR_ASSERTION_TASKS |= {
     ("tage_predictor_twin", task): (
         ("predictor_table_twin.sv",),
-        "7fbe4ed9a9d1cc208cc7388ecc0d03eb8e098f78ab6262d1569d977245503376",
+        "0d920e05cfea7e0b5d70f2994fc2b52aed3e7ae49e939ff8938d665d51ae30f5",
         depth,
     )
     for task, depth in (
