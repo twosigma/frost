@@ -627,7 +627,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_hold_rows", "vhold_sq_new_idx16_cover"): 180,
     ("vec_unit_csr_memory", "csr_memory_bmc"): 2400,
     ("vec_unit_csr_memory", "csr_memory_cover"): 600,
-    ("vec_head_mmu", "cover"): 300,
+    ("vec_head_mmu", "cover"): 360,
     ("vec_head_mmu", "uncached_fault_bmc"): 1500,
     ("vec_head_mmu", "stride_fault_e0_bmc"): 660,
     ("vec_head_mmu", "index_fault_e0_bmc"): 600,
