@@ -2487,6 +2487,9 @@ module coherence_home #(
             .O (take_reply_slice[slice])
         );
       end
+      // Native Yosys loses black-box LUT outputs wired directly to bits
+      // of an unpacked array. Collect the sector on a packed wire.
+      wire [255:0] reply_or_held;
       for (genvar bit_idx = 0; bit_idx < 256; bit_idx++) begin : gen_bit
         (* DONT_TOUCH = "yes" *) LUT3 #(
             .INIT(8'hca)
@@ -2494,9 +2497,10 @@ module coherence_home #(
             .I0(wb_held_q[wb][sector*256+bit_idx]),
             .I1(wb_reply_q[bit_idx]),
             .I2(take_reply_slice[bit_idx/64]),
-            .O (wb_data_q[wb][sector*256+bit_idx])
+            .O (reply_or_held[bit_idx])
         );
       end
+      assign wb_data_q[wb][sector*256+:256] = reply_or_held;
 `else
       assign wb_data_q[wb][sector*256+:256] = wb_reply_run_q && wb_take_reply_q[wb][sector] ?
           wb_reply_q : wb_held_q[wb][sector*256+:256];
