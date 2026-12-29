@@ -797,14 +797,18 @@ async def test_autoexec_after_busy_error(dut: Any, op: int) -> None:
     # change data or program words during a colliding DMI operation.
     words = [(DM_DATA0, 0), (DM_DATA0 + 1, 1)]
     words.extend((DM_PROGBUF0 + i, 16 + i) for i in range(8))
+    contents = {addr: 0x1234_0500 + addr for addr, _ in words}
+    for addr, value in contents.items():
+        status, _ = await _request(dut, OP_WRITE, addr, value)
+        assert status == STATUS_OK
+    data_pair = (contents[DM_DATA0 + 1] << 32) | contents[DM_DATA0]
     for addr, bit in words:
         tag = f"DMI op={op} addr={addr:#x}"
         await _request(dut, OP_WRITE, DM_ABSTRACTAUTO, 1 << bit)
         await _prepare_go(dut, resume=False, command=COMMAND_POSTEXEC)
         assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
-        before = int(dut.o_data.value)
         await _request(dut, op, addr, 0xA5A5_5A5A)
-        assert int(dut.o_data.value) == before, tag
+        assert int(dut.o_data.value) == data_pair, tag
         assert not dut.o_slice_req_valid.value, tag
         await _complete_go(dut, resume=False)
         assert await _abstractcs(dut) == (0, 1), tag
@@ -813,10 +817,7 @@ async def test_autoexec_after_busy_error(dut: Any, op: int) -> None:
         # error latched. After W1C only the original postexec may run.
         await _go_edge(dut, i_slice_req_ready=0, i_slice_all_done=0)
         await _request(dut, OP_WRITE, DM_COMMAND, 0x0032_1005)
-        status, data = await _request(dut, OP_READ, addr)
-        assert status == STATUS_OK, tag
-        if addr >= DM_PROGBUF0:
-            assert data == 0, tag
+        assert await _request(dut, OP_READ, addr) == (STATUS_OK, contents[addr]), tag
         assert await _abstractcs(dut) == (0, 1), tag
         assert not dut.o_slice_req_valid.value and not dut.o_go.value, tag
         await _clear_cmderr(dut)

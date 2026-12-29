@@ -28,6 +28,7 @@ from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
     unpack_cdb_broadcast,
 )
 from cocotb_tests.tomasulo.fu_shims.int_muldiv_shim_interface import (
+    MUL_HIGH_LATENCY,
     carryless_latency,
     mul_low_latency,
     word_multiply_latency,
@@ -35,8 +36,6 @@ from cocotb_tests.tomasulo.fu_shims.int_muldiv_shim_interface import (
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
     AllocationRequest,
 )
-
-from cocotb_tests.tomasulo.fu_shims.test_int_muldiv_shim import MUL_LATENCIES
 
 from .dispatch_routes import drive_hold
 from .test_b2b_wakeup import (
@@ -182,7 +181,7 @@ async def test_product_feeds_both_permutation_operands(dut: Any) -> None:
     # two out-of-range indices. Port 1 needs all 64 bits, even with a
     # separate six-bit shift amount.
     indices = 0x0700_08FF_0205_0601
-    for product in ("CLMUL", "MUL"):
+    for product, latency in (("CLMUL", GRANT), ("MUL", mul_low_latency())):
         await iface.reset_dut()
         program = {
             "p": Op(product, -1, 1),
@@ -194,7 +193,7 @@ async def test_product_feeds_both_permutation_operands(dut: Any) -> None:
         }
         issues, results, _ = await run_program(iface, dut, program, {1: 1})
         at = single_issues(issues)
-        first = at["p"][0] + MUL_LATENCIES[product] + 1
+        first = at["p"][0] + latency + 1
         assert at["data"] == (first, "int0"), (product, at)
         assert at["indices"] == (first, "int1"), (product, at)
         assert at["nibbles"] == (first + 1, "int0"), (product, at)
@@ -210,7 +209,7 @@ async def test_integer_multiplies_wake_early_and_mul_rs_waits(dut: Any) -> None:
     for name, early_latency in (
         ("MULW", word_multiply_latency() + 1),
         ("MUL", mul_low_latency() + 1),
-        *((name, MUL_LATENCIES[name] + 1) for name in ("MULH", "MULHSU", "MULHU")),
+        *((name, MUL_HIGH_LATENCY + 1) for name in ("MULH", "MULHSU", "MULHU")),
     ):
         await iface.reset_dut()
         program = {"p": Op(name, A, B), "x": Op("XOR", "p", 0x33)}

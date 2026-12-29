@@ -809,7 +809,7 @@ async def test_four_wake_sources_on_one_edge(dut: Any) -> None:
 
 @cocotb.test()
 async def test_high_rows_repair_and_deferred_lane(dut: Any) -> None:
-    """Repair both high rows across tag wrap, then hold a port-1 shift."""
+    """Combine deferred and repaired operands in the high rows across tag wrap."""
     iface = await setup_rs(dut)
     # Tags 10 through 16 are older producers outside this station. Tag 10
     # blocks the ROB and keeps rows 0 through 13 asleep.
@@ -838,13 +838,11 @@ async def test_high_rows_repair_and_deferred_lane(dut: Any) -> None:
     iface.clear_dispatch_2()
     assert iface.count == 16 and iface.full
 
-    # Change both lanes during deferred delivery. Repair agrees with the
-    # saved first operands and supplies distinct second operands.
+    # Change both lanes during deferred delivery. Repair supplies the second
+    # operands only, so both first operands must come from the saved lane.
     iface.drive_cdb(14, 0x1414)
     iface.drive_cdb_2(15, 0x1515)
-    iface.drive_repair(1, 11, saved)
     iface.drive_repair(2, 12, addend)
-    iface.drive_repair(4, 11, saved)
     iface.drive_repair(5, 13, amount)
     dut.i_fu_ready.value = 1
     dut.i_fu_ready_2.value = 1

@@ -49,6 +49,7 @@ from config import XLEN
 
 from .fp_shim_interface import _parse_instr_op_enum
 from .int_muldiv_shim_interface import (
+    MUL_HIGH_LATENCY,
     IntMulDivShimInterface,
     carryless_latency,
     mul_low_latency,
@@ -85,7 +86,7 @@ if "FROST_TEST_MUL_LOW_EARLY" in os.environ:
     MUL_LOW_LATENCY = 4 if os.environ["FROST_TEST_MUL_LOW_EARLY"] == "1" else 6
 MUL_LATENCIES = {
     "MUL": MUL_LOW_LATENCY,
-    **dict.fromkeys(("MULH", "MULHSU", "MULHU"), 6),
+    **dict.fromkeys(("MULH", "MULHSU", "MULHU"), MUL_HIGH_LATENCY),
     "MULW": MULW_LATENCY if SHORT_WORD_OPS else 6,
     **dict.fromkeys(("CLMUL", "CLMULH", "CLMULR"), CL_LATENCY),
 }
