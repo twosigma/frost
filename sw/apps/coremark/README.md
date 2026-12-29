@@ -154,8 +154,9 @@ seed sets, link orders, compressed code and memory tiers. Each simulation
 uses one iteration and a synthetic timer. The sweep archives the sources
 and the upstream checksum list with each set of simulated cycle counts.
 These diagnostics are ineligible for benchmark scoring. The sweep uses
-branch profiles by default. `--pgo 0` keeps the tuning flags and omits
-the profiles. If you use `--tune-flags`, check the recorded flags to see
+branch profiles by default. `--pgo 0` keeps the tuning flags and disables
+profile use. Both settings fingerprint profile files and archive non-ignored
+untracked files. If you use `--tune-flags`, check the recorded flags to see
 which options were active.
 
 The native simulator and demo require the UART log to open with the port's

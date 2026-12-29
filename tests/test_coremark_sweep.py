@@ -15,6 +15,7 @@
 """Tests for the CoreMark sweep's report parsing, archiving, and link orders."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
@@ -236,3 +237,79 @@ def test_sweep_pins_recorded_docker_image_id(
             image_id,
             "run",
         ]
+
+
+def test_sweep_handles_quoted_untracked_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Quoted untracked files and raw-byte profile names work even with --pgo 0."""
+    repo = _setup_fake_sweep_repo(tmp_path)
+    out = tmp_path / "out"
+    git_env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1"}
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=git_env, check=True)
+    subprocess.run(
+        ["git", "config", "user.name", "Test"], cwd=repo, env=git_env, check=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"],
+        cwd=repo,
+        env=git_env,
+        check=True,
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, env=git_env, check=True)
+    subprocess.run(
+        ["git", "commit", "-q", "-m", "init"], cwd=repo, env=git_env, check=True
+    )
+
+    quoted_name = "tab\tinput.h"
+    untracked = repo / quoted_name
+    untracked.write_text("v1\n")
+    raw_gcda_name = os.fsdecode(b"sw.elf-\xff.gcda")
+    raw_gcda = repo / "sw/apps/coremark" / raw_gcda_name
+    raw_gcda.write_bytes(b"gcda-v1")
+
+    monkeypatch.setattr(coremark_sweep, "ROOT", repo)
+    first_digest = coremark_sweep.fingerprint()
+    untracked.write_text("v2\n")
+    second_digest = coremark_sweep.fingerprint()
+    assert second_digest != first_digest
+
+    real_capture = coremark_sweep.capture
+    real_run = subprocess.run
+    image_id = "sha256:" + "b" * 64
+
+    def fake_capture(*command: str) -> str:
+        if command[:3] == ("docker", "image", "inspect"):
+            return image_id
+        return real_capture(*command)
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        if command and command[0] == str(repo / "scripts/frost.py"):
+            kwargs["stdout"].write(report("performance"))
+            return SimpleNamespace(returncode=0)
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(coremark_sweep, "capture", fake_capture)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    rc = coremark_sweep.main(
+        [
+            "--output",
+            str(out),
+            "--orders",
+            "1",
+            "--compressed",
+            "0",
+            "--memory",
+            "bram",
+            "--seeds",
+            "performance",
+            "--pgo",
+            "0",
+        ]
+    )
+    assert rc == 0
+    assert (out / "untracked" / quoted_name).read_text() == "v2\n"
+    assert (
+        out / "untracked" / "sw/apps/coremark" / raw_gcda_name
+    ).read_bytes() == b"gcda-v1"
