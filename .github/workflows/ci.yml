@@ -2156,18 +2156,6 @@ jobs:
             timeout_minutes: 360
             pytest_filter: >-
               test_formal[coherence_l1d_coh_l1d_multi_store_acq_bmc]
-          - shard: Coherence system serial 2
-            memory_index: 51
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[coherence_store_boundary_bmc_envelope_intervening]
-              or test_formal[coherence_store_boundary_bmc_intervening_other_flow_w0b]
-              or test_formal[coherent_cpu_coh_lq_busy_probe_launch_prove]
-              or test_formal[coherent_cpu_coh_lq_forward_probe_launch_prove]
-              or test_formal[coherence_store_boundary_bmc_intervening_other_value_w0a2]
-              or test_formal[coherence_store_boundary_bmc_intervening_same_value_w0c]
           - shard: Other tasks
             memory_index: 33
             workers: 2
@@ -2278,6 +2266,18 @@ jobs:
               or test_vec_vmu_pipe_mutations
               or test_vec_vrf_read_arbiter_mutations
               )
+          - shard: Coherence system serial 2
+            memory_index: 51
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[coherence_store_boundary_bmc_envelope_intervening]
+              or test_formal[coherence_store_boundary_bmc_intervening_other_flow_w0b]
+              or test_formal[coherent_cpu_coh_lq_busy_probe_launch_prove]
+              or test_formal[coherent_cpu_coh_lq_forward_probe_launch_prove]
+              or test_formal[coherence_store_boundary_bmc_intervening_other_value_w0a2]
+              or test_formal[coherence_store_boundary_bmc_intervening_same_value_w0c]
           - shard: Coherence system 8
             memory_index: 19
             workers: 2

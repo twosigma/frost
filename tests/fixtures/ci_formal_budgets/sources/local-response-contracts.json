@@ -1,0 +1,5 @@
+{
+  "local-response-contracts": {
+    "description": "Elapsed wall seconds for complete serial FormalRunner calls in the project image, rounded up to milliseconds. Includes input checks, model preparation, solver and artifact validation. Container memory peaks are cumulative upper bounds for tasks run in sequence."
+  }
+}

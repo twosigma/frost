@@ -477,9 +477,16 @@ module line_port_axi_bridge #(
       // subtraction, before any narrowing. A 32-bit intermediate would alias
       // a request above 4 GiB and fail the wide formal configurations.
       if ($past(i_req_write)) begin
+        p_aw_issue :
+        assert (i_axi_rst || (o_axi_awvalid && o_axi_wvalid && o_axi_wlast &&
+                o_axi_awid == AXI_ID_BITS'($past(i_req_id))));
+        p_w_payload :
+        assert ({o_axi_wdata, o_axi_wstrb} == $past({i_req_wdata, i_req_wstrb}));
         p_aw_full_offset : assert (o_axi_awaddr == AXI_ADDR_WIDTH'($past(i_req_addr) - BASE_ADDR));
         p_aw_cache : assert (o_axi_awcache == $past(i_req_cache));
       end else begin
+        p_ar_issue :
+        assert (i_axi_rst || (o_axi_arvalid && o_axi_arid == AXI_ID_BITS'($past(i_req_id))));
         p_ar_full_offset : assert (o_axi_araddr == AXI_ADDR_WIDTH'($past(i_req_addr) - BASE_ADDR));
         p_ar_cache : assert (o_axi_arcache == $past(i_req_cache));
       end
@@ -501,16 +508,6 @@ module line_port_axi_bridge #(
       if ($past(r_accept && r_known)) begin
         p_r_error_forwarded : assert (o_resp_error == $past(i_axi_rresp[1]));
       end
-    end
-  end
-
-  // A held B keeps the error bit it was taken with while R responses pass it,
-  // and reaches the line port with that bit.
-  logic f_b_error_q;
-  always @(posedge i_clk) begin
-    if (b_accept && b_known) f_b_error_q <= i_axi_bresp[1];
-    if (f_past_valid && !i_rst && !$past(i_rst) && b_q_valid && !r_q_valid) begin
-      p_b_error_forwarded : assert (o_resp_error == f_b_error_q);
     end
   end
 
@@ -590,6 +587,75 @@ module line_port_axi_bridge #(
     end
   end
 
+  // Follow accepted replies using the post-reset reference, independently
+  // of the DUT response registers. R wins each output cycle. A B can
+  // replace a draining B on the same edge, including beside a fresh R.
+  logic f_r_due, f_b_due, f_b_error_q;
+  logic [ID_BITS-1:0] f_b_id_q;
+  always @(posedge i_clk) begin
+    if (i_rst) begin
+      f_r_due <= 1'b0;
+      f_b_due <= 1'b0;
+    end else begin
+      f_r_due <= r_accept && f_post_q[i_axi_rid[ID_BITS-1:0]];
+      if (b_accept && f_post_q[i_axi_bid[ID_BITS-1:0]]) begin
+        f_b_due <= 1'b1;
+        f_b_id_q <= i_axi_bid[ID_BITS-1:0];
+        f_b_error_q <= i_axi_bresp[1];
+      end else if (!f_r_due) f_b_due <= 1'b0;
+
+      p_reply_ready : assert (o_axi_rready && o_axi_bready == !(f_r_due && f_b_due));
+      p_return_valid : assert (o_resp_valid == (f_r_due || f_b_due));
+      if (f_r_due) begin
+        p_r_data :
+        assert (o_resp_rdata == $past(i_axi_rdata) && o_resp_id == $past(i_axi_rid[ID_BITS-1:0]) &&
+                o_resp_error == $past(i_axi_rresp[1]));
+      end else if (f_b_due) begin
+        p_b_error_forwarded : assert (o_resp_id == f_b_id_q && o_resp_error == f_b_error_q);
+      end
+    end
+  end
+
+  // The concurrency witnesses need issued beats of the right kind.
+  // Record the write ID at acceptance because W has no ID and may
+  // precede AW. Neither CPU reset nor ID reuse carries credit forward.
+  logic [NumIds-1:0] f_ar_q, f_aw_q, f_w_q;
+  logic [ID_BITS-1:0] f_write_id_q;
+  always @(posedge i_clk) begin
+    if (i_rst || i_axi_rst) begin
+      f_ar_q <= '0;
+      f_aw_q <= '0;
+      f_w_q <= '0;
+    end else begin
+      if (req_fire) begin
+        f_ar_q[i_req_id] <= 1'b0;
+        f_aw_q[i_req_id] <= 1'b0;
+        f_w_q[i_req_id] <= 1'b0;
+        if (i_req_write) f_write_id_q <= i_req_id;
+      end
+      if (o_axi_arvalid && i_axi_arready) f_ar_q[o_axi_arid[ID_BITS-1:0]] <= 1'b1;
+      if (o_axi_awvalid && i_axi_awready) f_aw_q[o_axi_awid[ID_BITS-1:0]] <= 1'b1;
+      if (o_axi_wvalid && i_axi_wready) f_w_q[f_write_id_q] <= 1'b1;
+    end
+  end
+  // For these covers alone, start with both sides reset and discard
+  // histories with premature, stale, mistyped or aliased responses.
+  wire [ID_BITS-1:0] f_rid = i_axi_rid[ID_BITS-1:0];
+  wire [ID_BITS-1:0] f_bid = i_axi_bid[ID_BITS-1:0];
+  wire f_replies_match =
+      (!r_accept || (i_axi_rlast && i_axi_rid == AXI_ID_BITS'(f_rid) &&
+                     f_post_q[f_rid] && f_ar_q[f_rid])) &&
+      (!b_accept || (i_axi_bid == AXI_ID_BITS'(f_bid) &&
+                     f_post_q[f_bid] && f_aw_q[f_bid] && f_w_q[f_bid])) &&
+      (!r_accept || !b_accept || f_rid != f_bid);
+  logic f_clean_q;
+  always @(posedge i_clk) begin
+    if (i_rst || i_axi_rst) f_clean_q <= i_rst && i_axi_rst;
+    else if (!f_replies_match) f_clean_q <= 1'b0;
+  end
+  wire f_clean = !i_rst && !i_axi_rst && f_clean_q && f_replies_match;
+  wire f_pair = f_clean && r_accept && b_accept;
+
   always @(posedge i_clk) begin
     if (!i_rst) begin
       // A request fires as soon as the last pre-reset transaction drains.
@@ -599,8 +665,11 @@ module line_port_axi_bridge #(
       cover_reset_between_aw_and_w : cover ($past(i_rst) && w_valid_q && !aw_valid_q);
       // The AXI-side reset drops a held beat.
       cover_axi_reset_drops_beat : cover ($past(i_axi_rst && ar_valid_q) && !ar_valid_q);
-      cover_r_and_b_same_cycle : cover (r_accept && r_known && b_accept && b_known);
-      cover_two_reads_in_flight : cover ($countones(inflight_q) >= 2);
+      cover_r_and_b_same_cycle : cover (f_pair);
+      cover_two_reads_in_flight : cover (f_clean && $countones(f_ar_q & f_post_q) >= 2);
+      cover_b_after_r :
+      cover (f_past_valid && $past(f_pair, 2) && $past(!i_rst && !i_axi_rst && !r_accept) &&
+             f_clean && f_b_due && !f_r_due && o_resp_valid && o_resp_id == f_b_id_q);
     end
   end
 `endif

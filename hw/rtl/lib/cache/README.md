@@ -2925,10 +2925,11 @@ full-system programs `dma_torture` and `ptw_coherence_test` check DMA and
 walker coherence against the running CPU. Formal targets cover the bridge
 (`line_port_axi_bridge`: AXI handshakes, also across a CPU reset, VALIDs low
 through the AXI side's reset, id conservation, stale-response drops, no
-request accepted while a response from before a reset is owed, and each
-response's error bit), the
-line-size adapter (`line_size_adapter`: strobes and data in the request's
-sector, and each response returning the sector its request recorded), the
+request accepted while a response from before a reset is owed, write
+payloads, read data and delivery of each B behind competing R replies),
+the line-size adapter (`line_size_adapter`: strobes and data in the request's
+sector, error forwarding and the sector of each reply, including when
+the next request takes the same ID on that edge), the
 arbiter grant (`line_arbiter_grant`), the miss-slot byte merge
 (`cache_mshr_payload`), and `frost_cache`'s way choice (`cache_way_choice`: an
 allocation takes a way outside the tag stage's ownership mask, the
