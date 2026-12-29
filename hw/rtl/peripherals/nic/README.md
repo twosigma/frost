@@ -690,7 +690,10 @@ limit crosses to the RX clock through a request/acknowledge mailbox (`cdc_mailbo
 same two resets as the FIFO: the new value reaches the RX domain as one word, never as a mix
 of old and new bits, and the register block refuses an RX enable until the acknowledge returns
 (a second write meanwhile is sent after it). Gating the write on RX being disabled and idle also keeps the
-cap from moving while the engine drains the FIFO. A software RESET returns the limit to 512 on both
+cap from moving while the engine drains the FIFO. RX idle does not require an empty
+FIFO. The MAC can still present frames. Lowering the cap preserves queued words and
+blocks new writes until the synchronized occupancy drops below the new cap less two.
+A software RESET returns the limit to 512 on both
 sides together. An RX-only restart retains the core registers and replays the FIFO and pause
 configuration after READY returns; RX enable waits for that replay.
 

@@ -32,10 +32,10 @@ module cdc_mailbox_formal #(
     input logic i_dst_ready
 );
 
-  // Symbolic mode selector covering direct cdc_reset_pair wiring (as in
-  // soc_top's gen_debug_slice_cdc.requests) and a 1-source-clock-delayed
-  // cdc_reset_pair launch. nic_mac_cdc's nic_domain_reset (HOLD_CYCLES release
-  // and soft per-domain resets) is not modelled here.
+  // Both modes use the three-stage reset pair directly or with a
+  // one-source-clock delay. The SoC debug mailboxes instead have two
+  // sampler stages after a five-stage pair. This excludes nic_mac_cdc's
+  // nic_domain_reset with HOLD_CYCLES release and soft per-domain resets.
   (* anyconst *)logic use_nic_rst_skew;
 
   logic f_init_done = 1'b0;
@@ -195,10 +195,22 @@ module cdc_mailbox_formal #(
     end
   end
 
+  // An offer between source edges cannot toggle the request.
+  always_ff @(posedge i_src_clk) begin
+    c_staggered_reset_src_send :
+    cover (f_init_done && !src_rst && dst_rst && i_src_valid && o_src_ready);
+  end
+
+  logic saw_stall;
+  always_ff @(posedge i_dst_clk) begin
+    if (dst_rst) saw_stall <= 0;
+    else if (o_dst_valid && !i_dst_ready) saw_stall <= 1;
+  end
+
   always_ff @(posedge gclk) begin
     if (f_init_done && !src_rst && !dst_rst) begin
-      // Reach two complete back-to-back toggle cycles (0->1 and 1->0) with backpressure.
-      c_two_round_trips : cover ((dst_rcvd_cnt == 4'd2) && o_src_ready);
+      // Finish two toggle cycles including a stalled destination edge.
+      c_two_round_trips : cover (saw_stall && dst_rcvd_cnt == 4'd2 && o_src_ready);
 
       // Reach destination holding valid across an unready destination clock edge.
       c_dst_backpressure_hold :
@@ -213,12 +225,10 @@ module cdc_mailbox_formal #(
       cover (use_nic_rst_skew && saw_post_traffic_rst && (dst_rcvd_cnt == 4'd1) && o_src_ready);
     end
     if (f_init_done) begin
-      // Reach a source submission while source reset has released and destination reset is still asserted.
-      c_staggered_reset_src_send : cover (!src_rst && dst_rst && i_src_valid && o_src_ready);
       // Reach destination hold during the 1-cycle skewed source reset window.
       c_skew_dst_hold_during_src_rst :
       cover (use_nic_rst_skew && src_rst && !dst_rst && !prev_dst_rst && prev_dst_valid &&
-             !(dst_clk_rose && prev_dst_ready));
+             dst_clk_rose && !prev_dst_ready && o_dst_valid);
     end
   end
 
