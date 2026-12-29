@@ -3799,8 +3799,9 @@ the status address and mask on failed attempts and their retries. The RX and TX
 rate checks verify six 1514-byte payloads and their completions at each memory
 latency before computing bytes per cycle.
 The RX bench interrupts both filtered frames and bad buffers with a MAC
-abort or a stop. It checks the outstanding write when a stop arrives during
-flush. A stream beyond the MAC frame limit checks that the standalone
+abort or a stop. A stopped discard must be idle on the next edge.
+During flush the test checks the outstanding write before idle.
+A stream beyond the MAC frame limit checks that the standalone
 engine saturates the reported length. `nic_irq` checks expiry and rearming
 at the maximum delay with one clock per tick.
 The short-buffer cases start 1, 7 or 31 bytes before a page end. Capacities
