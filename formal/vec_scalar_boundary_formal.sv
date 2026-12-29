@@ -416,12 +416,20 @@ module vec_scalar_boundary_formal #(
       .o_count(),
       .o_dispatch_count()
   );
+  // The cached single-owner control must issue before slot zero drains.
+  // In the wrap model a second owner overlaps this cached address.
+  riscv_pkg::vmt_entry_t first_owner;
+  assign first_owner = view[0+:riscv_pkg::VmtEntryBits];
+  wire live_owner = first_owner.live && first_owner.range_known &&
+      first_owner.retired == OLDER && !vector_done && !released_first_q;
+  wire issue_window = !OLDER ? live_owner :
+      ACCESS == 2 ? (TWO || live_owner) : released_q;
   always_ff @(posedge i_clk) begin
     if (!rst) begin
       if (load_en) p_load_address : assert (load_address == address);
       if (store_en) p_store_address : assert (store_address == address);
-      c_load_released : cover (load_en && (!OLDER || ACCESS == 2 || released_q));
-      c_store_released : cover (store_en && (!OLDER || ACCESS == 2 || released_q));
+      c_load_released : cover (load_en && issue_window);
+      c_store_released : cover (store_en && issue_window);
     end
   end
   if (TWO) begin : gen_two_owners
