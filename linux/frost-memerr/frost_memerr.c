@@ -595,7 +595,8 @@ static void frost_memerr_stop(void *data)
 	struct frost_memerr *me = data;
 
 	writel(0, me->base + MEMERR_IRQ_EN);
-	synchronize_irq(me->irq);
+	/* Block a pending MSI before cancelling the work its handler queues. */
+	disable_irq(me->irq);
 	debugfs_remove_recursive(me->debugfs);
 	cancel_delayed_work_sync(&me->patrol_work);
 	cancel_work_sync(&me->scrub_work);
@@ -681,5 +682,5 @@ module_platform_driver(frost_memerr_driver);
 
 MODULE_DESCRIPTION("FROST memory error unit driver");
 /* The DKMS package version: PACKAGE_VERSION in dkms.conf matches it */
-MODULE_VERSION("1.4");
+MODULE_VERSION("1.5");
 MODULE_LICENSE("Dual BSD/GPL");

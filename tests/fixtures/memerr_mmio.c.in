@@ -14,7 +14,7 @@
  *    limitations under the License.
  */
 
-/* Run the driver's probe and IRQ with a scripted memory_error_unit. */
+/* Run probe, IRQ and removal with a scripted memory_error_unit. */
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -181,6 +181,18 @@ static void writel(u32 bits, void *p)
 #define schedule_delayed_work(...)
 #define dev_info(...)
 
+/* An MSI sent before the unit was masked can be dispatched just after
+ * cancellation. Waiting for running handlers alone leaves it eligible. */
+static bool irq_enabled = true;
+#define synchronize_irq(irq) ((void)0)
+#define disable_irq(n) do { assert((n) == 5 && !enabled); irq_enabled = false; } while (0)
+#define debugfs_remove_recursive(...)
+#define cancel_delayed_work_sync(...)
+#define cancel_work_sync(work) do { \
+    if (irq_enabled) \
+        frost_memerr_irq(5, &unit); \
+} while (0)
+
 @PROBE@
 
 int main(int argc, char **argv)
@@ -193,6 +205,14 @@ int main(int argc, char **argv)
     unit.base = base;
     enabled = MEMERR_ALL;
     patrol_seconds = 0;
+    if (!strcmp(event, "remove")) {
+        struct platform_device pdev = {0};
+        assert(probe && !frost_memerr_probe(&pdev));
+        capture(first);
+        frost_memerr_stop(&unit);
+        printf("pending %u\n", status);
+        return 0;
+    }
     if (!strcmp(event, "axi")) {
         status = MEMERR_AXI_RD;
         rd = 1;
