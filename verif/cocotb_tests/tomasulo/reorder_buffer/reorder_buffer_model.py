@@ -284,6 +284,8 @@ class ReorderBufferModel:
         self.flush_all_active: bool = False
         self.flush_after_head_commit: bool = False
         self.mepc: int = 0
+        self.sepc: int = 0
+        self.dpc: int = 0
 
         # Expected output queues
         self.expected_commits: deque[ExpectedCommit] = deque()
@@ -388,6 +390,8 @@ class ReorderBufferModel:
         entry.is_fence_i = req.is_fence_i
         entry.is_wfi = req.is_wfi
         entry.is_mret = req.is_mret
+        entry.is_sret = req.is_sret
+        entry.is_dret = req.is_dret
         entry.is_amo = req.is_amo
         entry.is_lr = req.is_lr
         entry.is_sc = req.is_sc
@@ -636,7 +640,10 @@ class ReorderBufferModel:
         misprediction = entry.is_branch and entry.mispredicted
         redirect_pc = 0
         if entry.is_mret:
-            redirect_pc = self.mepc & MASK_XLEN
+            target = (
+                self.dpc if entry.is_dret else self.sepc if entry.is_sret else self.mepc
+            )
+            redirect_pc = target & MASK_XLEN
         elif misprediction:
             if entry.branch_taken:
                 # Predicted not-taken, resolved taken: redirect to the taken target
@@ -768,6 +775,8 @@ class ReorderBufferModel:
         self.flush_all_active = False
         self.flush_after_head_commit = False
         self.mepc = 0
+        self.sepc = 0
+        self.dpc = 0
 
         self.expected_commits.clear()
         self.expected_alloc_responses.clear()

@@ -1596,54 +1596,78 @@ async def test_sfence_window_matches_sync_edges(dut: Any) -> None:
 
 @cocotb.test()
 async def test_mret_handshake(dut: Any) -> None:
-    """Check the MRET handshake with the trap unit.
+    """Check return type at start and the selected PC on an unflushed ack."""
+    b, model = await setup_test(dut)
+    model.mepc = 0x8000_1234
+    model.sepc = 0x1_0000_1236
+    model.dpc = 0xFFFF_FFFF_8000_1236
+    b.set_mepc(model.mepc)
+    dut.i_sepc.value = model.sepc
+    dut.i_dpc.value = model.dpc
 
-    MRET asserts o_mret_start, waits for i_mret_done, then commits with
-    redirect_pc = mepc.
-    """
-    cocotb.log.info("=== Test: MRET Handshake ===")
+    for flush in (True, False):
+        for kind, target in (
+            ("MRET", model.mepc),
+            ("SRET", model.sepc),
+            ("DRET", model.dpc),
+        ):
+            req = AllocationRequest(
+                pc=0x1000,
+                is_mret=True,
+                is_sret=kind == "SRET",
+                is_dret=kind == "DRET",
+            )
+            dut.i_priv.value = 1 if req.is_sret else 3
+            dut.i_debug_mode.value = req.is_dret
+            model.sq_committed_empty = kind == "MRET"
+            b.set_sq_committed_empty(model.sq_committed_empty)
+            tag = await drive_single_alloc(b, req)
+            assert tag == model.allocate(req)
 
-    dut_if, model = await setup_test(dut)
+            # SRET and DRET enter MRET_EXEC before the last store drains.
+            # A request must still reach the trap unit after that edge.
+            if not model.sq_committed_empty:
+                await b.wait_rising()
+                assert not b.mret_start and not b.commit_valid
+                assert model.advance() is None
+                await b.wait_falling()
+                b.set_sq_committed_empty(True)
+                model.sq_committed_empty = True
+            await b.wait_rising()
+            assert b.mret_start and not b.commit_valid
+            assert bool(dut.o_mret_start_is_sret.value) == req.is_sret
+            assert bool(dut.o_mret_start_is_dret.value) == req.is_dret
+            assert model.advance() is None
+            await b.wait_falling()
 
-    req = AllocationRequest(pc=0x1000, is_mret=True)
-    dut_if.drive_alloc_request(req)
-    model.allocate(req)
-    await RisingEdge(dut_if.clock)
-    await FallingEdge(dut_if.clock)
-    dut_if.clear_alloc_request()
-
-    await RisingEdge(dut_if.clock)
-    assert dut_if.mret_start, "mret_start should be asserted"
-
-    await FallingEdge(dut_if.clock)
-    assert not dut_if.empty, "Should stall waiting for mret_done"
-
-    mepc_value = 0x80001234
-    dut_if.set_mepc(mepc_value)
-    dut_if.set_mret_done(True)
-    model.mepc = mepc_value
-    model.mret_done = True
-
-    for _ in range(5):
-        await RisingEdge(dut_if.clock)
-        commit = dut_if.read_commit()
-        if commit["valid"]:
-            break
-    assert commit["valid"], "MRET commit should have occurred"
-    assert commit["is_mret"], "Commit should be MRET"
-    assert commit["redirect_pc"] == mepc_value, (
-        f"redirect_pc should be mepc={mepc_value:#x}, got {commit['redirect_pc']:#x}"
-    )
-
-    await FallingEdge(dut_if.clock)
-    dut_if.set_mret_done(False)
-    model.mret_done = False
-
-    await ClockCycles(dut_if.clock, 3)
-    await FallingEdge(dut_if.clock)
-    assert dut_if.empty, "Buffer should be empty after MRET commit"
-
-    cocotb.log.info("=== Test Passed ===")  # type: ignore[unreachable]
+            # The CPU flushes with the ack. The isolated ROB can also
+            # receive an ack alone, making the return packet observable.
+            if flush:
+                b.drive_full_flush()
+            model.flush_all_active = flush
+            b.set_mret_done(True)
+            model.mret_done = True
+            await b.wait_rising()
+            packet = b.read_commit()
+            expected = model.advance()
+            assert not b.read_commit_2()["valid"]
+            if flush:
+                assert not packet["valid"] and expected is None
+                assert model.flush_all() == 1
+            else:
+                assert packet["valid"] and packet["is_mret"] and packet["tag"] == tag
+                assert packet["redirect_pc"] == target
+                assert expected is not None and expected.is_mret
+                assert expected.redirect_pc == target, (
+                    kind,
+                    expected.redirect_pc,
+                    target,
+                )
+            await b.wait_falling()
+            b.set_mret_done(False)
+            b.clear_full_flush()
+            model.mret_done = model.flush_all_active = False
+            assert b.empty and model.empty
 
 
 @cocotb.test()
