@@ -9,7 +9,7 @@ external interrupt (SEIP). With MSI support enabled, either domain can instead
 forward interrupts as 32-bit writes to the harts' IMSIC interrupt files.
 Software sees two separate controllers, one per domain, as OpenSBI and Linux
 expect from a device tree with one `riscv,aplic` node per domain. The SoC
-instantiates it with five sources, one hart and MSI support enabled. Both
+enables MSI support with five sources and one IDC per configured hart in each domain. Both
 domains reset to direct mode; firmware selects MSI delivery for Linux. The
 machine domain is at `0x4400_0000` and the supervisor domain at
 `0x4400_8000`.
@@ -47,11 +47,12 @@ The register interface connects to the SoC's 64-bit MMIO read and write paths.
 | `o_msi_valid`, `i_msi_ready` | A write is accepted on a rising edge with both asserted; reset suppresses valid |
 | `o_msi_addr[MSI_ADDR_WIDTH-1:0]`, `o_msi_data[31:0]` | Physical byte address and little-endian data of a naturally aligned 32-bit MSI store |
 
-The AIA supports only naturally aligned 32-bit reads and writes in a domain's
-control region and requires other accesses to be ignored. The SoC therefore
-asserts `i_wr_en` only for a 32-bit store, and `i_rd_capture` only for a
-32-bit load. Other read sizes return zero at the SoC boundary and cause no
-side effect. A read's side effect, the claim of a `claimi` read, applies to
+The AIA supports only naturally aligned 32-bit simple reads and writes in an
+interrupt domain's control region. It prefers a fault for other accesses and
+permits implementations to ignore them. The SoC asserts `i_wr_en` for an
+aligned 32-bit store whose local byte strobes select exactly the addressed
+word, and `i_rd_capture` for an aligned 32-bit load. Other local loads return
+zero without side effects. A read's side effect, the claim of a `claimi` read, applies to
 the word at `i_rd_offset`, so the SoC passes the load's full offset, with bit
 2 selecting the word of the pair. The byte offset within a word, bits 1:0, is
 ignored.

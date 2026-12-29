@@ -43,6 +43,9 @@ as well as during them.
 With both responses accepted immediately, `continuous_writes_allow_pending_read`
 checks that one write wins, the waiting read is accepted on cycle 6, and
 all 1,024 writes complete.
+The `soc_axil` bench and its asynchronous variants check that only aligned
+word reads can claim an APLIC interrupt and only aligned word writes with
+the matching local byte strobes can change its configuration.
 The `soc_axil` bench drives the CPU-facing SoC AXI port to check both
 register banks, ignored partial wide stores, error responses, CPU
 backpressure, subsystem reset during reads and writes, and instruction-mirror
@@ -8747,7 +8750,7 @@ whole second, plus setup and upload.
 | `compressed`, `directed_atomics`, `tomasulo_wrapper_sc_checker` | Check compressed retirement, LR/SC and the filtered SC success flow. |
 | `coherence_cluster_vector_retry`, `coherence_cluster_vector_retry_link1` | Exercise line-client retries with zero and one link stage. |
 | `cpu_top_pmap_32`, `cpu_top_pmap_55`, `cpu_top_pmap_56` | Check generic address maps with 18, 4 and 3 executed tests, respectively. |
-| `soc_async_reset`, `soc_axil_async_1300`, `soc_axil_async_3000`, `hello_world_period` | Check reset, 27 AXI4-Lite cases at each clock period and the greeting timer interval. |
+| `soc_async_reset`, `soc_axil_async_1300`, `soc_axil_async_3000`, `hello_world_period` | Check reset, 29 SoC AXI cases at each CPU period and the greeting timer interval. |
 | `vec_smoke_v128`, `vec_zvbb_v128` | Check vector configuration and bit manipulation at VLEN 128. |
 | `rv64ssvnapot_ddr`, `vm_retry_test` | Check independent DDR signatures for the pinned Svnapot test and translation retries. |
 

@@ -519,6 +519,56 @@ async def dma_narrow_store(dut: Any) -> None:
 
 
 @cocotb.test()
+async def aplic_access_shape_write(dut: Any) -> None:
+    """APLIC writes require an aligned word even with four byte strobes."""
+    b = Bench(dut)
+    await b.reset()
+    domaincfg = 0x4400_0000
+    sourcecfg1 = domaincfg + 4
+
+    # A sparse doubleword can strobe either word of the register pair.
+    await b.write(domaincfg, 0x100, size=3, strb=0x0F)
+    await b.write(domaincfg, 1 << 32, size=3, strb=0xF0)
+    # Wrong-lane, partial-strobe, and unaligned word writes are ignored.
+    await b.write(domaincfg, 0x100, size=2, strb=0xF0)
+    await b.write(domaincfg, 0x100, size=2, strb=0x07)
+    await b.address("aw", domaincfg + 1, size=2)
+    for _ in range(50):
+        s = await b.step(axi_wvalid=1, axi_wdata=0x100, axi_wstrb=0x0F)
+        if s["wready"]:
+            b.dut.i_axi_wvalid.value = 0
+            break
+    else:
+        raise AssertionError("CPU AXI W timed out")
+    await b.response("b", 0, None, False)
+    assert (await b.read(domaincfg), await b.read(sourcecfg1)) == (0x8000_0000, 0)
+
+    await b.write(domaincfg, 0x100)
+    await b.write(sourcecfg1, 1)
+    assert (await b.read(domaincfg), await b.read(sourcecfg1)) == (0x8000_0100, 1)
+
+
+@cocotb.test()
+async def aplic_access_shape_read(dut: Any) -> None:
+    """Leave the source pending on partial or unaligned reads of claimi."""
+    b = Bench(dut)
+    await b.reset()
+    base = 0x4400_0000
+    claimi = base + 0x401C
+    await b.write(base, 0x100)  # Enable the domain in direct mode.
+    await b.write(base + 4, 1)  # Detach source 1 from its wire.
+    await b.write(base + 0x1EDC, 1)  # Enable source 1.
+    await b.write(base + 0x1CDC, 1)  # Set source 1 pending.
+    assert await b.read(claimi - 4) == 0x0001_0001  # topi does not claim.
+    assert await b.read(claimi - 4, size=3) == 0
+    assert await b.read(claimi, size=1) == 0
+    unaligned = await b.read(claimi + 1)
+    aligned = await b.read(claimi)
+    assert (unaligned, aligned) == (0, 0x0001_0001)
+    assert await b.read(claimi) == 0
+
+
+@cocotb.test()
 async def nic_narrow_store(dut: Any) -> None:
     """NIC configuration and interrupt registers honor each writable byte."""
     b = Bench(dut)

@@ -399,6 +399,8 @@ SOC_AXIL_ASYNC_CASES = (
     "timer_write_timing",
     "memory_error_narrow_store",
     "dma_narrow_store",
+    "aplic_access_shape_write",
+    "aplic_access_shape_read",
     "nic_narrow_store",
     "local_narrow_commands",
     "device_windows",
@@ -10020,7 +10022,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.axi.test_soc_axil",
         hdl_toplevel_module="soc_top",
         description=(
-            "SoC register mapping, MSIP aliases, timer alias rollover, empty FIFO reads, CPU backpressure, "
+            "SoC register mapping, APLIC word access and claim checks, MSIP aliases, "
+            "timer alias rollover, empty FIFO reads, CPU backpressure, "
             "debug gap-write BRESP across core reset, alias recovery after an accepted-transfer "
             "reset, narrow MMIO stores, tagged BRAM mirrors across AW stalls and reset, and "
             "UART and FIFO strobes at each core-reset edge"
@@ -10033,7 +10036,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             required_cases=SOC_AXIL_ASYNC_CASES if period != 7000 else (),
             hdl_toplevel_module="soc_top",
             description=(
-                "AXI4-Lite registers, MSIP aliases, debug gap-write BRESP across core reset and "
+                "AXI4-Lite registers, APLIC word access and claim checks, MSIP aliases, "
+                "debug gap-write BRESP across core reset and "
                 "accepted alias-transfer reset recovery across the asynchronous CPU memory boundary, narrow MMIO stores, tagged BRAM mirrors across AW stalls and reset, "
                 "and UART and FIFO strobes at each core-reset edge"
             ),

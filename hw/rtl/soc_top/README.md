@@ -339,8 +339,10 @@ lines to the CPU. Both domains reset to direct mode. The four MSI address
 registers reset to locked machine and supervisor IMSIC page addresses derived from the decoder bases
 and `NUM_HARTS`. Its machine
 and supervisor domains occupy 32 KiB at `0x4400_0000` and `0x4400_8000`.
-Only 32-bit accesses reach its registers. Other writes are ignored and other
-reads return zero without side effects, including reads covering `claimi`.
+The APLIC accepts naturally aligned 32-bit reads and writes. A write's byte
+strobes must select exactly the addressed word within the 64-bit register
+pair. Other writes are ignored and other reads return zero without side
+effects, including reads covering `claimi`.
 
 The IMSIC store decoder covers `[0x4800_0000, 0x4820_0000)`. Hart h's
 machine page is `0x4800_0000 + 0x1000*h` and its supervisor page is

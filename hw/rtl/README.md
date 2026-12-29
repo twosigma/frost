@@ -279,7 +279,7 @@ The generated firmware tree links both APLIC domains to their IMSIC nodes.
 A `claimi` read returns the identity in bits 25:16 and priority in bits 7:0.
 It clears detached and edge-sensitive pending bits; a level-sensitive source
 stays pending until the device drops its level. There is no completion write.
-The SoC performs claims only on 32-bit reads (see the
+The SoC performs claims only on naturally aligned 32-bit reads (see the
 [data-tier bus contract](#data-tier-bus-contract)).
 
 The memory error unit counts the DDR controller's corrected and uncorrectable
@@ -384,9 +384,10 @@ all four bytes of the addressed word. A wider UART or FIFO store affects only
 the addressed register. Each empty FIFO contributes zero to its 32-bit read
 lane and an empty read pops nothing. A non-empty FIFO returns its head word;
 only the addressed FIFO is popped. The response is captured before the pop
-and stays stable through backpressure. The APLIC accepts only 32-bit accesses. Byte,
-halfword and doubleword writes are ignored; reads of those sizes return zero without side effects. The DMA
-test engine, memory error unit, and NIC windows provide 32-bit registers.
+and stays stable through backpressure. The APLIC accepts
+naturally aligned 32-bit accesses. A write's byte strobes must select exactly
+the addressed word within the 64-bit register pair. Other writes are ignored
+and other reads return zero without side effects. The DMA test engine, memory error unit, and NIC windows provide 32-bit registers.
 A narrow write selects bytes within a word. Memory-error STATUS and IRQ_EN
 use only the low byte of their respective words. DMA ACK is an address-only
 command that accepts any strobed write. A 64-bit load returns an aligned
