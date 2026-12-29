@@ -47,15 +47,20 @@ from models.zvvm_ref import (  # noqa: E402
     RNE,
     RTZ,
     RUP,
+    TileWalk,
     bf16_gemm,
     int_gemm,
     matrix_word,
+    tile_word,
 )
 
 from .test_vec_unit_offhead import (  # noqa: E402
+    MASK64,
     ROB_DEPTH,
+    enc_vle32,
     enc_vmv_vx,
     enc_vmv_xs,
+    enc_vse32,
     make_vtype,
     unpack_fu_complete,
 )
@@ -938,6 +943,553 @@ async def vec_unit_matrix_memory_order(dut: Any) -> None:
         assert h.events.get("matrix") == 12
         if h.early_load:
             assert h.events.get("early") and h.events.get("concurrent")
+    if profile.tile:
+        await _check_tile_matrix_memorder(dut, profile)
+
+
+async def _check_tile_matrix_memorder(dut: Any, profile: ZvvmProfile) -> None:
+    """Check tile-matrix overlap, matrix-supplied masks, and e8,m1/e8,m8 tiles.
+
+    With early loads enabled, a transposed tile load overlaps BF16 execution
+    and replaces source B at all three widths, a transposed store reads the
+    final two accumulator registers after BF16 execution, and a transposed
+    tile load overlaps integer execution and replaces those final two
+    accumulator registers at all three widths. A matrix product supplies the
+    mask for the following stores. The test also checks linear e8,m1 transfers
+    and eight active positions in both masked e8,m8 layouts, including element
+    VLEN-1.
+    """
+    from .test_vec_unit_memorder import BASE, Harness
+
+    vlen = len(dut.u_engine.o_xr_data)
+    m_rows = vlen // 32
+    vbytes = vlen // 8
+    c_hi = max(8, m_rows)
+    c_upper = c_hi + m_rows - 2
+
+    rng = random.Random(0x711E_0000 + vlen)
+    mem_size = 0x2000
+    bf16_pool = [
+        0x3F80,
+        0x4000,
+        0xBF80,
+        0x3FC0,
+        0x3EAB,
+        0xC023,
+        0x4047,
+        0x3D85,
+        0x3F81,
+        0x4001,
+    ]
+    f32_pool = [0x3F800000, 0x40000000, 0xBF800000, 0x3F000000, 0x40400000, 0xC0200000]
+    init_mem: dict[int, int] = {}
+    for w in range(mem_size // 4):
+        if w < 0x200:
+            word = bf16_pool[rng.randrange(len(bf16_pool))] | (
+                bf16_pool[rng.randrange(len(bf16_pool))] << 16
+            )
+        else:
+            word = f32_pool[rng.randrange(len(f32_pool))]
+        for k in range(4):
+            init_mem[BASE + 4 * w + k] = (word >> (8 * k)) & 0xFF
+
+    # Seed sparse e8,m8 boundary mask (bits 0, 1, 31, 32, mid-1, mid, last-1, last) at +0x1F00.
+    vl_e8m8 = vlen
+    mask_bits = {
+        0,
+        1,
+        31,
+        32,
+        vl_e8m8 // 2 - 1,
+        vl_e8m8 // 2,
+        vl_e8m8 - 2,
+        vl_e8m8 - 1,
+    }
+    mask_val = sum(1 << bit for bit in mask_bits)
+    for k in range(vbytes):
+        init_mem[BASE + 0x1F00 + k] = (mask_val >> (8 * k)) & 0xFF
+
+    h = Harness(dut, rng, init_mem)
+    h.checking = False
+    b = h.bench
+    b.scalar_regs[11] = 5  # non-linear LD = 5
+    b.scalar_regs[12] = 0  # natural LD = 0 (linear span)
+    b.state["i_unc_port_ready"] = 1
+    b.pulse_defaults.update(i_unc_resp_valid=0, i_unc_resp_data=0, i_unc_resp_error=0)
+
+    await b.tick(i_rst=1)
+    await b.tick(i_rst=1)
+    await b.tick(i_rst=0)
+
+    regs = [0] * 32
+    mem = dict(init_mem)
+
+    def ref_tile(
+        store: bool,
+        trans: bool,
+        sew: int,
+        lmul: int,
+        vl: int,
+        vd: int,
+        base: int,
+        rs2_val: int,
+        vm: int = 1,
+    ) -> None:
+        nbytes = sew // 8
+        epr = vlen // sew
+        elem_mask = (1 << sew) - 1
+        walk = TileWalk(vlen, sew, lmul, not trans, base, rs2_val)
+        for i in range(vl):
+            if vm or ((regs[0] >> i) & 1):
+                pa = walk.addr
+                re = walk.reg_elem()
+                r = vd + (re // epr)
+                off_bits = (re % epr) * sew
+                if store:
+                    val = (regs[r] >> off_bits) & elem_mask
+                    for k in range(nbytes):
+                        mem[pa + k] = (val >> (8 * k)) & 0xFF
+                else:
+                    val = sum((mem.get(pa + k, 0) << (8 * k)) for k in range(nbytes))
+                    regs[r] = (regs[r] & ~(elem_mask << off_bits)) | (val << off_bits)
+            walk.advance()
+
+    async def run_stream(
+        ops: list[dict[str, Any]],
+        *,
+        sew: int,
+        lmul: int,
+        vl: int,
+        altfmt: int,
+        watch_mask: int = 0,
+        mx_res_mask: int = 0,
+    ) -> dict[str, int]:
+        lmul_code = {1: 0, 2: 1, 4: 2, 8: 3}[lmul]
+        vtype = make_vtype(sew, lmul_code=lmul_code)
+        b.state["i_altfmt"] = altfmt
+        b.set_state(i_vl=vl, i_vtype=vtype, i_frm=0, i_grant=1, i_vstart=0)
+        rob: list[dict[str, Any]] = []
+        next_op = 0
+        next_tag = 0
+        commit: dict[str, int] = {}
+        cdb_at: dict[int, int] = {}
+        cdb_val: dict[int, int] = {}
+        stats = {
+            "mx_with_vmu": 0,
+            "op_overlap": 0,
+            "op_conflict_hold": 0,
+            "flags_or": 0,
+            "flag_pulses": 0,
+        }
+
+        for _ in range(40000):
+            pulses: dict[str, int] = dict(commit)
+            commit = {}
+            if next_op < len(ops) and len(rob) < 8:
+                op = ops[next_op]
+                is_vmem = op["kind"] == "vmem"
+                if not is_vmem or h.free_vmt:
+                    vmt = h.free_vmt.pop(0) if is_vmem else 0
+                    pulses.update(
+                        i_alloc=1,
+                        i_alloc_tag=next_tag,
+                        i_alloc_is_varith=int(not is_vmem),
+                        i_alloc_is_vtox=0,
+                        i_alloc_is_vmem=int(is_vmem),
+                        i_alloc_is_vload=int(is_vmem and not op["store"]),
+                        i_alloc_vtype=vtype,
+                        i_alloc_vmt_idx=vmt,
+                        i_alloc_insn=op["insn"],
+                    )
+                    rob.append({"tag": next_tag, "op": op, "alloc": h.cycle})
+                    next_tag = (next_tag + 1) % ROB_DEPTH
+                    next_op += 1
+            if rob:
+                head_op = rob[0]["op"]
+                first_mx = rob[0]["alloc"] == h.cycle and head_op["kind"] == "matrix"
+                b.set_state(
+                    i_rob_empty=int(first_mx),
+                    i_head_tag=rob[0]["tag"],
+                    i_rf_read_data=head_op.get("addr", BASE),
+                )
+            else:
+                b.set_state(i_rob_empty=1, i_head_tag=next_tag)
+
+            pulses.update(h.respond())
+            pulses["i_lc_req_ready"] = int(rng.random() < 0.70)
+            s = await h.step(pulses)
+            h.accept(s["req"])
+
+            mx_busy = int(dut.u_engine.mx_busy_q.value)
+            if mx_busy and not int(dut.vmu_idle.value):
+                stats["mx_with_vmu"] += 1
+            if mx_busy and watch_mask:
+                ctx_masks = int(dut.vmu_ctx_mask.value)
+                ctx_live = int(dut.vmu_ctx_load_kept.value) | int(
+                    dut.vmu_ctx_store_kept.value
+                )
+                wb_holds = int(dut.vmu_wb_hold.value)
+                arith_res = int(dut.arith_res_rd_q.value) | int(
+                    dut.arith_res_wr_q.value
+                )
+                for ctx_idx in (0, 1):
+                    cmask = (ctx_masks >> (32 * ctx_idx)) & 0xFFFF_FFFF
+                    if ((ctx_live >> ctx_idx) & 1) and (cmask & watch_mask):
+                        stats["op_overlap"] += 1
+                        if ((wb_holds >> ctx_idx) & 1) and (
+                            cmask & watch_mask & arith_res
+                        ):
+                            stats["op_conflict_hold"] += 1
+            if mx_busy and mx_res_mask and int(dut.vmu_xw_en.value):
+                wreg = int(dut.vmu_xw_addr.value)
+                assert not ((1 << wreg) & mx_res_mask), (
+                    f"VMU wrote reserved matrix reg v{wreg} while mx_busy_q=1"
+                )
+            if int(dut.o_fp_flags_valid.value):
+                assert (int(dut.o_csr_pending.value) >> 1) & 1, (
+                    "FP flags pulsed without o_csr_pending[1]"
+                )
+                stats["flags_or"] |= int(dut.o_fp_flags.value)
+                stats["flag_pulses"] += 1
+
+            if s["comp"]["valid"]:
+                assert not s["comp"]["exception"], s["comp"]
+                tag = s["comp"]["tag"]
+                cdb_at[tag] = h.cycle
+                cdb_val[tag] = s["comp"]["value"]
+
+            h.release_vmt(s["done_mask"])
+            if rob:
+                head = rob[0]
+                if head["op"]["kind"] in ("vmem", "matrix"):
+                    ok = (
+                        head["tag"] in cdb_at
+                        and h.cycle - cdb_at[head["tag"]] >= 1
+                        and not s["commit_hold"]
+                    )
+                else:
+                    ok = h.cycle - head["alloc"] >= 2 and not s["commit_hold"]
+                if ok:
+                    rob.pop(0)
+                    cval = cdb_val.pop(head["tag"], head["op"].get("scalar", 0))
+                    cdb_at.pop(head["tag"], None)
+                    commit = {
+                        "i_commit_valid": 1,
+                        "i_commit_tag": head["tag"],
+                        "i_commit_value": cval & MASK64,
+                        "i_head_tag": (head["tag"] + 1) % ROB_DEPTH,
+                    }
+            if (
+                next_op == len(ops)
+                and not rob
+                and not commit
+                and not pulses.get("i_commit_valid")
+                and not h.pending
+                and s["idle"]
+                and len(h.free_vmt) == 4
+            ):
+                break
+        else:
+            raise AssertionError("tile-matrix memorder stream timed out")
+        return stats
+
+    # Phase A1: Transposed tile load overlaps BF16 (or integer) execution and
+    # replaces source B (v4..5) at all three widths, followed by a transposed
+    # store reading the final two accumulator registers (c_upper..c_upper+1).
+    lmul = 2
+    vl = 2 * m_rows
+    b_mask = 0x3 << 4
+    c_upper_mask = 0x3 << c_upper
+    mx_res_mask = (0x3 << 0) | b_mask | (((1 << m_rows) - 1) << c_hi)
+
+    p1a_ops: list[dict[str, Any]] = []
+    for g in range(0, m_rows, 2):
+        addr = BASE + 0x800 + g * vbytes
+        p1a_ops.append(
+            {
+                "kind": "vmem",
+                "store": False,
+                "insn": tile_word(False, False, 0, 1, 12, 10, c_hi + g),
+                "addr": addr,
+            }
+        )
+        ref_tile(False, False, 32, lmul, vl, c_hi + g, addr, 0)
+
+    # Live tile loads for A (v0..1) and B (v4..5), plus tile stores reading B
+    # and the final two accumulator registers before the first matrix op.
+    for reg, off, st in (
+        (0, 0x000, False),
+        (4, 0x100, False),
+        (4, 0xC00, True),
+        (c_upper, 0xC80, True),
+    ):
+        p1a_ops.append(
+            {
+                "kind": "vmem",
+                "store": st,
+                "insn": tile_word(st, False, 0, 1, 12, 10, reg),
+                "addr": BASE + off,
+            }
+        )
+        ref_tile(st, False, 32, lmul, vl, reg, BASE + off, 0)
+
+    op1 = "vfwmmacc.vv" if profile.bf16 else "vqmmacc.vv"
+    p1a_ops.append({"kind": "matrix", "insn": matrix_word(op1, c_hi, 0, 4)})
+    if profile.bf16:
+        exp_flags1 = bf16_gemm(regs, vlen, lmul, vl, 0, 0, 4, c_hi)
+    else:
+        int_gemm(regs, vlen, lmul, 4, vl, False, False, 0, 4, c_hi)
+        exp_flags1 = 0
+
+    # Transposed load replaces source B (WAR) while op1 runs; transposed store
+    # reads the updated final two accumulator registers (RAW) afterwards.
+    p1a_ops.append(
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, True, 0, 1, 12, 10, 4),
+            "addr": BASE + 0x200,
+        }
+    )
+    ref_tile(False, True, 32, lmul, vl, 4, BASE + 0x200, 0)
+    p1a_ops.append(
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, True, 0, 1, 12, 10, c_upper),
+            "addr": BASE + 0xD00,
+        }
+    )
+    ref_tile(True, True, 32, lmul, vl, c_upper, BASE + 0xD00, 0)
+
+    s1a = await run_stream(
+        p1a_ops,
+        sew=32,
+        lmul=lmul,
+        vl=vl,
+        altfmt=0b11,
+        watch_mask=b_mask,
+        mx_res_mask=mx_res_mask,
+    )
+    dut._log.info(
+        "Tile-matrix Phase A1 VLEN %d stats=%s exp_flags=%#x", vlen, s1a, exp_flags1
+    )
+    assert s1a["flags_or"] == exp_flags1, (s1a["flags_or"], exp_flags1)
+    assert s1a["flag_pulses"] == (1 if exp_flags1 else 0), s1a
+    if h.early_load:
+        assert s1a["op_overlap"] > 0 and s1a["op_conflict_hold"] > 0, s1a
+    assert any(
+        h.mem[BASE + 0xD00 + k] != init_mem[BASE + 0xD00 + k] for k in range(2 * vbytes)
+    ), f"Phase A1 VLEN={vlen}: RAW store at +0xd00 did not observe updated c_upper"
+    for off in range(mem_size):
+        assert h.mem[BASE + off] == mem[BASE + off], (
+            f"Phase A1 VLEN={vlen} +{off:#x}: {h.mem[BASE + off]:#x} != {mem[BASE + off]:#x}"
+        )
+
+    # Phase A2: Second matrix op immediately followed by a transposed tile load
+    # overwriting the final two accumulator registers (WAW) at all three widths.
+    p1b_ops: list[dict[str, Any]] = []
+    op2 = "vqmmacc.vv" if profile.integer else "vfwmmacc.vv"
+    p1b_ops.append({"kind": "matrix", "insn": matrix_word(op2, c_hi, 0, 4)})
+    if profile.integer:
+        int_gemm(regs, vlen, lmul, 4, vl, False, False, 0, 4, c_hi)
+        exp_flags2 = 0
+    else:
+        exp_flags2 = bf16_gemm(regs, vlen, lmul, vl, 0, 0, 4, c_hi)
+
+    p1b_ops.append(
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, True, 0, 1, 12, 10, c_upper),
+            "addr": BASE + 0x300,
+        }
+    )
+    ref_tile(False, True, 32, lmul, vl, c_upper, BASE + 0x300, 0)
+
+    for g in range(0, m_rows, 2):
+        addr = BASE + 0x400 + g * vbytes
+        p1b_ops.append(
+            {
+                "kind": "vmem",
+                "store": True,
+                "insn": tile_word(True, True, 0, 1, 12, 10, c_hi + g),
+                "addr": addr,
+            }
+        )
+        ref_tile(True, True, 32, lmul, vl, c_hi + g, addr, 0)
+    p1b_ops.append(
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, True, 0, 1, 12, 10, 4),
+            "addr": BASE + 0xE00,
+        }
+    )
+    ref_tile(True, True, 32, lmul, vl, 4, BASE + 0xE00, 0)
+
+    s1b = await run_stream(
+        p1b_ops,
+        sew=32,
+        lmul=lmul,
+        vl=vl,
+        altfmt=0b11,
+        watch_mask=c_upper_mask,
+        mx_res_mask=mx_res_mask,
+    )
+    dut._log.info(
+        "Tile-matrix Phase A2 VLEN %d stats=%s exp_flags=%#x", vlen, s1b, exp_flags2
+    )
+    assert s1b["flags_or"] == exp_flags2, (s1b["flags_or"], exp_flags2)
+    assert s1b["flag_pulses"] == (1 if exp_flags2 else 0), s1b
+    if h.early_load:
+        assert s1b["op_overlap"] > 0 and s1b["op_conflict_hold"] > 0, s1b
+    for off in range(mem_size):
+        assert h.mem[BASE + off] == mem[BASE + off], (
+            f"Phase A2 VLEN={vlen} +{off:#x}: {h.mem[BASE + off]:#x} != {mem[BASE + off]:#x}"
+        )
+
+    # Phase B: Masked tile stores immediately after matrix op overwriting v0.
+    p2_ops: list[dict[str, Any]] = [
+        {"kind": "arith", "insn": enc_vmv_vx(0), "scalar": 0x5555_5555}
+    ]
+    for g in range(lmul):
+        regs[g] = make_word_pattern(vlen, 0x5555_5555)
+    p2_alt = 0b10 if profile.integer else 0b11
+    p2_ops.append({"kind": "matrix", "insn": matrix_word(op2, 0, c_hi, c_hi + 2)})
+    if profile.integer:
+        # altfmt = {altB=1 (unsigned), altA=0 (signed)}
+        int_gemm(regs, vlen, lmul, 4, vl, True, False, c_hi, c_hi + 2, 0)
+    else:
+        bf16_gemm(regs, vlen, lmul, vl, 0, c_hi, c_hi + 2, 0)
+    for trans, off in ((False, 0x1000), (True, 0x1400)):
+        p2_ops.append(
+            {
+                "kind": "vmem",
+                "store": True,
+                "insn": tile_word(True, trans, 0, 0, 11, 10, c_hi),
+                "addr": BASE + off,
+            }
+        )
+        ref_tile(True, trans, 32, lmul, vl, c_hi, BASE + off, 5, vm=0)
+    await run_stream(p2_ops, sew=32, lmul=lmul, vl=vl, altfmt=p2_alt)
+    for off in range(mem_size):
+        assert h.mem[BASE + off] == mem[BASE + off], (
+            f"Phase B VLEN={vlen} +{off:#x}: {h.mem[BASE + off]:#x} != {mem[BASE + off]:#x}"
+        )
+
+    # Phase C: Full-footprint e8,m8 (vl=VLEN, element 511 at VLEN 512) boundary-masked
+    # non-linear and transposed tile transfers through vec_head_mmu + vec_vmu, plus e8,m1
+    # linear-span tile load/store. Initialize v8..v23 cleanly via fast linear vle32.v first.
+    await run_stream(
+        [
+            {
+                "kind": "vmem",
+                "store": False,
+                "insn": enc_vle32(8),
+                "addr": BASE + 0x200,
+            },
+            {
+                "kind": "vmem",
+                "store": False,
+                "insn": enc_vle32(16),
+                "addr": BASE + 0x400,
+            },
+        ],
+        sew=32,
+        lmul=8,
+        vl=8 * m_rows,
+        altfmt=0,
+    )
+    for reg_base, mem_off in ((8, 0x200), (16, 0x400)):
+        for g in range(8):
+            raw = bytes(mem[BASE + mem_off + g * vbytes + bi] for bi in range(vbytes))
+            regs[reg_base + g] = int.from_bytes(raw, "little")
+    await run_stream(
+        [{"kind": "vmem", "store": False, "insn": enc_vle32(0), "addr": BASE + 0x1F00}],
+        sew=32,
+        lmul=1,
+        vl=m_rows,
+        altfmt=0,
+    )
+    regs[0] = mask_val
+    # e8,m1 linear-span vmtl.v / vmts.v (lambda=4).
+    vl_e8m1 = vbytes
+    p3_lin: list[dict[str, Any]] = [
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, False, 0, 1, 12, 10, 6),
+            "addr": BASE + 0x000,
+        },
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, False, 0, 1, 12, 10, 6),
+            "addr": BASE + 0x1700,
+        },
+    ]
+    ref_tile(False, False, 8, 1, vl_e8m1, 6, BASE + 0x000, 0, vm=1)
+    ref_tile(True, False, 8, 1, vl_e8m1, 6, BASE + 0x1700, 0, vm=1)
+    await run_stream(p3_lin, sew=8, lmul=1, vl=vl_e8m1, altfmt=0)
+
+    # e8,m8 boundary-masked vmtl/vmts/vmttl/vmtts through element VLEN - 1 (511 at VLEN 512).
+    p3_ops: list[dict[str, Any]] = [
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, False, 0, 0, 11, 10, 8),
+            "addr": BASE + 0x000,
+        },
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, False, 0, 0, 11, 10, 8),
+            "addr": BASE + 0x1800,
+        },
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, True, 0, 0, 11, 10, 16),
+            "addr": BASE + 0x000,
+        },
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, True, 0, 0, 11, 10, 16),
+            "addr": BASE + 0x1C00,
+        },
+    ]
+    ref_tile(False, False, 8, 8, vl_e8m8, 8, BASE + 0x000, 5, vm=0)
+    ref_tile(True, False, 8, 8, vl_e8m8, 8, BASE + 0x1800, 5, vm=0)
+    ref_tile(False, True, 8, 8, vl_e8m8, 16, BASE + 0x000, 5, vm=0)
+    ref_tile(True, True, 8, 8, vl_e8m8, 16, BASE + 0x1C00, 5, vm=0)
+    await run_stream(p3_ops, sew=8, lmul=8, vl=vl_e8m8, altfmt=0)
+    # Dump v8..v15 and v16..v23 via fast linear vse32.v to verify undisturbed inactive bytes too.
+    await run_stream(
+        [
+            {"kind": "vmem", "store": True, "insn": enc_vse32(8), "addr": BASE + 0x800},
+            {
+                "kind": "vmem",
+                "store": True,
+                "insn": enc_vse32(16),
+                "addr": BASE + 0xA00,
+            },
+        ],
+        sew=32,
+        lmul=8,
+        vl=8 * m_rows,
+        altfmt=0,
+    )
+    for reg_base, mem_off in ((8, 0x800), (16, 0xA00)):
+        for g in range(8):
+            raw = regs[reg_base + g].to_bytes(vbytes, "little")
+            for bi in range(vbytes):
+                mem[BASE + mem_off + g * vbytes + bi] = raw[bi]
+    for off in range(mem_size):
+        assert h.mem[BASE + off] == mem[BASE + off], (
+            f"Phase C VLEN={vlen} +{off:#x}: {h.mem[BASE + off]:#x} != {mem[BASE + off]:#x}"
+        )
 
 
 @cocotb.test()

@@ -5646,7 +5646,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"vec_matrix_dual_unit_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_matrix_unit",
             hdl_toplevel_module="vec_unit",
-            description=f"Zvvm dual INT+BF16 matrix head service, traps, flags, hazards, memory ordering and vector handoffs in vec_unit at VLEN {vlen}",
+            description=(
+                f"Zvvm dual INT+BF16 matrix head service, traps, flags, hazards, "
+                f"tile-matrix memory ordering, matrix-supplied masks, linear e8,m1 "
+                f"and masked e8,m8 tiles, and vector handoffs in vec_unit at VLEN {vlen}"
+            ),
             verilator_extra_args=(
                 "--assert",
                 f"-GVLEN={vlen}",
