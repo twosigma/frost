@@ -1,0 +1,5 @@
+{
+  "local-formal-dispatch-tags": {
+    "description": "Complete SBY runs of the memory station histories, one at a time in the pinned frost image. Estimates round up child CPU seconds including model preparation, solver and witness generation. Memory peaks retain their separate CI source."
+  }
+}
