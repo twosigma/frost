@@ -37,6 +37,7 @@
  * inittab ignores the status, so consumers must check the token.
  */
 
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/perf_event.h>
 #include <signal.h>
@@ -110,13 +111,163 @@ static void counter_workload(void)
     g_work_sink = x;
 }
 
-/* Untimed: every wait passes a NULL timeout. */
+/* Both processes use timed futex waits. */
 static long futex(volatile uint32_t *addr, int op, uint32_t val)
 {
     return syscall(SYS_futex, addr, op, val, NULL, NULL, 0);
 }
 #define FUTEX_WAIT_OP 0
 #define FUTEX_WAKE_OP 1
+#define PEER_WAIT_SLICE_NS (50L * 1000L * 1000L)
+#ifndef PEER_WAIT_TIMEOUT_S
+#define PEER_WAIT_TIMEOUT_S 30
+#endif
+
+static long futex_wait_timeout(volatile uint32_t *addr, uint32_t val, const struct timespec *ts)
+{
+    return syscall(SYS_futex, addr, FUTEX_WAIT_OP, val, ts, NULL, 0);
+}
+
+static int monotonic_ns(uint64_t *out)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    *out = (uint64_t) ts.tv_sec * 1000000000ULL + (uint64_t) ts.tv_nsec;
+    return 1;
+}
+
+/* Bound one shared-word wait while checking for peer exit. */
+static int wait_peer_word(volatile uint32_t *addr,
+                          uint32_t blocked_val,
+                          pid_t peer,
+                          int *peer_reaped,
+                          int *peer_status,
+                          const char **fail_reason)
+{
+    uint64_t start_ns = 0;
+    if (!monotonic_ns(&start_ns)) {
+        *fail_reason = "peer-clock";
+        return 0;
+    }
+    uint64_t limit_ns = (uint64_t) PEER_WAIT_TIMEOUT_S * 1000000000ULL;
+    while (__atomic_load_n(addr, __ATOMIC_ACQUIRE) == blocked_val) {
+        if (peer > 0 && !*peer_reaped) {
+            int st = 0;
+            pid_t r = waitpid(peer, &st, WNOHANG);
+            if (r == peer) {
+                *peer_reaped = 1;
+                *peer_status = st;
+                if (__atomic_load_n(addr, __ATOMIC_ACQUIRE) != blocked_val)
+                    break;
+                *fail_reason = "peer-exit";
+                return 0;
+            }
+            if (r < 0 && errno != EINTR) {
+                if (errno == ECHILD)
+                    *peer_reaped = 1;
+                *fail_reason = "peer-wait";
+                return 0;
+            }
+        } else if (peer > 0) {
+            *fail_reason = "peer-exit";
+            return 0;
+        }
+        uint64_t now_ns = 0;
+        if (!monotonic_ns(&now_ns)) {
+            *fail_reason = "peer-clock";
+            return 0;
+        }
+        uint64_t elapsed_ns = (now_ns >= start_ns) ? (now_ns - start_ns) : 0;
+        if (elapsed_ns >= limit_ns) {
+            if (__atomic_load_n(addr, __ATOMIC_ACQUIRE) != blocked_val)
+                break;
+            *fail_reason = "peer-timeout";
+            return 0;
+        }
+        uint64_t rem_ns = limit_ns - elapsed_ns;
+        uint64_t wait_ns =
+            (rem_ns < (uint64_t) PEER_WAIT_SLICE_NS) ? rem_ns : (uint64_t) PEER_WAIT_SLICE_NS;
+        struct timespec slice = {0, (long) wait_ns};
+        if (futex_wait_timeout(addr, blocked_val, &slice) < 0 && errno != EAGAIN &&
+            errno != EINTR && errno != ETIMEDOUT) {
+            *fail_reason = "peer-futex";
+            return 0;
+        }
+    }
+    if (__atomic_load_n(addr, __ATOMIC_ACQUIRE) == (blocked_val ^ 1u))
+        return 1;
+    *fail_reason = "peer-word";
+    return 0;
+}
+
+/* Poll for final peer exit with a fresh monotonic deadline. */
+static int wait_peer_exit(pid_t peer, int *peer_reaped, int *peer_status, const char **fail_reason)
+{
+    if (*peer_reaped)
+        return 1;
+    uint64_t start_ns = 0;
+    if (!monotonic_ns(&start_ns)) {
+        *fail_reason = "peer-clock";
+        return 0;
+    }
+    uint64_t limit_ns = (uint64_t) PEER_WAIT_TIMEOUT_S * 1000000000ULL;
+    for (;;) {
+        int st = 0;
+        pid_t r = waitpid(peer, &st, WNOHANG);
+        if (r == peer) {
+            *peer_reaped = 1;
+            *peer_status = st;
+            return 1;
+        }
+        if (r < 0 && errno != EINTR) {
+            if (errno == ECHILD)
+                *peer_reaped = 1;
+            *fail_reason = "peer-wait";
+            return 0;
+        }
+        uint64_t now_ns = 0;
+        if (!monotonic_ns(&now_ns)) {
+            *fail_reason = "peer-clock";
+            return 0;
+        }
+        uint64_t elapsed_ns = (now_ns >= start_ns) ? (now_ns - start_ns) : 0;
+        if (elapsed_ns >= limit_ns) {
+            r = waitpid(peer, &st, WNOHANG);
+            if (r == peer) {
+                *peer_reaped = 1;
+                *peer_status = st;
+                return 1;
+            }
+            if (r < 0 && errno == ECHILD) {
+                *peer_reaped = 1;
+                *fail_reason = "peer-wait";
+                return 0;
+            }
+            *fail_reason = "peer-timeout";
+            return 0;
+        }
+        uint64_t rem_ns = limit_ns - elapsed_ns;
+        uint64_t wait_ns =
+            (rem_ns < (uint64_t) PEER_WAIT_SLICE_NS) ? rem_ns : (uint64_t) PEER_WAIT_SLICE_NS;
+        struct timespec slice = {0, (long) wait_ns};
+        nanosleep(&slice, NULL);
+    }
+}
+
+static void cleanup_peer(struct shared *sh, pid_t peer, int peer_reaped)
+{
+    if (!peer_reaped && peer > 0) {
+        int st = 0;
+        const char *why;
+        kill(peer, SIGKILL);
+        (void) wait_peer_exit(peer, &peer_reaped, &st, &why);
+    }
+    if (sh) {
+        munmap((void *) sh, 4096);
+        unlink(SHM_PATH);
+    }
+}
 
 static struct shared *map_shared(int create)
 {
@@ -126,10 +277,13 @@ static struct shared *map_shared(int create)
         return NULL;
     if (create && ftruncate(fd, 4096) != 0) {
         close(fd);
+        unlink(SHM_PATH);
         return NULL;
     }
     void *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
+    if (create && p == MAP_FAILED)
+        unlink(SHM_PATH);
     return (p == MAP_FAILED) ? NULL : (struct shared *) p;
 }
 
@@ -153,21 +307,24 @@ static int run_stress_child(void)
         return 97;
 
     /* Futex ping-pong: child waits for turn 1, flips to 0, wakes parent. */
+    const char *why;
     for (int r = 0; r < FUTEX_ROUNDS; r++) {
-        while (__atomic_load_n(&sh->futex_word, __ATOMIC_ACQUIRE) != 1)
-            futex(&sh->futex_word, FUTEX_WAIT_OP, 0);
+        if (!wait_peer_word(&sh->futex_word, 0, 0, NULL, NULL, &why))
+            return 98;
         sh->rounds_child++;
         __atomic_store_n(&sh->futex_word, 0, __ATOMIC_RELEASE);
-        futex(&sh->futex_word, FUTEX_WAKE_OP, 1);
+        if (futex(&sh->futex_word, FUTEX_WAKE_OP, 1) < 0)
+            return 100;
     }
 
     /* Barrier, then atomic-add contention. */
-    while (__atomic_load_n(&sh->go, __ATOMIC_ACQUIRE) == 0)
-        futex(&sh->go, FUTEX_WAIT_OP, 0);
+    if (!wait_peer_word(&sh->go, 0, 0, NULL, NULL, &why))
+        return 99;
     for (uint32_t i = 0; i < ATOMIC_INCS; i++)
         __atomic_fetch_add(&sh->counter, 1, __ATOMIC_RELAXED);
     __atomic_store_n(&sh->child_done, 1, __ATOMIC_RELEASE);
-    futex(&sh->child_done, FUTEX_WAKE_OP, 1);
+    if (futex(&sh->child_done, FUTEX_WAKE_OP, 1) < 0)
+        return 100;
     return 0;
 }
 
@@ -499,35 +656,56 @@ int main(int argc, char **argv)
         return fail("mmap-shared");
     memset((void *) sh, 0, sizeof(*sh));
     pid_t peer = spawn("--stress-child", "0");
-    if (peer < 0)
+    if (peer < 0) {
+        cleanup_peer(sh, -1, 1);
         return fail("fork-peer");
+    }
 
+    int peer_reaped = 0;
+    int peer_status = 0;
+    const char *peer_err = "peer-exit";
     int futex_rounds = 0;
     for (int r = 0; r < FUTEX_ROUNDS; r++) {
         __atomic_store_n(&sh->futex_word, 1, __ATOMIC_RELEASE);
-        futex(&sh->futex_word, FUTEX_WAKE_OP, 1);
-        while (__atomic_load_n(&sh->futex_word, __ATOMIC_ACQUIRE) != 0)
-            futex(&sh->futex_word, FUTEX_WAIT_OP, 1);
+        if (futex(&sh->futex_word, FUTEX_WAKE_OP, 1) < 0) {
+            cleanup_peer(sh, peer, peer_reaped);
+            return fail("peer-futex");
+        }
+        if (!wait_peer_word(&sh->futex_word, 1, peer, &peer_reaped, &peer_status, &peer_err)) {
+            cleanup_peer(sh, peer, peer_reaped);
+            return fail(peer_err);
+        }
         futex_rounds++;
     }
-    if (sh->rounds_child != FUTEX_ROUNDS)
+    if (sh->rounds_child != FUTEX_ROUNDS) {
+        cleanup_peer(sh, peer, peer_reaped);
         return fail("futex-rounds");
+    }
 
     __atomic_store_n(&sh->go, 1, __ATOMIC_RELEASE);
-    futex(&sh->go, FUTEX_WAKE_OP, 1);
+    if (futex(&sh->go, FUTEX_WAKE_OP, 1) < 0) {
+        cleanup_peer(sh, peer, peer_reaped);
+        return fail("peer-futex");
+    }
     for (uint32_t i = 0; i < ATOMIC_INCS; i++)
         __atomic_fetch_add(&sh->counter, 1, __ATOMIC_RELAXED);
-    while (__atomic_load_n(&sh->child_done, __ATOMIC_ACQUIRE) == 0)
-        futex(&sh->child_done, FUTEX_WAIT_OP, 0);
+    if (!wait_peer_word(&sh->child_done, 0, peer, &peer_reaped, &peer_status, &peer_err)) {
+        cleanup_peer(sh, peer, peer_reaped);
+        return fail(peer_err);
+    }
 
-    int st = 0;
-    if (waitpid(peer, &st, 0) != peer || !WIFEXITED(st) || WEXITSTATUS(st) != 0)
+    if (!wait_peer_exit(peer, &peer_reaped, &peer_status, &peer_err)) {
+        cleanup_peer(sh, peer, peer_reaped);
+        return fail(peer_err);
+    }
+    if (!WIFEXITED(peer_status) || WEXITSTATUS(peer_status) != 0) {
+        cleanup_peer(sh, peer, peer_reaped);
         return fail("peer-exit");
+    }
     uint32_t total = __atomic_load_n(&sh->counter, __ATOMIC_ACQUIRE);
+    cleanup_peer(sh, peer, peer_reaped);
     if (total != 2u * ATOMIC_INCS)
         return fail("atomic-count");
-    munmap((void *) sh, 4096);
-    unlink(SHM_PATH);
 
     /* ---- Phase 5: counter deltas around a fixed workload ---- */
     /* Measure after disarming the timer and reaping children. */
