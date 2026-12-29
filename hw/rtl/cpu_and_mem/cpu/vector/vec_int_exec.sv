@@ -325,9 +325,17 @@ module vec_int_exec #(
     end
   endfunction
 
-  // Extract one destination register's execution-mask bits replicated per byte.
-  function automatic logic [Bytes-1:0] reg_mask_bytes(input logic [VLEN-1:0] v0,
-                                                      input logic [2:0] g, input logic [1:0] w);
+  // Select one register's execution mask in parallel for each width.
+  // Only the selected width contributes to the byte enables.
+  typedef struct packed {
+    logic [Bytes-1:0]   e8;
+    logic [Bytes/2-1:0] e16;
+    logic [Bytes/4-1:0] e32;
+    logic [Bytes/8-1:0] e64;
+  } perm_masks_t;
+
+  function automatic perm_masks_t reg_masks(input logic [VLEN-1:0] v0, input logic [2:0] g,
+                                            input logic [1:0] w);
     logic [  Bytes-1:0] m0;
     logic [Bytes/2-1:0] m1;
     logic [Bytes/4-1:0] m2;
@@ -383,11 +391,12 @@ module vec_int_exec #(
       end
     endcase
     unique case (w)
-      2'd0: reg_mask_bytes = m0;
-      2'd1: for (int b = 0; b < Bytes; b++) reg_mask_bytes[b] = m1[b>>1];
-      2'd2: for (int b = 0; b < Bytes; b++) reg_mask_bytes[b] = m2[b>>2];
-      default: for (int b = 0; b < Bytes; b++) reg_mask_bytes[b] = m3[b>>3];
+      2'd0:    {m1, m2, m3} = '0;
+      2'd1:    {m0, m2, m3} = '0;
+      2'd2:    {m0, m1, m3} = '0;
+      default: {m0, m1, m2} = '0;
     endcase
+    reg_masks = {m0, m1, m2, m3};
   endfunction
 
   // Extract one register group's execution-mask bits packed in [0 .. (Bytes>>w)-1].
@@ -978,7 +987,9 @@ module vec_int_exec #(
   logic [VLEN+55:0] sl_s1_next;
   logic [VLEN-1:0] sl_s2_shifted;
   logic [Bytes-1:0] sl_s1_wbe_d, sl_s1_zero_d, sl_s1_ins_d;
-  logic [Bytes-1:0] perm_mbytes, ga_sc_wbe, ga_elem_be, cp_elem_be;
+  (* keep = "true" *) perm_masks_t perm_masks;
+  (* keep = "true" *) logic [Bytes-1:0] perm_in_range;
+  logic [Bytes-1:0] ga_sc_wbe, ga_elem_be, cp_elem_be;
   logic sl_ex_gt_roff, sl_ex_eq_roff, sl_ex_gt_dlim, sl_ex_eq_dlim;
 
   logic [MaskBits-1:0] perm_next_idx, ga_wb_idx;
@@ -992,6 +1003,11 @@ module vec_int_exec #(
   logic ga_src_valid_d, ga_wb_v, ga_wb_act, ga_wb_last;
 
   logic cp_m1, cp_sel, cp_full, cp_last;
+  // Share the four partial reads. Keep the last mask selection
+  // for the byte enables separate from the wide data mux.
+  (* keep = "true" *)logic [3:0] cp_mask_bits;
+  (* keep = "true", dont_touch = "true" *)logic [1:0] cp_mask_quarter;
+  (* keep = "true" *) logic cp_mask_data, cp_mask_off;
   logic [Bytes-1:0] cp_next_be;
   logic perm_wb_fire;
 
@@ -1056,7 +1072,7 @@ module vec_int_exec #(
 
     // The mask group is registered for both operations. A slide supplies
     // its EX group. Scalar gather steps the same register at writeback.
-    perm_mbytes   = reg_mask_bytes(mask0_q, sl_ex_g_q, sew_q);
+    perm_masks = reg_masks(mask0_q, sl_ex_g_q, sew_q);
 
     sl_ex_gt_roff = sl_ex_g_q > sl_reg_off_q;
     sl_ex_eq_roff = sl_ex_g_q == sl_reg_off_q;
@@ -1072,15 +1088,15 @@ module vec_int_exec #(
       lt_vl = (sl_ex_g_q != sl_last_g_q) || (bv <= sl_vlm1_bhi_q);
       up_ok = !sl_up_q || sl_1_q ||
           (!sl_off_oob_q && (sl_ex_gt_roff || (sl_ex_eq_roff && (bv >= sl_byte_off_q))));
-      sl_s1_wbe_d[b] = ge_vs && lt_vl && (insn_q[25] || perm_mbytes[b]) && up_ok;
+      perm_in_range[b] = ge_vs && lt_vl;
+      ga_sc_wbe[b] = perm_in_range[b] && (insn_q[25] || perm_masks.e8[b] ||
+          perm_masks.e16[b>>1] || perm_masks.e32[b>>2] || perm_masks.e64[b>>3]);
+      sl_s1_wbe_d[b] = ga_sc_wbe[b] && up_ok;
       sl_s1_zero_d[b] = !sl_up_q &&
           (sl_off_oob_q || sl_ex_gt_dlim || (sl_ex_eq_dlim && (bv >= sl_dlim_byte_q)));
       sl_s1_ins_d[b] = sl_1_q && (sl_up_q ?
           ((sl_ex_g_q == 3'd0) && (bv < elem_bytes)) :
           ((sl_ex_g_q == sl_last_g_q) && (bv >= sl_vlm1_blo_q) && (bv <= sl_vlm1_bhi_q)));
-      ga_sc_wbe[b] = ((sl_ex_g_q != sl_first_g_q) || (bv >= sl_vstart_blo_q)) &&
-          ((sl_ex_g_q != sl_last_g_q) || (bv <= sl_vlm1_bhi_q)) &&
-          (insn_q[25] || perm_mbytes[b]);
     end
 
     perm_next_idx = perm_idx_q + MaskBits'(1);
@@ -1117,8 +1133,14 @@ module vec_int_exec #(
     sl_rep_word = {Lanes{replicate64(scalar_q, sew_q)}};
 
     cp_m1 = mask1_q[perm_ex_idx_q];
-    cp_sel = cp_m1 && (insn_q[25] || mask0_q[perm_ex_idx_q]);
-    cp_next_be = cp_be_q | (cp_sel ? cp_elem_be : '0);
+    cp_mask_quarter = perm_ex_idx_q[MaskBits-1-:2];
+    for (int q = 0; q < 4; q++) begin
+      cp_mask_bits[q] = mask0_q[{2'(q), perm_ex_idx_q[MaskBits-3:0]}];
+    end
+    cp_mask_data = cp_mask_bits[cp_mask_quarter];
+    cp_mask_off = !cp_mask_bits[cp_mask_quarter];
+    cp_sel = cp_m1 && (insn_q[25] || cp_mask_data);
+    cp_next_be = cp_be_q | ((cp_m1 && (insn_q[25] || !cp_mask_off)) ? cp_elem_be : '0);
     cp_full = cp_m1 && cp_elem_be[Bytes-1];
     cp_last = perm_ex_idx_q == vl_m1[MaskBits-1:0];
 
