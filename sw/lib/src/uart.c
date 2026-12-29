@@ -190,14 +190,28 @@ static void uart_put_float(double value, int precision)
         return;
 
     uart_putchar('.');
-    double frac = fval - (double) int_part;
-    if (frac < 0.0)
-        frac = 0.0;
-    for (int i = 0; i < precision; ++i) {
-        frac *= 10.0;
-        int digit = (int) frac;
-        uart_putchar((char) ('0' + digit));
-        frac -= (double) digit;
+    /* Scale the exact binary64 fraction before discarding its low bits.
+     * A 53-bit significand times 10^9 is less than 2^83. */
+    union {
+        double value;
+        uint64_t bits;
+    } binary = {.value = fval};
+    int fraction_bits = 1075 - (int) ((binary.bits >> 52) & 0x7ffU);
+    unsigned scale = 1;
+    for (int i = 0; i < precision; ++i)
+        scale *= 10;
+
+    unsigned digits = 0;
+    if (fraction_bits > 0 && fraction_bits < 83) {
+        uint64_t significand = (UINT64_C(1) << 52) | (binary.bits & ((UINT64_C(1) << 52) - 1));
+        if (fraction_bits < 53)
+            significand &= (UINT64_C(1) << fraction_bits) - 1;
+        digits = (unsigned) (((__uint128_t) significand * scale) >> fraction_bits);
+    }
+    while (scale > 1) {
+        scale /= 10;
+        uart_putchar((char) ('0' + digits / scale));
+        digits %= scale;
     }
 }
 #endif
