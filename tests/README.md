@@ -5758,7 +5758,16 @@ unit's parameter with `FROST_VERILATOR_EXTRA_ARGS=-GEARLY_LOAD=1`. They then
 also hold back the register writes of random loads, and
 `test_overlapping_loads_of_different_widths` requires a younger load of another
 element width to write no register before the older load it shares a register
-with.
+with. In `test_load_replacement_beside_partial_write` one load completes
+after its peer has written only its first word. The replacement targets
+a disjoint register, the released register or the partially written register.
+The test exercises both context orders. To combine early loads, same-cycle
+replacement and a stride-8 peer, run the case with the three parameters set.
+
+```bash
+FROST_VERILATOR_EXTRA_ARGS="-GEARLY_LOAD=1 -GFAST_TURN=1 -GSTRIDE_SPAN=1" \
+  ./scripts/frost.py cocotb vec_vmu_v128 --testcase test_load_replacement_beside_partial_write
+```
 
 The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
 mode with SoftFloat, including registers, tails, inactive elements, flags from
@@ -6209,8 +6218,10 @@ runs the default. These selectors cover the option at VLEN 128, 256 and 512:
   programs take the build option. For example, run
   `FROST_VEC_FAST_TURN=1 ./scripts/frost.py cocotb vec_unit_memorder_v256`.
 
-Three tests read the setting from the design and check in which cycle a waiting
-instruction starts. `memory_hazards` does so for an FP instruction behind a
+Four tests read the setting from the design and check in which cycle a waiting
+instruction starts. `test_load_replacement_beside_partial_write` checks whether
+a new load takes the completing context on the same edge.
+`memory_hazards` checks when an FP instruction can start behind a
 single load. `test_load_drains_with_store` makes a load and a store request
 completion on the same edge. The store wins. With the option on, the
 waiting add must still issue in the cycle after the load's last register write.
