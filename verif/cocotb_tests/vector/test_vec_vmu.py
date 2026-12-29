@@ -60,10 +60,11 @@ def put(dut: Any, **values: int) -> None:
 
 @cocotb.test()
 async def test_sectors_and_writeback(dut: Any) -> None:
-    """Check active bytes, unique ordered sectors, and stalled preparation."""
+    """Check active bytes, stalled preparation, and isolated runs at every offset."""
     rng = random.Random(0x4C)
     vlen = len(dut.i_active_mask)
     regbytes = vlen // 8
+    ppnbits = len(dut.i_seg0) - 15
     stalled_slots = 0
     reordered = 0
     for case in range(36):
@@ -103,8 +104,6 @@ async def test_sectors_and_writeback(dut: Any) -> None:
                     wanted[8 + vb // regbytes][vb % regbytes] = (
                         (pa + b) * 13 + 7
                     ) & 255
-        segbits = len(dut.i_seg0)
-        ppnbits = segbits - 15
         seg0 = (1 << (ppnbits + 14)) | (0x83000 << 14) | 127
         seg1 = (1 << (ppnbits + 14)) | (0x83100 << 14) | 127
         put(
@@ -231,6 +230,28 @@ async def test_sectors_and_writeback(dut: Any) -> None:
             put(dut, xr_data=xr)
         else:
             raise AssertionError("VMU did not release all identities")
+
+    # In an indexed m8 transfer the head can dispatch just the final
+    # element in v31 while all earlier mask bits remain set. Both ends
+    # of that one-element descriptor must constrain the enabled bytes.
+    # Cross every sector offset with each EEW. Split elements continue
+    # on a noncontiguous frame, including the one-byte fragments.
+    for eew in range(4):
+        size = 1 << eew
+        vl = vlen // size
+        for offset in range(32):
+            cmds = []
+            for store in (0, 1):
+                cmd = command(size, ppnbits, store, 24, 1, 4064 + offset, store)
+                cmd.update(eew=eew, first=vl - 1, active=(1 << vl) - 1, run=1)
+                cmds.append(cmd)
+            try:
+                await run_program(dut, rng, cmds, [0, 0])
+            except AssertionError as error:
+                raise AssertionError(
+                    f"checked e{size * 8} element {vl - 1} at offset {offset}"
+                ) from error
+
     if vlen >= 256:
         assert stalled_slots > 0
     assert reordered > 0
@@ -491,6 +512,7 @@ async def run_program(
                 last_elem=c.get("first", 0) + (c["nbytes"] >> c.get("eew", 0)) - 1,
                 eew_log2=c.get("eew", 0),
                 stride2=c.get("stride8", 0),
+                run_sector=c.get("run", 0),
                 active_mask=c.get("active", (1 << vlen) - 1),
                 is_store=c["store"],
                 vd_vs3=c["vd"],
