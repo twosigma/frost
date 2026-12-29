@@ -254,7 +254,7 @@ def replay(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., list[str]]
     )
     program = program.replace(
         "@PROBE@",
-        section("static int frost_memerr_probe", "static const struct of_device_id"),
+        section("static void frost_memerr_stop", "static const struct of_device_id"),
     )
     binary = tmp_path_factory.mktemp("memerr") / "driver"
     subprocess.run(
@@ -326,6 +326,11 @@ def test_continuous_captures_leave_an_interrupt_pending(
     assert [line for line in lines if line.startswith("queue")] == [
         f"queue {0x180000040 + 64 * i:#x}" for i in range(4)
     ]
+
+
+def test_remove_excludes_late_irq(replay: Callable[..., list[str]]) -> None:
+    """A pending interrupt must not enqueue a scrub after cancellation."""
+    assert replay("probe", "remove") == ["pending 17"]
 
 
 def test_muted_warning_still_queues_a_scrub(replay: Callable[..., list[str]]) -> None:

@@ -106,7 +106,9 @@ full pass. Its default is `86400` (one day); `0` disables patrol. Work is
 spread over the pass, with smaller batches at low rates. Scheduling and the
 batch limits can make a fast requested pass take longer. Set the parameter
 when loading the module, for example `modprobe frost_memerr patrol_seconds=3600`.
-Reload the module to change it.
+Reload the module to change it. Removal masks the unit and disables its
+Linux IRQ before cancelling work, so a pending interrupt cannot queue a
+scrub after cancellation.
 
 The device's sysfs directory,
 `/sys/bus/platform/drivers/frost_memerr/40021000.memory-controller/`, holds
@@ -214,6 +216,7 @@ initramfs.
   `tests/test_frost_memerr_driver.py` checks that they match, compares the
   register map with the unit and `sw/lib/include/memory_error.h`, and replays
   captures and counter saturation against the driver's probe and IRQ paths.
+  The fixture also models a pending interrupt during removal.
 - Follow the kernel's coding style: run the kernel's
   `scripts/checkpatch.pl --no-tree -f` on changed files. The repository's C
   formatter and license-header hooks skip this directory.
