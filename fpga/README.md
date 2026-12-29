@@ -518,7 +518,8 @@ liveness unknown. On VCU118 it expects zero CPU-visible ECC polls because
 the controller's ECC registers are accessed through JTAG. The stage runs the
 debugfs scrub self-test and requires its pass line and counters. With
 `patrol_seconds=10`, it requires patrol progress and a full pass within 150
-one-second waits, then reloads the module at the daily default.
+one-second waits, then reloads the module at the daily default and checks
+that the bound device exposes its patrol line count again.
 
 The `debug_port` stage, which follows `hello_world`, reads `dtmcs` and
 `dmstatus` through OpenOCD (`debug/hw_debug_check.tcl`). It starts a raw DMI

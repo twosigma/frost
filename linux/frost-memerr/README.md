@@ -190,7 +190,8 @@ On X3 the ECC reader must be active with an advancing, unsaturated poll
 count. A saturated final sample fails the liveness check as unknown. On
 VCU118 the stage requires no CPU-visible ECC reader activity. All four
 hardware error counts must be zero on both boards. The stage reloads the
-module at the default daily rate before continuing.
+module at the default daily rate and checks that the device's
+`patrol_lines` attribute is readable again before continuing.
 
 ## As a DKMS module on Debian
 
