@@ -891,6 +891,40 @@ async def merge_on_store_hit_promotion(dut: Any) -> None:
 
 
 @cocotb.test()
+async def recall_merged_return_hit(dut: Any) -> None:
+    """Recall A after B promotes a merging store to A's last dword."""
+    for other in (B, A + 128):
+        b = Races(dut)
+        await _reset(b)
+        await b.warm(A, dirty=True)
+        await b.warm(other, dirty=True)
+        await b.store(A, YOUNGER, 0x33)
+        await b.store(other, MASKED, 0xAA)
+        await b.store(A + 24, YOUNGER, 0x5A)
+        await b.wait("store_pop")
+        assert b.get("pending_addr_q") == A and b.get("store_continue")
+        await b.tick()
+        await b.wait("phase_q", UPDATE_WAIT)
+        assert b.get("o_store_ready")
+        await b.tick()
+        assert b.get("store_pop") and b.get("pending_addr_q") == other
+
+        # Replace a byte of the queued store and add both end bytes as
+        # the head changes. The new mask is visible before the data RAM.
+        b.write(A + 24, MASKED, 0xC1)
+        await b.set(i_address=A + 24, i_write_data=MASKED, i_write_mask=0xC1)
+        assert b.get("store_combined") and b.get("store_continue")
+        await b.tick()
+        await b.set(i_write_mask=0)
+        assert b.get("store_reuse_q") and b.get("pending_addr_q") == A
+        reply = await b.invalidate(A)
+        assert reply[7] and reply[8] == b.image(A, 32)
+        await b.finish(2)
+        assert b.acknowledged == 6 and b.installed == 5
+        assert await collect_modified(b, other) == b.image(other, 32)
+
+
+@cocotb.test()
 async def stop_on_store_hit_promotion(dut: Any) -> None:
     """Stop service as a pop selects a repeat hit and resume only after reset."""
     b = Races(dut)
