@@ -164,6 +164,45 @@ static void fill_random(uint8_t *p, size_t n)
         p[i] = (uint8_t) vt_rand(&seed);
 }
 
+/* The full-buffer checks start at aligned array bases. Compare complete
+ * scalar words, then only the remaining bytes, including the copy guards. */
+static int buffer_mismatch(const uint8_t *actual, size_t n)
+{
+    typedef uint64_t __attribute__((may_alias)) word_t;
+    size_t i = 0;
+    for (; n - i >= sizeof(word_t); i += sizeof(word_t))
+        if (*(const word_t *) (actual + i) != *(const word_t *) (ref + i))
+            return 1;
+    for (; i < n; i++)
+        if (actual[i] != ref[i])
+            return 1;
+    return 0;
+}
+
+#if defined(VT_SPIKE) && VEC_STRING_SECTION == 0
+/* Challenge both the word loop and the partial final word independently of
+ * the vector routines. A change just outside the checked span must pass. */
+static void test_buffer_mismatch(void)
+{
+    static const size_t sizes[] = {MEMORY_CHECK_BYTES, COPY_CHECK_BYTES, sizeof b_};
+    memset(ref, 0x55, sizeof ref);
+    memcpy(b_, ref, sizeof b_);
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        size_t n = sizes[i];
+        for (size_t j = 0; j < n; j++) {
+            b_[j] ^= 0x80;
+            VT_TRUE(buffer_mismatch(b_, n), "changed guard byte");
+            b_[j] ^= 0x80;
+        }
+        if (n < sizeof b_)
+            b_[n] ^= 0x80;
+        VT_EQ(buffer_mismatch(b_, n), 0, "unchanged guard region");
+        if (n < sizeof b_)
+            b_[n] ^= 0x80;
+    }
+}
+#endif
+
 static void test_memcpy(void)
 {
     for (unsigned n = 0; n <= 300; n += LSTEP) {
@@ -178,11 +217,12 @@ static void test_memcpy(void)
             memcpy(ref + 16 + da, a_ + 16 + sa, n);
             void *r = memcpy_rvv(b_ + 16 + da, a_ + 16 + sa, n);
             VT_EQ(r, b_ + 16 + da, "memcpy return");
-            VT_EQ(memcmp(b_, ref, COPY_CHECK_BYTES), 0, "memcpy contents and guards");
+            VT_EQ(buffer_mismatch(b_, COPY_CHECK_BYTES), 0, "memcpy contents and guards");
             memset(b_, 0x55, COPY_CHECK_BYTES);
             r = memcpy_m8_rvv(b_ + 16 + da, a_ + 16 + sa, n);
             VT_EQ(r, b_ + 16 + da, "explicit m8 memcpy return");
-            VT_EQ(memcmp(b_, ref, COPY_CHECK_BYTES), 0, "explicit m8 memcpy contents and guards");
+            VT_EQ(
+                buffer_mismatch(b_, COPY_CHECK_BYTES), 0, "explicit m8 memcpy contents and guards");
         }
     }
 }
@@ -201,10 +241,10 @@ static void test_aligned_word_copies(void)
         memcpy(ref, b_, sizeof b_);
         memcpy(ref + 16, a_ + 16, n);
         VT_EQ(memcpy_rvv(b_ + 16, a_ + 16, n), b_ + 16, "aligned memcpy return");
-        VT_EQ(memcmp(b_, ref, sizeof b_), 0, "aligned memcpy bytes and guards");
+        VT_EQ(buffer_mismatch(b_, sizeof b_), 0, "aligned memcpy bytes and guards");
         memset(b_, 0x55, sizeof b_);
         VT_EQ(memcpy_m8_rvv(b_ + 16, a_ + 16, n), b_ + 16, "aligned m8 memcpy return");
-        VT_EQ(memcmp(b_, ref, sizeof b_), 0, "aligned m8 memcpy bytes and guards");
+        VT_EQ(buffer_mismatch(b_, sizeof b_), 0, "aligned m8 memcpy bytes and guards");
     }
 }
 
@@ -233,7 +273,7 @@ static void test_memmove(void)
             memcpy(b_, s, n);
             memcpy(ref + 100 + delta, b_, n);
             void *result = memmove_rvv(d, s, n);
-            int mismatch = memcmp(a_, ref, MEMORY_CHECK_BYTES);
+            int mismatch = buffer_mismatch(a_, MEMORY_CHECK_BYTES);
             VT_TRUE(result == d && mismatch == 0, "memmove overlap and return");
         }
     }
@@ -255,7 +295,7 @@ static void test_memset(void)
                 ref[16 + off + i] = (uint8_t) value;
             void *r = memset_rvv(b_ + 16 + off, value, n);
             VT_EQ(r, b_ + 16 + off, "memset return");
-            VT_EQ(memcmp(b_, ref, MEMORY_CHECK_BYTES), 0, "memset contents and guards");
+            VT_EQ(buffer_mismatch(b_, MEMORY_CHECK_BYTES), 0, "memset contents and guards");
         }
     }
 }
@@ -334,7 +374,7 @@ static void test_strings(void)
             memcpy(ref + 24 + off, s, len + 1);
             char *r = strcpy_rvv((char *) b_ + 24 + off, (char *) s);
             VT_EQ(r, b_ + 24 + off, "strcpy return");
-            VT_EQ(memcmp(b_, ref, MEMORY_CHECK_BYTES), 0, "strcpy contents and guards");
+            VT_EQ(buffer_mismatch(b_, MEMORY_CHECK_BYTES), 0, "strcpy contents and guards");
         }
     }
 }
@@ -630,6 +670,10 @@ int main(void)
 
     if (VEC_STRING_SECTION == 0 || VEC_STRING_SECTION == 10)
         run_section("dispatch", test_main_directed);
+
+#if defined(VT_SPIKE) && VEC_STRING_SECTION == 0
+    test_buffer_mismatch();
+#endif
 
     /* All sections are legal. Keep the count across section boundaries. */
     VT_EQ(vt_trap_count, 0, "unexpected string trap");
