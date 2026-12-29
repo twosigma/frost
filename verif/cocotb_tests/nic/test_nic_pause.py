@@ -1969,3 +1969,79 @@ async def pause_refresh_at_supported_minimum(dut: Any, period: int) -> None:
         _check_pause_body(frames[i], interval)
     _check_pause_body(frames[5], 0)
     assert len(frames) == 6 and bench.total(OVERFLOW) == 0
+
+
+@cocotb.test()
+async def pause_watermark_clamping_and_invalid_rx_pause(dut: Any) -> None:
+    """Check nic_mac_cdc PAUSE watermark clamping and rejection of bad-FCS/runt PAUSE."""
+    bench = Bench(dut)
+    await bench.start()
+    cdc = dut.u_cdc
+    # high_water > rx_limit_q - 4 clamps to rx_limit_q - 4 (28), and
+    # low_water >= high_water clamps to high_water >> 1 (14).
+    await bench.configure(CTRL_TX, high_water=32, low_water=30, interval=64, limit=32)
+    assert int(cdc.high_water_eff_q.value) == 28
+    assert int(cdc.low_water_eff_q.value) == 14
+    bench.ready = False
+    incoming = [data_frame(120, 1), data_frame(120, 2)]
+    for body in incoming:
+        bench.link.send(body)
+    await bench.drain_link()
+    await bench.wait_wire(1, 500_000)
+    assert int(cdc.want_pause.value) == 1
+    assert bench.total(OVERFLOW) == 0
+    _check_pause_body(bench.link.tx_log[0][1], 64)
+    bench.ready = True
+    await bench.wait_wire(2, 500_000)
+    assert bench.received == incoming
+    _check_pause_body(bench.link.tx_log[1][1], 0)
+
+    # Zero watermarks with limit=8 derive high=4, low=2.
+    await bench.configure(CTRL_TX, high_water=0, low_water=0, interval=64, limit=8)
+    assert int(cdc.high_water_eff_q.value) == 4
+    assert int(cdc.low_water_eff_q.value) == 2
+
+    # Bad-FCS and 59B runt PAUSE frames must be rejected on the integrated wire.
+    await bench.configure(CTRL_RX, limit=512)
+    bench.received.clear()
+    bad_before = bench.total(1)
+    fcs_before = bench.total(2)
+    rx_pause_before = bench.total(RX_PAUSE)
+    pbody = pause_frame(0xFFFF)
+    if _gmii():
+        bad_fcs_wire = (
+            b"\x55" * 7
+            + b"\xd5"
+            + pbody
+            + (zlib.crc32(pbody) ^ 1).to_bytes(4, "little")
+        )
+        runt_body = pbody[:59]
+        runt_wire = (
+            b"\x55" * 7
+            + b"\xd5"
+            + runt_body
+            + zlib.crc32(runt_body).to_bytes(4, "little")
+        )
+        for wire in (bad_fcs_wire, runt_wire):
+            bench.link.symbols.extend(b | 0x100 for b in wire)
+            bench.link.symbols.extend([0] * 12)
+    else:
+        bench.link.words.extend(frame_words(pbody, bad_crc=True))
+        runt_body = pbody[:59]
+        crc = zlib.crc32(runt_body).to_bytes(4, "little")
+        syms = [(0xFB, 1)] + [(b, 0) for b in b"\x55" * 6 + b"\xd5" + runt_body + crc]
+        syms += [(0xFD, 1)] + [(0x07, 1)] * ((-len(syms) - 1) % 8 + 16)
+        for pos in range(0, len(syms), 8):
+            chunk = syms[pos : pos + 8]
+            data = sum(v << (8 * i) for i, (v, _) in enumerate(chunk))
+            ctrl = sum(c << i for i, (_, c) in enumerate(chunk))
+            bench.link.words.append((data, ctrl))
+    good = data_frame(80, 9)
+    bench.link.send(good)
+    await bench.drain_link()
+    await ClockCycles(dut.i_clk, 400)
+    assert bench.received == [good]
+    assert bench.total(RX_PAUSE) == rx_pause_before
+    assert not int(cdc.tx_paused.value)
+    assert bench.total(1) == bad_before + 2
+    assert bench.total(2) == fcs_before + 1
