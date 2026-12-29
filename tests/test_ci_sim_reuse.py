@@ -335,6 +335,7 @@ def seen(root: Path) -> set[str]:
         ("tests/ci_sim_reuse.py", "VALUE = 1\n"),
         ("tests/ci_sim_models.py", "VALUE = 1\n"),  # builds the simulators
         ("tests/fixtures/added.json", "{}\n"),
+        ("tests/other_allowlist.txt", "entry 1\n"),
         (".github/actions/sim-models/action.yml", "runs: {using: node}\n"),
         # The bench, what it imports and what the workflow runs.
         ("verif/cocotb_tests/test_cpu.py", "import helper, json\n"),
@@ -384,11 +385,12 @@ def test_only_allowlist_readers_see_edits(repository: Path, name: str) -> None:
     assert key(repository) != reader
 
 
-def test_allowlist_migration(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Even a checkout with neither list starts with empty caches."""
+@pytest.mark.parametrize("schema", [3, 4])
+def test_simulation_key_migration(monkeypatch: pytest.MonkeyPatch, schema: int) -> None:
+    """Old pass and evidence keys must differ even with the same file set."""
     key = reuse.files_key("values", {})
     prefixes = [reuse.prefix("k", kind) for kind in ("pass", "evidence")]
-    monkeypatch.setattr(reuse, "SCHEMA", 3)
+    monkeypatch.setattr(reuse, "SCHEMA", schema)
     assert reuse.files_key("values", {}) != key
     for kind, prefix in zip(("pass", "evidence"), prefixes, strict=True):
         assert reuse.prefix("k", kind) != prefix
@@ -2255,6 +2257,19 @@ def test_actions_without_a_key(main: Path, cache: Cache) -> None:
     assert not unknown.start("bram/Unknown") and unknown.failed
 
 
+def test_hosted_builder_needs_models(
+    main: Path, cache: Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing batch on CI must stop the build before pruning the checkout."""
+    job = Job(main, cache, run=1)
+    monkeypatch.setattr(reuse, "ROOT", job.root)
+    monkeypatch.setenv("GITHUB_JOB", reuse.BUILDER)
+    monkeypatch.delenv("MODELS", raising=False)
+    with pytest.raises(reuse.ReuseKeyError, match="no model batch"):
+        reuse.main(["prune", "--plan", json.dumps(job.plan)])
+    assert (job.root / "verif/cocotb_tests/test_cpu.py").is_file()
+
+
 @pytest.mark.parametrize("kind", ["config", "native", "vlen", "standalone"])
 def test_builder_only_sees_its_inputs(main: Path, cache: Cache, kind: str) -> None:
     """Prune before cache lookup, keeping the suite for its own builds."""
@@ -2921,6 +2936,61 @@ def test_code_loads_in_the_reduced_checkout(
     for command in commands:
         result = run_in(tmp_path, *command)
         assert result.returncode == 0, result.stdout[-2000:] + result.stderr
+
+
+@pytest.mark.parametrize(
+    "suite,library,readers",
+    [
+        (
+            "test_vec_integer_exec",
+            "integer_reference",
+            ("integer_stream", "test_vec_engine_split", "test_vec_fixed_lane"),
+        ),
+        ("test_vec_vmu", "memory_ports", ("test_vec_head_mmu",)),
+    ],
+)
+def test_vector_helpers_do_not_load_another_suite(
+    push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]],
+    tmp_path: Path,
+    suite: str,
+    library: str,
+    readers: tuple[str, ...],
+) -> None:
+    """A helper edit affects every reader. A test edit affects its own rows."""
+    keys, jobs = push
+
+    def path(name: str) -> str:
+        return f"verif/cocotb_tests/vector/{name}.py"
+
+    owner = path(suite)
+    helper = path(library)
+    imports = {path(name) for name in readers}
+    shared = set()
+    owners = 0
+    for job in jobs:
+        view = keys.selected(job)[1]
+        files = view["files"]
+        direct = {reuse.bench_file(name) for name in view["benches"]}
+        used = imports.intersection(files)
+        assert (owner in files) == (owner in direct), job.name
+        assert (helper in files) == bool(owner in direct or used), job.name
+        if owner in direct:
+            owners += 1
+        elif used:
+            shared.update(used)
+        else:
+            continue
+        entry = keys.plan(job)
+        for source in {helper, owner}.intersection(files):
+            changed = {**files, source: "100644 " + reuse.blob(b"changed")}
+            assert reuse.files_key(entry["values"], changed) != entry["key"]
+    assert owners and shared == imports
+
+    keep(keys.checkout.closure(imports), tmp_path)
+    assert not (tmp_path / owner).exists()
+    command = f"from cocotb_tests.vector import {', '.join(readers)}"
+    result = run_in(tmp_path, sys.executable, "-c", command)
+    assert result.returncode == 0, result.stderr
 
 
 def test_builder_code_loads_in_the_reduced_checkout(

@@ -19,43 +19,11 @@ from typing import Any
 
 import cocotb
 from cocotb_tests.boundary import Bins
+from cocotb_tests.vector.memory_ports import edge, put
 from cocotb_tests.vector.memory_service import Command, Service
 from cocotb_tests.vector.vector_options import vector_option
 import pytest
 from cocotb.triggers import Timer
-
-
-async def edge(dut: Any) -> None:
-    """Advance one edge, leaving the clock low for input changes."""
-    dut.i_clk.value = 1
-    await Timer(1, unit="ns")
-    dut.i_clk.value = 0
-    await Timer(1, unit="ns")
-
-
-def put(dut: Any, **values: int) -> None:
-    """Write the named input ports."""
-    if values.get("rst") == 1:
-        for name in ("xr_grant", "vrf_read_grant"):
-            if name not in values and hasattr(dut, "i_" + name):
-                getattr(dut, "i_" + name).value = 1
-        for name in (
-            "run_sector",
-            "wb_hold",
-            "vmu_run_error",
-            "vmu_run_error_upper",
-            "stride2",
-            "cancel_run",
-            "prepare_enable",
-            "older_vec_store_busy",
-            "vcfg_commit_valid",
-            "vl_trim_pending",
-            "flush_en",
-        ):
-            if name not in values and hasattr(dut, "i_" + name):
-                getattr(dut, "i_" + name).value = 0
-    for name, value in values.items():
-        getattr(dut, "i_" + name).value = value
 
 
 @cocotb.test()

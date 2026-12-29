@@ -26,7 +26,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge
 
 from .test_vec_engine import signed
-from .test_vec_integer_exec import rounded
+from .integer_reference import rounded
 
 # vec_pkg::extra_op_e port encodings, in declaration order.
 OPS = "ADDU ADD SUBU SUB AADDU AADD ASUBU ASUB SSRL SSRA CLIPU CLIP SMUL ADC MADC SBC MSBC ZEXT SEXT".split()

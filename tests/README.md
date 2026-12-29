@@ -4505,8 +4505,8 @@ handler reads the successor PC, `vl=10` and `vstart=0`, and all 16 destination
 words retain the expected values, including the entire failed sector.
 Job D runs this bench with a 326-second allowance and a 6.5 GB reservation.
 A clean local toggle coverage run of the masked load with four compile jobs took 646.75 seconds
-and peaked at 8.34 GB. Job E runs `nic_pause_gmii`, D also runs
-`coherence_home_progress_full` and E runs `vec_integer_exec_v256`.
+and peaked at 8.34 GB. Job E runs `nic_pause_gmii`, G runs
+`coherence_home_progress_full` and B runs `vec_integer_exec_v256`.
 
 `./scripts/frost.py cocotb cpu_top_operand_timing` runs a
 [straight-line program](../verif/cocotb_tests/integration/test_operand_timing.py)
@@ -5535,6 +5535,13 @@ runs separately with `./scripts/frost.py formal --target fp_pipe_lzc`.
 The direct `vcompress.vm` cases exercise two complete register writes with
 the destination sharing the mask source or data source, and with v0 as the
 destination. They check both write addresses, byte masks and every register.
+
+The fixed lane, split engine, integer stream and integer execution benches
+share [the integer reference](../verif/cocotb_tests/vector/integer_reference.py).
+The vector memory unit and head translation benches share
+[clock and input helpers](../verif/cocotb_tests/vector/memory_ports.py).
+Changes to these helpers invalidate the simulation passes of all their
+readers. Editing a test case in one suite affects only jobs that use it.
 
 The `vec_integer_exec_v*` engine benches compare completion times for the
 base-vector and Zvbb forms covered by Zvkt with opposite vector, mask and scalar
@@ -9760,13 +9767,15 @@ for them. These files stay:
   `Path("fpga/debug") / "openocd_sim.cfg"`), and those that these
   files import or name in turn;
 - `tests/cocotb_clock_allowlist.txt` and `tests/combinational_reset_allowlist.txt`
-  only when selected code names them, including by basename. The fast Python
-  checks read both in the full checkout;
-- the generated-vector suite and its operand helper for `test-rvv` and the
-  corresponding `vlen` simulator builds. The shared builder's declaration of
-  these paths does not select them for other models. A separate import or
-  literal reference selects the files. The builder refuses a planned batch that
-  mixes generated-vector models with other models;
+  only when selected Python modules, Makefiles, workflow steps or actions
+  name them, including by basename. The fast Python checks read both in
+  the full checkout;
+- `tests/test_riscv_vector_tests.py` and `tests/rvv_sum_operands.py` for
+  `test-rvv` and the corresponding `vlen` simulator builds. Other models
+  keep these files only when a separate import or literal names them.
+  Before pruning a planned checkout, the `build-sim-models` job requires
+  its batch in `MODELS` and refuses a mix of generated-vector and other
+  models;
 - all non-Markdown files of a directory in `OTHER_TREES`, expanded in `files()`
   after `closure()` if one of those selected Python files is in it. `fpga/` is
   listed by immediate subdirectory (`fpga/build/`, `fpga/common/`,
