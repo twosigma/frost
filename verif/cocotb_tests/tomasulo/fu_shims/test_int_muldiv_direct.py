@@ -534,6 +534,71 @@ async def test_direct_flush_every_position_and_wrap(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_replace_middle_product_after_partial_flush(dut: Any) -> None:
+    """Retry two short operations around a squashed reservation across tag wrap."""
+    iface = await setup(dut)
+    iface.drive_mul_accepted()
+    # Three high products reserve cycles 6, 7 and 8. The middle one
+    # issued out of order and lies beyond the branch at tag 31.
+    first, second = ("MULW" if SHORT_WORD_OPS else "CLMULH"), "CLMULR"
+    if MUL_LATENCIES[first] < MUL_LATENCIES[second]:
+        first, second = second, first
+    cut = 6 - MUL_LATENCIES[first]
+    retry = cut + 1
+    next_try = max(retry + 1, 7 - MUL_LATENCIES[second])
+    last = 9 - MUL_LATENCIES[second]
+    assert 3 <= cut < retry < next_try < last
+    launches = {
+        0: (27, "MULH"),
+        1: (0, "MULHU"),
+        2: (28, "MULHSU"),
+        retry: (29, first),
+        last: (30, second),
+    }
+    results: dict[int, tuple[int, int, bool]] = {}
+    for cycle in range(12):
+        result = iface.read_mul_fu_complete()
+        assert result["valid"] == (6 <= cycle <= 9), (cycle, result)
+        if result["valid"]:
+            assert (
+                result["tag"],
+                result["value"],
+                bool(dut.o_mul_is_cl.value),
+            ) == results.pop(cycle), cycle
+
+        iface.clear_partial_flush()
+        iface.clear_issue()
+        if cycle == cut:
+            iface.drive_partial_flush(31, 27)
+        # First stall behind tag 27, then replace tag 0. The next
+        # operation must wait for the remaining live reservations.
+        attempt = launches.get(cycle)
+        if cycle == cut:
+            attempt = launches[retry]
+        elif next_try <= cycle < last:
+            attempt = launches[last]
+        if attempt is not None:
+            tag, name = attempt
+            a = 0x8000_0000_8123_4567 ^ tag
+            b = 0xCDEF_0123_FFFF_FFFD
+            args = (tag, _op(name), a, b)
+            iface.drive_issue(False, *args)
+            await Timer(1, unit="ns")
+            assert iface.read_busy() == (cycle not in launches), (cycle, tag, name)
+            if cycle in launches:
+                iface.drive_issue(True, *args)
+                if tag != 0:
+                    due = cycle + MUL_LATENCIES[name]
+                    value = getattr(alu_model, name.lower())(a, b)
+                    results[due] = (tag, value, name.startswith("CLMUL"))
+        if cycle + 1 in results:
+            await Timer(1, unit="ps")
+            assert int(dut.o_mul_next_tag.value) == results[cycle + 1][0], cycle
+        await iface.step()
+    assert not results
+
+
+@cocotb.test()
 async def test_direct_reset_and_divide_replay(dut: Any) -> None:
     """Reset six live products with the divider iterating or holding a result."""
     iface = await setup(dut)
