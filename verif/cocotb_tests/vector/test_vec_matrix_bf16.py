@@ -26,7 +26,8 @@ bf16_two_sum_rational, bf16_gemm} across:
   - No early exit after NaN (later 0*inf still raises NV).
   - Exact flag-free execution and VL = 0 (o_flags_valid stays 0).
   - Tail column sNaN / 0*inf isolation (tail undisturbed, zero flags).
-  - Step-order sensitivity across LMUL 1, 2, 4, 8 and N = 0..M at VLEN 128/256.
+  - LMUL 1, 2, 4, 8 and N = 0..M at VLEN 128/256/512, including ordered
+    cancellation and rounding-mode capture for multi-register products.
   - Dual-enabled (INT_EN=1, BF16_EN=1) back-to-back integer and BF16 matrix ops.
 """
 
@@ -294,6 +295,8 @@ async def run_bf16_exec_case(
     dut.i_frm.value = frm
     await FallingEdge(dut.i_clk)
     dut.i_valid.value = 0
+    # The queue may present another entry while this product drains.
+    dut.i_frm.value = RUP if frm == RNE else RNE
 
     want_cycles = expected_bf16_cycles(lmul, n_cols)
     cycles = 1
@@ -372,6 +375,45 @@ async def bf16_matrix_exec_sweep(dut: Any) -> None:
 
     rng = random.Random(20261226 + vlen)
     checked = 0
+
+    # Zvvm requires the result of increasing-register LMUL=1 steps. The
+    # penultimate pair adds +/-1 to +/-2**24, exactly halfway to the next
+    # FP32 number away from zero. The last pair cancels the original C.
+    # Reversing those steps gives +/-1 and loses NX. Alternate signs across
+    # rows and put signaling NaNs in the unused B and C columns.
+    for lmul_code in (1, 2, 3):
+        lmul = 1 << lmul_code
+        regs = [0] * 32
+        signs = [(row & 1) << 15 for row in range(m_rows)]
+        regs[lmul - 2] = pack_words([s | 0x3F80 for s in signs])
+        regs[lmul - 1] = pack_words([s ^ 0xCB80 for s in signs])
+        for step in range(lmul):
+            regs[8 + step] = pack_words([0x3F80] + [0x7F81] * (m_rows - 1))
+        regs[16] = pack_words([(s << 16) | 0x4B800000 for s in signs])
+        for col in range(1, m_rows):
+            regs[16 + col] = pack_words([0x7F800001] * m_rows)
+        for frm in (RNE, RTZ, RDN, RUP, RMM):
+            label = f"ordered_cancel_m{lmul}_frm{frm}"
+            fl = await run_bf16_exec_case(
+                dut,
+                memory,
+                writes,
+                vlen=vlen,
+                lmul_code=lmul_code,
+                n_cols=1,
+                frm=frm,
+                vd=16,
+                vs1=0,
+                vs2=8,
+                regs=regs,
+                label=label,
+            )
+            zero = 0x80000000 if frm == RDN else 0
+            pos = 0x40000000 if frm in (RUP, RMM) else zero
+            neg = 0xC0000000 if frm in (RDN, RMM) else zero
+            assert memory[16] == pack_words([pos, neg] * (m_rows // 2)), label
+            assert fl == NX, label
+            checked += 1
 
     # 1. Single-step RTO vs chained FMA divergence counterexample (0x4285a039 under RNE)
     #    across all 5 rounding modes.
