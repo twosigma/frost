@@ -5,7 +5,8 @@ f071_local_cover cover
 [options]
 # The replay sequence fits within the local ROB bound. Depth 12 limits
 # runtime but does not reach a full buffer with pointer wraparound.
-# The longer cover includes the stalled-link histories in both bus orders.
+# Keep the nonbranch pair in both orders. Also observe a held JALR
+# retire with the link on each bus in turn.
 bmc: mode bmc
 bmc: depth 12
 bmc: aigsmt boolector
@@ -23,15 +24,17 @@ read -formal -sv sdp_dist_ram.sv
 read -formal -sv mwp_dist_ram.sv
 read -formal -sv mwp_dist_ram_ohread.sv
 read -formal -sv rob_serializer.sv sfence_operand_store.sv
-read -formal -sv -D ROB_REPLAY_HISTORY reorder_buffer.sv
+bmc: read -formal -sv -D ROB_REPLAY_HISTORY reorder_buffer.sv
+cover: read -formal -sv -D ROB_REPLAY_HISTORY -D ROB_REPLAY_LINK_COVER reorder_buffer.sv
 hierarchy -top reorder_buffer
 script free_undefined.ys
 prep -top reorder_buffer
 select -assert-count 48 t:$check r:FLAVOR=assert %i
-select -assert-count 17 t:$check r:FLAVOR=cover %i
+bmc: select -assert-count 17 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 19 t:$check r:FLAVOR=cover %i
 
 cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_f71_* %d
-cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
 
 # reorder_buffer:bmc checks the underlying 45 assertions at depth 12.
 # Keep the replay checks and every source assumption. Flatten the RAM

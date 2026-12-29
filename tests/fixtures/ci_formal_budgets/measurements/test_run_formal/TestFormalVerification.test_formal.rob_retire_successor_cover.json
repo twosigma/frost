@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_retire_successor_cover]": {
-    "seconds": 49.88,
-    "source": "ci-46807564232",
+    "seconds": 98,
+    "source": "local-formal-history-owner",
     "memory_peak_bytes": 881854055,
     "memory_source": "ci-50453837634"
   }

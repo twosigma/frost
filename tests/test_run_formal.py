@@ -2101,7 +2101,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rob_replay_history.sby",
         "Check the replay cause and clean tag reuse, with separate witnesses "
-        "for stalled link delivery in both CDB orders",
+        "for nonbranch completions and a held JALR link on each CDB lane",
         tasks=("f071_local_bmc", "f071_local_cover"),
     ),
     FormalTarget(
@@ -7518,7 +7518,7 @@ SBY_TASKS = [
     ),
     (
         "f071_local_cover",
-        "ROB replay, stalled link delivery and reallocation with both CDB permutations",
+        "ROB replay, tag reuse, both nonbranch CDB orders and a held JALR link on either lane",
     ),
     ("onehot_bmc", "Memory one-hot index candidate checks"),
     ("onehot_prove", "Memory one-hot index candidate induction"),

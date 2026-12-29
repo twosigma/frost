@@ -4287,6 +4287,37 @@ always @(posedge i_clk)
                            i_cdb_write_2.tag == $past(tail_idx, 2));
   end
 
+`ifdef ROB_REPLAY_LINK_COVER
+// A completed JALR x1,0(x2) waits at the head. On release, a live
+// second writer competes for the two lanes. Match the actual link
+// broadcast to the same head and to the value accepted at retirement.
+wire f71_held_link = f71_run && head_valid && head_is_branch && head_is_jalr &&
+    !head_is_compressed && head_insn_bits == 32'h0001_00e7 && head_dest_valid &&
+    !head_dest_rf && head_dest_reg == 1 && rob_done[head_idx] && !head_exception &&
+    i_result_held[head_idx] && !head_ready && !o_commit_comb.valid &&
+    !(i_cdb_write.valid && i_cdb_write.tag == head_idx) &&
+    !(i_cdb_write_2.valid && i_cdb_write_2.tag == head_idx);
+always @(posedge i_clk) begin
+  if (f71_valid[0] && $past(
+          f71_held_link
+      ) && f71_run && head_idx == $past(
+          head_idx
+      ) && !i_result_held[head_idx] && o_commit_comb.valid && o_commit_comb.tag == head_idx &&
+          o_commit_comb.dest_valid && !o_commit_comb.dest_rf && o_commit_comb.dest_reg == 1 &&
+          o_commit_comb.value == $past(
+          head_pc
+      ) + XLEN'(4) && cdb_state_wr_en && cdb_state_wr_en_2 && !i_cdb_write.exception &&
+          !i_cdb_write_2.exception && i_cdb_write.tag != i_cdb_write_2.tag) begin
+    c_f71_link_first :
+    cover (i_cdb_write.tag == head_idx && i_cdb_write.value == o_commit_comb.value &&
+           !rob_done[i_cdb_write_2.tag]);
+    c_f71_link_second :
+    cover (i_cdb_write_2.tag == head_idx && i_cdb_write_2.value == o_commit_comb.value &&
+           !rob_done[i_cdb_write.tag]);
+  end
+end
+`endif
+
 logic [2:0] f71_prefix;
 logic [3:0] f71_hist;
 wire f71_no_bus = !i_cdb_write.valid && !i_cdb_write_2.valid;
@@ -4724,7 +4755,8 @@ end
       f_rs_pair_barrier_q <= 1'b0;
       f_rs_pair_flushed_q <= 1'b0;
     end else begin
-      if (f_rs_broken_q && head_valid && head_exception && i_flush_all)
+      if (f_rs_broken_q && !f_rs_pair_barrier_q && head_valid && head_exception &&
+          (head_idx == f_rs_barrier_tag_q) && i_flush_all)
         f_rs_barrier_flushed_q <= 1'b1;
       if (i_flush_en) f_rs_recovered_q <= 1'b1;
       if (head_valid && head_exception && i_flush_all) f_rs_trapped_q <= 1'b1;
@@ -4744,7 +4776,8 @@ end
       cover (o_commit_comb.valid && f_rs_expect_q && f_rs_recovered_q);
       p_retire_successor_cover_trap :
       cover (o_commit_comb.valid && f_rs_expect_q && f_rs_trapped_q);
-      p_retire_successor_cover_barrier : cover (o_commit_comb.valid && f_rs_barrier_flushed_q);
+      p_retire_successor_cover_barrier :
+      cover (o_commit_comb.valid && f_rs_expect_q && f_rs_barrier_flushed_q);
       p_retire_successor_cover_slot2_barrier :
       cover (o_commit_comb.valid && f_rs_expect_q && f_rs_pair_flushed_q);
     end
