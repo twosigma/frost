@@ -232,7 +232,7 @@ functional tests.
 | VRGATHER.{VV,VX,VI}, VRGATHEREI16.VV | `int*`; index operands are public controls |
 | VSLL, VSRL, VSRA in .VV/.VX/.VI forms; VNSRL/VNSRA in .WV/.WX/.WI forms | `zvkt_lane`, `zvkt_group` |
 | VSLIDEUP/DOWN.{VX,VI}, VSLIDE1UP/DOWN.VX | `int*`; only the variable slide amount is public |
-| VFSLIDE1UP/DOWN.VF | FP station, `fp_shim` fast result, CDB and ROB controls (scheduling check), then `zvkt_exec:slide*` (executor). Scalar FP bits including NaNs remain free. The integration test exercises the connection from commit to the vector unit. |
+| VFSLIDE1UP/DOWN.VF | FP station, `fp_shim` fast result, CDB and ROB controls (scheduling check), then `zvkt_exec:slide*` (executor). Scalar FP bits including NaNs remain free. The core wiring check follows all 64 bits from commit to the vector unit. |
 | VAESDF/DM/EF/EM.{VV,VS}, VAESZ.VS, VAESKF1/2.VI; VSHA2MS.VV, VSHA2CH/CL.VV at SEW32/64; VGHSH.VV, VGMUL.VV | `crypto*`, including real AES, SHA-2 and GHASH groups |
 
 Vector SM3/SM4 are not implemented. Storage, divide/remainder, saturating and
@@ -405,9 +405,10 @@ these witnesses.
 ## Shared scheduling logic
 
 [`test_operand_scheduling.py`](../tests/test_operand_scheduling.py) checks
-the connections around the paired units. It elaborates both production
-schedulers with Slang and Yosys at VLEN 128, 256 and 512 and maps their
-RAMs to registers. Each observed control bit has a cone of possible
+the connections around the paired units. Slang and Yosys elaborate the
+production scheduling paths at VLEN 128, 256 and 512. The standalone
+scalar register files are common to all widths. These checks map RAMs
+to registers. Each observed control bit has a cone of possible
 drivers. The check walks back through every data choice and select,
 including register inputs, enables and resets, until it reaches a fixed
 point. It preserves bit positions through storage and multiplexers. For
@@ -424,7 +425,16 @@ vector queue, from crypto results to the VRF and from a VRF read to scalar
 completion. These checks establish connectivity. Separate covers exercise
 the handshakes.
 
-* The scalar model elaborates `tomasulo_wrapper` with split dispatch,
+* The dispatch check lets all integer and FP lookup values and raw
+  integer reads differ. It checks **every** output on both slots except
+  the operand words in the station packets. This includes allocation,
+  rename requests, pair blocking, stalls, tags and operand readiness.
+* The scalar register-file check keeps both write ports, the reads for
+  both dispatch slots and the extra read per file. It traces selection
+  of same-cycle writes, addresses, physical bank enables and all 32
+  last-writer entries in each of the twelve read copies. Write data,
+  bank outputs and register values are private.
+* The scalar scheduler elaborates `tomasulo_wrapper` with split dispatch,
   repair, back-to-back wakeups, early product injection and vector support.
   It marks dispatch operands and immediates, repair values, issue data,
   result words and broadcasts. It checks both integer issue slots and the
@@ -447,6 +457,14 @@ the handshakes.
   retirement and a result back to dispatch repair. The store-conditional
   success bit controls store retirement. Its registered indication is
   a public input at `commit_q_sc_failed`.
+* The core check elaborates `cpu_ooo` with real dispatch, commit actions
+  and scalar register files. It checks the scheduler's allocation, hold,
+  readiness, bypass and source-address inputs and the vector unit's
+  allocation, configuration, head safety, flush, commit and grant
+  controls **at the instance pins**. It checks the wiring of both slots'
+  eight station packets, register values and rename lookups, all 64
+  bits from the first registered commit to `vec_unit.i_commit_value`,
+  and the complete vector-to-scalar response to completion port 6.
 * The vector model elaborates `vec_unit` and `vec_engine` at VLEN 128,
   256 and 512. Scalar queue values, VRF responses, executor write data
   and the off-head result are private. Observations include admission,
@@ -457,16 +475,18 @@ the handshakes.
 
 ### Limits
 
-The two checks have explicit boundaries. The structural check takes the
+The structural checks have explicit boundaries. Each takes the
 control outputs of the listed peer modules as equal inputs. These include
 load and store queues, translation, vector configuration, divider and
 unrelated FP arithmetic units (`fp_engine`, `fp_div_unit`, `fp_fma_pipe`)
 in the scalar model and the auxiliary vector executors, VRF and
 memory peers in the vector model. The paired proofs above justify the
-stated handshake equalities for their instruction subsets. Dispatch
-controls are inputs. The two netlists stop at the wrapper boundaries,
-so their composition through the rest of the core, including the wiring
-between commit and vector issue, is exercised in simulation. Register
+stated handshake equalities for their instruction subsets. The core
+check treats the two schedulers as peers. It makes commit values, issue
+operands, lookup and register data, broadcasts and the vector-to-scalar
+response value private. It assumes equal control from decode, recovery,
+branch, CSR, trap and memory peers. The lists of peers and the observed
+pins in the test define the scope of each check. Register
 selectors from the auxiliary units are inputs to the arbitration check.
 The executor proofs justify equal selectors for the cases above. They
 exclude uninitialized rows before the first acceptance and disabled
@@ -490,6 +510,10 @@ Gating `fast_direct_push` with `fast_result[0]` tests the FP handoff.
 For rename and retirement, gate the first source's renamed bit with a
 register-file bit, the ROB's raw commit with a head value bit, or the
 second registered commit strobe with an incoming result bit.
+In dispatch and the scalar register files, gate dispatch valid with a raw
+integer operand or a bank write or bypass hit with the incoming word.
+In the core, gate vector allocation with a commit value bit, or invert
+one bit on the scalar path into the vector unit.
 For the paired checks, gating a lane's valid strobe with an operand bit
 in both copies must break the equality. A bounded failure from reset
 demonstrates reachability. An induction failure alone may start in an
