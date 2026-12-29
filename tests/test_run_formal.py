@@ -3823,7 +3823,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "line_arbiter_grant.sby",
-        "Two- and three-port line arbitration matches bounded-starvation priority",
+        "Line arbitration checks packet routing, competing grants and service at the bound",
         tasks=("bmc", "bmc_xilinx", "bmc_2port", "bmc_xilinx_2port"),
     ),
     FormalTarget(
