@@ -25,8 +25,10 @@ whole instruction. Restarted streams and other operations use a separate read
 and capture sequence at register boundaries.
 
 `FROST_VEC_FP_ROLLING` defaults to `1` on 256-bit and 512-bit vector cores.
-Set it to `0` to disable read-ahead. The cocotb runner and synthesis build accept only an
-explicit `0` or `1` when set. Leave the option unset to use the default. The
+Set it to `0` to disable the general read-ahead path. On two-lane builds,
+`FROST_VECTOR_BF16_ROLLING` controls the dedicated BF16 reader. The cocotb
+runner and synthesis build accept only an explicit `0` or `1` for
+`FROST_VEC_FP_ROLLING`. Leave the option unset to use the default. The
 production path passes the option through the CPU, unit, split engine and
 executor. On cores without a vector unit or at VLEN 128, the
 default cleanly gates read-ahead off while an explicit `FROST_VEC_FP_ROLLING=1`
@@ -84,9 +86,11 @@ swap. Reduction feedback and boundary reads are unchanged.
 
 ## Forwarding between instructions
 
-The producer releases its snapshots on its final step. Its context keeps
-all register reservations and flags until ordered completion, which can
-coincide with the final actual VRF write.
+The producer releases its snapshots on its final step. With the sum unit
+enabled, it also releases its source-only reservations when operand
+production finishes. Its context keeps its destination reservations and
+flags until ordered completion, which can coincide with the final actual
+VRF write.
 The completion indication and nonzero flag publication remain registered.
 
 A dependent instruction may enter while a finished producer's results drain
@@ -112,8 +116,8 @@ The older producer has captured all source registers before dependent admission,
 so a younger write cannot destroy an unread older source. Every older beat has
 also reserved its return position. The existing calendar keeps younger returns
 and writes after those older reservations, including writes to the same register.
-Both contexts retain their complete register masks until ordered completion,
-so vector memory, integer work and scalar vector-register reads remain protected.
+Vector memory, integer work and scalar vector-register reads use the
+remaining context reservations.
 An owner may be reused on its final-write/completion edge; its flags are published
 from the old owner before the new owner starts accumulating flags.
 Allocation also requires the current operand producer to have released its
