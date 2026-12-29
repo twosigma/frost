@@ -3746,6 +3746,11 @@ byte lanes and preserved descriptor fields in both checksum layouts, including
 the status address and mask on failed attempts and their retries. The RX and TX
 rate checks verify six 1514-byte payloads and their completions at each memory
 latency before computing bytes per cycle.
+The RX bench interrupts both filtered frames and bad buffers with a MAC
+abort or a stop. It checks the outstanding write when a stop arrives during
+flush. A stream beyond the MAC frame limit checks that the standalone
+engine saturates the reported length. `nic_irq` checks expiry and rearming
+at the maximum delay with one clock per tick.
 The short-buffer cases start 1, 7 or 31 bytes before a page end. Capacities
 and lengths end one byte short, exactly there or one byte beyond. Zero is
 a bad descriptor and must generate no data request. The bench stalls each
@@ -3759,7 +3764,9 @@ domain restarts, wire-side PAUSE validation during congestion, and cancellation 
 counters against the descriptor status, interrupts and outgoing stream. It restarts
 open TX chains through TX_BASE and checks that a new frame transmits after a stalled
 segmented-chain abort transfers or TX-domain READY loss cancels it. It also checks
-external-MAC carrier.
+external-MAC carrier and the PAUSE low watermark limit. On loss of RX
+readiness it checks the aborted descriptor, IRQs and counters, reenables RX
+and verifies the following frame in the next slot.
 `nic_dma_front` checks tagged requests in both directions during 4,096-cycle
 streams. The port accepts requests every 3, 5, 7 or 11 cycles, or repeats a
 31-cycle schedule of eight ready pulses three cycles apart followed by a

@@ -182,6 +182,29 @@ async def test_count_threshold_with_deadline(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_maximum_delay(dut: Any) -> None:
+    """The longest timer interval raises once and can rearm after acknowledgement."""
+    await _setup(dut)
+    await _write(dut, TICK, 1)
+    await _write(dut, RX_ITR, 0xFFFF)
+    await _write(dut, MASK, BIT_RX)
+    await _pulse(dut, dut.i_rx_done)
+    # The counter reaches the deadline, then the status and IRQ register in turn.
+    await _cycles(dut, 0xFFFF)
+    assert _status(dut) == 0
+    await _cycles(dut, 1)
+    assert _status(dut) == BIT_RX and not int(dut.o_irq.value)
+    await _cycles(dut, 1)
+    assert int(dut.o_irq.value)
+    await _write(dut, STATUS, BIT_RX)
+    await _write(dut, RX_ITR, 1)
+    assert _status(dut) == 0 and not int(dut.o_irq.value)
+    await _pulse(dut, dut.i_rx_done)
+    await _cycles(dut, 2)
+    assert _status(dut) == BIT_RX
+
+
+@cocotb.test()
 async def test_timer_only_when_max_is_zero(dut: Any) -> None:
     """With max 0 the comparator is off: many completions still wait for the deadline."""
     await _setup(dut)
