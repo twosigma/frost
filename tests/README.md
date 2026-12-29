@@ -1053,6 +1053,7 @@ tops and 24 independent module roots, including the load queue and L1D.
 Formal views are extracted from top-level `formal/*.sby` files. Task tags, independent read
 commands and their `FORMAL`/`SYNTHESIS` defaults, persistent defines, include
 paths, and final-top parameter overrides are preserved and deduplicated.
+Tasks that stage the same files share the resolved path map.
 Secondary-module parameter rewrites, renames, cutpoints, and solver commands
 are outside this check. Child types deliberately deleted by a proof get
 typed interfaces from their actual module headers; other unknown modules

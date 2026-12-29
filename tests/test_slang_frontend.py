@@ -121,6 +121,7 @@ def test_formal_read_sets_preserve_task_defines_and_parameters(tmp_path: Path) -
         "delete t:child\nprep -top dut\n[files]\ndut.sv\n"
     )
     prove, cover = slang.formal_cases(tmp_path)
+    assert prove.staged_files is cover.staged_files
     assert prove.parameters == (("WIDTH", "72"),)
     assert prove.abstracts == ("child",)
     assert "-DSYNTHESIS" in prove.units[0].options
@@ -191,6 +192,8 @@ def _undeclared_top_parameters(cases: list[slang.SlangCase]) -> list[str]:
         # unit. Directives carry across its files until the next read set.
         for name in unit.sources:
             active = " ".join(_expand(name, files, defines, {}, []))
+            if top not in active:
+                continue
             # Expansion elides string contents, leaving those default values empty.
             active = re.sub(r"=(?=\s*[,)])", "=0", active)
             found.update(parsers._parse_sv_module_param_defaults(active, top))
@@ -209,9 +212,17 @@ def _undeclared_top_parameters(cases: list[slang.SlangCase]) -> list[str]:
     return errors
 
 
-def test_formal_top_overrides_are_declared() -> None:
+@pytest.fixture(scope="module")
+def _checkout_formal_cases() -> list[slang.SlangCase]:
+    """Extract a shared inventory for the checks that inspect formal read sets."""
+    return slang.formal_cases()
+
+
+def test_formal_top_overrides_are_declared(
+    _checkout_formal_cases: list[slang.SlangCase],
+) -> None:
     """read_slang may accept a top override whose name does not exist."""
-    errors = _undeclared_top_parameters(slang.formal_cases())
+    errors = _undeclared_top_parameters(_checkout_formal_cases)
     assert not errors, "\n".join(errors)
 
 
@@ -319,7 +330,9 @@ def _assert_negative_diagnostic(
     )
 
 
-def test_formal_fetch_sideband_store_stages_reference_header(tmp_path: Path) -> None:
+def test_formal_fetch_sideband_store_stages_reference_header(
+    tmp_path: Path, _checkout_formal_cases: list[slang.SlangCase]
+) -> None:
     """fetch_sideband_store.sby stages fetch_store_reference/fetch_accepted.svh, not formal/fetch_accepted.svh."""
     ref_header = (
         slang.ROOT / "formal/fetch_store_reference/fetch_accepted.svh"
@@ -335,7 +348,7 @@ def test_formal_fetch_sideband_store_stages_reference_header(tmp_path: Path) -> 
 
     sideband_cases = [
         case
-        for case in slang.formal_cases(slang.ROOT)
+        for case in _checkout_formal_cases
         if case.name.startswith("formal/fetch_sideband_store/")
     ]
     assert sideband_cases

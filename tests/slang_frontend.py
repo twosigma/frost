@@ -40,6 +40,7 @@ import time
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import TypedDict
 
@@ -140,13 +141,13 @@ def stage_files(
         if not src.is_file():
             raise FileNotFoundError(f"staged source file does not exist: {src}")
         target = stage_dir / dest
-        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.parent not in seen_dirs:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            seen_dirs.add(target.parent)
+            include_dirs.append(target.parent)
         shutil.copyfile(src, target)
         staged_by_dest[dest] = target
         staged_by_source[src] = target
-        if target.parent not in seen_dirs:
-            seen_dirs.add(target.parent)
-            include_dirs.append(target.parent)
     return tuple("-I" + str(d) for d in include_dirs), staged_by_source, staged_by_dest
 
 
@@ -362,21 +363,27 @@ def formal_cases(
     interfaces as blackboxes. For focused audits, readers_of restricts the
     scan to SBY files staging at least one of the given source basenames.
     """
+    formal = root / "formal"
+
+    @cache
+    def input_paths(
+        files: tuple[tuple[str, str], ...],
+    ) -> tuple[tuple[str, Path], ...]:
+        return validate_staged_files([(dest, formal / path) for dest, path in files])
+
     cases: dict[tuple[object, ...], SlangCase] = {}
-    for sby in sorted((root / "formal").glob("*.sby")):
+    for sby in sorted(formal.glob("*.sby")):
         if readers_of is not None and readers_of.isdisjoint(
             re.findall(r"[\w.]+\.sv\b", sby.read_text())
         ):
             continue
         source = sby_config.source(sby)
+        projection = sby_config.store_completion_cone_helper(sby)
         for task in source.tasks:
             config = source.task(task)
             name = task or "default"
-            staged_files = validate_staged_files(
-                [(dest, sby.parent / path) for dest, path in config.files.items()]
-            )
+            staged_files = input_paths(tuple(config.files.items()))
             filemap = dict(staged_files)
-            projection = sby_config.store_completion_cone_helper(sby)
             source_projection = (
                 (projection, filemap["tomasulo_wrapper.sv"]) if projection else None
             )
