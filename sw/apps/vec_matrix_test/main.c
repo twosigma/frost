@@ -27,6 +27,10 @@
 #define VEC_VLEN 256
 #endif
 
+#ifndef MATRIX_TEST_SEED
+#define MATRIX_TEST_SEED 0x4729871ull
+#endif
+
 /* A standalone image exercises both units. A managed build specifies the
  * implemented subset by defining the corresponding macros to one. */
 #if !defined(FROST_VECTOR_ZVVM_INT) && !defined(FROST_VECTOR_ZVVM_BF16)
@@ -832,6 +836,15 @@ static uint32_t bits(int x)
     return f.u;
 }
 
+static int exact_int(uint32_t x)
+{
+    union {
+        float f;
+        uint32_t u;
+    } value = {.u = x};
+    return (int) value.f;
+}
+
 static int small(unsigned x)
 {
     return (int) (x % 11) - 5;
@@ -839,11 +852,14 @@ static int small(unsigned x)
 
 static void prepare(unsigned width, unsigned fmt, unsigned group)
 {
-    uint64_t seed = 0x4729871ul + 113 * fmt + 13 * group + width;
+    uint64_t seed = MATRIX_TEST_SEED + 113u * fmt + 13u * group + width;
+    if (!seed)
+        seed = 1;
     for (unsigned i = 0; i < WORDS; ++i) {
         uint32_t x = vt_rand(&seed);
         if (width == 0) {
-            x = i < 16 * M ? (bits(small(2 * i)) >> 16) | bits(small(2 * i + 1)) : bits(small(i));
+            uint32_t low = bits(small(x & 0xffffu));
+            x = i < 16 * M ? (low >> 16) | bits(small(x >> 16)) : low;
         }
         image[i] = x;
     }
@@ -856,12 +872,14 @@ static void prepare(unsigned width, unsigned fmt, unsigned group)
         for (unsigned i = 0; i < M; ++i) {
             unsigned c = j * M + i;
             uint32_t sum = image[16 * M + c];
-            int exact = small(16 * M + c);
+            int exact = width ? 0 : exact_int(sum);
             for (unsigned k = 0; k < group; ++k) {
                 unsigned a = k * M + i;
                 unsigned b = (8 + k) * M + j;
                 if (width == 0) {
-                    exact += small(2 * a) * small(2 * b) + small(2 * a + 1) * small(2 * b + 1);
+                    uint32_t left = image[a], right = image[b];
+                    exact += exact_int(left << 16) * exact_int(right << 16) +
+                             exact_int(left & 0xffff0000u) * exact_int(right & 0xffff0000u);
                 } else {
                     uint32_t mask = (1u << width) - 1;
                     uint32_t sa = fmt & 1 ? 0 : 1u << (width - 1);
@@ -898,13 +916,8 @@ static void check_irq_context_clobber(void)
         for (unsigned i = 0; i < M; ++i) {
             unsigned c = j * M + i;
 #if FROST_VECTOR_ZVVM_BF16
-            int base_v = small(16 * M + c);
-            int delta = 0;
-            for (unsigned k = 0; k < 2; ++k) {
-                unsigned a = k * M + i;
-                unsigned b = (8 + k) * M + j;
-                delta += small(2 * a) * small(2 * b) + small(2 * a + 1) * small(2 * b + 1);
-            }
+            int base_v = exact_int(image[16 * M + c]);
+            int delta = exact_int(expected[c]) - base_v;
             seq_want[16 * M + c] = bits(base_v + (int) CLOBBER_REPS * delta);
 #else
             uint32_t delta = expected[c] - image[16 * M + c];
@@ -1080,6 +1093,9 @@ int main(void)
     VT_EQ(vt_vlenb(), VEC_VLEN / 8, "configured VLEN");
     if (vt_failures)
         return vt_finish("vec_matrix_test");
+    vt_puts("matrix seed ");
+    vt_dec(MATRIX_TEST_SEED);
+    vt_puts("\r\n");
     vt_trap_install();
     VT_CSR_WRITE(mtvec, (unsigned long) timer_entry);
     MTIMECMP_HI = ~0u;
