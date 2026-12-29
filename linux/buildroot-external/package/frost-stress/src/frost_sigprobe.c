@@ -26,8 +26,8 @@
  * In v1 and v3-v5 the child can exit while the parent is still inside musl's
  * post-fork signal unblock, before any user-mode store to the parent's
  * copy-on-write-protected stack, so the kernel's write of the signal frame is
- * the first write and faults in S-mode. v7-v10 isolate that kernel-mode first
- * write.
+ * the first write and faults in S-mode. v9 isolates that kernel-mode first
+ * write on an alternate signal stack.
  *
  * Variants (busybox's shell installs handlers with sa_flags = 0 and a full
  * sa_mask, no SA_RESTART):
@@ -40,7 +40,8 @@
  *   v6  v2 repeated five times (five child exits, five signal returns)
  *   v7  v1 with SIGCHLD blocked across the fork; the parent touches its
  *       stack (user-mode copy-on-write fault) before unblocking
- *   v8  v7, but the parent touches its heap instead of its stack
+ *   v8  v7, except variant 8 deliberately writes a heap word. Compiler and
+ *       library code can also write to the stack before SIGCHLD is unblocked.
  *   v9  no fork: SIGALRM delivered onto a fresh, never-written alternate
  *       signal stack (the frame write is a kernel-mode first touch)
  *   v10 v9 with the alternate stack touched first
@@ -137,6 +138,14 @@ static int blocked_fork_round(int touch_stack)
     sigaddset(&chld, SIGCHLD);
     if (install(SIGCHLD, 0, 1) != 0)
         return 20;
+    if (!touch_stack) {
+        if (heap == NULL) {
+            heap = malloc(64);
+            if (heap == NULL)
+                return 26;
+        }
+        *heap = 0;
+    }
     if (sigprocmask(SIG_BLOCK, &chld, NULL) != 0)
         return 23;
     g_got = 0;
@@ -148,8 +157,8 @@ static int blocked_fork_round(int touch_stack)
     if (touch_stack) {
         stack_word = 1; /* a user-mode store to the stack before the unblock */
     } else {
-        if (heap == NULL)
-            heap = malloc(64);
+        /* Variant 8 deliberately writes a heap word. Compiler and library code
+         * can also write to the stack before SIGCHLD is unblocked. */
         *heap = 1;
     }
     if (sigprocmask(SIG_UNBLOCK, &chld, NULL) != 0) { /* A pending SIGCHLD can run here. */
@@ -161,6 +170,8 @@ static int blocked_fork_round(int touch_stack)
     if (!g_got)
         return 13;
     if (touch_stack && stack_word != 1)
+        return 12;
+    if (!touch_stack && *heap != 1)
         return 12;
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 11;
 }

@@ -6967,3 +6967,53 @@ def test_frost_sigprobe_clears_flag_and_unblocks_sigalrm_before_setitimer(
         assert res.returncode == 0, res.stdout + res.stderr
         assert f"FROST_SIGPROBE v{variant} " in res.stdout
         assert ": ok\n" in res.stdout
+
+
+def test_frost_sigprobe_v8_checks_malloc_failure_and_heap_readback(
+    tmp_path: Path,
+) -> None:
+    """Variant v8 exits 26 on OOM (not SIGSEGV) and checks *heap == 1 after wait."""
+    binary = _compile_host_frost_sigprobe(tmp_path, name="sigprobe_v8")
+    preload_c = tmp_path / "fail_malloc.c"
+    preload_so = tmp_path / "fail_malloc.so"
+    preload_c.write_text(
+        "#include <stddef.h>\nvoid *malloc(size_t n) { (void) n; return NULL; }\n"
+    )
+    build = subprocess.run(
+        ["cc", "-O2", "-shared", "-fPIC", "-o", str(preload_so), str(preload_c)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert build.returncode == 0, build.stderr
+
+    env = {**os.environ, "LD_PRELOAD": str(preload_so)}
+    res = subprocess.run(
+        [str(binary), "8"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert res.returncode == 1
+    assert (
+        "FROST_SIGPROBE v8 sigchld-blocked-fork-heap-touched: exit 26\n" in res.stdout
+    )
+    assert "signal 11" not in res.stdout
+
+    def drop_heap_store(src: str) -> str:
+        target = "        *heap = 1;"
+        assert target in src
+        return src.replace(target, "        (void) heap;", 1)
+
+    no_store = _compile_host_frost_sigprobe(
+        tmp_path, mutate=drop_heap_store, name="sigprobe_v8_no_store"
+    )
+    res_store = subprocess.run(
+        [str(no_store), "8"], capture_output=True, text=True, timeout=10
+    )
+    assert res_store.returncode == 1
+    assert (
+        "FROST_SIGPROBE v8 sigchld-blocked-fork-heap-touched: exit 12\n"
+        in res_store.stdout
+    )
