@@ -16,4 +16,7 @@ SRC_C := ../../lib/src/uart.c main.c
 OPT_LEVEL := -O2
 UNROLL_LOOPS :=
 APP_TUNE_FLAGS := -fno-tree-vectorize -fno-tree-loop-distribute-patterns
+ifneq ($(strip $(FROST_MATRIX_TEST_SEED)),)
+APP_TUNE_FLAGS += -DMATRIX_TEST_SEED=$(FROST_MATRIX_TEST_SEED)ULL
+endif
 include ../../common/common.mk

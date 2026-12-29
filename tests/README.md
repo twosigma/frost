@@ -5287,6 +5287,9 @@ unchanged. Misaligned m2, m4 and m8 groups trap. A masked instruction that
 reads v0 as a source traps and an unmasked one succeeds. An empty body clears
 `vstart` without writing, a dot marks the vector state dirty and a set
 `vxsat` stays set.
+`FROST_DOT4_TEST_SEED` selects a 64-bit decimal or hexadecimal seed for the
+generated operands and masks at build time. The enabled program prints the
+seed at startup.
 At m1 and m4 the accumulator can alias either vector source or both.
 An unmasked write to v0 must succeed. A masked write must trap at the dot
 instruction and leave the entire destination group intact.
@@ -10296,9 +10299,12 @@ It uses the supported compute shape, e32 with λ = 1. The number of rows
 is VLEN/32. Each register group from LMUL 1 through 8 supplies full,
 partial and empty column counts. The scalar reference checks int4, int8
 and int16 with both signs of each operand, and BF16 products with exactly
-representable sums. Readback covers all 32 registers. An illegal nonzero `vstart` must trap at the multiply and preserve the
-data. FROST rejects the four unsupported opcodes and five reserved or
-unsupported `vm=0` encodings, which include microscaling forms. The test
+representable sums. `FROST_MATRIX_TEST_SEED` selects a 64-bit decimal or
+hexadecimal seed for the generated operands at build time. The program prints
+the seed at startup. Readback covers all 32 registers. An illegal nonzero
+`vstart` must trap at the multiply and preserve the data. FROST rejects the
+four unsupported opcodes and five reserved or unsupported `vm=0` encodings,
+which include microscaling forms. The test
 also requires FROST to report the instruction in `mtval` and trap BF16
 operations for reserved `frm` values, alongside `mstatus.VS`/`FS` Off,
 non-BF16 `altfmt`, `vd` misalignment and overlap, `vl % LMUL != 0`, and
