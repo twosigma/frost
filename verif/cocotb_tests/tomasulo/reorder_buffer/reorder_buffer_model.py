@@ -238,6 +238,7 @@ class Retirement:
 
     ready: bool
     state: SerialState
+    wfi_wake: bool = False
 
 
 class ReorderBufferModel:
@@ -268,6 +269,7 @@ class ReorderBufferModel:
 
         # Serializing state
         self.serial_state: SerialState = SerialState.IDLE
+        self.wfi_wake = False
 
         # External coordination (inputs to model)
         self.sq_committed_empty: bool = True
@@ -592,10 +594,15 @@ class ReorderBufferModel:
                 return Retirement(False, SerialState.CSR_TRANSLATION_DRAIN)
         elif state == SerialState.TRAP_WAIT:
             return Retirement(False, SerialState.IDLE if self.trap_taken else state)
+        elif state == SerialState.WFI_WAIT:
+            # Only a waiting head owns a wake. A pulse during a retirement
+            # hold stays with that instruction until it retires or is flushed.
+            wake = self.interrupt_pending or self.wfi_wake
+            if not (wake and permit):
+                return Retirement(False, state, wfi_wake=wake)
         elif not {
             SerialState.FENCE_I_SYNC: self.fence_i_sync_done and permit,
             SerialState.CSR_TRANSLATION_DRAIN: self.sq_committed_empty and permit,
-            SerialState.WFI_WAIT: self.interrupt_pending,
             SerialState.MRET_EXEC: self.mret_done,
         }[state]:
             return Retirement(False, state)
@@ -611,12 +618,14 @@ class ReorderBufferModel:
         if not decision.ready:
             raise RuntimeError("Cannot commit - check can_commit() first")
         self.serial_state = decision.state
+        self.wfi_wake = decision.wfi_wake
         return self._retire()
 
     def advance(self) -> ExpectedCommit | None:
         """Clock the serializer exactly once, including stalled edges."""
         decision = self.retirement()
         self.serial_state = decision.state
+        self.wfi_wake = decision.wfi_wake
         return self._retire() if decision.ready else None
 
     def _retire(self) -> ExpectedCommit:
@@ -727,6 +736,7 @@ class ReorderBufferModel:
 
         self.tail_ptr = self.head_ptr
         self.serial_state = SerialState.IDLE
+        self.wfi_wake = False
 
         self.total_flushes += 1
         return flushed
@@ -744,6 +754,7 @@ class ReorderBufferModel:
         self.head_ptr = 0
         self.tail_ptr = 0
         self.serial_state = SerialState.IDLE
+        self.wfi_wake = False
 
         self.sq_committed_empty = True
         self.fence_i_sync_done = True

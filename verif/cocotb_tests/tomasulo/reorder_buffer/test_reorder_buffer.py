@@ -1923,6 +1923,55 @@ async def test_wfi_stall(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_wfi_wake_belongs_to_waiting_head(dut: Any) -> None:
+    """A held wake survives until retirement, but cannot wake another WFI."""
+    b, m = await setup_test(dut)
+
+    async def edge(
+        *, hold: bool = False, irq: bool = False, retire: bool = False
+    ) -> None:
+        m.commit_hold = hold
+        m.interrupt_pending = irq
+        dut.i_commit_hold.value = int(hold)
+        b.set_interrupt_pending(irq)
+        await b.wait_rising()
+        packet = b.read_commit()
+        assert packet["valid"] == retire, packet
+        assert m.can_commit() == retire, (packet, m.serial_state)
+        expected = m.advance()
+        if retire:
+            assert expected is not None and expected.is_wfi
+            assert (packet["tag"], packet["pc"]) == (expected.tag, expected.pc)
+        else:
+            assert expected is None
+        await b.wait_falling()
+
+    for i, action in enumerate(("retire", "flush", "reuse")):
+        req = AllocationRequest(pc=0x1100 + 4 * i, is_wfi=True)
+        assert await drive_single_alloc(b, req) == m.allocate(req)
+        # A pulse before IDLE can enter WAIT grants no credit.
+        await edge(hold=True, irq=True)
+        await edge()
+        await edge()
+        if action == "reuse":
+            # The full flush recycled the tag. Only a fresh wake can retire it.
+            await edge(irq=True, retire=True)
+            break
+        await edge(hold=True, irq=True)
+        await edge(hold=True)
+        if action == "retire":
+            await edge(retire=True)
+        else:
+            b.drive_full_flush()
+            await b.step()
+            b.clear_full_flush()
+            assert m.flush_all() == 1
+            dut.i_commit_hold.value = 0
+            m.commit_hold = False
+    assert b.empty and m.empty
+
+
+@cocotb.test()
 async def test_fence_wait_sq(dut: Any) -> None:
     """FENCE stalls at the head until i_sq_committed_empty is high."""
     cocotb.log.info("=== Test: FENCE Wait SQ ===")
@@ -1959,51 +2008,44 @@ async def test_fence_wait_sq(dut: Any) -> None:
 
 @cocotb.test()
 async def test_csr_serialization(dut: Any) -> None:
-    """A CSR instruction executes at commit and waits for i_csr_done."""
-    cocotb.log.info("=== Test: CSR Serialization ===")
-
-    dut_if, model = await setup_test(dut)
-
-    await FallingEdge(dut_if.clock)
-    # Use implemented CSR mscratch (0x340). The default 0x000 would record
-    # an allocation fault and trap at the head without asserting csr_start.
+    """An ordinary CSR retries if a retirement hold blocks its done pulse."""
+    b, m = await setup_test(dut)
     req = AllocationRequest(
-        pc=0x1000, dest_reg=5, dest_valid=True, is_csr=True, csr_addr=0x340
+        pc=0x1000,
+        dest_reg=5,
+        dest_valid=True,
+        is_csr=True,
+        csr_addr=0x340,  # mscratch
+        csr_write_intent=True,
+        csr_op=1,
     )
-    dut_if.drive_alloc_request(req)
-    model.allocate(req)
-    await RisingEdge(dut_if.clock)
-    await FallingEdge(dut_if.clock)
-    dut_if.clear_alloc_request()
+    tag = await drive_single_alloc(b, req)
+    assert tag == m.allocate(req)
+    cdb = CDBWrite(tag=tag, value=0x12345678)
+    b.drive_cdb_write(cdb)
+    await b.step()
+    b.clear_cdb_write()
+    m.cdb_write(cdb)
 
-    cdb = CDBWrite(tag=0, value=0x12345678)
-    dut_if.drive_cdb_write(cdb)
-    model.cdb_write(cdb)
-    await RisingEdge(dut_if.clock)
-    await FallingEdge(dut_if.clock)
-    dut_if.clear_cdb_write()
-
-    await RisingEdge(dut_if.clock)
-    assert dut_if.csr_start, "Should signal CSR start"
-
-    await FallingEdge(dut_if.clock)
-    dut_if.set_csr_done(False)
-    model.csr_done = False
-
-    await ClockCycles(dut_if.clock, 3)
-    await RisingEdge(dut_if.clock)
-    assert not dut_if.empty, "CSR should stall waiting for done"
-
-    await FallingEdge(dut_if.clock)
-    dut_if.set_csr_done(True)
-    model.csr_done = True
-
-    await RisingEdge(dut_if.clock)
-    await RisingEdge(dut_if.clock)
-
-    assert dut_if.empty, "CSR should have committed"
-
-    cocotb.log.info("=== Test Passed ===")  # type: ignore[unreachable]
+    # Start, wait three clocks, then block just the first done pulse.
+    # Only the second attempt may put the write on the commit bus.
+    for cycle in range(8):
+        m.commit_hold = cycle == 4
+        m.csr_done = cycle in (4, 6)
+        dut.i_commit_hold.value = int(m.commit_hold)
+        b.set_csr_done(m.csr_done)
+        await b.wait_rising()
+        assert b.csr_start == (cycle in (0, 5)), cycle
+        packet = b.read_commit()
+        assert packet["valid"] == m.can_commit() == (cycle == 6), cycle
+        expected = m.advance()
+        if cycle == 6:
+            assert expected is not None
+            assert packet["is_csr"] and packet["tag"] == expected.tag == tag
+            assert packet["csr_addr"] == req.csr_addr
+            assert packet["value"] == expected.value == cdb.value
+        await b.wait_falling()
+    assert b.empty and m.empty and m.total_commits == 1
 
 
 @cocotb.test()
