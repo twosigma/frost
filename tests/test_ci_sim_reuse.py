@@ -332,6 +332,7 @@ def seen(root: Path) -> set[str]:
         ("sw/apps/hello/added.c", ""),
         ("sw/apps/shared/rules.mk", "all: hello\n"),  # named by hello's Makefile
         ("tests/Makefile", "all: cpu\n"),
+        ("tests/ci_sim_reuse.py", "VALUE = 1\n"),
         ("tests/ci_sim_models.py", "VALUE = 1\n"),  # builds the simulators
         ("tests/fixtures/added.json", "{}\n"),
         (".github/actions/sim-models/action.yml", "runs: {using: node}\n"),
@@ -360,6 +361,52 @@ def test_key_changes_with_each_input_file(
 
 
 @pytest.mark.parametrize(
+    "name", ["cocotb_clock_allowlist.txt", "combinational_reset_allowlist.txt"]
+)
+def test_only_allowlist_readers_see_edits(repository: Path, name: str) -> None:
+    """The host checks own these data files. An explicit reader needs the bytes."""
+    path = f"tests/{name}"
+    original = key(repository)
+    edit(repository, path, "entry 1\n")
+    assert key(repository) == original
+    assert path not in seen(repository)
+    edit(repository, path + ".bak", "other data\n")
+    assert key(repository) != original
+    edit(
+        repository,
+        "tests/helper.py",
+        "from pathlib import Path\n"
+        f"data = Path(__file__).with_name({name!r}).read_text()\n",
+    )
+    assert path in seen(repository)
+    reader = key(repository)
+    edit(repository, path, "entry 2\n")
+    assert key(repository) != reader
+
+
+def test_allowlist_migration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Even a checkout with neither list starts with empty caches."""
+    key = reuse.files_key("values", {})
+    prefixes = [reuse.prefix("k", kind) for kind in ("pass", "evidence")]
+    monkeypatch.setattr(reuse, "SCHEMA", 3)
+    assert reuse.files_key("values", {}) != key
+    for kind, prefix in zip(("pass", "evidence"), prefixes, strict=True):
+        assert reuse.prefix("k", kind) != prefix
+
+
+def test_shell_step_can_read_allowlist(repository: Path) -> None:
+    """A shell command can name the same file as a Python helper."""
+    path = "tests/cocotb_clock_allowlist.txt"
+    action = ".github/actions/sim-models/action.yml"
+    edit(repository, path, "entry 1\n")
+    edit(repository, action, f"runs: {{steps: [{{run: cat /workspace/{path}}}]}}\n")
+    assert path in seen(repository)
+    reader = key(repository)
+    edit(repository, path, "entry 2\n")
+    assert key(repository) != reader
+
+
+@pytest.mark.parametrize(
     "path",
     [
         "README.md",
@@ -372,6 +419,8 @@ def test_key_changes_with_each_input_file(
         "asic/orfs.py",
         "boards/x3/build.tcl",
         "sw/apps/other/main.c",
+        "tests/cocotb_clock_allowlist.txt",
+        "tests/combinational_reset_allowlist.txt",
         "tests/fixtures/ci_yosys_budgets.json",
         "tests/formal_define_inputs.json",
         ".github/actions/proofs/action.yml",
@@ -1752,6 +1801,7 @@ ORIGIN = {"run_url": "https://example.invalid", "commit": "1" * 40, "ref": "main
         lambda state: (state / "record.json").write_text("{}"),
         change_record(extra=1),
         change_record(schema=1),
+        change_record(schema=3),
         change_record(test="test-verilator/bram/Other"),
         change_record(key="0" * 64),
         change_record(entry="other"),
@@ -2542,6 +2592,9 @@ def test_keys_hold_all_shared_inputs(
     """All RTL, build files and submodule commits enter each key of a push."""
     keys, jobs = push
     entries = keys.checkout.entries
+    builder = keys.checkout.files(keys.view(reuse.BUILDER))
+    assert reuse.HOST_ALLOWLISTS <= entries.keys()
+    assert reuse.HOST_ALLOWLISTS.isdisjoint(builder)
     shared = {
         path
         for path, entry in entries.items()
@@ -2560,6 +2613,7 @@ def test_keys_hold_all_shared_inputs(
         tests, view = keys.selected(job)
         files = view["files"]
         assert shared <= files.keys(), job.name
+        assert reuse.HOST_ALLOWLISTS.isdisjoint(files), job.name
         if job.job == "test-rvv":
             assert set(CACHE_RVV_BUILD_FILES) <= files.keys(), job.name
         names = {*job.applications, *reuse.JOBS[job.job]}
@@ -3543,7 +3597,7 @@ def test_ambiguous_or_errored_github_responses_force_simulation(
         "schema": reuse.SCHEMA,
         "test": NAME,
         "key": "k",
-        "entry": "sim-pass-v3-k-1-1",
+        "entry": f"{reuse.prefix('k')}1-1",
         "attempt": 201,
         "origin": {
             "run_url": "https://example.invalid/1",
