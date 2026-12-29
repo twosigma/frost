@@ -152,7 +152,11 @@ def main():
             "--" + key.replace("_", "-"), default=argparse.SUPPRESS, **kwargs
         )
     parser.add_argument(
-        "--approved", help="independently approved SHA-256 of manifest.json"
+        "--approved",
+        help=(
+            "independently approved SHA-256 of receipts.json for bind, "
+            "or manifest.json for inventory and seal"
+        ),
     )
     parser.add_argument("--discovery", type=Path)
     parser.add_argument("--map", type=Path)

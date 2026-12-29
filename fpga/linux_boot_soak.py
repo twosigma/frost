@@ -184,7 +184,10 @@ def main() -> int:
     parser.add_argument(
         "--uart",
         default="",
-        help=f"UART device (default: per-board {DEFAULT_SERIALS})",
+        help=(
+            "UART device (default: /dev/ttyUSB3 on X3; on VCU118, the "
+            "CP2105 by-id path, preferring interface 1, or /dev/ttyUSB0)"
+        ),
     )
     args = parser.parse_args()
 
