@@ -16,10 +16,12 @@
 
 import json
 from pathlib import Path
+import struct
 import subprocess
 
 import pytest
 
+from sw.apps.vec_perf_bench.check_layout import _relocate_callbacks
 from vector_perf import (
     ADDED_BASELINE,
     ADDED_SLOWER,
@@ -41,6 +43,27 @@ from vector_perf import (
     read_baseline,
     read_exceptions,
 )
+
+
+def test_vector_callback_relocation() -> None:
+    """Only rewrite the vector argument at a real instruction boundary."""
+    # A compressed NOP puts the AUIPC at 0x1000. Moving the target from
+    # 0x800 to 0x1800 keeps the sign-extended low immediate at -2048.
+    nop = b"\x01\x00"
+    before = struct.pack("<II", 0x617, 0x80060613)
+    after = struct.pack("<II", 0x1617, 0x80060613)
+    targets = {0x800: 0x1800}
+    assert _relocate_callbacks(nop + before + nop, 0xFFE, targets) == nop + after + nop
+
+    # The same address in a1 is the scalar argument. An apparent AUIPC
+    # in the upper half of a 32-bit instruction is also ineligible.
+    scalar = struct.pack("<II", 0x597, 0x80058593)
+    for body in (nop + scalar, b"\x13\x00" + before):
+        with pytest.raises(ValueError, match="missing vector callback"):
+            _relocate_callbacks(body, 0xFFE, targets)
+    repeated = struct.pack("<II", 0xFFFFF617, 0x7F860613)
+    with pytest.raises(ValueError, match="duplicate vector callback"):
+        _relocate_callbacks(before + repeated, 0x1000, targets)
 
 
 def test_shared_serial_q4_accumulators() -> None:

@@ -22,10 +22,16 @@ trace. **D** marks values derived from the RTL state sequence and measurements.
 
 ## Where a copy spends its cycles
 
-`memcpy_m1_word_256` runs `memcpy_m1_rvv`: `vsetvli e8,m1`, `vle8.v v0`, two
+On the pinned baseline, `memcpy_m1_word_256` runs `memcpy_m1_rvv`. Its loop uses
+`vsetvli e8,m1`, `vle8.v v0`, two
 scalar adds, `vse8.v v0`, an add and a branch, for 16, 8 and 4 iterations at
 VLEN 128, 256 and 512. Every store reads the register the load before it
 writes, and every load writes the register the store before it reads.
+The current paired callback sets e8/m1 once and issues independent
+byte loads into separate registers before their stores. Each pass
+takes one group from each 64-byte block, keeping consecutive 16-byte
+loads in distinct sectors at VLEN 128. The separate `BENCH` probe
+still measures the original byte loop.
 
 On the baseline, `vec_vmu` accepts a retired span into its free context once
 the issue datapath is idle and a registered check finds no conflict. A store

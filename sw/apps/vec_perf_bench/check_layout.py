@@ -26,6 +26,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import struct
 import subprocess
 
 STRING_ENTRIES = {
@@ -55,7 +56,8 @@ FP_SYMBOLS = FP_ENTRIES | {
     "gemm_f32_tile4",
     "softmax_f32_group16_n64",
 }
-SHORT_ENTRIES = {"sum_v", "max_v", "set_v", "stride_v", "mac_i16_v"}
+BLOCK_ENTRIES = {"daxpy_v", "popcount_v", "layernorm_v", "copy_m1_v"}
+SHORT_ENTRIES = BLOCK_ENTRIES | {"sum_v", "max_v", "set_v", "stride_v", "mac_i16_v"}
 OVERRIDDEN_ENTRIES = STRING_ENTRIES | FP_ENTRIES | SHORT_ENTRIES
 MOVED_SYMBOLS = STRINGS | FP_SYMBOLS | SHORT_ENTRIES
 RETAINED_STRINGS = {name + "_layout" for name in OVERRIDDEN_ENTRIES}
@@ -71,8 +73,11 @@ UPDATED_KERNELS = {
     "dot_i32_vmacc",
     "dot_i32_rvv_vmacc",
     "dot_i32_rvv_vwmacc",
+    "dot_i32_rvv_vwmul",
     "dot_i64_vmacc",
     "dot_f16_fma",
+    "dot_f64_ord",
+    "dot_f64_fma",
 }
 RELOCATED_CALLERS = {
     "copy_v": "memcpy_rvv",
@@ -271,6 +276,38 @@ def check(reference: Path, candidate: Path) -> dict:
     }
 
 
+def _callback_address(pc: int, target: int) -> bytes:
+    """Encode AUIPC a2 and ADDI a2,a2 for bench_pair's vector argument."""
+    delta = target - pc
+    high = (delta + 0x800) & 0xFFFFF000
+    low = (delta & 0xFFF) << 20
+    return struct.pack("<II", high | 0x617, low | 0x60613)
+
+
+def _relocate_callbacks(body: bytes, address: int, targets: dict[int, int]) -> bytes:
+    """Change exactly one pointer per moved callback at instruction boundaries."""
+    relocated = bytearray(body)
+    remaining = targets.copy()
+    pos = 0
+    while pos < len(body):
+        if body[pos] & 3 != 3:
+            pos += 2
+            continue
+        if int.from_bytes(body[pos : pos + 2], "little") & 0xFFF == 0x617:
+            pc = address + pos
+            for old, new in targets.items():
+                if body[pos : pos + 8] == _callback_address(pc, old):
+                    if old not in remaining:
+                        raise ValueError("duplicate vector callback relocation")
+                    del remaining[old]
+                    relocated[pos : pos + 8] = _callback_address(pc, new)
+                    break
+        pos += 4
+    if remaining:
+        raise ValueError("missing vector callback relocation")
+    return bytes(relocated)
+
+
 def check_main_layout(reference: Path, candidate: Path) -> dict:
     """Preserve the admitted layout and instructions outside updated kernels."""
     old, new = symbols(reference), symbols(candidate)
@@ -279,6 +316,22 @@ def check_main_layout(reference: Path, candidate: Path) -> dict:
     failures = []
     unchanged = 0
     changed_kernels = []
+    targets: dict[int, int] = {}
+    start, _, size = new_sections[".text.vdot_acc2"]
+    for name in sorted(BLOCK_ENTRIES):
+        alias = name + "_layout"
+        if alias in old or name not in old or old[name] == new.get(name):
+            continue
+        # Original local text becomes a global alias at the same address.
+        [(address, length, kind)] = old[name]
+        if kind != "t" or new.get(alias) != [(address, length, "T")]:
+            failures.append(f"original callback slot changed: {name}")
+            continue
+        [(entry, count, binding)] = new[name]
+        if binding != "T" or not (start <= entry < entry + count <= start + size):
+            failures.append(f"invalid appended callback: {name}")
+            continue
+        targets[address] = entry
     for name in (".boot", ".rodata", ".data", ".sdata", ".text.vstr_early"):
         if name not in old_sections:
             continue
@@ -288,23 +341,27 @@ def check_main_layout(reference: Path, candidate: Path) -> dict:
         ):
             failures.append(f"original section contents changed: {name}")
     for name, values in old.items():
-        if values != new.get(name):
+        if values != new.get(name) and not (
+            name in BLOCK_ENTRIES and values[0][0] in targets
+        ):
             failures.append(f"original symbol moved or changed size: {name}")
             continue
         for address, length, kind in values:
             if kind.lower() not in {"t", "w"} or not length:
                 continue
-            identical = contents(before, old_sections, address, length) == contents(
-                after, new_sections, address, length
-            )
-            if identical:
+            original = contents(before, old_sections, address, length)
+            updated = contents(after, new_sections, address, length)
+            if name == "bench_workloads" and targets:
+                if _relocate_callbacks(original, address, targets) != updated:
+                    failures.append(
+                        "benchmark driver changed beyond callback addresses"
+                    )
+            elif original == updated:
                 unchanged += 1
             elif name in UPDATED_KERNELS:
                 changed_kernels.append(name)
             elif name == "main":
                 # Only the final crypto call may target the appended driver.
-                original = contents(before, old_sections, address, length)
-                updated = contents(after, new_sections, address, length)
                 target = new["__wrap_bench_crypto"][0][0]
                 previous = old["bench_crypto"][0][0]
                 valid = False
@@ -340,6 +397,7 @@ def check_main_layout(reference: Path, candidate: Path) -> dict:
         raise ValueError("\n".join(failures))
     return {
         "original_symbols": len(old),
+        "relocated_callback_arguments": len(targets),
         "unchanged_function_bodies": unchanged,
         "updated_kernels": sorted(changed_kernels),
         "string_section_address": hex(new_sections[".text.vstr_early"][0]),

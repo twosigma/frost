@@ -12,8 +12,10 @@
 //    See the License for the specific language governing permissions and
 //    limitations under the License.
 
-// Integer dot products at 8, 16, 32 and 64 bits for any VLEN, each strip-mined
-// with vsetvli: a0 = a, a1 = b, a2 = n elements, result in a0.
+// Integer dot products at 8, 16, 32 and 64 bits for VLEN >= 128.
+// a0 = a, a1 = b, a2 = n elements, result in a0.
+// The 64-element i64 methods overlap one vector strip with scalar pairs.
+// Other lengths run a strip-mined loop.
 //   dot_i8, dot_u8, dot_su8: widening multiply, widening reduction into 32 bits
 //   dot_i16:  widening multiply, widening reduction into 64 bits
 //   dot_i32:  widening multiply, reduction at e64
@@ -147,12 +149,12 @@ dot_i32:
     vsetivli zero, 1, e64, m1, ta, ma
     vmv.s.x v31, zero
     beqz    a2, 2f
-1:  vsetvli t0, a2, e32, m1, ta, ma
+1:  vsetvli t0, a2, e32, m4, ta, ma
     vle32.v v0, (a0)
-    vle32.v v1, (a1)
-    vwmul.vv v2, v0, v1
-    vsetvli zero, t0, e64, m2, ta, ma
-    vredsum.vs v31, v2, v31
+    vle32.v v8, (a1)
+    vwmul.vv v16, v0, v8
+    vsetvli zero, t0, e64, m8, ta, ma
+    vredsum.vs v31, v16, v31
     slli    t1, t0, 2
     add     a0, a0, t1
     add     a1, a1, t1
@@ -163,18 +165,33 @@ dot_i32:
     ret
     .size   dot_i32, . - dot_i32
 
-// int64 dot product, wraps modulo 2^64: vmul then vredsum
+// Low i64 products with vmul and a wrapping reduction.
     .globl  dot_i64
     .type   dot_i64, @function
 dot_i64:
+    li      t2, 64
+    bne     a2, t2, .Ldot_i64_loop
+    vsetivli zero, 16, e64, m8, ta, ma
+    vle64.v v0, (a0)
+    vle64.v v8, (a1)
+    vmv.s.x v31, zero
+    vmul.vv v16, v0, v8
+    vredsum.vs v31, v16, v31
+    j       .Ldot64_words
+#ifdef VPERF_STABLE_LAYOUT
+    .org    dot_i64 + 54, 0
+    .size   dot_i64, . - dot_i64
+    .pushsection .vperf_short,"ax",@progbits
+#endif
+.Ldot_i64_loop:
     vsetivli zero, 1, e64, m1, ta, ma
     vmv.s.x v31, zero
     beqz    a2, 2f
-1:  vsetvli t0, a2, e64, m1, ta, ma
+1:  vsetvli t0, a2, e64, m8, ta, ma
     vle64.v v0, (a0)
-    vle64.v v1, (a1)
-    vmul.vv v2, v0, v1
-    vredsum.vs v31, v2, v31
+    vle64.v v8, (a1)
+    vmul.vv v16, v0, v8
+    vredsum.vs v31, v16, v31
     slli    t1, t0, 3
     add     a0, a0, t1
     add     a1, a1, t1
@@ -183,7 +200,11 @@ dot_i64:
 2:  vsetivli zero, 1, e64, m1, ta, ma
     vmv.x.s a0, v31
     ret
+#ifdef VPERF_STABLE_LAYOUT
+    .popsection
+#else
     .size   dot_i64, . - dot_i64
+#endif
 
 // int8 dot product, per-lane vmacc, wraps modulo 2^8
     .globl  dot_i8_vmacc
@@ -256,30 +277,88 @@ dot_i32_vmacc:
     ret
     .size   dot_i32_vmacc, . - dot_i32_vmacc
 
-// int64 dot product, per-lane vmacc, wraps modulo 2^64
+// Low i64 products with vmacc and a wrapping reduction.
     .globl  dot_i64_vmacc
     .type   dot_i64_vmacc, @function
 dot_i64_vmacc:
-    vsetvli t0, zero, e64, m1, ta, ma
-    vmv.v.i v4, 0
-    beqz    a2, 2f
-1:  vsetvli t0, a2, e64, m1, tu, ma
+    li      t2, 64
+    bne     a2, t2, .Ldot_i64_vmacc_loop
+    vsetivli zero, 16, e64, m8, ta, ma
     vle64.v v0, (a0)
-    vle64.v v1, (a1)
-    vmacc.vv v4, v0, v1
+    vle64.v v8, (a1)
+    vmv.s.x v31, zero
+    vmv.v.i v16, 0
+    vmacc.vv v16, v0, v8
+    vredsum.vs v31, v16, v31
+    j       .Ldot64_words
+#ifdef VPERF_STABLE_LAYOUT
+    .org    dot_i64_vmacc + 58, 0
+    .size   dot_i64_vmacc, . - dot_i64_vmacc
+    .pushsection .vperf_short,"ax",@progbits
+#endif
+.Ldot_i64_vmacc_loop:
+    vsetvli t0, zero, e64, m8, ta, ma
+    vmv.v.i v16, 0
+    beqz    a2, 2f
+1:  vsetvli t0, a2, e64, m8, tu, ma
+    vle64.v v0, (a0)
+    vle64.v v8, (a1)
+    vmacc.vv v16, v0, v8
     slli    t1, t0, 3
     add     a0, a0, t1
     add     a1, a1, t1
     sub     a2, a2, t0
     bnez    a2, 1b
-2:  vsetvli t0, zero, e64, m1, ta, ma
+2:  vsetvli t0, zero, e64, m8, ta, ma
     vmv.s.x v31, zero
-    vredsum.vs v31, v4, v31
+    vredsum.vs v31, v16, v31
     vmv.x.s a0, v31
     ret
-    .size   dot_i64_vmacc, . - dot_i64_vmacc
-
 #ifdef VPERF_STABLE_LAYOUT
+    .popsection
+#else
+    .size   dot_i64_vmacc, . - dot_i64_vmacc
+#endif
+
+// Use both execution paths for a 64-element dot. Each version launches
+// one group of low products, then accumulates the remaining words in two
+// scalar chains while the vector unit reduces its group. The scalar and
+// vector sums both wrap modulo 2^64, so the partition is exact.
+#ifdef VPERF_STABLE_LAYOUT
+    .pushsection .vperf_short,"ax",@progbits
+#endif
+    .macro  dot_pair off
+    ld      a2, \off(a0)
+    ld      a3, \off(a1)
+    ld      a4, (\off+8)(a0)
+    ld      a5, (\off+8)(a1)
+    mul     a2, a2, a3
+    mul     a4, a4, a5
+    add     t1, t1, a2
+    add     t3, t3, a4
+    .endm
+    .balign 4
+.Ldot64_words:
+    li      t1, 0
+    li      t3, 0
+    // Start at least a line clear of the outstanding vector loads.
+    // Return to the adjacent scalar words after both loads complete.
+    .irp    off, 192, 208, 224, 240, 256, 272, 288, 304
+    dot_pair \off
+    .endr
+    .irp    off, 320, 336, 352, 368, 384, 400, 416, 432
+    dot_pair \off
+    .endr
+    .irp    off, 448, 464, 480, 496, 128, 144, 160, 176
+    dot_pair \off
+    .endr
+    vmv.x.s a0, v31
+    add     t1, t1, t3
+    add     a0, a0, t1
+    ret
+    .purgem dot_pair
+#ifdef VPERF_STABLE_LAYOUT
+    .popsection
     .section .vperf_kernels,"ax",@progbits
 #endif
 
