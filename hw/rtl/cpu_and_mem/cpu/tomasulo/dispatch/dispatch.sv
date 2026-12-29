@@ -1661,7 +1661,9 @@ module dispatch #(
     o_rob_alloc_req.is_sret = i_from_id_to_ex.is_sret;
     o_rob_alloc_req.is_dret = i_from_id_to_ex.is_dret;
     o_rob_alloc_req.is_sfence_vma = i_from_id_to_ex.is_sfence_vma;
-    o_rob_alloc_req.is_amo = i_from_id_to_ex.is_amo_instruction;
+    o_rob_alloc_req.is_amo =
+        i_from_id_to_ex.is_amo_instruction && !i_from_id_to_ex.is_illegal_instruction &&
+        !i_from_id_to_ex.is_fetch_fault;
     o_rob_alloc_req.is_lr = i_from_id_to_ex.is_lr;
     o_rob_alloc_req.is_sc = i_from_id_to_ex.is_sc;
     o_rob_alloc_req.is_compressed = i_from_id_to_ex.is_compressed;
@@ -1762,7 +1764,9 @@ module dispatch #(
     o_rob_alloc_req_2.is_sret = i_from_id_to_ex_2.is_sret;
     o_rob_alloc_req_2.is_dret = i_from_id_to_ex_2.is_dret;
     o_rob_alloc_req_2.is_sfence_vma = i_from_id_to_ex_2.is_sfence_vma;
-    o_rob_alloc_req_2.is_amo = i_from_id_to_ex_2.is_amo_instruction;
+    o_rob_alloc_req_2.is_amo =
+        i_from_id_to_ex_2.is_amo_instruction && !i_from_id_to_ex_2.is_illegal_instruction &&
+        !i_from_id_to_ex_2.is_fetch_fault;
     o_rob_alloc_req_2.is_lr = i_from_id_to_ex_2.is_lr;
     o_rob_alloc_req_2.is_sc = i_from_id_to_ex_2.is_sc;
     o_rob_alloc_req_2.is_compressed = i_from_id_to_ex_2.is_compressed;
