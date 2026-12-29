@@ -14,7 +14,6 @@
 
 """Prove that the wide AXI offset assertions reject 32-bit truncation."""
 
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -23,33 +22,13 @@ import pytest
 
 import formal_process
 from sby_config import stage_proof
+from sby_result import failed_assertions
 
 MUTATION_TIMEOUT_S = 120
 
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = Path("hw/rtl/lib/cache/line_port_axi_bridge.sv")
 PROOF = ROOT / "formal/line_port_axi_bridge.sby"
-
-
-_ENGINE_ASSERT_RE = re.compile(
-    r"(?:^|\]\s+)engine_\d+(?:\.\w+)?:\s+##\s+[0-9:]+\s+"
-    r"Assert failed in ([^:]+): (\S+)(?: \((\S+)\))?"
-    r"(?:\s+\(step \d+\))?(?:\s+\[failed before\])?\s*$"
-)
-_SUMMARY_ASSERT_RE = re.compile(r"(?:^|\]\s+)summary:\s+failed assertion (\S+) at \S+")
-
-
-def _failed_assertions(output: str) -> set[str]:
-    """Return full hierarchical names of failed assertions from an SBY log."""
-    failed: set[str] = set()
-    for line in output.splitlines():
-        if match := _ENGINE_ASSERT_RE.search(line):
-            path = match.group(1).strip()
-            cell = (match.group(3) or match.group(2)).lstrip("\\")
-            failed.add(f"{path}.{cell}")
-        elif match := _SUMMARY_ASSERT_RE.search(line):
-            failed.add(match.group(1))
-    return failed
 
 
 @pytest.mark.formal
@@ -88,4 +67,4 @@ def test_wide_bridge_rejects_32_bit_offset(
     output = logfile.read_text(encoding="utf-8")
     tail = "\n".join(output.splitlines()[-40:])
     assert "DONE (FAIL," in tail, tail
-    assert f"line_port_axi_bridge.{assertion}" in _failed_assertions(output), tail
+    assert f"line_port_axi_bridge.{assertion}" in failed_assertions(output), tail

@@ -14,7 +14,6 @@
 
 """Prove that the probe-launch and C2b boundary proofs reject targeted mutations."""
 
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -23,6 +22,7 @@ import pytest
 
 import formal_process
 from sby_config import stage_proof
+from sby_result import failed_assertions
 
 MUTATION_TIMEOUTS_S = {
     # Both fail at frame 5. The limit also covers model preparation and
@@ -40,27 +40,6 @@ SQ_FORWARDING = Path(
 )
 LQ_PROOF = ROOT / "formal/load_queue.sby"
 BOUNDARY_PROOF = ROOT / "formal/coherence_store_boundary.sby"
-
-
-_ENGINE_ASSERT_RE = re.compile(
-    r"(?:^|\]\s+)engine_\d+(?:\.\w+)?:\s+##\s+[0-9:]+\s+"
-    r"Assert failed in ([^:]+): (\S+)(?: \((\S+)\))?"
-    r"(?:\s+\(step \d+\))?(?:\s+\[failed before\])?\s*$"
-)
-_SUMMARY_ASSERT_RE = re.compile(r"(?:^|\]\s+)summary:\s+failed assertion (\S+) at \S+")
-
-
-def _failed_assertions(output: str) -> set[str]:
-    """Return full hierarchical names of failed assertions from an SBY log."""
-    failed: set[str] = set()
-    for line in output.splitlines():
-        if match := _ENGINE_ASSERT_RE.search(line):
-            path = match.group(1).strip()
-            cell = (match.group(3) or match.group(2)).lstrip("\\")
-            failed.add(f"{path}.{cell}")
-        elif match := _SUMMARY_ASSERT_RE.search(line):
-            failed.add(match.group(1))
-    return failed
 
 
 def _use_word_level_smt(proof: Path) -> None:
@@ -128,7 +107,7 @@ def _run_mutation(
     assert result.returncode == 2 and "DONE (FAIL, rc=2)" in tail, tail
     run = proof.parent / f"{proof.stem}_{task}"
     assert (run / "engine_0/trace.yw").stat().st_size > 0
-    return _failed_assertions(output), tail
+    return failed_assertions(output), tail
 
 
 @pytest.mark.formal
