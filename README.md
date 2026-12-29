@@ -222,7 +222,7 @@ suffixes and accepts any name starting with `xterm`, `screen`, or `rxvt`.
 
 On a recognized terminal, automatic mode uses 24-bit color if `COLORTERM` is
 `truecolor` or `24bit` or `TERM` names direct color. Otherwise it uses the
-nearest 256-color palette entries without dithering. When it draws the
+nearest fixed xterm palette entries (16–255) without dithering. When it draws the
 picture in this fallback mode, it prints a hint below it to use
 `-e COLORTERM=truecolor` or `--truecolor`. In automatic mode, a nonempty
 `NO_COLOR`, an unset or unrecognized `TERM` (such as `tty33`, `dumb`, or

@@ -690,6 +690,36 @@ def test_run_demo_default_runs_frost_show(tmp_path: Path) -> None:
     assert run("--quick", "--app", "coremark").returncode == 2
     assert run("--mem-config", "ddr").returncode == 2
     assert run("--color", "sepia").returncode == 2
+    for bad_threads in ("0", "00", "000", "1x", ""):
+        assert run("--threads", bad_threads).returncode == 2
+    for requested, selected in (
+        ("08", "8"),
+        ("6", "4"),
+        ("9223372036854775808", "8"),
+    ):
+        proc = run("--threads", requested)
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stderr == ""
+        assert f"--threads {selected}" in proc.stdout
+    # Without a request the CPU limit decides. A limit beyond the shell's
+    # integers is ignored, so the eight processors reported here select four.
+    nproc = tmp_path / "tools" / "nproc"
+    nproc.parent.mkdir()
+    nproc.write_text("#!/usr/bin/env bash\necho 8\n", encoding="utf-8")
+    nproc.chmod(0o755)
+    cpu_max = tmp_path / "cpu.max"
+    env["PATH"] = f"{nproc.parent}{os.pathsep}{env['PATH']}"
+    env["FROST_CGROUP_CPU_MAX"] = str(cpu_max)
+    for limit, selected in (
+        ("max 100000", "4"),
+        ("200000 100000", "1"),
+        ("9223372036854775808 100000", "4"),
+        ("800000 18446744073709551616", "4"),
+    ):
+        cpu_max.write_text(f"{limit}\n", encoding="utf-8")
+        proc = run()
+        assert proc.returncode == 0, proc.stderr
+        assert f"--threads {selected}" in proc.stdout
     for flag, mode in (("--truecolor", "truecolor"), ("--256", "256")):
         proc = run(flag)
         assert proc.returncode == 0, proc.stderr
