@@ -27,14 +27,18 @@
  * one FP32 fused multiply-add per block, in the rounding mode of frm. The FP
  * flags accumulate in fflags.
  *
- * For dot4_32 and dot4_split, vy holds Q8_0 blocks with an FP16 scale and
- * 32 signed bytes. For mv4_512, vy holds the signed bytes for all blocks,
- * then their FP16 scales.
+ * For dot4_32, dot4_split and dot4_stream, vy holds Q8_0 blocks with an
+ * FP16 scale and 32 signed bytes. Align vy to two bytes. For mv4_512
+ * and mv4_stream_512, align vy to four bytes and store the signed
+ * bytes for all blocks, then their FP16 scales.
  *
- * vx holds the weights, one tile after the other. A tile stores 512 bytes of
- * weights per block, then 32 FP16 row scales per block. The 512 bytes are four
- * panels of 32 rows with four bytes per row. Byte i of row r in panel p holds
- * two weights:
+ * Each block of a 32-row tile uses 512 weight bytes and 32 FP16 row
+ * scales. In the usual layout vx stores the weight bytes of one tile,
+ * then the scales for that tile, before the next tile starts. The stream
+ * kernels store the weight bytes of ALL tiles first. The scales follow
+ * in the same tile, block and row order. Align vx to four bytes.
+ * The 512 weight bytes are four panels of 32 rows with four bytes per
+ * row. Byte i of row r in panel p holds two weights.
  *
  *   bits 3:0   column 4 * p + i, with 8 added
  *   bits 7:4   column 16 + 4 * p + i, in two's complement
@@ -68,5 +72,10 @@ q4_gemv_fn dot4_split;
 
 /* Process one 32-row tile at VLEN 512. */
 q4_gemv_fn mv4_512;
+
+/* Load the next tile during the last block. Use the stream layout for
+ * every nc, including one tile. dot4_stream uses the configured VEC_VLEN
+ * (default 256). mv4_stream_512 requires VLEN 512 and word-aligned vy. */
+q4_gemv_fn dot4_stream, mv4_stream_512;
 
 #endif /* Q4_KERNELS_H */

@@ -12,10 +12,11 @@
 //    See the License for the specific language governing permissions and
 //    limitations under the License.
 
-// These q4_gemv_fn entry points require n > 0, n % 32 == 0, nc == 32.
+// All entry points require n > 0 and n % 32 == 0. The stream kernel
+// takes one or more 32-row tiles. The others require nc == 32.
 // MV takes one input. mm4 and mm8 require nr == 4 and bs == 32 floats.
-// There is no tail. a3 addresses the weight panels of one tile followed
-// by all its FP16 scales. Q4 uses the nibble layout from q4_kernels.h.
+// There is no tail. a3 addresses weight panels followed by FP16 scales.
+// See q4_kernels.h for the tile and stream layouts.
 // The aligned input words at a4 are interleaved by input row, followed
 // by all FP16 input scales, also interleaved. Both arrays use 34 bytes
 // per Q8 block. Q4 weights use 18 bytes per block.
@@ -90,14 +91,23 @@
 // In Q4, bank a has all 512 bytes and v24 takes the low nibbles.
 // In Q8, a and b hold 512 bytes each. c receives the next first half,
 // then a receives the next second half once its four dots have issued.
-    .macro block bits, a, b, c, done
+// With stream set, s2 counts the remaining outputs. Advance into
+// another tile only if its first weight bank exists.
+    .macro block bits, a, b, c, done, stream
     flh     ft0, 0(t5)
     addi    t5, t5, 2
     addi    a0, a0, -1
     vsetvli t0, zero, e16, m1, ta, ma
     vle16.v v4, (t6)
     addi    t6, t6, 64
+    .if \stream
+    bnez    a0, 3f
+    addi    s2, s2, -32
+    beqz    s2, 1f
+3:
+    .else
     beqz    a0, 1f
+    .endif
     load8   v\c
 1:
     .if \bits == 4
@@ -128,21 +138,49 @@
     vsetvli zero, zero, e32, m2, ta, ma
     vfcvt.f.x.v v2, v2
     vfmacc.vv v0, v2, v6
+    .if \stream
+    bnez    a0, 4f
+    vse32.v v0, (a1)
+    beqz    s2, \done
+    addi    a1, a1, 128
+    mv      a0, s0
+    mv      a5, s1
+    slli    t5, a0, 5
+    add     t5, t5, a5
+    vmv.v.i v0, 0
+4:
+    .else
     beqz    a0, \done
+    .endif
     .endm
 
-    .macro mv512 name, bits
+    .macro mv512 name, bits, stream=0
     .p2align 4
     .globl \name
     .type \name, @function
 \name:
+    .if \stream
+    addi    sp, sp, -32
+    sd      s0, 0(sp)
+    sd      s1, 8(sp)
+    sd      s2, 16(sp)
+    .endif
     srli    a0, a0, 5
+    .if \stream
+    mv      s0, a0
+    mv      s1, a4
+    mv      s2, a6
+    .endif
     mv      a5, a4
     slli    t5, a0, 5
     add     t5, t5, a4
     li      t4, 512
     li      t6, 128*\bits
     mul     t6, t6, a0
+    .if \stream
+    srli    t0, a6, 5
+    mul     t6, t6, t0
+    .endif
     add     t6, t6, a3
     load8   v8
     .if \bits == 8
@@ -156,22 +194,33 @@
     vmv.v.i v0, 0
 .Lrotate\@:
     .if \bits == 4
-    block   4, 8, 0, 16, .Ldone\@
-    block   4, 16, 0, 8, .Ldone\@
+    block   4, 8, 0, 16, .Ldone\@, \stream
+    block   4, 16, 0, 8, .Ldone\@, \stream
     .else
-    block   8, 8, 16, 24, .Ldone\@
-    block   8, 24, 8, 16, .Ldone\@
-    block   8, 16, 24, 8, .Ldone\@
+    block   8, 8, 16, 24, .Ldone\@, \stream
+    block   8, 24, 8, 16, .Ldone\@, \stream
+    block   8, 16, 24, 8, .Ldone\@, \stream
     .endif
     j       .Lrotate\@
 .Ldone\@:
+    .if \stream
+    ld      s0, 0(sp)
+    ld      s1, 8(sp)
+    ld      s2, 16(sp)
+    addi    sp, sp, 32
+    .else
     vse32.v v0, (a1)
+    .endif
     ret
     .size \name, .-\name
     .endm
 
     mv512 mv4_512, 4
     mv512 mv8_512, 8
+
+    .pushsection .text.mv4_stream_512, "ax", @progbits
+    mv512 mv4_stream_512, 4, 1
+    .popsection
 
     .macro issue n, w, p
     lw      t0, 4*\n*\p(a5)

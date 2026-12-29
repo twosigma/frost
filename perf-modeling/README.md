@@ -711,7 +711,7 @@ The vector memory unit takes one command per group and issues a 32-byte
 request for each sector. It can hold two commands and six sector IDs.
 The home has eight fill slots and each DDR read owns one, so a larger DDR
 read window alone leaves throughput unchanged at this fill count.
-[Weight loads](../sw/apps/vec_dot4_q4_bench/q4_kernels.S#L86)
+[Weight loads](../sw/apps/vec_dot4_q4_bench/q4_kernels.S#L114)
 [Vector issue and allocation](../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv#L52)
 
 Data reads use the shared tag port and launch a parallel data-array read.

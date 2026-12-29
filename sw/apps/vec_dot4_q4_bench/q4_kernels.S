@@ -12,9 +12,8 @@
 //    See the License for the specific language governing permissions and
 //    limitations under the License.
 
-// Two matrix-vector kernels for a packed 4-bit matrix at VLEN 256 or 512. The data
-// layout and the prototype are in q4_kernels.h. Both kernels return the same
-// FP32 words and raise the same FP flags. They order the work differently:
+// Matrix-vector kernels for packed 4-bit weights. See q4_kernels.h for
+// layouts and prototypes. All compute the same FP32 words and FP flags.
 //
 //   dot4_32     loads 256 bytes at a time and finishes the eight dots
 //               of a block before it converts and adds that block's sums.
@@ -22,13 +21,15 @@
 //               blocks, in v0 and v4. It converts and adds one block between
 //               the dots of the next one. The forms it uses are those that
 //               FROST_DOT_FP_PAIR=1 runs side by side.
+//   dot4_stream puts all scales after the last tile and starts reading
+//               the next tile before finishing the current one.
 //
 // Packed dots use Zvdot4a8i draft 0.7 (formerly `Zvqdotq`). The .insn form lets
 // an assembler that does not know the extension build them; xN names vector
 // register N.
 
-// vec_dot_macs builds one image for both widths. It calls these two
-// kernels only at VLEN 256 and selects separate routines at VLEN 512.
+// In a dual-width image the caller selects these routines at VLEN 256
+// and the wide routines in vec_dot_macs/panels.S at VLEN 512.
 #ifndef VEC_VLEN
 #define VEC_VLEN 256
 #endif
@@ -249,8 +250,8 @@ dot4_32:
 // integer sums go to v\cur. Unless \first is 1, the block also converts the
 // previous sums in v\prev and adds them to the results in v8. It reads the next
 // block into \nextscale, \y0 to \y3, t4, t5, s9, v20 and v24. The last block of
-// a tile leaves for .Ltail\cur after panel 1.
-    .macro step cur, prev, scale, nextscale, x0, x1, x2, x3, y0, y1, y2, y3, first
+// a tile branches to its matching tail after panel 1.
+    .macro step cur, prev, scale, nextscale, x0, x1, x2, x3, y0, y1, y2, y3, first, name
     vmv.v.x v\cur, s9
     high    \cur, 20, t4
     .if !\first
@@ -272,7 +273,7 @@ dot4_32:
     addi    t6, t6, 64
     addi    a5, a5, 34
     addi    a7, a7, -1
-    beqz    a7, .Ltail\cur
+    beqz    a7, .Ltail\cur\()_\name
     flh     \nextscale, 0(a5)
     coef    \y0, 0
     coef    \y1, 1
@@ -289,25 +290,36 @@ dot4_32:
     .endm
 
 // Panels 2 and 3 of a tile's last block, then its conversion and addition.
-    .macro last cur, scale, x2, x3
-.Ltail\cur:
+// In the stream layout t6 already points at the next scales and a3
+// at the next payload. Refill each bank only after its last use.
+    .macro last cur, scale, x2, x3, name, stream
+.Ltail\cur\()_\name:
     third   \cur, \scale, \x2
+    .if \stream
+    addi    a6, a6, -32
+    beqz    a6, 1f
+    panel_load 20
+1:
+    .endif
     high    \cur, 24, t5
     us      \cur, 16, \x3
+    .if \stream
+    beqz    a6, 2f
+    panel_load 24
+2:
+    .endif
     vfcvt.f.x.v v\cur, v\cur
     vfmacc.vv v8, v\cur, v12
     .endm
 
-// void dot4_split(int n, float *s, size_t bs, const void *vx, const void *vy,
-//                 int nr, int nc)
-//
-// Integer registers as in dot4_32. Even blocks use v0, fa0 and t0 to t3; odd
+// Integer registers as in dot4_32. Even blocks use v0, fa0 and t0 to t3. Odd
 // blocks use v4, fa1 and s5 to s8. v8 FP32 results, v12 scale products, v16 low
 // nibbles, v20 and v24 panels, v28 scales.
+    .macro split name, stream
     .p2align 4
-    .globl  dot4_split
-    .type   dot4_split, @function
-dot4_split:
+    .globl  \name
+    .type   \name, @function
+\name:
     addi    sp, sp, -80
     sd      s0, 0(sp)
     sd      s1, 8(sp)
@@ -322,14 +334,26 @@ dot4_split:
     srli    a0, a0, 5
     slli    a2, a0, 9
     bias_masks
-.Lsplit_tile:
-    mv      a5, a4
-    mv      a7, a0
-    add     t6, a3, a2
+    .if \stream
+    srli    s0, a6, 5
+    mul     t6, a2, s0
+    add     t6, t6, a3
     vsetvli s0, zero, e32, PANEL, ta, ma
-    vmv.v.i v8, 0
     panel_load 20
     panel_load 24
+    .endif
+.Lsplit_tile\@:
+    mv      a5, a4
+    mv      a7, a0
+    .if !\stream
+    add     t6, a3, a2
+    .endif
+    vsetvli s0, zero, e32, PANEL, ta, ma
+    vmv.v.i v8, 0
+    .if !\stream
+    panel_load 20
+    panel_load 24
+    .endif
     flh     fa0, 0(a5)
     coef    t0, 0
     coef    t1, 1
@@ -338,20 +362,22 @@ dot4_split:
     bias    s9, s9, t0, t1, t2, t3
     coef    t4, 4
     coef    t5, 5
-    step    0, 4, fa0, fa1, t0, t1, t2, t3, s5, s6, s7, s8, 1
-.Lsplit_pair:
-    step    4, 0, fa1, fa0, s5, s6, s7, s8, t0, t1, t2, t3, 0
-    step    0, 4, fa0, fa1, t0, t1, t2, t3, s5, s6, s7, s8, 0
-    j       .Lsplit_pair
-    last    4, fa1, s7, s8
-    j       .Lsplit_store
-    last    0, fa0, t2, t3
-.Lsplit_store:
+    step    0, 4, fa0, fa1, t0, t1, t2, t3, s5, s6, s7, s8, 1, \name
+.Lsplit_pair\@:
+    step    4, 0, fa1, fa0, s5, s6, s7, s8, t0, t1, t2, t3, 0, \name
+    step    0, 4, fa0, fa1, t0, t1, t2, t3, s5, s6, s7, s8, 0, \name
+    j       .Lsplit_pair\@
+    last    4, fa1, s7, s8, \name, \stream
+    j       .Lsplit_store\@
+    last    0, fa0, t2, t3, \name, \stream
+.Lsplit_store\@:
     vse32.v v8, (a1)
+    .if !\stream
     mv      a3, t6
     addi    a6, a6, -32
+    .endif
     addi    a1, a1, 128
-    bnez    a6, .Lsplit_tile
+    bnez    a6, .Lsplit_tile\@
     ld      s0, 0(sp)
     ld      s1, 8(sp)
     ld      s2, 16(sp)
@@ -364,4 +390,10 @@ dot4_split:
     ld      s9, 72(sp)
     addi    sp, sp, 80
     ret
-    .size   dot4_split, . - dot4_split
+    .size   \name, . - \name
+    .endm
+
+    split   dot4_split, 0
+
+    .section .text.dot4_stream, "ax", @progbits
+    split   dot4_stream, 1
