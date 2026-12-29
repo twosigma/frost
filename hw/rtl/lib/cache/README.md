@@ -2744,11 +2744,13 @@ Successor matching compares the observed line's registered predecessor
 with the table's last line. Only an authorized vector prediction can
 carry out of the page offset.
 
-The reads are ordinary line reads on the prefetcher's side of the DMA port,
-at most `L2_PREFETCH_INFLIGHT` outstanding (4 by default).
-Admission selects the lowest free identity below this cap.
-Their responses only
-free the prefetcher's ids: the point is the L2 fill, which takes a way and
+When enabled, the component hierarchy's L2 prefetcher issues ordinary line
+reads on its DMA port and defaults to four outstanding reads. The processor's
+coherent prefetcher defaults to three data request IDs and one instruction
+request ID.
+The data table uses `L2_PREFETCH_INFLIGHT` request IDs. Each table selects the
+lowest free ID in its configured range. The prefetch responses only free the
+prefetcher's ids: the point is the L2 fill, which takes a way and
 touches the set's replacement state like a demand fill. A demand read joins
 its line's prefetch if the L2 miss slot can take a waiter at the demand's tag
 decision. The prefetch is the primary request, and a failed fill returns its
