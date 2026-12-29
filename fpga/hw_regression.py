@@ -338,8 +338,8 @@ LINUX_DRIVER_VERSION_RE = re.compile(
 )
 
 # The stress payload. Debian's root does not start it, so the stage types it at
-# the shell and requires the token after the login prompt. Absolute path: the
-# payload's phase 2 re-execs itself with ``execv``, which does not search PATH.
+# the shell and requires the token after the login prompt. Use the absolute
+# path to select the program installed by preflight.
 LINUX_TOKEN = "FROST_USERSPACE_STRESS_PASS"
 LINUX_TOKEN_FAIL = "FROST_USERSPACE_STRESS_FAIL"
 LINUX_ROOT_BIN = "/usr/local/bin"

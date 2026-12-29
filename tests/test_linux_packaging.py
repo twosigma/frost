@@ -21,6 +21,7 @@ import io
 import json
 import os
 import re
+import select
 import shutil
 import stat
 import struct
@@ -6644,3 +6645,64 @@ def test_frost_stress_reports_permanent_futex_error(tmp_path: Path, op: str) -> 
     assert res_enosys.returncode == 1, res_enosys.stdout + res_enosys.stderr
     assert "verdict=FAIL(peer-futex)" in res_enosys.stdout
     assert not shm_enosys.exists()
+
+
+def test_frost_stress_runs_via_bare_path_name(tmp_path: Path) -> None:
+    """Running frost_stress by bare name on PATH from / must re-exec itself."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shm_path = tmp_path / "stress_bare.shm"
+    _compile_host_frost_stress(bin_dir, shm_path=shm_path, name="frost_stress")
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+    }
+    result = subprocess.run(
+        ["frost_stress"],
+        cwd="/",
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "FROST_USERSPACE_STRESS_PASS" in result.stdout
+    assert not shm_path.exists()
+
+
+def test_frost_stress_survives_rename_after_starting(tmp_path: Path) -> None:
+    """Using /proc/self/exe directly keeps re-exec working if binary is renamed."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shm_path = tmp_path / "stress_rename.shm"
+    exe = _compile_host_frost_stress(bin_dir, shm_path=shm_path, name="frost_stress")
+    moved = bin_dir / "frost_stress.moved"
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+    }
+    proc = subprocess.Popen(
+        ["frost_stress"],
+        cwd="/",
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    try:
+        assert proc.stdout is not None
+        assert select.select([proc.stdout], [], [], 15)[0]
+        first_line = os.read(
+            proc.stdout.fileno(), len(b"FROST_USERSPACE_STRESS: starting\n")
+        ).decode()
+        assert "FROST_USERSPACE_STRESS: starting" in first_line
+        exe.rename(moved)
+        rest_out, err = proc.communicate(timeout=15)
+        assert proc.returncode == 0, first_line + rest_out + err
+        assert "FROST_USERSPACE_STRESS_PASS" in rest_out
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+    assert not shm_path.exists()
