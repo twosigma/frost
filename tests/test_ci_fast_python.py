@@ -42,6 +42,8 @@ from subprocess_workers import INNER_WORKERS_ENV, bounded_subprocess_workers
         ("0", " 2 ", 8, 4, 2),
         ("bad", None, 8, 4, 4),
         ("²", "2", 8, 4, 2),
+        ("٢", "3", 8, 4, 3),
+        (None, "٢", 8, 4, 4),
         (None, "²", 2, 4, 2),
         ("3", None, 8, 0, 1),
         (None, "3", 8, 0, 1),
