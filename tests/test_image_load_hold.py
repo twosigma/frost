@@ -26,6 +26,8 @@ import subprocess
 
 import pytest
 
+import formal_process
+
 ROOT = Path(__file__).resolve().parents[1]
 WRAPPER = ROOT / "boards/xilinx_frost_subsystem.sv"
 LOADER = ROOT / "boards/xilinx_bram_loader.sv"
@@ -833,11 +835,10 @@ xilinx_bram_loader_hold_formal.sv
 skew.tcl
 """
     )
-    return subprocess.run(
+    return formal_process.run(
         ["sby", "-f", "-d", f"work_{task}", "loader_hold.sby", task],
         cwd=tmp_path,
         capture_output=True,
-        text=True,
         timeout=180,
     )
 

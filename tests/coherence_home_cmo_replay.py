@@ -14,6 +14,8 @@
 
 """Replay the verified home CMO cover or run the standalone cover and replay."""
 
+from functools import partial
+import os
 import re
 import shutil
 import subprocess
@@ -110,6 +112,29 @@ def witness_traces(engine: Path) -> dict[str, tuple[int, Path]]:
     return witnesses
 
 
+def _run_tool(
+    command: list[str],
+    deadline: float,
+    *,
+    cwd: Path | None = None,
+    capture: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    """Capture the replay log and stream the compiler output."""
+    # The verified replay is itself a session leader under FormalRunner.
+    # Keep its children in that session so cancellation reaches them even
+    # if the outer deadline expires during the replay's shutdown.
+    supervised = sys.argv[1:2] == ["--replay-verified"] and os.getsid(0) == os.getpid()
+    run = partial(subprocess.run, text=True) if supervised else formal_process.run
+    return run(
+        command,
+        cwd=cwd,
+        check=not capture,
+        stdout=subprocess.PIPE if capture else None,
+        stderr=subprocess.STDOUT if capture else None,
+        timeout=deadline - time.monotonic(),
+    )
+
+
 def undriven_model(driven: Path, dest: Path, deadline: float) -> tuple[Path, int]:
     """Rebuild the same SBY model with only the witness-driver define removed."""
     shutil.copytree(driven / "src", dest / "src")
@@ -122,11 +147,10 @@ def undriven_model(driven: Path, dest: Path, deadline: float) -> tuple[Path, int
             script, expected_goals = strip_witness_driver(script)
         path = model / f"{stage}.ys"
         path.write_text(script)
-        subprocess.run(
+        _run_tool(
             ["yosys", "-Q", "-T", "-q", str(path)],
+            deadline,
             cwd=dest / "src" if stage == "design" else model,
-            check=True,
-            timeout=deadline - time.monotonic(),
         )
     return model / "design_smt2.smt2", expected_goals
 
@@ -164,7 +188,7 @@ def replay_witnesses(driven: Path, work: Path, deadline: float) -> None:
         constraints.write_text(primary_inputs(trace, inputs, step))
         # The start frame skips earlier cover queries. Initial conditions,
         # transitions and assumptions still apply throughout the trace.
-        replay = subprocess.run(
+        replay = _run_tool(
             [
                 "yosys-smtbmc",
                 "-s",
@@ -179,10 +203,8 @@ def replay_witnesses(driven: Path, work: Path, deadline: float) -> None:
                 str(constraints),
                 str(model),
             ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=deadline - time.monotonic(),
+            deadline,
+            capture=True,
         )
         reached = {(int(n), span) for n, span in REACHED.findall(replay.stdout)}
         missed = set(UNREACHED.findall(replay.stdout))

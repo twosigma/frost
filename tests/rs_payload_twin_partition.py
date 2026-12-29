@@ -24,12 +24,12 @@ from __future__ import annotations
 import csv
 import hashlib
 import re
-import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import formal_process
 from test_run_formal import formal_task_config, formal_task_timeout_s
 
 FORMAL = Path(__file__).resolve().parents[1] / "formal"
@@ -39,19 +39,24 @@ TARGET = "rs_payload_twin"
 def compile_groups(work: Path) -> list[str]:
     """Compile the shared model, then apply each task's resolved group commands."""
     sby = TARGET + ".sby"
-    registered = subprocess.check_output(
-        ["sby", "--dumptasks", sby], cwd=FORMAL, text=True
-    ).split()
+    registered = formal_process.run(
+        ["sby", "--dumptasks", sby],
+        cwd=FORMAL,
+        capture_output=True,
+        check=True,
+        timeout=None,
+    ).stdout.split()
     tasks = [
         task
         for task in registered
         if "mode bmc" in formal_task_config(TARGET, task)["[options]"]
     ]
-    subprocess.run(
+    formal_process.run(
         ["sby", "--setup", "-d", str(work / "setup"), sby, tasks[0]],
         cwd=FORMAL,
         stdout=sys.stderr,
         check=True,
+        timeout=None,
     )
     configs = [formal_task_config(TARGET, task) for task in tasks]
     common = configs[0]["[script]"]
@@ -81,8 +86,11 @@ def compile_groups(work: Path) -> list[str]:
         )
     script = work / "partition.ys"
     script.write_text("\n".join(commands) + "\n")
-    subprocess.run(
-        ["yosys", "-Q", "-q", "-s", str(script)], cwd=work / "setup/src", check=True
+    formal_process.run(
+        ["yosys", "-Q", "-q", "-s", str(script)],
+        cwd=work / "setup/src",
+        check=True,
+        timeout=None,
     )
     return tasks
 
@@ -283,7 +291,7 @@ def report(work: Path, tasks: list[str]) -> None:
 def check_cmo_request(work: Path) -> None:
     """Run the registered request cover with the real arithmetic."""
     task = "cover_cmo_request"
-    subprocess.run(
+    formal_process.run(
         ["sby", "-f", "-d", str(work / "cmo_request"), TARGET + ".sby", task],
         cwd=FORMAL,
         stdout=sys.stderr,
