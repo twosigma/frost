@@ -199,7 +199,7 @@
     "coherent_axi_ingress_64": 31,
     "coherent_axi_ingress_8": 49,
     "coherent_cpu_faults": 1573,
-    "coherent_cpu_local_contention": 1609,
+    "coherent_cpu_local_contention": 1622,
     "coherent_cut": 15,
     "coherent_cut_fabric": 159,
     "coherent_stream_order": 23,
@@ -350,7 +350,7 @@
     "ittage_predictor": 28,
     "jtag_tap": 18,
     "l0_cached_store_aliases": 726,
-    "l0_cached_store_vector": 468,
+    "l0_cached_store_vector": 533,
     "l1d_lookup_cpu": 273,
     "l2_slots_4x2": 83,
     "l2_stream_prefetcher": 33,
@@ -7098,7 +7098,9 @@
       "nic_top_unrelated_clocks": 69,
       "nic_mac_gmii": 85,
       "nic_pause_10g": 55,
-      "nic_pause_gmii": 825
+      "nic_pause_gmii": 825,
+      "l0_cached_store_vector": 468,
+      "coherent_cpu_local_contention": 1609
     },
     "simulation_seconds": {
       "x3_ecc_reader": 0.55,
@@ -7115,7 +7117,9 @@
       "nic_top_unrelated_clocks": 1.71,
       "nic_mac_gmii": 4.82,
       "nic_pause_10g": 0.2,
-      "nic_pause_gmii": 0.13
+      "nic_pause_gmii": 0.13,
+      "l0_cached_store_vector": 29.13,
+      "coherent_cpu_local_contention": 5.85
     }
   }
 }

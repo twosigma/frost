@@ -7353,7 +7353,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Protected SC completes beside a same-set grant, home probe and control entry; "
             "an invalidating DMA probe held during initial memory-result contention makes "
-            "bounded progress with and without an interrupt drain."
+            "bounded progress with and without an interrupt drain. Check LR/SC "
+            "width, replacement, branch and trap outcomes and DMA interference."
         ),
         verilator_extra_args=(
             "--assert",
@@ -7456,10 +7457,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description=(
             "Plain cached stores that update or allocate L0 dwords before and after "
-            "same-sector vector stores and loads, VLEN 256"
+            "same-sector vector stores and loads, plus LR/SC, AMOs and DMA with "
+            "vector memory at VLEN 256"
         ),
         unit_shard="h",
-        required_cases=("cached_store_vector_order",),
+        required_cases=(
+            "cached_store_vector_order",
+            "scalar_atomics_under_posted_vector_traffic",
+        ),
         verilator_extra_args=(
             "--assert",
             "-GENABLE_COHERENCE=1",
