@@ -42,6 +42,73 @@ FENCE_I = 0x0000100F
 B = DATA + 64
 
 
+@cocotb.test()
+async def withdrawn_timer_at_csr_start(dut: Any) -> None:
+    """Hold retirement on the first CSRRW acknowledgement and follow the retry through MRET."""
+    b = TrapBench(dut)
+    r, cpu = b.rob, b.cpu
+    target = 0x1200
+    b.setup += [
+        *write_csr(0x340, 17),
+        *write_csr(0x341, target),
+        *write_csr(0x304, 128),  # MTIE
+        *write_csr(0x300, 0x1808),  # MPP=M, MIE
+    ]
+    b.program([addi(9, 8, 1), 0x6F], target)
+    pc = await b.start([csr(8, 5, 0x340), MRET])
+    await b.wait_for(
+        lambda: bool(r.o_csr_start.value) and int(r.head_pc.value) == pc,
+        "mscratch swap",
+    )
+    tag = int(r.head_idx.value)
+    dut._log.info("c%d CSRRW start pc=%#x tag=%d", b.cycle + 1, pc, tag)
+    assert not b.file.i_csr_read_enable.value and not b.file.i_csr_write_enable.value
+    # A single MTIP sample holds retirement on the next edge. The source
+    # disappears before the interrupt can take, leaving the same head live.
+    dut.i_interrupts.value = 2
+    await b.step()
+    dut.i_interrupts.value = 0
+    assert r.i_csr_done.value and r.i_commit_hold.value
+    assert not cpu.rob_commit_valid_raw.value
+    assert not b.file.i_csr_read_enable.value and not b.file.i_csr_write_enable.value
+    await b.step()
+    assert r.o_csr_start.value and int(r.head_idx.value) == tag
+    assert not b.file.i_csr_read_enable.value and not b.file.i_csr_write_enable.value
+    assert int(r.head_pc.value) == pc and int(b.file.mscratch.value) == 17
+    await b.step()
+    assert r.i_csr_done.value and cpu.rob_commit_valid_raw.value
+    assert not b.file.i_csr_read_enable.value and not b.file.i_csr_write_enable.value
+    await b.step()
+    assert b.committed_pcs() == [pc] and cpu.csr_commit_fire.value
+    assert b.file.i_csr_read_enable.value and b.file.i_csr_write_enable.value
+    assert int(b.file.i_csr_address.value) == 0x340
+    dut._log.info("c%d mscratch access after retry", b.cycle + 1)
+
+    returns = 0
+    taken = False
+    for _ in range(256):
+        await b.step()
+        assert (
+            not b.file.i_csr_read_enable.value and not b.file.i_csr_write_enable.value
+        )
+        assert bool(r.i_mret_done.value) == taken
+        if taken:
+            assert r.i_flush_all.value and not r.o_mret_start.value
+            assert not cpu.rob_commit_valid_raw.value
+            dut._log.info("c%d MRET acknowledgement and flush", b.cycle + 1)
+        taken = bool(b.trap.o_mret_taken.value)
+        if taken:
+            assert int(r.head_pc.value) == pc + 4
+            returns += 1
+        if target in b.committed_pcs():
+            break
+    else:
+        raise AssertionError("return target did not retire")
+    await b.step()
+    assert returns == 1
+    assert (b.reg(8), b.reg(9), int(b.file.mscratch.value)) == (17, 18, 99)
+
+
 async def wake_with_successor(dut: Any, successor: int) -> None:
     """Wake a stalled WFI with the next instruction already in the ROB."""
     b = TrapBench(dut)
