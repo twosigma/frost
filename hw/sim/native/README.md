@@ -239,6 +239,9 @@ The Makefile runs `hello_world` through 10,000 drain cycles after
 line.
 Other applications must emit one terminal `<<PASS>>` marker. It can start
 the output or follow a whitespace byte, including a space after a label.
+When waiting for `<<PASS>>`, the native and cocotb runners fail as soon as
+`store_fill_bench` repeats its `=== store-stream benchmark ===` banner
+within one boot. A reset between runs starts a fresh UART transcript.
 The Makefile and raw demo pass `--expect hello_world` or `--expect coremark`
 to require the corresponding greeting or report. `--expect hello_world`
 requires `--stop 'Hello, world!'` and `--expect coremark` requires

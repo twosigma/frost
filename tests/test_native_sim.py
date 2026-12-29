@@ -2257,6 +2257,18 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
     run("invalid_verdict", 1, "bogus<<PASS>>")
     run("invalid_verdict", 1, "ERROR!\n<<PASS>>")
     run("invalid_verdict", 1, "<<PASS>>\n<<PASS>>")
+    banner = "\r\r\n=== store-stream benchmark ===\r\r\n"
+    run("marker", 0, banner + "<<PASS>>", "--runs", "2")
+    restart = banner + "FROST_STORE_BENCH cbo_zero l2\r\r\n" + banner
+    reject_save("uart_failure", restart + "<<PASS>>")
+    require(
+        b"<<PASS>>" not in capture.read_bytes(), "runner waited for PASS after restart"
+    )
+    # A diagnostic checkpoint can include the restart before PASS checking begins.
+    replay = str(work_dir / "restart.ckpt")
+    stream = restart + "checks\n<<PASS>>"
+    run("custom_marker", 0, stream, "--stop", "checks", "--save", replay)
+    run("uart_failure", 1, stream, "--restore", replay)
     run("invalid_verdict", 1, "", "+SPLIT_PASS_MARKER")
     for tail in ("\r\r\nX", "\r \n", " ", "\t", "\nlabel <<PASS>>"):
         reject_save("invalid_verdict", "<<PASS>>" + tail)

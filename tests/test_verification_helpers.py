@@ -60,6 +60,13 @@ config = importlib.import_module("config")
         ("riscv_tests", "<<PASS>>", "\r\n<<PASS>>", 1, "terminal"),
         ("riscv_tests", "<<PASS>>", "\nmore checks", 1, "terminal"),
         ("riscv_tests", "success_marker=<<PASS>>", "", 1, "terminal"),
+        (
+            "store_fill_bench",
+            "\r\r\n=== store-stream benchmark ===\r\r\n",
+            "=== store-stream benchmark ===\r\r\n<<PASS>>",
+            1,
+            "store-stream benchmark restarted",
+        ),
         ("hello_world", "Hello, world!", "<<FAIL>>", 10_000, "<<FAIL>>"),
         ("memerr_test", "<<PASS>>", "", 1, "fatal"),
         ("ecc_scrub_test", "<<EXPECT_FATAL>>", "<<PASS>>", 1, "fatal"),
@@ -73,7 +80,7 @@ def test_program_rejects_premature_success(
     delay: int,
     reason: str,
 ) -> None:
-    """Exercise the last drain edge and the independent fatal-stop requirement."""
+    """Exercise the drain, restart detection and the fatal-stop requirement."""
     bench = importlib.import_module("cocotb_tests.test_real_program")
     monkeypatch.setattr(bench.cocotb, "log", logging.getLogger(__name__), raising=False)
     cpu = SimpleNamespace(o_fatal_error=SimpleNamespace(value=0))
