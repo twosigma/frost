@@ -3326,6 +3326,11 @@ def _zvvm_tile_enabled(vlen: int) -> bool:
     ).tile
 
 
+def _tile_read_word(addr: int) -> int:
+    """Return an uncached test word with distinct bytes in each bus lane."""
+    return 0x3D26_1AF8_E705_B94C ^ ((addr & 0xFF) * 0x0101_0101_0101_0101)
+
+
 async def _tile_case(
     dut: Any,
     *,
@@ -3571,9 +3576,7 @@ async def _tile_case(
             unc_beats.append(beat)
             ordered_accesses.append(("uncached", len(unc_beats) - 1))
             err = unc_error_elem is not None and elem_count == unc_error_elem
-            rdata = ((0xA500_0000 | (addr & 0xFFFF_FFFF)) << 32) | (
-                0x5A00_0000 | (addr & 0xFFFF_FFFF)
-            )
+            rdata = _tile_read_word(addr)
             unc_resp_due = (cycle + 2, rdata, err)
             elem_count += 1
             if irq_at_elem is not None and elem_count == irq_at_elem:
@@ -4221,6 +4224,91 @@ async def test_zvvm_tile_walk_and_named_cases(dut: Any) -> None:
                 assert desc["vd_vs3"] == vd and desc["is_store"] == int(store), name
 
 
+async def _check_uncached_tile_restart(dut: Any, sew: int, store: bool) -> None:
+    """Fault a masked transposed m8 tile, then check the retried suffix."""
+    vlen = len(dut.i_vrf_read_data)
+    size = 1 << sew
+    lam = frost_lambda(8 * size)
+    columns = 8 * lam
+    lines = vlen // (8 * size * lam)
+    # vl is a whole number of lines. Leave one tail line when possible.
+    vl = max(2, lines - 1) * columns
+    last = vl - columns
+    ld = lines + 1
+    base = 0x10000
+    vd = 0 if store else 24
+
+    # v0 supplies both predicate and store data. Leave bit zero and all
+    # tail bits set. Neither prestart nor tail may issue, even with ta,ma.
+    fault = last + lam + 1
+    active = [1, columns // 2 + 1, columns - 1, last, fault, vl - 1]
+    mask = 1 | sum(1 << i for i in active) | ((1 << vlen) - (1 << vl))
+    regs = {
+        r: int.from_bytes(bytes((31 * r + b) & 255 for b in range(vlen // 8)), "little")
+        for r in range(1, 8)
+    }
+    regs[0] = mask
+
+    # Mask and vstart count elements in walk order. Memory runs down
+    # columns, while each register contributes lambda lanes per line.
+    def address(i: int) -> int:
+        line, col = divmod(i, columns)
+        return base + (col * ld + line) * size
+
+    split = active.index(fault)
+    for retry in (False, True):
+        start = fault if retry else 1
+        label = f"transposed e{8 * size} store={store} start={start}"
+        res = await _tile_case(
+            dut,
+            insn=tile_word(store, True, 0, 0, 11, 10, vd),
+            base=base,
+            rs2_val=ld,
+            vl=vl,
+            vtype=0xC3 | (sew << 3),
+            vstart=start,
+            mask=mask,
+            store_vregs=regs if store else None,
+            unc_error_elem=None if retry else split,
+        )
+        exc = None if retry else (7 if store else 5, address(fault), 1, fault)
+        assert res["exc"] == exc and res["retired"] == retry, (label, res)
+        assert not res["cached_descs"] and not res["walks"], label
+        attempted = active[split:] if retry else active[: split + 1]
+        beats, writes = res["unc_beats"], res["vrf_writes"]
+        assert len(beats) == len(attempted), (label, beats)
+        completed = len(attempted) - int(not retry)
+        assert len(writes) == (0 if store else completed), (label, writes)
+        for j, i in enumerate(attempted):
+            addr = address(i)
+            line, col = divmod(i, columns)
+            reg, lane = divmod(col, lam)
+            offset = (line * lam + lane) * size
+            beat = beats[j]
+            assert (beat["addr"], beat["size"], beat["write"]) == (addr, sew, store), (
+                label,
+                i,
+                beat,
+            )
+            enables = (1 << size) - 1
+            bits = (1 << (8 * size)) - 1
+            if store:
+                assert beat["wstrb"] == enables << (addr % 8), (label, i, beat)
+                want = (regs[reg] >> (8 * offset)) & bits
+                got = (beat["wdata"] >> (8 * (addr % 8))) & bits
+                assert got == want, (label, "store payload", i, got, want)
+            elif j < completed:
+                wr = writes[j]
+                assert wr["addr"] == vd + reg and wr["be"] == enables << offset, (
+                    label,
+                    i,
+                    wr,
+                )
+                want = (_tile_read_word(addr) >> (8 * (addr % 8))) & bits
+                got = (wr["data"] >> (8 * offset)) & bits
+                assert got == want, (label, "load payload", i, got, want)
+
+
 @cocotb.test()
 async def test_zvvm_tile_pm_reuse_irq_and_bus_errors(dut: Any) -> None:
     """Verify Ssnpm tags, reuse-table hits/invalidation, mid-tile IRQ resume, and bus errors."""
@@ -4407,6 +4495,10 @@ async def test_zvvm_tile_pm_reuse_irq_and_bus_errors(dut: Any) -> None:
     assert res_uerr["exc"] == (7, walk_u.addr, 1, 2), res_uerr["exc"]
     assert len(res_uerr["unc_beats"]) == 3
 
+    for sew in range(4):
+        for store in (False, True):
+            await _check_uncached_tile_restart(dut, sew, store)
+
 
 @cocotb.test()
 async def test_zvvm_tile_fault_and_resume_at_each_element(dut: Any) -> None:
@@ -4474,9 +4566,10 @@ async def test_zvvm_tile_elements_across_pages(dut: Any) -> None:
         return
     va, vpn = 0x400000, 0x400
     checked = 0
+    splits = [(s, n) for s in (1, 2, 3) for n in range(1, 1 << s)]
     for store in (False, True):
         for tr in (False, True):
-            for sew, off in ((1, 1), (2, 1), (2, 2), (2, 3), (3, 4), (3, 7)):
+            for sew, off in splits:
                 nbytes = 1 << sew
                 # One line of the walk is lambda * LMUL elements long. Page-sized
                 # leading dimension: the transposed walk steps by it in a line.
@@ -4540,7 +4633,7 @@ async def test_zvvm_tile_elements_across_pages(dut: Any) -> None:
                     assert not res["retired"] and len(res["cached_descs"]) == first
                     checked += 1
     dut._log.info("%d faulting pages checked", checked)
-    assert checked == {128: 116, 256: 124, 512: 124}[vlen]
+    assert checked == {128: 196, 256: 224, 512: 224}[vlen]
 
 
 @cocotb.test()
