@@ -74,6 +74,13 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
+#endif
+#ifndef SYS_pidfd_send_signal
+#define SYS_pidfd_send_signal 424
+#endif
+
 #if defined(__riscv) && !defined(FROST_ISA_PROBE_HOST_SELFTEST)
 #include <asm/hwcap.h>
 #if defined(__has_include) && __has_include(<asm/hwprobe.h>)
@@ -1638,22 +1645,92 @@ static bool find_of_cpu_node(int cpu, char *out_path, size_t out_sz)
     return found;
 }
 
-static int wait_child_deadline(pid_t pid, int *status_out, uint64_t deadline_ms)
+/* Kill and reap *pid if still owned (*pid > 0). Loops across EINTR and
+ * intermediate ptrace stops until terminal exit/signal or ECHILD. */
+static void kill_and_reap_tracked(pid_t *pid, int *status_out)
 {
-    bool polled_once = false;
+    int local_st = 0;
+    int *st = status_out ? status_out : &local_st;
+    if (*pid <= 0)
+        return;
+    pid_t target = *pid;
+    (void) kill(target, SIGKILL);
     for (;;) {
-        pid_t r = waitpid(pid, status_out, WNOHANG);
-        if (r == pid)
-            return 0;
+        pid_t r = waitpid(target, st, 0);
+        if (r == target) {
+            if (WIFEXITED(*st) || WIFSIGNALED(*st)) {
+                *pid = -1;
+                return;
+            }
+            continue;
+        }
         if (r < 0) {
             if (errno == EINTR)
                 continue;
+            if (errno == ECHILD)
+                *pid = -1;
+            return;
+        }
+    }
+}
+
+/* Poll *pid once without blocking. Returns 0 if still running, 1 if waitpid
+ * reported an event (clearing *pid ONLY on terminal exit/signal while keeping
+ * *pid valid on ptrace stops), or -1 on error (clearing *pid only on ECHILD). */
+static int poll_child_tracked(pid_t *pid, int *status_out)
+{
+    if (*pid <= 0) {
+        errno = ECHILD;
+        return -1;
+    }
+    for (;;) {
+        int st = 0;
+        pid_t r = waitpid(*pid, &st, WNOHANG);
+        if (r == 0)
+            return 0;
+        if (r == *pid) {
+            if (status_out)
+                *status_out = st;
+            if (WIFEXITED(st) || WIFSIGNALED(st))
+                *pid = -1;
+            return 1;
+        }
+        if (errno == EINTR)
+            continue;
+        if (errno == ECHILD)
+            *pid = -1;
+        return -1;
+    }
+}
+
+/* Unified tracked wait for terminal exit (expected_stop_sig == 0) or a ptrace
+ * stop (expected_stop_sig > 0, e.g. SIGSTOP or SIGTRAP). Retains *pid on stops
+ * and transient errors, clears *pid only on terminal status or ECHILD, and
+ * kills/reaps via kill_and_reap_tracked() on timeout. Returns 0 on the
+ * requested outcome and -1 otherwise. */
+static int
+wait_tracked_deadline(pid_t *pid, int *status_out, uint64_t deadline_ms, int expected_stop_sig)
+{
+    bool polled_once = false;
+    for (;;) {
+        int st = 0;
+        int pr = poll_child_tracked(pid, &st);
+        if (pr > 0) {
+            if (status_out)
+                *status_out = st;
+            if (expected_stop_sig > 0) {
+                if (WIFSTOPPED(st) && WSTOPSIG(st) == expected_stop_sig)
+                    return 0;
+                return -1;
+            }
+            if (WIFEXITED(st) || WIFSIGNALED(st))
+                return 0;
             return -1;
         }
+        if (pr < 0)
+            return -1;
         if (polled_once && mono_ms() >= deadline_ms) {
-            kill(pid, SIGKILL);
-            while (waitpid(pid, status_out, 0) < 0 && errno == EINTR) {
-            }
+            kill_and_reap_tracked(pid, status_out);
             errno = ETIMEDOUT;
             return -1;
         }
@@ -1662,26 +1739,13 @@ static int wait_child_deadline(pid_t pid, int *status_out, uint64_t deadline_ms)
     }
 }
 
-static int wait_ptrace_stop_deadline(pid_t pid, int *status_out, uint64_t deadline_ms)
+static int wait_child_deadline(pid_t pid, int *status_out, uint64_t deadline_ms)
 {
-    for (;;) {
-        pid_t r = waitpid(pid, status_out, WNOHANG);
-        if (r == pid)
-            return 0;
-        if (r < 0) {
-            if (errno == EINTR)
-                continue;
-            return -1;
-        }
-        if (mono_ms() >= deadline_ms) {
-            kill(pid, SIGKILL);
-            while (waitpid(pid, status_out, 0) < 0 && errno == EINTR) {
-            }
-            errno = ETIMEDOUT;
-            return -1;
-        }
-        sleep_ms(2);
-    }
+    pid_t tracked = pid;
+    int rc = wait_tracked_deadline(&tracked, status_out, deadline_ms, 0);
+    if (rc != 0 && tracked > 0)
+        kill_and_reap_tracked(&tracked, status_out);
+    return rc;
 }
 
 /* --- Case 1: discover (present and absent) --- */
@@ -2359,8 +2423,7 @@ static int run_first_use(const char *run_id, uint64_t expected_vlenb)
     bool gate_polled = false;
     while (__atomic_load_n(&shm->state, __ATOMIC_ACQUIRE) < 1U) {
         int st = 0;
-        if (waitpid(child, &st, WNOHANG) == child) {
-            child = -1;
+        if (poll_child_tracked(&child, &st) != 0) {
             snprintf(reason, sizeof(reason), "child_died_before_gate_%d", st);
             goto cleanup;
         }
@@ -2449,8 +2512,7 @@ static int run_first_use(const char *run_id, uint64_t expected_vlenb)
     bool p1_polled = false;
     while (__atomic_load_n(&shm->state, __ATOMIC_ACQUIRE) < 2U) {
         int st = 0;
-        if (waitpid(child, &st, WNOHANG) == child) {
-            child = -1;
+        if (poll_child_tracked(&child, &st) != 0) {
             snprintf(reason, sizeof(reason), "child_died_phase1_status_0x%x", st);
             goto cleanup;
         }
@@ -2490,13 +2552,11 @@ static int run_first_use(const char *run_id, uint64_t expected_vlenb)
     probe_progress(run_id, "first-use", "phase2_release");
     __atomic_store_n(&shm->cmd, 2U, __ATOMIC_RELEASE);
     int status = 0;
-    if (wait_child_deadline(child, &status, budgets.phase_deadline_ms) != 0) {
-        child = -1;
+    pid_t done_pid = child;
+    if (wait_tracked_deadline(&child, &status, budgets.phase_deadline_ms, 0) != 0) {
         snprintf(reason, sizeof(reason), "phase2_timeout");
         goto cleanup;
     }
-    pid_t done_pid = child;
-    child = -1;
 
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         snprintf(reason, sizeof(reason), "phase2_child_status_0x%x_diff_%.112s", status, shm->diff);
@@ -2541,10 +2601,7 @@ cleanup:
     probe_progress(run_id, "first-use", "cleanup");
     if (child > 0) {
         __atomic_store_n(&shm->cmd, 3U, __ATOMIC_RELEASE);
-        kill(child, SIGKILL);
-        int st = 0;
-        while (waitpid(child, &st, 0) < 0 && errno == EINTR) {
-        }
+        kill_and_reap_tracked(&child, NULL);
     }
     if (inst_created) {
         (void) write_file_all(tracing_on_path, O_WRONLY | O_TRUNC, "0\n", 2);
@@ -2675,9 +2732,7 @@ static int run_switch(const char *run_id, int rounds, int cpu, uint64_t vlenb)
 
     pid_t pid_b = fork();
     if (pid_b < 0) {
-        kill(pid_a, SIGKILL);
-        int st = 0;
-        waitpid(pid_a, &st, 0);
+        kill_and_reap_tracked(&pid_a, NULL);
         munmap(shm, align_page_size(sizeof(*shm)));
         printf("%s id=%s case=switch verdict=FAIL reason=fork_b_failed\n", TOKEN_PREFIX, run_id);
         return 1;
@@ -2688,26 +2743,25 @@ static int run_switch(const char *run_id, int rounds, int cpu, uint64_t vlenb)
 
     uint64_t deadline = mono_ms() + 55000ULL;
     int st_a = 0, st_b = 0;
-    bool done_a = false, done_b = false;
     bool timed_out = false;
-    while (!done_a || !done_b) {
-        if (!done_a && waitpid(pid_a, &st_a, WNOHANG) == pid_a)
-            done_a = true;
-        if (!done_b && waitpid(pid_b, &st_b, WNOHANG) == pid_b)
-            done_b = true;
-        if (done_a && done_b)
+    while (pid_a > 0 || pid_b > 0) {
+        if (pid_a > 0) {
+            int pa = poll_child_tracked(&pid_a, &st_a);
+            if (pa != 0 && pid_a > 0)
+                kill_and_reap_tracked(&pid_a, &st_a);
+        }
+        if (pid_b > 0) {
+            int pb = poll_child_tracked(&pid_b, &st_b);
+            if (pb != 0 && pid_b > 0)
+                kill_and_reap_tracked(&pid_b, &st_b);
+        }
+        if (pid_a <= 0 && pid_b <= 0)
             break;
         if (mono_ms() >= deadline) {
             timed_out = true;
             __atomic_store_n(&shm->abort_flag, 1U, __ATOMIC_RELEASE);
-            if (!done_a) {
-                kill(pid_a, SIGKILL);
-                waitpid(pid_a, &st_a, 0);
-            }
-            if (!done_b) {
-                kill(pid_b, SIGKILL);
-                waitpid(pid_b, &st_b, 0);
-            }
+            kill_and_reap_tracked(&pid_a, &st_a);
+            kill_and_reap_tracked(&pid_b, &st_b);
             break;
         }
         sleep_ms(5);
@@ -3043,8 +3097,7 @@ static bool run_signal_stack_phase(bool present_mode,
     for (int r = 0; r < rounds; r++) {
         while (__atomic_load_n(&shm->ready, __ATOMIC_ACQUIRE) == 0U) {
             int st = 0;
-            if (waitpid(child, &st, WNOHANG) == child) {
-                child = -1;
+            if (poll_child_tracked(&child, &st) != 0) {
                 snprintf(reason,
                          reason_sz,
                          "target_died_round_%d_status_0x%x_fc_%d_%s",
@@ -3075,9 +3128,9 @@ static bool run_signal_stack_phase(bool present_mode,
     int status = 0;
     if (child > 0) {
         if (!ok) {
-            kill(child, SIGKILL);
-            waitpid(child, &status, 0);
-        } else if (wait_child_deadline(child, &status, deadline) != 0) {
+            kill_and_reap_tracked(&child, &status);
+        } else if (wait_tracked_deadline(&child, &status, deadline, 0) != 0) {
+            kill_and_reap_tracked(&child, &status);
             snprintf(reason, reason_sz, "exit_timeout");
             ok = false;
         } else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
@@ -3298,7 +3351,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
 
     if (!present_mode) {
         while (__atomic_load_n(&shm->ready, __ATOMIC_ACQUIRE) == 0U) {
-            if (waitpid(child, &status, WNOHANG) == child) {
+            if (poll_child_tracked(&child, &status) != 0) {
                 snprintf(reason, sizeof(reason), "child_exited_early_0x%x", status);
                 goto fail_stock;
             }
@@ -3308,8 +3361,8 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
             }
             sleep_ms(2);
         }
-        if (kill(child, SIGSTOP) != 0 || wait_ptrace_stop_deadline(child, &status, deadline) != 0 ||
-            !WIFSTOPPED(status) || WSTOPSIG(status) != SIGSTOP) {
+        if (kill(child, SIGSTOP) != 0 ||
+            wait_tracked_deadline(&child, &status, deadline, SIGSTOP) != 0) {
             snprintf(reason, sizeof(reason), "stop_failed_0x%x", status);
             goto fail_stock;
         }
@@ -3336,7 +3389,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         }
         __atomic_store_n(&shm->stop, 1U, __ATOMIC_RELEASE);
         if (ptrace(PTRACE_CONT, child, NULL, NULL) != 0 ||
-            wait_child_deadline(child, &status, deadline) != 0 || !WIFEXITED(status) ||
+            wait_tracked_deadline(&child, &status, deadline, 0) != 0 || !WIFEXITED(status) ||
             WEXITSTATUS(status) != 0) {
             snprintf(reason, sizeof(reason), "resume_failed_0x%x", status);
             goto fail_stock;
@@ -3347,8 +3400,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         return 0;
 
     fail_stock:
-        kill(child, SIGKILL);
-        waitpid(child, &status, 0);
+        kill_and_reap_tracked(&child, &status);
         munmap(shm, align_page_size(sizeof(*shm)));
         probe_progress(run_id, "ptrace", "done");
         printf("%s id=%s case=ptrace verdict=FAIL reason=%s\n", TOKEN_PREFIX, run_id, reason);
@@ -3362,8 +3414,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         snprintf(reason, sizeof(reason), "stop1_uname_parse_failed_%s", krel);
         goto fail_pos;
     }
-    if (wait_ptrace_stop_deadline(child, &status, deadline) != 0 || !WIFSTOPPED(status) ||
-        WSTOPSIG(status) != SIGSTOP) {
+    if (wait_tracked_deadline(&child, &status, deadline, SIGSTOP) != 0) {
         snprintf(reason, sizeof(reason), "stop1_failed_0x%x", status);
         goto fail_pos;
     }
@@ -3394,7 +3445,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
 
     /* Wait for live-state handshake, then Stop 2 (active). */
     while (__atomic_load_n(&shm->ready, __ATOMIC_ACQUIRE) == 0U) {
-        if (waitpid(child, &status, WNOHANG) == child) {
+        if (poll_child_tracked(&child, &status) != 0) {
             snprintf(reason, sizeof(reason), "child_died_before_stop2_0x%x", status);
             goto fail_pos;
         }
@@ -3404,8 +3455,8 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         }
         sleep_ms(2);
     }
-    if (kill(child, SIGSTOP) != 0 || wait_ptrace_stop_deadline(child, &status, deadline) != 0 ||
-        !WIFSTOPPED(status) || WSTOPSIG(status) != SIGSTOP) {
+    if (kill(child, SIGSTOP) != 0 ||
+        wait_tracked_deadline(&child, &status, deadline, SIGSTOP) != 0) {
         snprintf(reason, sizeof(reason), "stop2_failed_0x%x", status);
         goto fail_pos;
     }
@@ -3477,7 +3528,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
     probe_progress(run_id, "ptrace", "stop2_done");
 
     while (__atomic_load_n(&shm->ready2, __ATOMIC_ACQUIRE) == 0U) {
-        if (waitpid(child, &status, WNOHANG) == child) {
+        if (poll_child_tracked(&child, &status) != 0) {
             snprintf(
                 reason, sizeof(reason), "tracee_setregset_check_failed_0x%x_%s", status, shm->diff);
             goto fail_pos;
@@ -3488,8 +3539,8 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         }
         sleep_ms(2);
     }
-    if (kill(child, SIGSTOP) != 0 || wait_ptrace_stop_deadline(child, &status, deadline) != 0 ||
-        !WIFSTOPPED(status) || WSTOPSIG(status) != SIGSTOP) {
+    if (kill(child, SIGSTOP) != 0 ||
+        wait_tracked_deadline(&child, &status, deadline, SIGSTOP) != 0) {
         snprintf(reason, sizeof(reason), "stop3_failed_0x%x", status);
         goto fail_pos;
     }
@@ -3507,7 +3558,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
 
     __atomic_store_n(&shm->stop2, 1U, __ATOMIC_RELEASE);
     if (ptrace(PTRACE_CONT, child, NULL, NULL) != 0 ||
-        wait_child_deadline(child, &status, deadline) != 0 || !WIFEXITED(status) ||
+        wait_tracked_deadline(&child, &status, deadline, 0) != 0 || !WIFEXITED(status) ||
         WEXITSTATUS(status) != 0 || shm->setregset_seen != 1 || shm->resumed_ok != 1) {
         snprintf(reason, sizeof(reason), "resume_failed_0x%x_%s", status, shm->diff);
         goto fail_pos;
@@ -3528,8 +3579,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
     return 0;
 
 fail_pos:
-    kill(child, SIGKILL);
-    waitpid(child, &status, 0);
+    kill_and_reap_tracked(&child, &status);
     munmap(shm, align_page_size(sizeof(*shm)));
     probe_progress(run_id, "ptrace", "done");
     printf("%s id=%s case=ptrace verdict=FAIL reason=%s\n", TOKEN_PREFIX, run_id, reason);
@@ -3615,17 +3665,18 @@ static bool run_core_trial(const char *dir_path,
         _exit(63);
     }
 
+    pid_t core_pid = child;
     uint64_t deadline = mono_ms() + 15000ULL;
     int status = 0;
     while (__atomic_load_n(&shm->ready, __ATOMIC_ACQUIRE) == 0U) {
-        if (waitpid(child, &status, WNOHANG) == child) {
+        if (poll_child_tracked(&child, &status) != 0) {
+            kill_and_reap_tracked(&child, &status);
             munmap(shm, align_page_size(sizeof(*shm)));
             snprintf(reason, reason_sz, "child_exited_before_ready_0x%x", status);
             return false;
         }
         if (mono_ms() >= deadline) {
-            kill(child, SIGKILL);
-            waitpid(child, &status, 0);
+            kill_and_reap_tracked(&child, &status);
             munmap(shm, align_page_size(sizeof(*shm)));
             snprintf(reason, reason_sz, "ready_timeout");
             return false;
@@ -3634,7 +3685,8 @@ static bool run_core_trial(const char *dir_path,
     }
 
     kill(child, SIGQUIT);
-    if (wait_child_deadline(child, &status, deadline) != 0) {
+    if (wait_tracked_deadline(&child, &status, deadline, 0) != 0) {
+        kill_and_reap_tracked(&child, &status);
         munmap(shm, align_page_size(sizeof(*shm)));
         snprintf(reason, reason_sz, "wait_timeout");
         return false;
@@ -3647,7 +3699,7 @@ static bool run_core_trial(const char *dir_path,
     }
 
     char core_path[PATH_MAX];
-    snprintf(core_path, sizeof(core_path), "%s/core.%ld", dir_path, (long) child);
+    snprintf(core_path, sizeof(core_path), "%s/core.%ld", dir_path, (long) core_pid);
     struct stat st;
     if (stat(core_path, &st) != 0 || st.st_size <= 0 || st.st_size > 8 * 1024 * 1024) {
         snprintf(
@@ -3833,7 +3885,7 @@ struct fork_shm {
     char diff[128];
 };
 
-static bool pid_is_zombie(pid_t pid)
+static bool pid_stat_for_parent(pid_t pid, pid_t expected_ppid, bool *is_zombie_out)
 {
     char path[64];
     snprintf(path, sizeof(path), "/proc/%ld/stat", (long) pid);
@@ -3843,7 +3895,24 @@ static bool pid_is_zombie(pid_t pid)
         return false;
     buf[n] = '\0';
     char *rparen = strrchr(buf, ')');
-    return rparen != NULL && rparen[1] == ' ' && rparen[2] == 'Z';
+    if (rparen == NULL || rparen[1] != ' ' || rparen[2] == '\0' || rparen[3] != ' ')
+        return false;
+    char *end = NULL;
+    long ppid = strtol(rparen + 4, &end, 10);
+    if (end == rparen + 4 || ppid != (long) expected_ppid)
+        return false;
+    if (is_zombie_out)
+        *is_zombie_out = (rparen[2] == 'Z');
+    return true;
+}
+
+static int arm_traced_child_for_parent(pid_t expected_ppid)
+{
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != expected_ppid)
+        return -1;
+    if (ptrace(PTRACE_TRACEME, 0, NULL, NULL) != 0)
+        return -1;
+    return 0;
 }
 
 static int run_fork_case(const char *run_id, int cpu, uint64_t vlenb)
@@ -3911,7 +3980,7 @@ static int run_fork_case(const char *run_id, int cpu, uint64_t vlenb)
             shm->child_pid = getpid();
             shm->child_ctrl = prctl(PR_RISCV_V_GET_CONTROL);
             (void) prctl(PR_SET_DUMPABLE, 1);
-            if (ptrace(PTRACE_TRACEME, 0, NULL, NULL) != 0)
+            if (arm_traced_child_for_parent(shm->parent_pid) != 0)
                 _exit(75);
             raise(SIGSTOP);
 
@@ -3946,17 +4015,14 @@ static int run_fork_case(const char *run_id, int cpu, uint64_t vlenb)
         /* Parent inspects child's never-used regset before child touches extended state. */
         uint64_t deadline = mono_ms() + 15000ULL;
         int st = 0;
-        if (wait_ptrace_stop_deadline(child, &st, deadline) != 0 || !WIFSTOPPED(st) ||
-            WSTOPSIG(st) != SIGSTOP) {
-            kill(child, SIGKILL);
-            waitpid(child, &st, 0);
+        if (wait_tracked_deadline(&child, &st, deadline, SIGSTOP) != 0) {
+            kill_and_reap_tracked(&child, &st);
             _exit(79);
         }
         struct user_regs_struct gpr;
         struct iovec gi = {.iov_base = &gpr, .iov_len = sizeof(gpr)};
         if (ptrace(PTRACE_GETREGSET, child, (void *) (uintptr_t) NT_PRSTATUS, &gi) != 0) {
-            kill(child, SIGKILL);
-            waitpid(child, &st, 0);
+            kill_and_reap_tracked(&child, &st);
             _exit(80);
         }
         uint8_t vec_buf[REGSET_HDR_BYTES + MAX_PROBE_VSIZE];
@@ -3968,23 +4034,22 @@ static int run_fork_case(const char *run_id, int cpu, uint64_t vlenb)
             errno != want_inactive_errno) {
             snprintf(
                 shm->diff, sizeof(shm->diff), "vreg_want_%d_got_%d", want_inactive_errno, errno);
-            kill(child, SIGKILL);
-            waitpid(child, &st, 0);
+            kill_and_reap_tracked(&child, &st);
             _exit(81);
         }
         if (ptrace(PTRACE_DETACH, child, NULL, NULL) != 0) {
-            kill(child, SIGKILL);
-            waitpid(child, &st, 0);
+            kill_and_reap_tracked(&child, &st);
             _exit(82);
         }
 
         /* Wait until child finishes its zero-init check before entering the syscall-free window. */
         while (__atomic_load_n(&shm->child_ready, __ATOMIC_ACQUIRE) == 0U) {
-            if (waitpid(child, &st, WNOHANG) == child)
+            if (poll_child_tracked(&child, &st) != 0) {
+                kill_and_reap_tracked(&child, &st);
                 _exit(82);
+            }
             if (mono_ms() >= deadline) {
-                kill(child, SIGKILL);
-                waitpid(child, &st, 0);
+                kill_and_reap_tracked(&child, &st);
                 _exit(82);
             }
             sleep_ms(2);
@@ -4004,10 +4069,9 @@ static int run_fork_case(const char *run_id, int cpu, uint64_t vlenb)
         isa_probe_dump_state(got);
         bool intact = compare_state(got, pat_parent, vlenb, shm->diff, sizeof(shm->diff));
 
-        if (wait_child_deadline(child, &st, deadline) != 0 || !WIFEXITED(st) ||
+        if (wait_tracked_deadline(&child, &st, deadline, 0) != 0 || !WIFEXITED(st) ||
             WEXITSTATUS(st) != 0) {
-            kill(child, SIGKILL);
-            waitpid(child, &st, 0);
+            kill_and_reap_tracked(&child, &st);
             _exit(82);
         }
         if (shm->child_pid == 0 || shm->child_pid == shm->parent_pid ||
@@ -4023,30 +4087,51 @@ static int run_fork_case(const char *run_id, int cpu, uint64_t vlenb)
     uint64_t deadline = mono_ms() + 18000ULL;
     int status = 0;
     int wr = -1;
+    int cpid_fd = -1;
+    bool cpid_fd_tried = false;
     for (;;) {
-        pid_t r = waitpid(launcher, &status, WNOHANG);
-        if (r == launcher) {
+        int pr = poll_child_tracked(&launcher, &status);
+        if (pr > 0 && launcher <= 0) {
             wr = 0;
             break;
         }
+        if (pr != 0) {
+            kill_and_reap_tracked(&launcher, &status);
+            wr = -1;
+            break;
+        }
         pid_t cpid = __atomic_load_n(&shm->child_pid_pub, __ATOMIC_ACQUIRE);
-        if (cpid > 0 && __atomic_load_n(&shm->child_exited, __ATOMIC_ACQUIRE) == 0U &&
-            pid_is_zombie(cpid)) {
-            probe_progress(run_id, "fork", "child_exited");
-            __atomic_store_n(&shm->child_exited, 1U, __ATOMIC_RELEASE);
+        if (cpid > 0 && __atomic_load_n(&shm->child_exited, __ATOMIC_ACQUIRE) == 0U) {
+            if (!cpid_fd_tried) {
+                cpid_fd_tried = true;
+                int fd = (int) syscall(SYS_pidfd_open, cpid, 0U);
+                if (fd >= 0) {
+                    if (pid_stat_for_parent(cpid, launcher, NULL))
+                        cpid_fd = fd;
+                    else
+                        close(fd);
+                }
+            }
+            bool is_z = false;
+            if (pid_stat_for_parent(cpid, launcher, &is_z) && is_z) {
+                probe_progress(run_id, "fork", "child_exited");
+                __atomic_store_n(&shm->child_exited, 1U, __ATOMIC_RELEASE);
+            }
         }
         if (mono_ms() >= deadline) {
+            /* Signal the grandchild only through a pidfd acquired before
+             * releasing launcher, never a raw published PID. */
+            if (__atomic_load_n(&shm->child_exited, __ATOMIC_ACQUIRE) == 0U && cpid_fd >= 0)
+                (void) syscall(SYS_pidfd_send_signal, cpid_fd, SIGKILL, NULL, 0U);
             __atomic_store_n(&shm->child_exited, 1U, __ATOMIC_RELEASE);
-            if (cpid > 0)
-                kill(cpid, SIGKILL);
-            kill(launcher, SIGKILL);
-            while (waitpid(launcher, &status, 0) < 0 && errno == EINTR) {
-            }
+            kill_and_reap_tracked(&launcher, &status);
             wr = -1;
             break;
         }
         sleep_ms(2);
     }
+    if (cpid_fd >= 0)
+        close(cpid_fd);
 
     probe_progress(run_id, "fork", "done");
     bool ok = (wr == 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
@@ -4348,8 +4433,7 @@ static bool run_exec_trial(bool next_on, uint64_t cookie, uint64_t vlenb, char *
         }
         /* Stop 1: SIGTRAP on execve completion -> inactive V regset (8cdb04bd06c1: ENODATA on
          * >= 7.0). */
-        if (wait_ptrace_stop_deadline(child, &status, deadline) != 0 || !WIFSTOPPED(status) ||
-            WSTOPSIG(status) != SIGTRAP) {
+        if (wait_tracked_deadline(&child, &status, deadline, SIGTRAP) != 0) {
             snprintf(reason, rsz, "exec_on_trap_failed_0x%x", status);
             goto fail;
         }
@@ -4367,8 +4451,7 @@ static bool run_exec_trial(bool next_on, uint64_t cookie, uint64_t vlenb, char *
             goto fail;
         }
         /* Stop 2: SIGSTOP right before first extended use -> inactive V regset errno. */
-        if (wait_ptrace_stop_deadline(child, &status, deadline) != 0 || !WIFSTOPPED(status) ||
-            WSTOPSIG(status) != SIGSTOP) {
+        if (wait_tracked_deadline(&child, &status, deadline, SIGSTOP) != 0) {
             snprintf(reason, rsz, "exec_on_stop2_failed_0x%x_%s", status, shm->reason);
             goto fail;
         }
@@ -4385,11 +4468,10 @@ static bool run_exec_trial(bool next_on, uint64_t cookie, uint64_t vlenb, char *
         }
     }
 
-    if (wait_child_deadline(child, &status, deadline) != 0) {
+    if (wait_tracked_deadline(&child, &status, deadline, 0) != 0) {
         snprintf(reason, rsz, "exec_timeout");
-        goto done;
+        goto fail;
     }
-    child = -1;
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         snprintf(reason, rsz, "exec_status_0x%x_%s", status, shm->reason);
         goto done;
@@ -4410,10 +4492,7 @@ static bool run_exec_trial(bool next_on, uint64_t cookie, uint64_t vlenb, char *
     goto done;
 
 fail:
-    if (child > 0) {
-        kill(child, SIGKILL);
-        waitpid(child, &status, 0);
-    }
+    kill_and_reap_tracked(&child, &status);
 done:
     close(shm_fd);
     munmap(shm, align_page_size(sizeof(*shm)));
