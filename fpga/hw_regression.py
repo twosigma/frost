@@ -79,7 +79,7 @@ from debian_kernel import (  # noqa: E402
     KERNEL_BANNER,
     KERNEL_RELEASE,
     MEMERR,
-    build_module,
+    build_module_bytes,
     kernel_image,
 )
 from hw_defaults import (  # noqa: E402
@@ -1365,24 +1365,28 @@ def install_root_module(
     """
     destination = export / LINUX_MEMERR_MODULE.lstrip("/")
     named = environment.get(MEMERR.env)
-    try:
-        module = Path(named) if named else build_module(None, cross, MEMERR)
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as failure:
-        raise LinuxEnvironmentError(
-            f"{ENV_NOT_READY}: building {destination.name} for {KERNEL_RELEASE} "
-            f"failed: {failure}"
-        ) from failure
-    if not module.is_file():
-        raise LinuxEnvironmentError(
-            f"{ENV_NOT_READY}: {MEMERR.env}={module} is not a file"
-        )
+    if named:
+        module = Path(named)
+        if not module.is_file():
+            raise LinuxEnvironmentError(
+                f"{ENV_NOT_READY}: {MEMERR.env}={module} is not a file"
+            )
+        module_bytes = module.read_bytes()
+    else:
+        try:
+            module_bytes = build_module_bytes(None, cross, MEMERR)
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as failure:
+            raise LinuxEnvironmentError(
+                f"{ENV_NOT_READY}: building {destination.name} for {KERNEL_RELEASE} "
+                f"failed: {failure}"
+            ) from failure
     handle, staged_name = tempfile.mkstemp(
         dir=destination.parent, prefix=f".{MEMERR.name}."
     )
     os.close(handle)
     staged = Path(staged_name)
     try:
-        shutil.copyfile(module, staged)
+        staged.write_bytes(module_bytes)
         staged.chmod(0o644)
         staged.replace(destination)
     except OSError:

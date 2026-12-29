@@ -293,8 +293,9 @@ def cache_dir(cache: Path | str | None = None) -> Path:
 def cache_lock(cache: Path | str | None = None) -> Iterator[None]:
     """Hold the exclusive cache lock during mutation.
 
-    Readers use atomically published directories named by their inputs without
-    locking. Builders serialize to avoid duplicate work or conflicting staging.
+    Readers can use immutable published directories without locking. Copy
+    verified module bytes under the cache lock. Builders serialize to avoid
+    duplicate work or conflicting staging.
     """
     directory = cache_dir(cache)
     directory.mkdir(parents=True, exist_ok=True)
@@ -862,12 +863,13 @@ def verify_module(
         )
 
 
-def build_module(
+@contextlib.contextmanager
+def _locked_module(
     cache: Path | str | None = None,
     cross: str | None = None,
     driver: Driver = NET10G,
-) -> Path:
-    """Build a driver for the pinned kernel and return the .ko path.
+) -> Iterator[Path]:
+    """Keep the verified build locked until its caller finishes reading.
 
     Hold the cache lock and update only changed driver sources for kbuild.
     Pass CC explicitly to avoid requiring Debian's versioned compiler name.
@@ -911,7 +913,27 @@ def build_module(
             # module must not look like a built one to the next run.
             module.unlink(missing_ok=True)
             raise
-    return module
+        yield module
+
+
+def build_module(
+    cache: Path | str | None = None,
+    cross: str | None = None,
+    driver: Driver = NET10G,
+) -> Path:
+    """Build a driver and return its cache path, reusable by later builds."""
+    with _locked_module(cache, cross, driver) as module:
+        return module
+
+
+def build_module_bytes(
+    cache: Path | str | None = None,
+    cross: str | None = None,
+    driver: Driver = NET10G,
+) -> bytes:
+    """Build a driver and return its verified bytes before releasing the lock."""
+    with _locked_module(cache, cross, driver) as module:
+        return module.read_bytes()
 
 
 # --- The initramfs ----------------------------------------------------------
@@ -1115,13 +1137,13 @@ def compose_initramfs(
         raise ValueError(f"no driver named {', '.join(unknown)}")
     payload = base.read_bytes()
     check_base_initramfs(base, payload)
-    built = {
-        driver: (
-            prebuilt_module(driver, given.get(driver.name))
-            or build_module(cache, cross, driver)
-        ).read_bytes()
-        for driver in DRIVERS
-    }
+    built: dict[Driver, bytes] = {}
+    for driver in DRIVERS:
+        supplied = prebuilt_module(driver, given.get(driver.name))
+        if supplied is not None:
+            built[driver] = supplied.read_bytes()
+        else:
+            built[driver] = build_module_bytes(cache, cross, driver)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(payload + module_cpio(built))
     return out
