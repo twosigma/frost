@@ -35,7 +35,7 @@ TARGETS: dict[str, dict[str, int]] = {
     "vec_fp_refill_identity": {"bmc": 96},
     "vec_fp_release": {},
     "bf16_off_equiv": {"cover32": 48},
-    "bf16_owners_v256": {"bmc192": 256, "cover192": 256},
+    "bf16_owners_v256": {"bf16_ports_bmc": 256, "cover192": 256},
     "bf16_walk_v256": {"cover96": 160},
     "vec_fp_modes": {"cover": 40},
     "vec_pair_bf16": {"bmc": 160, "cover": 224},
