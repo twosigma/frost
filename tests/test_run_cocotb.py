@@ -6354,7 +6354,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "Integer, fixed-point ties and saturation, masked register aliases, permutation results "
                 "and terminal compress writes, packed mask logic with first reads, reduction seeds "
                 "and masks at v31, first-idle iota reseeding, overlap and vstart boundaries, "
-                "whole-register bursts, mixed-width groups "
+                "whole-register bursts, compare masks across narrow and wide groups, "
                 "and continuous multiply, MAC, packed dot and reduction beats with byte enables, "
                 "scalar insert, packed carry, borrow and extension with exact write slots and byte enables "
                 "plus simultaneous divider returns, element routing and Zvkt operand-independent latency"

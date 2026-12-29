@@ -725,6 +725,91 @@ async def continuous_integer_beats(dut: Any) -> None:
 
 
 @cocotb.test()
+async def compare_narrow_copy_widen(dut: Any) -> None:
+    """Chain a new v0 through both halves of a narrow write and a whole move."""
+    await reset_engine(dut)
+    vlen = len(dut.i_xw_data)
+    row = vlen // 8
+    rng = random.Random(0x4C10 + vlen)
+    model = Model(vlen)
+    dut.i_xw_be.value = (1 << row) - 1
+    dut.i_vsew.value = 0
+    dut.i_vlmul.value = 2
+    dut.i_rs1.value = 0
+    dut.i_vxrm.value = 0
+    # e8,m4. The last instruction reads the move through v31 and
+    # overwrites the compare sources, so check each intermediate write.
+    ops = (
+        # funct6, vm, vs2, vs1 or immediate, funct3, vd, read mask
+        (0x18, 1, 8, 12, 0, 0, 0x0000FF01),  # vmseq.vv
+        (0x2C, 0, 16, 3, 3, 24, 0x00FF0001),  # vnsrl.wi
+        (0x27, 1, 24, 3, 3, 28, 0x0F000000),  # vmv4r.v
+        (0x35, 0, 28, 2, 3, 8, 0xF0000001),  # vwsll.vi
+    )
+    for vl, start in ((4 * row, 0), (4 * row - 1, row + 1)):
+        model.regs = [rng.getrandbits(vlen) for _ in range(32)]
+        for i in range(vl):
+            # Each comparison flips the old mask bit. Keep enabled bytes
+            # in both halves of every packed destination register.
+            model.set_elem(12, i, 8, model.elem(8, i, 8) ^ (i % 3 == 1))
+            model.set_elem(0, i, 1, int(i % 3 == 1))
+        dut.i_xw_en.value = 1
+        for reg, value in enumerate(model.regs):
+            dut.i_xw_addr.value = reg
+            dut.i_xw_data.value = value
+            await FallingEdge(dut.i_clk)
+        dut.i_xw_en.value = 0
+        model.execute("mseq", "vv", 8, vl, start, 1, 0, 12, 8, 0)
+        execute(model, "nsrl", 8, 4, vl, 0, 24, 3, 16, 3, True, 0)
+        model.regs[28:32] = model.regs[24:28]
+        execute(model, "wsll", 8, 4, vl, 0, 8, 2, 28, 2, True, 0)
+
+        issued = 0
+        writes = []
+        dut.i_vl.value = vl
+        for _ in range(80):
+            assert not dut.o_unsupported.value
+            if dut.int_we.value:
+                reg = int(dut.int_waddr.value)
+                be = int(dut.int_wbe.value)
+                data = int(dut.int_wdata.value)
+                for b in range(row):
+                    if be >> b & 1:
+                        assert (data >> (8 * b)) & 255 == model.elem(reg, b, 8)
+                writes.append(reg)
+            if issued == len(ops) and dut.o_idle.value:
+                break
+            take = issued < len(ops) and bool(dut.o_grp_ready.value)
+            dut.i_valid.value = int(take)
+            if take:
+                if issued:
+                    assert not dut.o_idle.value
+                f6, vm, vs2, field, f3, vd, reads = ops[issued]
+                dut.i_insn.value = (
+                    f6 << 26
+                    | vm << 25
+                    | vs2 << 20
+                    | field << 15
+                    | f3 << 12
+                    | vd << 7
+                    | 0x57
+                )
+                dut.i_rd_mask.value = reads
+                dut.i_vstart.value = start if issued == 0 else 0
+                issued += 1
+            await FallingEdge(dut.i_clk)
+        else:
+            raise AssertionError((vl, start, issued, writes))
+        dut.i_rd_mask.value = 0
+        packed = [24 + i // 2 for i in range(8)]
+        assert writes == [0, *packed, *range(28, 32), *range(8, 16)]
+        for reg in range(32):
+            dut.i_xr_addr.value = reg
+            await FallingEdge(dut.i_clk)
+            assert int(dut.o_xr_data.value) == model.regs[reg], (vl, start, reg)
+
+
+@cocotb.test()
 async def mixed_width_groups(dut: Any) -> None:
     """Compare every accelerated form and legal geometry to the snapshot model."""
     vlen = len(dut.i_xw_data)

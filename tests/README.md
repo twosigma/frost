@@ -5399,7 +5399,13 @@ The `vec_integer_exec_v*` engine benches compare completion times for the
 base-vector and Zvbb forms covered by Zvkt with opposite vector, mask and scalar
 operands. They separately compare all registers,
 tails, inactive elements and saturation against an element model across SEW,
-LMUL and rounding modes. In `integer_families`, eight cases reach the
+LMUL and rounding modes. `compare_narrow_copy_widen` issues a compare into
+`v0`, a masked narrowing shift, a four-register copy through `v31` and a
+masked widening shift at the first ready cycles. It checks the intermediate
+writes and the entire register file. The nonzero compare restart exercises
+the standalone engine only. CPU dispatch requires zero for this compare.
+
+In `integer_families`, eight cases reach the
 second data register with a reduction seed, mask input or mask destination
 in `v31`. These operands still occupy one register at LMUL 2. The regular
 and widening sums start at 5 and add 7 and 11 across the register boundary.

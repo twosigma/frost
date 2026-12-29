@@ -549,8 +549,9 @@ multiplies align to four-element (256-bit) boundaries at VLEN 256 and 512
 The issue queue can replace the instruction on its last address (for non-split
 streams) or as its writes drain (including split SHA-512 at VLEN 128 when the
 next instruction is also split SHA-512). Both streams must be unmasked,
-nonempty, start at zero and match in LMUL and transfer size (with cross-width
-streaming allowed across SEW32 AES, SHA-256 and GHASH at VLEN 256 and 512).
+nonempty, start at zero and match in LMUL, SEW and carry-less multiply
+classification. AES, SHA-256 and GHASH can follow each other at SEW 32
+at all three vector lengths.
 Aligned overlapping groups then visit the same slices at the
 same relative cycles, even if their lengths differ.
 The queue starts a dependency counter only for a streamable instruction.
