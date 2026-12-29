@@ -4571,8 +4571,14 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself.
-The list contains 21 exceptions (11/5/5). One fewer cycle per dependent
-FP64 addition recovers `dot_f64_ord_n64` at VLEN 256. Starting
+The six remaining exceptions cover `memcpy_m1_word_256` and
+`popcount_u64_n64` at VLEN 128, 256 and 512.
+Wider dot products, reuse of centered values in layer normalization
+and overlapping scalar work with vector operations remove 15 exceptions.
+The original scalar callbacks and the thresholds for a win are unchanged.
+
+One fewer cycle per dependent FP64 addition recovers
+`dot_f64_ord_n64` at VLEN 256. Starting
 alignment on an arriving load reply recovers `gemv_f32_8x64` at VLEN 128. A shorter path
 for writing element zero from a scalar recovers `dot_f64_fma_n64` at
 VLEN 256. Starting short aligned loads in the allocation stage recovers `dot_f32_ord_n64` and `dot_f32_fma_n64`
@@ -4604,6 +4610,10 @@ history fails instead of skipping this check.
 Negative controls cover the closed set of measured memory probes,
 ordinary ties, recoveries, rounded ratios, missing/duplicate rows, wrong widths,
 incorrect results, missing manifests, reassigned classes and re-added exceptions.
+The layout test also rejects a scalar argument, a false instruction boundary
+and a duplicate address when relocating a vector callback.
+The disassembly check requires vector transfers for m1 copy and popcount
+and rejects scalar data loads and stores in either callback.
 
 The companion `vec_perf_bench_shapes_v128`, `_v256` and `_v512` entries test
 the two retained FP software methods (`gemm_f32_8x8x8_tile4` and

@@ -706,3 +706,35 @@ def test_perf_timer_has_symmetric_compiled_intervals(
     ]
     assert instructions == ["jalr", "fence"], interval
     assert "rw,rw" in interval.replace(" ", "")
+
+
+def test_perf_vector_copy_and_popcount(tmp_path: Path) -> None:
+    """The fixed-size m1 copy and popcount process every word in vectors."""
+    obj = tmp_path / "kernels.o"
+    subprocess.run(
+        [
+            "riscv64-linux-gcc",
+            f"-march=rv64imafdcv_{SPIKE_EXTENSIONS}_zvl128b",
+            "-mabi=lp64d",
+            "-fno-pie",
+            "-DVPERF_STABLE_LAYOUT",
+            "-DVSTR_STABLE_LAYOUT",
+            "-c",
+            str(APPS_DIR / "vec_perf_bench" / "kernels.S"),
+            "-o",
+            str(obj),
+        ],
+        check=True,
+    )
+    for symbol, expected in (
+        ("copy_m1_v", ("e8,m1,", "vle8.v", "vse8.v")),
+        ("popcount_v", ("e64,", "vle64.v", "vcpop.v", "vse64.v")),
+    ):
+        body = subprocess.check_output(
+            ["riscv64-linux-objdump", "-d", f"--disassemble={symbol}", str(obj)],
+            text=True,
+        )
+        for token in expected:
+            assert token in body, body
+        # No scalar data loads or stores, including compressed forms.
+        assert not re.search(r"\s(?:c\.)?(?:l[bhwd]u?|s[bhwd]|cpop)\s", body), body

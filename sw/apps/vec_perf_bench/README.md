@@ -59,6 +59,11 @@ The [baseline](baseline.json) retains the 53 original workloads and the
 snapshot. The [known-slower list](known_slower.json) gives the current
 exceptions at each VLEN. The list can only shrink against that baseline.
 Remove an exception in the change that makes the vector workload beat scalar.
+The six remaining exceptions cover `memcpy_m1_word_256` and
+`popcount_u64_n64` at VLEN 128, 256 and 512.
+The instruction probe for the generic m1 byte loop remains separate
+from the fixed-size comparison with the scalar word copy.
+
 At VLEN 256 the four-cycle FP64 ordered adder recovers
 `dot_f64_ord_n64`. In warmed simulation its vector time fell from
 504 cycles to 441 against 487 scalar.
@@ -216,19 +221,23 @@ NUL before the bulk search on other inputs.
 The DDR linker keeps the string fast paths in `.text.vstr_early`.
 Additional kernels, callbacks and constants occupy
 `.text.vperf_extra` and `.text.vdot_acc2`. The added workload driver runs
-after the admitted rows. Existing i16 and half-FMA entries can call appended
-bodies before it. Their changed instruction traces can affect later cache
-and predictor state even when every string instruction retains its address.
+after the admitted rows. The i16 and i64 dots and the half and double
+FMA entries can call appended bodies before it. Their instruction traces
+can affect later cache and predictor state even when every string
+instruction retains its address.
 Both row kinds use the same compiled measurement function. Linker assertions
 leave at least 64 KiB of stack. The sum, maximum, stride, wrapping
-16-bit dot and fill callbacks occupy `.vperf_short` at the end of
+16-bit dot, fill, double AXPY, popcount, m1 byte copy and normalization
+callbacks occupy `.vperf_short` at the end of
 `.text.vdot_acc2`. Use
 `python3 sw/apps/vec_perf_bench/check_layout.py reference.elf candidate.elf`
 to verify callback placement, retained entry slots and unrelated code.
 For comparisons that also freeze the whole string section use
 `python3 sw/apps/vec_perf_bench/check_layout.py --main-layout reference.elf candidate.elf`.
-It requires every original symbol's address and size, and the original
-string, scalar callback and measurement instructions, to remain unchanged.
+It checks every original slot's address and size, including the retained
+callback aliases, and compares the original string, scalar callback and
+measurement instructions. In the paired driver it permits just the address
+loads for vector callbacks that move to the appended section.
 
 Inputs are deterministic. Ordinary dots and elementwise operations use 64
 elements; GEMV is 8 by 64 and GEMM is 8 by 8 by 8. Ordinary memory workloads
@@ -248,6 +257,17 @@ allow error <= 1e-5 times (1 + absolute reference value). Other pairs compare
 exactly; their dyadic FP inputs make reordered dot/GEMM results exact.
 Separate FP correctness tests include rounding-sensitive data.
 
+The ordered FP64 dot uses one e64/m8 setting for strips of 16 doubles.
+Only a partial final strip needs another length setting. Each ordered
+reduction starts with the previous strip's result. The fused
+method loads two banks of four registers per input, then feeds each
+register to the original m1 accumulator in order. Short inputs and
+remaining elements use tail-undisturbed m1 operations. The per-lane
+rounding sequence stays the same across the transition.
+Layer normalization keeps four 16-element groups in registers across
+both reductions. It reuses the centered values when computing the
+variance and scaling each result.
+
 Grouped methods use m2/m4/m8 elementwise operations and wrapping dots, m2/m4
 widening dots with m4/m8 destinations, and m2/m4/m8 ordered FP dots. Widening
 beyond m4 would exceed EMUL. Integer reductions and wrapping accumulations
@@ -258,8 +278,42 @@ alternate strips between lane accumulators, add those vectors, then reduce
 active lanes in order from +0. Conversion variants keep one accumulator when
 m4 exhausts the register file.
 
+The two signed i32 multiply/reduce kernels use e32/m4 and e64/m8.
+Both i64 methods use e64/m8 with low products and a wrapping sum.
+For 64 elements the first strip uses 16 lanes at each width. Two
+independent scalar sums cover the other 48 words while the vector
+unit reduces the first strip. Combining the three sums preserves
+the low 64 bits. Other lengths use strip mining.
+
+The paired FP64 AXPY processes 16 elements at each width
+in one vector group. Unrolled scalar instructions finish the other
+elements. Both paths use a fused multiply-add. Scalar work starts
+away from the last line of the vector transfer and returns to
+the adjacent elements at the end.
+
+Popcount uses four, two or one e64/m8 groups and counts in place
+with Zvbb `vcpop.v`.
+The m1 copy reuses one e8/m1 setting for all 256 bytes and loads
+four registers before storing them. Each pass visits 64-byte blocks
+in order 1, 3, 0, 2. Within a pass, successive loads and successive
+stores use distinct 32-byte sectors at all offsets. Both callbacks use vector
+instructions for all their data transfers and operations.
+
+The following mixed rows beat separate fully unrolled scalar controls
+in the warmed, aligned simulation. Counts are simulated cycles in
+VLEN 128/256/512 order. The usual scalar callbacks and the gate
+remain unchanged. The controls unroll 32 pairs of elements with
+four loads per pair, followed by two multiplies and two running sums
+for the dots, or two fused operations and two stores for AXPY.
+
+| Mixed row | Mixed cycles | Usual scalar cycles | Unrolled scalar cycles |
+| --- | --- | --- | --- |
+| `dot_i64_n64` | 166 | 259 | 176 |
+| `dot_i64_wrap_n64` | 165 | 259 | 168 |
+| `axpy_f64_n64` | 282/289/288 | 356 | 298 |
+
 The `dot_i32_vwmacc_n64` pair uses `dot_i32_rvv_vwmacc`, which clears
-and reduces all e64/m2 lanes. The e32/m1 strips have the same VLMAX,
+and reduces all e64/m8 lanes. The e32/m4 strips have the same VLMAX,
 and a short final strip preserves partial sums in the inactive lanes.
 An empty input returns zero.
 [`vec_dot_int`](../vec_dot_int/main.c) checks single calls against a scalar
@@ -274,10 +328,10 @@ lanes with `vmacc.vv`, overlap `vmv.v.i` reduction seed initialization with the
 vector loads, and keep their original 58-byte slots in the DDR benchmark.
 Wrapping alternatives retain two lane sums. Complete aligned strip pairs can use
 whole-register loads; partial inputs retain bounded element loads. The larger
-i16 and half-FMA implementations use the original entry slots to dispatch to
-appended bodies in the DDR benchmark. Other programs call their implementations
-directly. Wrapping alternatives dispatch to bodies in `.text.vdot_acc2`, after a
-fixed reserve following the string section.
+i16, i64, half-FMA and double-FMA implementations use the original entry
+slots to dispatch to appended bodies in the DDR benchmark. Other programs
+call their implementations directly. Wrapping alternatives dispatch to
+bodies in `.text.vdot_acc2`, after a fixed reserve following the string section.
 
 GEMM tiles four output rows at m2/m4 and two at m8, sharing each B strip while
 preserving each output's k-order FMA chain. FP setup and coefficient

@@ -402,26 +402,26 @@ dot_i32_scalar_asm:
     .size   dot_i32_scalar_asm, . - dot_i32_scalar_asm
 
 // int64_t dot_i32_rvv_vwmacc(const int32_t *a, const int32_t *b, size_t n)
-// Clear and reduce all e64,m2 lanes regardless of entry VL or final strip
-// length. The e32,m1 MAC leaves earlier partial sums above a short tail intact.
+// Clear and reduce all e64,m8 lanes regardless of entry VL or final strip
+// length. The e32,m4 MAC leaves earlier partial sums above a short tail intact.
     .globl  dot_i32_rvv_vwmacc
     .type   dot_i32_rvv_vwmacc, @function
 dot_i32_rvv_vwmacc:
-    vsetvli t0, zero, e64, m2, ta, ma
-    vmv.v.i v4, 0
+    vsetvli t0, zero, e64, m8, ta, ma
+    vmv.v.i v16, 0
 1:  beqz    a2, 2f
-    vsetvli t0, a2, e32, m1, tu, ma
+    vsetvli t0, a2, e32, m4, tu, ma
     vle32.v v0, (a0)
-    vle32.v v1, (a1)
-    vwmacc.vv v4, v0, v1
+    vle32.v v8, (a1)
+    vwmacc.vv v16, v0, v8
     slli    t1, t0, 2
     add     a0, a0, t1
     add     a1, a1, t1
     sub     a2, a2, t0
     j       1b
-2:  vsetvli t0, zero, e64, m2, ta, ma
+2:  vsetvli t0, zero, e64, m8, ta, ma
     vmv.s.x v31, zero
-    vredsum.vs v31, v4, v31
+    vredsum.vs v31, v16, v31
     vmv.x.s a0, v31
     ret
     .size   dot_i32_rvv_vwmacc, . - dot_i32_rvv_vwmacc
@@ -434,12 +434,12 @@ dot_i32_rvv_vwmul:
     vsetivli zero, 1, e64, m1, ta, ma
     vmv.s.x v31, zero
 1:  beqz    a2, 2f
-    vsetvli t0, a2, e32, m1, ta, ma
+    vsetvli t0, a2, e32, m4, ta, ma
     vle32.v v0, (a0)
-    vle32.v v1, (a1)
-    vwmul.vv v2, v0, v1
-    vsetvli zero, t0, e64, m2, ta, ma
-    vredsum.vs v31, v2, v31
+    vle32.v v8, (a1)
+    vwmul.vv v16, v0, v8
+    vsetvli zero, t0, e64, m8, ta, ma
+    vredsum.vs v31, v16, v31
     slli    t1, t0, 2
     add     a0, a0, t1
     add     a1, a1, t1
@@ -632,4 +632,187 @@ mac_i16_v:
     sd      a0, vperf_output, a1
     ret
     .size   mac_i16_v, . - mac_i16_v
+
+    // The input and output arrays have 64 elements each. Issue one
+    // contiguous group before starting independent scalar loads and FMAs.
+    .balign 16
+    .globl  daxpy_v
+    .type   daxpy_v, @function
+daxpy_v:
+    li      t0, 0x3fe8000000000000
+    fmv.d.x ft0, t0
+    la      a0, vperf_ad
+    la      a1, vperf_bd
+    la      a2, vperf_output
+    vsetivli zero, 16, e64, m8, ta, ma
+    vle64.v v0, (a0)
+    vle64.v v8, (a1)
+    vfmacc.vf v8, ft0, v0
+    vse64.v v8, (a2)
+    .macro  axpy_pair off
+    fld     ft1, \off(a0)
+    fld     ft2, \off(a1)
+    fld     ft3, (\off+8)(a0)
+    fld     ft4, (\off+8)(a1)
+    fmadd.d ft1, ft1, ft0, ft2
+    fmadd.d ft3, ft3, ft0, ft4
+    fsd     ft1, \off(a2)
+    fsd     ft3, (\off+8)(a2)
+    .endm
+    // Leave a line clear of the vector prefix. Return to the first
+    // scalar words after the vector store has had time to complete.
+    .irp    off, 256, 272, 288, 304, 320, 336, 352, 368
+    axpy_pair \off
+    .endr
+    .irp    off, 384, 400, 416, 432, 448, 464, 480, 496
+    axpy_pair \off
+    .endr
+    .irp    off, 128, 144, 160, 176, 192, 208, 224, 240
+    axpy_pair \off
+    .endr
+    .purgem axpy_pair
+    ret
+    .size   daxpy_v, . - daxpy_v
+
+    // Use four, two or one e64/m8 groups. Count in place so two
+    // loads can overlap before the first bank is stored.
+    .balign 16
+    .globl  popcount_v
+    .type   popcount_v, @function
+popcount_v:
+    li      t0, 64
+    vsetvli t1, t0, e64, m8, ta, ma
+    la      a0, vperf_a64
+    la      a1, vperf_output
+    vle64.v v0, (a0)
+    slli    t2, t1, 3
+    beq     t1, t0, 3f
+    add     a2, a0, t2
+    vle64.v v8, (a2)
+    vcpop.v v0, v0
+    li      t0, 32
+    beq     t1, t0, 2f
+    addi    a2, a0, 256
+    vle64.v v16, (a2)
+    addi    a2, a0, 384
+    vle64.v v24, (a2)
+    vcpop.v v8, v8
+    vse64.v v0, (a1)
+    addi    a2, a1, 128
+    vcpop.v v16, v16
+    vse64.v v8, (a2)
+    addi    a2, a1, 256
+    vcpop.v v24, v24
+    vse64.v v16, (a2)
+    addi    a2, a1, 384
+    vse64.v v24, (a2)
+    ret
+2:  vcpop.v v8, v8
+    vse64.v v0, (a1)
+    addi    a2, a1, 256
+    vse64.v v8, (a2)
+    ret
+3:  vcpop.v v0, v0
+    vse64.v v0, (a1)
+    ret
+    .size   popcount_v, . - popcount_v
+
+    // Take one m1 group from each 64-byte block per pass. Visit
+    // blocks 1, 3, 0 and 2 so adjacent commands never share a
+    // 32-byte sector even if the arrays start partway through one.
+    .balign 16
+    .globl  copy_m1_v
+    .type   copy_m1_v, @function
+copy_m1_v:
+    la      a0, vperf_text
+    la      a1, vperf_output
+    li      a2, 64
+    vsetvli t0, a2, e8, m1, ta, ma
+1:  addi    a3, a0, 64
+    addi    a4, a0, 192
+    addi    a5, a0, 128
+    vle8.v  v0, (a3)
+    vle8.v  v1, (a4)
+    vle8.v  v2, (a0)
+    vle8.v  v3, (a5)
+    addi    a3, a1, 64
+    addi    a4, a1, 192
+    addi    a5, a1, 128
+    vse8.v  v0, (a3)
+    vse8.v  v1, (a4)
+    vse8.v  v2, (a1)
+    vse8.v  v3, (a5)
+    sub     a2, a2, t0
+    add     a0, a0, t0
+    add     a1, a1, t0
+    bnez    a2, 1b
+    ret
+    .size   copy_m1_v, . - copy_m1_v
+
+    .p2align 4
+    .globl  layernorm_v
+    .type   layernorm_v, @function
+layernorm_v:
+    // Keep four groups of 16 elements live through the mean and
+    // variance reductions. Subtract the mean once per group.
+    la      a0, vperf_af
+    la      a1, vperf_output
+    vsetivli zero, 16, e32, m4, ta, ma
+    vle32.v v0, (a0)
+    addi    a0, a0, 64
+    vle32.v v4, (a0)
+    vmv.s.x v31, zero
+    addi    a0, a0, 64
+    vfredusum.vs v31, v0, v31
+    vle32.v v8, (a0)
+    addi    a0, a0, 64
+    vle32.v v12, (a0)
+    vfredusum.vs v31, v4, v31
+    li      t0, 0x3c800000       // 1/64
+    fmv.w.x ft0, t0
+    vfredusum.vs v31, v8, v31
+    vfredusum.vs v31, v12, v31
+    vfmv.f.s ft1, v31
+    fmul.s  ft1, ft1, ft0
+    vmv.s.x v31, zero
+    vfsub.vf v0, v0, ft1
+    vfsub.vf v4, v4, ft1
+    vfmul.vv v16, v0, v0
+    vfsub.vf v8, v8, ft1
+    vfmul.vv v20, v4, v4
+    vfsub.vf v12, v12, ft1
+    vfredusum.vs v31, v16, v31
+    vfmul.vv v24, v8, v8
+    vfredusum.vs v31, v20, v31
+    vfmul.vv v16, v12, v12
+    vfredusum.vs v31, v24, v31
+    vfredusum.vs v31, v16, v31
+    li      t0, 0x3727c5ac       // 0.00001f
+    fmv.w.x ft2, t0
+    li      t0, 0x3f800000       // 1
+    fmv.w.x ft3, t0
+    vfmv.f.s ft1, v31
+    fmul.s  ft1, ft1, ft0
+    fadd.s  ft1, ft1, ft2
+    fsqrt.s ft1, ft1
+    fdiv.s  ft1, ft3, ft1
+    li      t0, 0x3e000000       // 1/8
+    fmv.w.x ft4, t0
+    vfmv.v.f v16, ft4
+    li      t0, 0x3f400000       // 3/4
+    fmv.w.x ft5, t0
+    vfmul.vf v0, v0, ft1
+    vfmul.vf v4, v4, ft1
+    vfmul.vf v8, v8, ft1
+    vfmul.vf v12, v12, ft1
+    vfmadd.vf v0, ft5, v16
+    vfmadd.vf v4, ft5, v16
+    vfmadd.vf v8, ft5, v16
+    vfmadd.vf v12, ft5, v16
+    .irp    target, 0, 4, 8, 12
+    vse32.v v\target, (a1)
+    addi    a1, a1, 64
+    .endr
+    ret
+    .size   layernorm_v, . - layernorm_v
 #endif
