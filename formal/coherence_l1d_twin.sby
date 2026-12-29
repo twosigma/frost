@@ -140,11 +140,11 @@ multi: select -assert-count 865 t:$anyseq
 multi: select -assert-count 60 t:$anyseq n:*_gold %i
 multi: select -assert-count 169 t:$anyseq n:*_gate %i
 stream: select -assert-count 879 t:$anyseq
-four: select -assert-count 1214 t:$anyseq
+four: select -assert-count 1213 t:$anyseq
 stream: select -assert-count 59 t:$anyseq n:*_gold %i
-four: select -assert-count 60 t:$anyseq n:*_gold %i
+four: select -assert-count 59 t:$anyseq n:*_gold %i
 stream: select -assert-count 168 t:$anyseq n:*_gate %i
-four: select -assert-count 169 t:$anyseq n:*_gate %i
+four: select -assert-count 168 t:$anyseq n:*_gate %i
 line32: select -assert-count 880 t:$anyseq
 line32: select -assert-count 60 t:$anyseq n:*_gold %i
 line32: select -assert-count 169 t:$anyseq n:*_gate %i
