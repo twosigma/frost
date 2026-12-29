@@ -29,7 +29,6 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import fnmatch
 import json
-import os
 import re
 import shlex
 import shutil
@@ -44,6 +43,7 @@ from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import TypedDict
 
+from subprocess_workers import bounded_subprocess_workers
 import sby_config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -749,18 +749,6 @@ def profile_top_cases(top: str, root: Path = ROOT) -> list[SlangCase]:
     ]
 
 
-def _parallel_workers(limit: int = 4) -> int:
-    """Return bounded worker count for independent read-only frontend checks."""
-    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(limit, int(raw))
-    cpus = os.cpu_count() or 1
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        cpus = min(cpus, int(env_cores))
-    return max(1, min(limit, cpus))
-
-
 def check(
     *,
     patterns: list[str] | None = None,
@@ -796,7 +784,7 @@ def check(
         raise ValueError("no slang cases selected")
     if extra_defines:
         cases = [apply_extra_defines(case, extra_defines) for case in cases]
-    max_workers = _parallel_workers(4) if workers is None else max(1, workers)
+    max_workers = bounded_subprocess_workers(4) if workers is None else max(1, workers)
     if max_workers > 1 and len(cases) > 1:
         with ThreadPoolExecutor(max_workers=min(max_workers, len(cases))) as pool:
             results = list(pool.map(lambda c: run_case(c, yosys), cases))

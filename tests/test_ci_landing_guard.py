@@ -27,6 +27,7 @@ from typing import Any
 
 import pytest
 
+from subprocess_workers import bounded_subprocess_workers
 import ci_landing_guard as guard
 from ci_matrix import workflow
 
@@ -2517,18 +2518,6 @@ REAL_COLLECTION: list[tuple[str, Files, str, str]] = [
 ]
 
 
-def _guard_collection_workers(limit: int = 4) -> int:
-    """Return bounded worker count for independent pytest --collect-only checks."""
-    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(limit, int(raw))
-    cpus = os.cpu_count() or 1
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        cpus = min(cpus, int(env_cores))
-    return max(1, min(limit, cpus))
-
-
 @pytest.fixture(scope="module")
 def _real_collection_markers(
     tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
@@ -2560,7 +2549,7 @@ def _real_collection_markers(
                 target.write_text(text)
         return case_id, _collect_markers(case_dir, HOST, "synthesis")
 
-    workers = _guard_collection_workers(4)
+    workers = bounded_subprocess_workers(4)
     if workers > 1 and len(wanted) > 1:
         with ThreadPoolExecutor(max_workers=min(workers, len(wanted))) as pool:
             return dict(pool.map(_collect_one, enumerate(wanted)))

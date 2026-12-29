@@ -339,11 +339,16 @@ configuration is consistent.
 `check` normally reports both checks. `--fail-fast` stops after the first failure. The
 lint hooks can modify files, so review the working tree afterward. The
 whitespace fixers skip the board UART captures in `tests/fixtures/*.log`,
-which must keep their exact bytes. To run only the fast Python tests:
+which must keep their exact bytes. Run just the fast Python tests with CI's
+four worker slots.
 
 ```bash
-./scripts/frost.py run pytest tests fpga/ooc/tests -m "not cocotb and not synthesis and not formal and not slow" -v
+./scripts/frost.py run python3 tests/ci_fast_python.py --workers 4 -- \
+    pytest tests fpga/ooc/tests -m "not cocotb and not synthesis and not formal and not slow" -v
 ```
+
+The runner accounts for each collected test. Fixtures that launch independent
+subprocesses use the worker slots allocated to their test file or shard.
 
 `test_combinational_reset.py` reads the synthesized view of `hw/rtl` and fails
 on a reset term outside an `always_ff` block that

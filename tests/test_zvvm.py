@@ -26,6 +26,8 @@ from unittest.mock import patch
 
 import pytest
 
+from subprocess_workers import bounded_subprocess_workers
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "verif")]
 from fpga.common.zvvm import (  # noqa: E402
@@ -1133,18 +1135,6 @@ def test_native_firmware_uses_the_model_configuration() -> None:
     assert "FROST_VECTOR_ZVVM" not in scalar.get("EXTRA_CFLAGS", "")
 
 
-def _zvvm_parallel_workers(limit: int = 4) -> int:
-    """Return bounded worker count for independent read-only Verilator lint checks."""
-    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(limit, int(raw))
-    cpus = os.cpu_count() or 1
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        cpus = min(cpus, int(env_cores))
-    return max(1, min(limit, cpus))
-
-
 def _run_cpu_ooo_zvvm_lint(work_dir: Path, flags: tuple[str, ...]) -> tuple[int, str]:
     """Run one Verilator --lint-only elaboration check on cpu_ooo."""
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -1196,7 +1186,7 @@ def _zvvm_elaboration_results(
     if not selected:
         return {}
     root = tmp_path_factory.mktemp("zvvm_lint")
-    workers = _zvvm_parallel_workers(4)
+    workers = bounded_subprocess_workers(4)
     if workers > 1 and len(selected) > 1:
         with ThreadPoolExecutor(max_workers=min(workers, len(selected))) as pool:
             futs = [

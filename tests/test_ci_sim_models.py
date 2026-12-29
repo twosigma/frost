@@ -33,6 +33,7 @@ from typing import Any
 import pytest
 import yaml  # type: ignore[import-untyped]
 
+from subprocess_workers import bounded_subprocess_workers
 from ci_matrix import expand_matrix, workflow as load_workflow, workflow_jobs
 import ci_sim_models as models
 import ci_sim_plan
@@ -375,7 +376,7 @@ def _planner_cli_results(
         )
         return case, proc
 
-    workers = _make_probe_workers(4)
+    workers = bounded_subprocess_workers(4)
     results: dict[
         tuple[str, str, str, str | None, bool], subprocess.CompletedProcess[str]
     ] = {}
@@ -1438,18 +1439,6 @@ def _verilator_supports_fico(verilator_path: str) -> bool:
     return probe.returncode == 0
 
 
-def _make_probe_workers(limit: int = 4) -> int:
-    """Return bounded worker count for independent read-only Makefile dry-runs."""
-    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(limit, int(raw))
-    cpus = os.cpu_count() or 1
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        cpus = min(cpus, int(env_cores))
-    return max(1, min(limit, cpus))
-
-
 def _verilator_stub_args(tmp_path: Path) -> list[str]:
     """Use the host Verilator if it supports -fico-change-detect, else a stub."""
     verilator = shutil.which("verilator")
@@ -1633,7 +1622,7 @@ def test_makefile_and_model_settings_select_the_same_compiler(
         return _makefile_compile_command(work, env, top=top, goals=cli_args)
 
     indexed = list(enumerate(cases))
-    workers = _make_probe_workers(4)
+    workers = bounded_subprocess_workers(4)
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             commands = list(pool.map(_run_case, indexed))
@@ -1748,7 +1737,7 @@ def test_makefile_rejects_an_unusable_compiler(tmp_path: Path) -> None:
         str(extra_tok),
     )
     all_bad = list(enumerate((*invalid_syntax, *unusable)))
-    workers = _make_probe_workers(4)
+    workers = bounded_subprocess_workers(4)
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             bad_results = list(pool.map(_probe_bad, all_bad))
@@ -2173,7 +2162,7 @@ def test_makefile_build_variables_cover_every_verilator_build_knob(
         work.mkdir()
         return key, _makefile_compile_command(work, dict(key))
 
-    workers = _make_probe_workers(4)
+    workers = bounded_subprocess_workers(4)
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             cmds_by_env = dict(pool.map(_run_knob_env, enumerate(unique_envs)))

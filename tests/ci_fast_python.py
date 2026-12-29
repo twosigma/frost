@@ -45,13 +45,14 @@ import threading
 import time
 from typing import Any
 
+from subprocess_workers import INNER_WORKERS_ENV
+
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 
 COLLECTION_ENV = "FROST_FAST_PYTHON_COLLECTION"
 SHARD_NODES_ENV = "FROST_FAST_PYTHON_SHARD_NODES"
 RESULTS_ENV = "FROST_FAST_PYTHON_RESULTS"
-INNER_WORKERS_ENV = "FROST_FAST_PYTHON_INNER_WORKERS"
 
 # Known heavy non-host files that parallelize independent read-only subprocesses
 # internally. Host test files declare FAST_PYTHON_CPU_SLOTS / FAST_PYTHON_WEIGHT /

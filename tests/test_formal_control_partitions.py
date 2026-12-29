@@ -17,7 +17,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -26,6 +25,7 @@ from typing import Any
 
 import pytest
 
+from subprocess_workers import bounded_subprocess_workers
 import sby_config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -129,18 +129,6 @@ def compile_partition_selections(
     }
 
 
-def _partition_workers(limit: int = 4) -> int:
-    """Return bounded worker count for concurrent read-only Yosys checks."""
-    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(limit, int(raw))
-    cpus = os.cpu_count() or 1
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        cpus = min(cpus, int(env_cores))
-    return max(1, min(limit, cpus))
-
-
 def _compile_contract_target(
     target: str, work_dir: Path
 ) -> dict[str, dict[str, set[str]]]:
@@ -202,7 +190,7 @@ def _compiled_partition_selections(
     if not wanted:
         return {}
     root = tmp_path_factory.mktemp("control_partitions")
-    workers = _partition_workers(len(wanted))
+    workers = bounded_subprocess_workers(len(wanted))
 
     def _run_one(
         key: str,
