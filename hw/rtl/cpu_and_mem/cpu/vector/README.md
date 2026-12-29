@@ -1492,7 +1492,14 @@ with the same six-cycle lane latency.
 
 `vec_div_lane` implements radix-4 restoring division with leading-zero
 quotient-length skipping and early exits over the 64-bit extended operand
-interface driven by a four-lane pool in `vec_int_exec`:
+interface driven by a four-lane pool in `vec_int_exec`.
+
+The pool snapshots active elements into a pending mask. Groups of four
+find their first pending element in parallel. The lowest nonempty group
+supplies a one-hot selection for both operands. A launch clears that bit
+and records the binary index for writeback. When all lanes are occupied,
+the selection waits with the pending mask. Masked elements take no
+launch slots.
 
 - Divide by zero, `|a| < |b|`, `|b| == 1` (including `INT_MIN / -1` at every
   SEW), and `|a| == |b|` finish in two cycles (`ST_PREP`).
