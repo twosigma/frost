@@ -548,7 +548,7 @@ module vec_int_exec #(
   // vstart and vl below are constants selected by sew_q.
   logic [2:0] epl_shift, mul_epl_shift, wmul_epl_shift, red_epl_shift;
   logic [2:0] red_stages_cur, ex_red_stages;
-  logic [3:0] max_g, red_last_sat;
+  logic [3:0] max_g;
   logic [15:0] vl_m1, first_g_raw, last_g_raw, first_lane_raw, last_lane_raw;
   logic [15:0] mul_last_lane_raw, wmul_last_lane_raw, red_last_lane_raw;
   logic [6:0] last_beat, mul_last_beat, wmul_last_beat, red_last_beat;
@@ -636,12 +636,28 @@ module vec_int_exec #(
   assign body = start_high_less || ((&start_equal[5:3]) && start_low_less);
   assign offset_start = first_g_raw != 16'd0;
   assign red_last_beat = 7'(red_last_lane_raw);
-  assign red_last_sat = (|red_last_beat[6:3]) ? 4'd7 : {1'b0, red_last_beat[2:0]};
+  // The largest reduction delay is 15 (six stages, two read
+  // stages and seven extra beats). Compare distances from that
+  // maximum while computing the last beat. For a remaining
+  // product count M and S reduction stages, the last beat
+  // that must wait is M - S - 2 = 7 + red_early - mul_gap.
+  // Handle negative limits and limits of seven or more separately
+  // so the three low bits suffice for the remaining cases.
+  (* keep = "true" *)logic [3:0] mul_gap;
+  (* keep = "true" *)logic [1:0] red_early;
+  (* keep = "true" *) logic red_wait_any, red_wait_all;
+  (* keep = "true" *) logic [2:0] red_wait_limit;
+  assign mul_gap = 4'd15 - mul_rem_q;
+  assign red_early = 2'(3'd6 - red_stages_cur);
+  assign red_wait_any = mul_gap <= 4'd7 + {2'b0, red_early};
+  assign red_wait_all = mul_gap <= {2'b0, red_early};
+  assign red_wait_limit = 3'd7 + {1'b0, red_early} - mul_gap[2:0];
   // Hold a reduction in PRE only when its first beat would catch a longer
   // in-flight reduction at the accumulator, or its final beat would reach
   // writeback on or before an older draining product.
   assign red_stall = (({1'b0, red_stages_cur} + 4'd2) <= red_rem_q) ||
-      ((red_last_sat + {1'b0, red_stages_cur} + 4'd2) <= mul_rem_q);
+      red_wait_all || (red_wait_any && !(|red_last_beat[6:3]) &&
+                       (red_last_beat[2:0] <= red_wait_limit));
   assign red_reg_end = (RedBeatsPerReg == 1) ? 1'b1 : rd_beat_q[0];
   assign mul_src_reg_end = wide_mul ?
       ((WideBeatsPerSrcReg == 2) ? rd_beat_q[0] : (&rd_beat_q[1:0])) :
