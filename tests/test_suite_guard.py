@@ -184,7 +184,7 @@ def test_pinned_union(tmp_path: Path) -> None:
         for c in suite_guard.inventory(suite)
         if c.outcome != "EXCLUDED"
     ]
-    assert len(expected) == 725 + 404 + 44 + 189 + 193 + 170
+    assert len(expected) == 747 + 426 + 44 + 189 + 193 + 170
     rows = []
     for case in expected:
         if case.suite == suite_guard.ISA:
