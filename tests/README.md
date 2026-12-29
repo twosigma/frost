@@ -1830,7 +1830,9 @@ at three write stages, grant errors and write-back credit, hit-port and
 Alternating Modified sectors exercise way reuse across ring wrap, including
 two different tags in the same set. A recall during a reused store must
 see its bytes and exclude younger bytes. A merge on the promotion edge
-must supply the newest byte. A fatal stop on that edge must keep the
+must supply the newest byte. A return to the first of two Modified sectors
+combines a last-dword merge with an immediate recall and checks both
+sectors byte for byte. A fatal stop on that edge must keep the
 promoted store from writing before reset. Run the bench with
 `./scripts/frost.py cocotb coherence_l1d_overlap_races`.
 
