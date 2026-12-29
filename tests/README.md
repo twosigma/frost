@@ -3818,8 +3818,9 @@ counters against the descriptor status, interrupts and outgoing stream. It resta
 open TX chains through TX_BASE and checks that a new frame transmits after a stalled
 segmented-chain abort transfers or TX-domain READY loss cancels it. It also checks
 external-MAC carrier and the PAUSE low watermark limit. On loss of RX
-readiness it checks the aborted descriptor, IRQs and counters, reenables RX
-and verifies the following frame in the next slot.
+readiness it checks the aborted descriptor, IRQs and counters. It waits
+for the FIFO limit to cross to the MAC with both short and extended
+mailbox delays, reenables RX and verifies the next frame in the next slot.
 `nic_dma_front` checks tagged requests in both directions during 4,096-cycle
 streams. The port accepts requests every 3, 5, 7 or 11 cycles, or repeats a
 31-cycle schedule of eight ready pulses three cycles apart followed by a
