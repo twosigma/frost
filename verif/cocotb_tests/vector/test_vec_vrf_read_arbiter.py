@@ -47,3 +47,18 @@ async def test_gather_under_head_and_offhead_demand(dut: Any) -> None:
     dut.i_request.value = 0
     await FallingEdge(dut.i_clk)
     assert int(dut.o_grant.value) == 0
+
+    # A new gather request cannot steal data from either lower-priority owner.
+    for owner in (1, 2):
+        dut.i_request.value = owner
+        await FallingEdge(dut.i_clk)
+        assert int(dut.o_grant.value) == owner
+
+        dut.i_request.value = 4
+        dut.i_read.value = owner
+        await FallingEdge(dut.i_clk)
+        assert int(dut.o_grant.value) == owner
+
+        dut.i_read.value = 0
+        await FallingEdge(dut.i_clk)
+        assert int(dut.o_grant.value) == 4
