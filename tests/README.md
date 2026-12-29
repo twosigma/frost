@@ -3222,7 +3222,8 @@ clear, a resume in flight ending without acknowledgement, and a lone
 generic TAP's IDCODE after TAP reset, `dmihardreset` while system reset
 delays a DMI reply, and `dmstatus` while the debug module is inactive.
 Hart checks cover halt priority, narrow register reads, busy accesses to
-`abstractcs` and the program buffer, `command` readback, and unsupported
+`abstractcs` and the program buffer, zero `command` readback after both a
+successful command and one with a nonzero unsupported type, and unsupported
 options on a running hart. Back-to-back `dmcontrol` writes pulse `ndmreset`
 with `haltreq` held, both while running and after an injected fault latches
 a fatal stop. The hart parks with `dpc` at `BOOT_ADDR`, both `havereset` bits
