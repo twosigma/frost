@@ -72,7 +72,7 @@ repository root:
 ./scripts/frost.py run make -C tests clean
 ./scripts/frost.py run python3 tests/test_testrig.py                       # every default template, 50 tests each
 ./scripts/frost.py run python3 tests/test_testrig.py --include '^(mem|pte)$' --tests 500
-./scripts/frost.py run python3 tests/test_testrig.py --trace tests/testrig_failures/failure-<time>.S
+./scripts/frost.py run python3 tests/test_testrig.py --trace verif/testrig/traces/access_fault_tval.S
 ./scripts/frost.py run python3 tests/test_testrig.py --trace-dir verif/testrig/traces
 ./scripts/frost.py run python3 tests/test_testrig.py --atomics 200         # A-extension tests
 ./scripts/frost.py run python3 tests/test_testrig.py --mmu 40              # Sv39 MMU, ASID, and SFENCE.VMA tests
@@ -191,7 +191,7 @@ the SoC with its own DDR model timing (`FROST_DDR_MODEL_SEED`, see
 | `--vector-directed` | off | Add the directed vector CSR, scalar-result, fractional LMUL, FP, cached DDR and uncached region memory traces to `--vector` |
 | `--vector-segments` | off | Replay the five seeded generated segment traces from `verif/testrig/vector_segments.py` plus `verif/testrig/vector_segment.S` (sets `--vlen` to 128 when omitted) |
 | `--vector-ext` | off | Replay the directed RVA23 vector extension traces (sets `--vlen` to 128 when omitted) |
-| `--vlen` | 128 with `--vector` / `--vector-segments` / `--vector-ext` | Build FROST with the vector unit at this vector length (128, 256 or 512) and configure Sail to match; needed to replay vector traces with `--trace` or `--trace-dir` |
+| `--vlen` | 256 with `--production-pma`, otherwise 128 with `--vector` / `--vector-segments` / `--vector-ext` | Build FROST with the vector unit at this vector length (128, 256 or 512) and configure Sail to match. Set it for vector replays with `--trace` or `--trace-dir` unless `--production-pma` supplies the width. |
 | `--seed` | random (fixed for `--vector-segments`) | Seed for `--atomics`, `--zcb`, `--fp-ext`, `--mmu`, `--cmo`, `--svinval`, `--crypto`, `--vector` and `--vector-segments`; the runner prints the one it used |
 | `--test-length` | 200 | Template generator's `-L` setting. For `--zcb` it counts cases after setup. For `--mmu` and `--cmo` it sets a minimum instruction count. |
 | `--include`, `--exclude` | see the runner | Template name regexes |

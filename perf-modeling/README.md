@@ -959,14 +959,12 @@ The [CI baseline](calibration/ci_baseline.json) records the RTL commit,
 binary identity, event counts, replay source hashes and signed IPC error.
 The separate synthetic `coremark` workload remains in the DDR sweeps.
 
+Use the [capture and comparison recipe](docs/frontend_calibration.md#capture-and-reproduction)
+for a fresh run. For a saved calibration capture, pass the trace header's
+`rtl_commit` value to `perf-modeling/tools/run_calibration.py` as
+`--rtl-commit`.
+
 ```bash
-python3 perf-modeling/tools/run_calibration.py \
-    --trace tests/calibration/coremark.jsonl \
-    --instructions tests/calibration/coremark_instructions.jsonl.gz \
-    --counters tests/calibration/coremark_counters.json \
-    --manifest tests/calibration/coremark_manifest.json \
-    --baseline perf-modeling/calibration/ci_baseline.json \
-    --rtl-commit <capture-commit> --out tests/calibration/coremark_calibration.json
 python3 perf-modeling/frost_perf_model.py run --workload coremark_bram \
     --instruction-trace tests/calibration/coremark_instructions.jsonl.gz \
     --config-file /tmp/ci-replay-config.json --out /tmp/coremark_replay.json
