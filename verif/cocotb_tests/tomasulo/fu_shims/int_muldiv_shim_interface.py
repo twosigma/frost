@@ -22,6 +22,9 @@ from cocotb.triggers import FallingEdge, RisingEdge
 
 from .fp_shim_interface import pack_rs_issue, unpack_fu_complete, MASK_TAG
 
+# Cycles from issue to a valid high-half multiply result.
+MUL_HIGH_LATENCY = 6
+
 
 def carryless_latency() -> int:
     """Return the cycles from a carry-less multiply's issue to its product.
