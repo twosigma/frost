@@ -19,7 +19,9 @@
 Wrap raw assembly in the generator's format with frost_header.S for startup
 and frost_footer.S for signature output. Refuse every other kind of line:
 preprocessor lines except the generator's includes, line continuations,
-directives outside a short list, and instructions outside .text.
+directives outside a short list, instructions outside .text, and statements
+with characters the generator does not write, such as symbol assignments and
+quoted labels.
 generate_tests.py produces wrapped tests directly.
 
 Usage:
@@ -90,12 +92,17 @@ _DIRECTIVES = frozenset(
     }
 )
 _LEADING_LABEL_RE = re.compile(r"^(?:[A-Za-z0-9_.$]+:[ \t]*)+")
+# What may follow the labels. A colon here would be a label in a spelling
+# _LEADING_LABEL_RE does not match, with a directive hidden behind it.
+_STATEMENT_RE = re.compile(r"[A-Za-z0-9_.$,()+\- \t]*")
 
 
 def _strip_comments(line: str, in_block_comment: bool) -> tuple[str, bool]:
     """Return code outside comments and updated block-comment state.
 
     A '#' before any code starts a preprocessor line and is returned as "#".
+    So is a '#' comment that contains '/*': the preprocessor ignores the '#'
+    and opens a block comment there.
     """
     out: list[str] = []
     i = 0
@@ -130,7 +137,7 @@ def _strip_comments(line: str, in_block_comment: bool) -> tuple[str, bool]:
             in_block_comment = True
             i += 2
             continue
-        if ch == "#" and not "".join(out).strip():
+        if ch == "#" and (not "".join(out).strip() or "/*" in line[i:]):
             return "#", in_block_comment
         if (ch == "/" and nxt == "/") or ch == "#":
             break
@@ -224,6 +231,8 @@ def _process_lines(lines: list[str]) -> tuple[list[str], int, str | None]:
                     lineno,
                     f"instructions must be in .text (got {current_sec}): {stripped}",
                 )
+            if not _STATEMENT_RE.fullmatch(statement):
+                return [], lineno, f"unsupported statement: {stripped}"
 
         body_lines.append(line)
 

@@ -6222,9 +6222,11 @@ and `a0 == 0`. Use an explicit success marker for unconditional completion
 in older inputs. `RVTEST_FAIL` and `RVTEST_CODE_END` enter the failure
 footer. Execution that falls through the accepted code enters the failure
 footer. The adapter checks the generator's section and
-result-word forms, and allows instruction statements in `.text`. It
-reports rejected preprocessor lines, continuations and unsupported
-directive names with their line numbers.
+result-word forms, and allows instruction statements in `.text`.
+Behind its labels, a statement may contain letters, digits, blanks and
+`_ . $ , ( ) + -`. The adapter reports rejected preprocessor lines,
+continuations, statements and unsupported directive names with their
+line numbers.
 
 ```bash
 ./scripts/frost.py run python3 tests/test_riscv_torture.py --all
