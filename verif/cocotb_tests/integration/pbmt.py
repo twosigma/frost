@@ -38,7 +38,7 @@ def map_page(memory: dict[int, int], pa: int, attribute: str, *, base: int = 0) 
     # Keep all table walks out of the DDR data line's hashed L2 set.
     middle, last = DDR_BASE + 0x8000, DDR_BASE + 0xC000
     rw = V | R | W | A | D
-    pbmt = {"NC": PBMT_NC, "IO": PBMT_IO}[attribute]
+    pbmt = {"PMA": 0, "NC": PBMT_NC, "IO": PBMT_IO}[attribute]
     put64(memory, ROOT - base, pte(middle >> 12, V))
     put64(memory, middle - base, pte(last >> 12, V))
     put64(memory, ROOT - base + 8, pte(DEVICE >> 12, rw))
@@ -46,10 +46,10 @@ def map_page(memory: dict[int, int], pa: int, attribute: str, *, base: int = 0) 
     put64(memory, last - base + 8 * (DATA_VA >> 12), pte(pa >> 12, rw, pbmt))
 
 
-def enter_supervisor() -> list[int]:
+def enter_supervisor(menvcfg: int = 1 << 62) -> list[int]:
     """Enable PBMTE and Sv39, then enter S mode with a0 pointing at the data."""
     code = literal(1, DEVICE) + literal(10, DATA_VA)
-    code += literal(2, 1 << 62) + [csr(0, 2, 0x30A)]  # menvcfg.PBMTE
+    code += literal(2, menvcfg) + [csr(0, 2, 0x30A)]  # menvcfg
     code += literal(2, (8 << 60) | (ROOT >> 12))
     code += [csr(0, 2, 0x180), 0x12000073]  # satp, sfence.vma x0,x0
     code += literal(2, 1 << 11) + [csr(0, 2, 0x300)]  # mstatus.MPP = S

@@ -2152,16 +2152,22 @@ records to drain, which the window cannot delay once writes stop.
 
 `cbo.clean`, `cbo.flush` and `cbo.inval` act on a naturally aligned 64-byte
 block, one or two home lines, with DRAM behind the memory controller as the
-point of coherence: a clean or flush completes only after the memory write of
-a dirty line has received B, so a later read of the line by any master,
-coherent or not, sees it.
+point of coherence: every permitted `cbo.inval` executes as `cbo.flush` at
+every privilege (while `menvcfg.CBIE` and `senvcfg.CBIE` keep reading back
+`11` when written), so clean, flush and inval each complete only after the
+memory write of a dirty line has received B. DDR then contains the dirty
+bytes. On systems with a coherent DDR cache,
+CPU and device accesses to DDR share L2. Non-cacheable and I/O reads of DDR
+can still hit there; flushing on `cbo.inval` ensures that NC/IO stores and
+finished coherent device writes held dirty in L2 are written back instead of
+discarded.
 
 **Requester.** The store queue hands one block at a time to
 `coherence_cmo_agent` in `coherent_hart_cache`, after every older store has
-installed in the L1D (its existing drain condition). The requester sends one
-`CleanBlock`, `FlushBlock` or `InvalBlock` per home line with the identity
-`{hart source, class 3, id 8}` (`CmoId`). It takes the home's `GrantAck`
-and completes the transaction. After the final release it pulses done and
+installed in the L1D (its existing drain condition). Because `csr_file`
+always selects flush on `cbo.inval`, the CPU issues `CleanBlock` or
+`FlushBlock` per home line with the identity `{hart source, class 3, id 8}`
+(`CmoId`); `coherence_home` retains `InvalBlock` for unit and formal testing. The requester acknowledges the grant after the home completes the writeback. After the final release it pulses done and
 the store queue can free the entry. Younger stores wait behind it, and younger
 loads of its block wait for it to free. The L1D holds no CMO state: the home reaches every
 L1D copy with probes, as it does for DMA.
@@ -2185,8 +2191,8 @@ read slots and returned-load observations), absorbing a pending PutM as a
 victim recall does. A resident line's row and the merged replies form the
 line's image in the write-back slot. At `FillDetach` a dirty image (an L2
 Modified line or merged probe data) freezes the slot and goes to memory for a
-clean or a flush; an inval frees the slot and discards it. A resident line's
-tag is then invalidated. The fill waits in `FillCmo` for the slot's B, then
+clean or a flush. Only a raw InvalBlock discards the dirty image. A resident
+line's tag is then invalidated. The fill waits in `FillCmo` for the slot's B, then
 offers `GrantAck` through the forward buffer in `FillCmoGrant` and frees when
 the completion table takes it. A line the L2 lacks has no Modified copy, so
 its recall brings no data and the fill writes nothing. A CMO's fill holds only its

@@ -919,8 +919,13 @@ requires every strand kind in the corresponding catalog to reach its target.
 Several architectural and harness rules keep the comparison deterministic:
 
 - A leading `cbo.inval` in a cached store/load sequence is preceded by
-  `cbo.clean`. This gives both implementations the same value to reload after
-  invalidation. The directed cache tests exercise discarding a dirty block.
+  `cbo.clean`. FROST also executes every permitted `cbo.inval` as `cbo.flush`
+  while keeping `CBIE=11` readback, so dirty data are never discarded and both
+  implementations agree on post-invalidation values (the home's raw
+  `InvalBlock` discard path stays tested by the standalone cache unit benches
+  and formal proofs). On systems with a coherent DDR cache, CPU and device
+  accesses to DDR share L2. Non-cacheable and I/O reads of DDR can still hit
+  there.
 - Sail 0.16 caches translations in a 64-entry direct-mapped, ASID-tagged TLB
   that only `SFENCE.VMA` and `SINVAL.VMA` flush, whereas FROST caches
   translations across its L1 ITLB, L1 DTLB, 256-entry S1 4 KiB data cache,
@@ -952,7 +957,7 @@ CI's TestRIG jobs replays all of them before its random run.
 | Trace | Checks |
 |-------|--------|
 | [`access_fault_tval.S`](traces/access_fault_tval.S) | Access faults on loads, stores, AMOs and LR write the faulting address to `mtval`, including Bare and Sv39 stores into a device-quadrant gap |
-| [`cbo_pending_stores.S`](traces/cbo_pending_stores.S) | `cbo.clean`, `cbo.flush`, `cbo.inval` (including S/U `CBIE=01` flush-on-inval and deterministic `CBIE=11` post-states), and Sail-comparable faulting `cbo.zero` paths on lines with pending cached-DDR stores, plus low-BRAM `cbo.inval`, a device-window faulting `cbo.zero`, and an unmapped-PA faulting `cbo.zero` after a pending cached-DDR store |
+| [`cbo_pending_stores.S`](traces/cbo_pending_stores.S) | `cbo.clean`, `cbo.flush`, `cbo.inval` (including S/U `CBIE=01` and `CBIE=11` flush-on-inval and an S-mode CBIE=00 trap), and Sail-comparable faulting `cbo.zero` paths on lines with pending cached-DDR stores, plus low-BRAM `cbo.inval`, a device-window faulting `cbo.zero`, and an unmapped-PA faulting `cbo.zero` after a pending cached-DDR store |
 | [`clint_window_load.S`](traces/clint_window_load.S) | A load just below 2^35 faults at the 1 GiB default and reaches DDR with a 64 GiB configuration; Sail relocates its CLINT above the physical map in both configurations |
 | [`envcfg_fiom.S`](traces/envcfg_fiom.S) | `menvcfg.FIOM`, `senvcfg.FIOM` and both CBZE bits are writable |
 | [`fence_r0.S`](traces/fence_r0.S) | `fence r,0` retires |

@@ -1190,7 +1190,7 @@ def test_real_program_lookups_leave_all_tier_selections_intact(
     lookups = []
     for (builders, rows), counts in zip(
         enabled,
-        [(18, 27, 54, 53, 27), (3, 13, 22, 22, 0), (8, 21, 43, 42, 22)],
+        [(18, 27, 52, 52, 27), (3, 13, 21, 21, 0), (8, 21, 41, 41, 22)],
         strict=True,
     ):
         selected = {}
@@ -1215,7 +1215,7 @@ def test_real_program_lookups_leave_all_tier_selections_intact(
     assert enabled == off
     _, push, sweep = lookups
     shared = {m["key"]: m for b in enabled[2][0] for m in b["models"]}
-    assert len(push.keys() & sweep.keys()) == 14
+    assert len(push.keys() & sweep.keys()) == 13
     assert len(push.keys() & shared.keys()) == 8
     # The DDR-only profile looks up the X3 hardware sweep locally.
     # The weekly run shares that build between BRAM and DDR.

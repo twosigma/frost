@@ -1477,11 +1477,11 @@ def test_tier1_identity_resolves_native_and_cocotb_in_both_native_modes(
             if native_flag == "1":
                 assert len(resolved.native_models) == 2
                 assert resolved.native_models == sim_native
-                assert len(resolved.cocotb_models) == (27 if supports_vector else 25)
+                assert len(resolved.cocotb_models) == (26 if supports_vector else 24)
             else:
                 assert resolved.native_models == {}
                 assert sim_native == {}
-                assert len(resolved.cocotb_models) == (28 if supports_vector else 26)
+                assert len(resolved.cocotb_models) == (27 if supports_vector else 25)
 
             # Typed payloads carrying explicit native entries in either "models"
             # or "native_models" reconcile identically.
@@ -2281,10 +2281,10 @@ def test_tier1_identity_cli_compute_end_to_end_both_native_modes(
         assert parsed_out["cache_prefix"].startswith("ci-config-id-v2-rvy-hybrid-")
         outputs[native_flag] = parsed_out
         if native_flag == "1":
-            assert len(seen_cocotb) == 25
+            assert len(seen_cocotb) == 24
             assert len(seen_native) == 2
         else:
-            assert len(seen_cocotb) == 26
+            assert len(seen_cocotb) == 25
             assert len(seen_native) == 0
 
             # Keep every other input fixed. Only --root's Sail base changes.

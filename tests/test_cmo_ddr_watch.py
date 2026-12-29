@@ -255,7 +255,6 @@ def test_w_first_and_reset(monkeypatch: pytest.MonkeyPatch) -> None:
 
 EVICTION_CASES = (
     ("svpbmt_cmo_test", 2 * 1024**2, 9),
-    ("svpbmt_cmo_test_inval_flush", 2 * 1024**2, 9),
     ("cbo_zero_pages", 2 * 1024**2, 32),
     ("cbo_zero_pages_link1", 2 * 1024**2, 32),
     ("cbo_zero_pages_board", 4 * 1024**2, 32),
@@ -341,6 +340,15 @@ def test_cbo_zero_pages_l1d_evict_region_disjoint_from_l2_data_sets(
                     (pa + sector) & (l1d_way_bytes - 1)
                 )
                 assert l2_index.l2_set(evict_addr, cache_bytes) not in data_sets
+
+
+def test_svpbmt_windows_expect_inval_writeback() -> None:
+    """Every cbo.inval window writes back dirty bytes, including NC, IO and DMA."""
+    windows = watch_module.svpbmt_windows()
+    assert len(windows) == 30
+    assert all(w.kind in (1, 2) and w.expectation == 1 for w in windows[:21])
+    assert all(w.kind == 2 and w.dirty for w in windows[18:21])
+    assert all(w.kind is None and w.expectation == 3 for w in windows[21:])
 
 
 def test_home_grant_requires_completed_ddr_write() -> None:

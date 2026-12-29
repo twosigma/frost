@@ -988,7 +988,7 @@ def test_load_startup_loop_handles_soc_dii_and_rvfi_memory() -> None:
         ("ddr", "Vector programs", 4, 29),
         ("ddr", "Vector programs, memory and strides", 5, 18),
         ("ddr", "Zicboz", 2, 69),
-        ("ddr", "Runtime and other", 6, 15),
+        ("ddr", "Runtime and other", 5, 21),
     ],
 )
 def test_native_startup_controls_cover_each_cached_profile(
@@ -1042,4 +1042,4 @@ def test_native_startup_controls_cover_each_cached_profile(
         assert pinned["count"] == requested
     if shard == "Runtime and other":
         # irq_take_latency uses its own DDR profile on the shared scalar model.
-        assert plan["estimated_seconds"] == 180 + 2 * (15 + 3) * 0.25
+        assert plan["estimated_seconds"] == 180 + 2 * (21 + 3) * 0.25

@@ -1221,10 +1221,16 @@ the coherent DMA port. The home probes L1D and merges dirty data.
 The bridge translates `AxCACHE=0000` into the `non_alloc` placement hint.
 A streaming miss installs the line in L2 way 0
 unless a new hit pins that way in the same set and a retry uses normal
-replacement. A hit can use any resident way. Two loads separated by
+replacement. A hit can use any resident way. On systems with a coherent DDR
+cache, CPU and device accesses to DDR share L2. Non-cacheable and I/O reads
+of DDR can still hit there. Consequently, two loads separated by
 `fence iorw, iorw` each reach the home, but only the first needs an external
-DDR read if it fills a cold line that stays resident. Switching
-between cacheable and uncached views requires the Svpbmt sequence
+DDR read if it fills a cold line that stays resident; software cannot use an
+NC or IO mapping of DDR to bypass L2 straight to DRAM, and NC/IO stores or
+coherent device writes can remain dirty in L2 until written back. Every
+permitted `cbo.inval` therefore executes as `cbo.flush` at every privilege
+so an invalidation never discards those writes. Switching
+between cacheable and uncached views still requires the Svpbmt sequence
 `fence iorw, iorw; cbo.flush; fence iorw, iorw`, with the flush naming that
 location.
 
@@ -1549,7 +1555,7 @@ to `0x7ff`, `mcountinhibit` to zero and `stimecmp` to all ones.
 | `mtval`, `stval` | Keep all 64 bits on a software write, including noncanonical addresses |
 | `satp` | Bare and Sv39 keep the low nine ASID bits and all 44 PPN bits. Software must write zero for Bare. Other MODE values leave the entire CSR unchanged |
 | `miselect`, `siselect` | Values above `0x1ff` read back as `0x1ff` |
-| `menvcfg.CBIE`, `senvcfg.CBIE` | Writing `10` stores `00`. Builds with `CBO_INVAL_AS_FLUSH` also map `11` to `01` |
+| `menvcfg.CBIE`, `senvcfg.CBIE` | Writing `10` stores `00`; `01` and `11` read back as written. Every permitted `cbo.inval` executes as `cbo.flush` at every privilege |
 | `senvcfg.PMM` | `00` disables masking, `10` masks seven bits and `11` masks sixteen. Writing `01` keeps the previous field value |
 | `mhpmevent3` through `mhpmevent10` | An unsupported event code reads back as zero. OF and the M, S and U inhibit bits remain writable |
 | `vtype` | Bit 63 and bits 7:0 hold the base vector fields. With [matrix state](vector/README.md#integrated-matrix-extension-switches-and-vtype-state) enabled, bits 62:60 depend on SEW and bits 59:57 hold the format controls. Setting `vill` clears all other bits |

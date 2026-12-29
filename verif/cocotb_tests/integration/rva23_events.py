@@ -576,8 +576,8 @@ def block_address(b: int) -> int:
 def expected_block(kind: str, b: int) -> tuple[bytes, bytes]:
     """Coherent bytes and AXI backing bytes of the operated block."""
     cold, dirty = cold_block(b), dirty_block(b)
-    visible = {"inval": cold, "zero": bytes(BLOCK)}.get(kind, dirty)
-    backing = dirty if kind in ("clean", "flush") else cold
+    visible = bytes(BLOCK) if kind == "zero" else dirty
+    backing = dirty if kind in ("clean", "flush", "inval") else cold
     return visible, backing
 
 
@@ -607,7 +607,7 @@ def check_transactions(
 ) -> None:
     """Check AXI write-backs and probe kinds for one operated block."""
     writes = list(writes)
-    assert writes == ([address] if kind in ("clean", "flush") else []), (
+    assert writes == ([address] if kind in ("clean", "flush", "inval") else []), (
         f"{kind} wrote back {[hex(w) for w in writes]}"
     )
     if kind != "zero":

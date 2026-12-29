@@ -45,14 +45,15 @@ physical addresses, which share only the place in a page with the registers.  Th
 checker then looks for the page of an access without a mask in the same way.  All
 accesses through one value of a register have the same place of their base in a page.
 
-With ``--incomplete`` the log may end before every store is visible.  The checker
-then places each store and cache-block operation that the log lacks after every
-logged one, so it rejects a log in which a later store had to follow one of them.
-Those operations must have an order in which each AMO among them read what the
-location held, with what a ``cbo.inval`` may have brought back, and wrote what its
-operation makes of that.  Even where the trace does not show what an AMO wrote, that
-is one value for all that read it.  The order must also agree with the loads that
-read one of the stores and with each LR/SC pair.
+With ``--incomplete`` the log may end before every store is visible.  The checker then
+places each store and cache-block operation that the log lacks after every logged one,
+so it rejects a log in which a later store had to follow one of them.  By default the
+command treats missing ``cbo.inval`` operations as flushes.  Only ``--raw-inval`` lets
+them restore older data.  Python callers checking CPU traces should use
+``Options(inval_as_flush=True)``. The missing operations must admit an order in which
+each AMO reads the value then present and writes its result.  Even where the trace
+does not show what an AMO wrote, that is one value for all that read it.  The order
+must also agree with the loads that read one of the stores and with each LR/SC pair.
 
 Load values that more than one version could supply leave a load ambiguous.  The
 checker leaves out the versions that the hart's other accesses to a byte rule out, and
@@ -667,6 +668,8 @@ class Options:
     complete: bool = True
     # The bytes of a home line, in place of what the log's open events give.
     line_bytes: int | None = None
+    # Treat cbo.inval as producing flush events rather than raw invalidates.
+    inval_as_flush: bool = False
 
 
 # -- Memory contents -----------------------------------------------------------
@@ -2352,6 +2355,11 @@ class _Checker:
             return False
         return (base + ins.imm) % PAGE_BYTES + ins.size > PAGE_BYTES
 
+    def _store_kind(self, ins: Decoded) -> str:
+        """Return the home event kind that an instruction produces."""
+        kind = ins.name.removeprefix("cbo.") if ins.kind == "cmo" else ins.kind
+        return "flush" if self.options.inval_as_flush and kind == "inval" else kind
+
     def _group(self, steps: Sequence[_Step]) -> list[_Group]:
         """Return the instructions whose store has no known address, by address."""
         groups: dict[Hashable, _Group] = {}
@@ -2362,7 +2370,7 @@ class _Checker:
             unsure = self._may_have_failed(step)
             if _stored_nothing(step) or step.address is not None and not unsure:
                 continue
-            kind = ins.name.removeprefix("cbo.") if ins.kind == "cmo" else ins.kind
+            kind = self._store_kind(ins)
             key: Hashable = (kind, step.base, ins.imm, ins.size)
             if step.address is not None:
                 key = position
@@ -2395,7 +2403,7 @@ class _Checker:
             case "vstore" if step.extent:
                 return [("vstore", _split(address, step.extent, None))]
             case "cmo":
-                name = ins.name.removeprefix("cbo.")
+                name = self._store_kind(ins)
                 lines = range(block, block + BLOCK_BYTES, self._home_line_bytes())
                 return [(name, {line: 0}) for line in lines]
             case "zero":
@@ -4846,12 +4854,18 @@ def main(arguments: Sequence[str] | None = None) -> int:
         choices=(32, 64),
         help="the bytes of a home line, in place of what the log gives",
     )
+    parser.add_argument(
+        "--raw-inval",
+        action="store_true",
+        help="expect raw invalidates in synthetic traces",
+    )
     chosen = parser.parse_args(arguments)
     options = Options(
         visibility=not chosen.rvwmo_only,
         reserve_sector=not chosen.rvwmo_only,
         complete=not chosen.incomplete,
         line_bytes=chosen.home_line_bytes,
+        inval_as_flush=not chosen.raw_inval,
     )
     try:
         streams = {

@@ -545,7 +545,7 @@ def views(kind: str, b: int) -> tuple[bytes, bytes]:
     """Independent statement of the coherent and backing windows after one CBO."""
     cold, dirty = ev.cold_block, ev.dirty_block
     visible, stored = {
-        "inval": (cold(b), cold(b)),
+        "inval": (dirty(b), dirty(b)),
         "clean": (dirty(b), dirty(b)),
         "flush": (dirty(b), dirty(b)),
         "zero": (bytes(64), cold(b)),
@@ -620,11 +620,11 @@ def test_block_window_guards_and_wrapped_neighbours(kind: str) -> None:
 
 
 def test_block_transactions() -> None:
-    """Write-backs happen only for clean and flush, and probes use the right opcode."""
+    """Write-backs happen for clean, flush and inval, and probes use the right opcode."""
     for b in (0, 0xFFFFFF, 0x7FFFFF):
         address = ev.block_address(b)
         for kind in ev.CBO_KINDS:
-            writes = [address] if kind in ("clean", "flush") else []
+            writes = [address] if kind in ("clean", "flush", "inval") else []
             opcode = int(kind != "clean")
             probes = (
                 [] if kind == "zero" else [(opcode, address), (opcode, address + 32)]
@@ -633,7 +633,7 @@ def test_block_transactions() -> None:
             ev.check_transactions(kind, address, writes, probes[::-1])
         a = address
         with pytest.raises(AssertionError, match="wrote back"):
-            ev.check_transactions("inval", a, [a], [(1, a), (1, a + 32)])
+            ev.check_transactions("inval", a, [], [(1, a), (1, a + 32)])
         with pytest.raises(AssertionError, match="wrote back"):
             ev.check_transactions("zero", a, [a], [])
         with pytest.raises(AssertionError, match="wrote back"):
@@ -647,9 +647,9 @@ def test_block_transactions() -> None:
         with pytest.raises(AssertionError):
             ev.check_transactions("flush", a, [a], [(0, a), (0, a + 32)])
         with pytest.raises(AssertionError):
-            ev.check_transactions("inval", a, [], [(1, a)])
+            ev.check_transactions("inval", a, [a], [(1, a)])
         with pytest.raises(AssertionError):
-            ev.check_transactions("inval", a, [], [(1, a), (1, a + 32), (1, a + 64)])
+            ev.check_transactions("inval", a, [a], [(1, a), (1, a + 32), (1, a + 64)])
         with pytest.raises(AssertionError):
             ev.check_transactions("flush", a, [a], [(1, a), (1, a)])
     # A probe past the end of the aperture is outside the window even for ZERO.
@@ -657,7 +657,7 @@ def test_block_transactions() -> None:
         ev.check_transactions("zero", 0xBFFF_FFC0, [], [(1, 0xC000_0000)])
     with pytest.raises(AssertionError):
         ev.check_transactions(
-            "inval", 0xBFFF_FFC0, [], [(1, 0xBFFF_FFC0), (1, 0x8000_0000)]
+            "inval", 0xBFFF_FFC0, [0xBFFF_FFC0], [(1, 0xBFFF_FFC0), (1, 0x8000_0000)]
         )
 
 

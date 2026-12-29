@@ -31,11 +31,6 @@
 `ifndef FROST_FAST_BTB_INDEX_BITS
 `define FROST_FAST_BTB_INDEX_BITS 8
 `endif
-// A simulation build selects CBO_INVAL_AS_FLUSH with
-// -DFROST_CBO_INVAL_AS_FLUSH=1 (cbo.inval then always executes as cbo.flush).
-`ifndef FROST_CBO_INVAL_AS_FLUSH
-`define FROST_CBO_INVAL_AS_FLUSH 0
-`endif
 // -DFROST_MOV_LOAD_STEER=0 clears MOV_LOAD_STEER in the same way.
 `ifndef FROST_MOV_LOAD_STEER
 `define FROST_MOV_LOAD_STEER 1
@@ -87,8 +82,6 @@ module cpu_ooo #(
     // misaligned-access engine instead of trapping (misaligned/ma_engine.sv).
     // Its sector requests leave through the o_ma_line_* port.
     parameter bit MISALIGNED_HW = 1'b0,
-    // Zicbom: execute cbo.inval as cbo.flush at every privilege (csr_file).
-    parameter bit CBO_INVAL_AS_FLUSH = 1'(`FROST_CBO_INVAL_AS_FLUSH),
     // Index width of the fast BTB (if_stage): 8 gives 256 entries. 9 gives 512
     // and is experimental: it has not been qualified for timing or hardware.
     parameter int unsigned FAST_BTB_INDEX_BITS = `FROST_FAST_BTB_INDEX_BITS,
@@ -1469,7 +1462,7 @@ module cpu_ooo #(
     if (rst_self) begin
       id_cbo_cf_illegal_q    <= 1'b0;
       id_cbo_inval_illegal_q <= 1'b0;
-      id_cbo_inval_flush_q   <= 1'b0;
+      id_cbo_inval_flush_q   <= 1'b1;
     end else begin
       id_cbo_cf_illegal_q    <= csr_cbo_cf_illegal;
       id_cbo_inval_illegal_q <= csr_cbo_inval_illegal;
@@ -5535,7 +5528,6 @@ module cpu_ooo #(
   csr_file #(
       .XLEN(XLEN),
       .COMMIT_EXCLUDES_CONTROL_TAKE(1'b1),
-      .CBO_INVAL_AS_FLUSH(CBO_INVAL_AS_FLUSH),
       .UsePerfCsrHalf(1'b1),
       .PERF_COUNTERS(PERF_COUNTERS),
       .VECTOR(VECTOR),

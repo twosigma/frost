@@ -375,9 +375,15 @@ non-coherent-DMA remaps with PBMT = NC (`_PAGE_IO_SVPBMT`,
 `_PAGE_NOCACHE_SVPBMT`, patched in by the kernel's alternatives). Device pages
 are uncached by their PMA already, so every MMIO driver behaves as before; an
 NC or IO page over DDR uses the configured uncached alias through the coherent
-DMA port. Loads issue at the ROB head, and alias stores retire after their bus
-response. Interrupts and debug halts wait for an accepted IO load to
-retire. An interrupted NC memory load can replay on return.
+DMA port into the coherent home and L2. On systems with a coherent DDR cache,
+CPU and device accesses to DDR share L2. Non-cacheable and I/O reads of DDR
+can still hit there, and an NC/IO store or coherent device write can remain
+dirty in L2 until written back. Every permitted `cbo.inval` therefore executes
+as `cbo.flush` at every privilege (`CBIE` reads back `11` when written with `11`), so
+invalidation never discards an NC/IO store or finished coherent device write. Loads issue at the
+ROB head, and alias stores retire after their bus response. Interrupts and
+debug halts wait for an accepted IO load to retire. An interrupted NC memory
+load can replay on return.
 The [CPU memory-type description](../hw/rtl/cpu_and_mem/cpu/README.md)
 details the ordering for each physical address range.
 The VCU118's alias lies above 4 GiB

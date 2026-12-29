@@ -655,7 +655,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "ddr_dma_reset",
                 "platform_top",
                 0,
-                "DDR reset at DMA request and completion edges, and Svpbmt NC/IO alias reads through L2",
+                "DDR reset at DMA request and completion edges, Svpbmt NC/IO alias reads through L2, and NC/IO/DMA writes surviving cbo.inval",
             ),
             (
                 "ddr_dma_reset_link",
@@ -3287,9 +3287,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "cbo.clean, cbo.flush and cbo.inval through cacheable, NC and IO views of "
-            "a DDR line whose cacheable copy is dirty: no trap; clean and flush write the "
-            "predicted line to DDR through successful B before CMO done and keep it in every view; inval "
-            "writes nothing and exposes the DDR baseline. Adjacent CMO/load pairs exercise "
+            "a DDR line whose cacheable copy is dirty: no trap; all three write the "
+            "predicted line to DDR through successful B before CMO done and keep it in every view. "
+            "NC and IO stores reloaded through the same mapping and a finished coherent DMA write survive fence, "
+            "cbo.inval, fence and reload while writing back to DDR. Adjacent CMO/load pairs exercise "
             "all nine PMA, NC and IO mapping combinations; nine hashed-set eviction "
             "windows check the DDR address, strobes, data, response and reload. CBIE must read 3"
         ),
@@ -3297,29 +3298,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("EXTRA_CFLAGS", "-DEXPECT_CBIE=3"),
             ("COCOTB_MAX_CYCLES", "3000000"),
             ("FROST_CMO_DDR_CHECK", "1"),
-            ("FROST_CMO_DDR_MIN_WINDOWS", "27"),
+            ("FROST_CMO_DDR_MIN_WINDOWS", "30"),
             ("FROST_CMO_DDR_MIN_EVICTIONS", "9"),
         ),
         verilator_extra_args=("--assert",),
-    ),
-    "svpbmt_cmo_test_inval_flush": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="svpbmt_cmo_test",
-        nic_mac_clocks=False,
-        description=(
-            "svpbmt_cmo_test in a CBO_INVAL_AS_FLUSH build: cbo.inval in M mode writes the "
-            "dirty line to DDR and keeps the data, as cbo.flush. CBIE must read 1. "
-            "Verify nine eviction writes and reloads"
-        ),
-        extra_env=(
-            ("EXTRA_CFLAGS", "-DEXPECT_CBIE=1"),
-            ("COCOTB_MAX_CYCLES", "3000000"),
-            ("FROST_CMO_DDR_CHECK", "1"),
-            ("FROST_CMO_DDR_MIN_WINDOWS", "27"),
-            ("FROST_CMO_DDR_MIN_EVICTIONS", "9"),
-        ),
-        verilator_extra_args=("--assert", "-DFROST_CBO_INVAL_AS_FLUSH=1"),
     ),
     "cbo_mgmt_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3327,8 +3309,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="cbo_mgmt_test",
         nic_mac_clocks=False,
         description=(
-            "Zicbom dirty-line write-back and invalidate, CBCFE and CBIE gates in S and U, "
-            "CBIE WARL (11 reads back 11), translation faults, device access, atomic and interrupt ordering"
+            "Zicbom dirty-line write-back on cbo.clean, cbo.flush and cbo.inval, CBCFE and "
+            "CBIE gates in S and U, CBIE WARL (11 reads back 11), finished coherent DMA write "
+            "surviving cbo.inval, translation faults, device access, atomic and interrupt ordering"
         ),
         extra_env=(
             ("EXTRA_CFLAGS", "-DEXPECT_CBIE=3"),
@@ -3340,7 +3323,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="cbo_mgmt_test",
         nic_mac_clocks=False,
-        description="Zicbom with CBIE=3 readback and the cache, load-queue and store-queue assertions enabled",
+        description="Zicbom flush-on-inval with CBIE=3 readback and the cache, load-queue and store-queue assertions enabled",
         extra_env=(
             ("EXTRA_CFLAGS", "-DEXPECT_CBIE=3"),
             ("COCOTB_MAX_CYCLES", "3000000"),
