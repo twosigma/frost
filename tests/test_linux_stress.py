@@ -53,7 +53,7 @@ def _observer(work: Path, binary: Path | None = None) -> int:
     """Locate both loops in the actual stripped ELF and build a host observer."""
     target = PROGRAMS / "frost_stress" if binary is None else binary
     listing = subprocess.check_output(
-        ["riscv64-linux-objdump", "-d", target], text=True
+        ["riscv64-linux-objdump", "-d", target], text=True, timeout=30
     )
     asm = {
         int(pc, 16): (word, " ".join(op.split()))
@@ -117,11 +117,16 @@ def _observer(work: Path, binary: Path | None = None) -> int:
         .replace("@STATUS_REG@", status_reg)
     )
     flags = subprocess.check_output(
-        ["pkg-config", "--cflags", "--libs", "glib-2.0"], text=True
+        ["pkg-config", "--cflags", "--libs", "glib-2.0"], text=True, timeout=30
     )
     cc = "cc -O2 -Wall -Werror -shared -fPIC -o observe.so -x c -".split()
     subprocess.run(
-        [*cc, *shlex.split(flags)], cwd=work, input=source, text=True, check=True
+        [*cc, *shlex.split(flags)],
+        cwd=work,
+        input=source,
+        text=True,
+        check=True,
+        timeout=30,
     )
     # First rdtime through the store, counting the four-word loop once.
     return (end - start) // 4 + (ITERATIONS - 1) * 4

@@ -328,7 +328,16 @@ static int run_stress_child(void)
     return 0;
 }
 
-static const char *g_self; /* argv[0]: exec target for children */
+static const char *g_self; /* executable path for child re-exec */
+
+static const char *resolve_self(const char *fallback)
+{
+    /* Use /proc/self/exe directly when accessible so re-exec keeps working
+     * from any directory and even if the binary is renamed after starting. */
+    if (access("/proc/self/exe", X_OK) == 0)
+        return "/proc/self/exe";
+    return fallback;
+}
 
 static pid_t spawn(const char *mode, const char *arg)
 {
@@ -511,8 +520,8 @@ static int child_counter_deltas(uint64_t *cycles, uint64_t *instret, uint64_t *t
             _exit(126);
         close(ready[1]);
         close(go[0]);
-        /* execvp, not execv: when the program is run by name from the shell,
-         * argv[0] has no slash. --child does a fixed loop and a 1 ms sleep. */
+        /* execvp searches PATH if executable lookup falls back to a bare name.
+         * --child does a fixed loop and a 1 ms sleep. */
         char *argv[4];
         argv[0] = (char *) g_self;
         argv[1] = (char *) "--child";
@@ -597,7 +606,7 @@ static int fail(const char *reason)
 
 int main(int argc, char **argv)
 {
-    g_self = argv[0];
+    g_self = resolve_self(argv[0]);
     if (argc >= 3 && strcmp(argv[1], "--child") == 0)
         return run_exec_child(argv[2]);
     if (argc >= 2 && strcmp(argv[1], "--stress-child") == 0)
