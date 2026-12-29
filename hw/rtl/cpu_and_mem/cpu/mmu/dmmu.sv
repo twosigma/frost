@@ -873,12 +873,14 @@ module dmmu (
   assign s2_mmio_miss = (s1_valid_q && s1_noncanonical) ? 1'b0 :
       (s2_mmio_live && walk_resp_for_s1) ? (s2_mmio_ok && walk_is_mmio) : s2_is_mmio_q;
   for (genvar w = 0; w < S1cWays; w++) begin : gen_s2_mmio_way
-    // s2_mmio_ok && s1c_way_mmio[w], from the way's verdicts in one step.
-    assign s2_mmio_way[w] = s2_mmio_live ? (s2_mmio_ok_nonatomic && s1c_way_perm_ok[w] &&
-        !s1c_way_hi[w] && s1c_way_device[w]) : s2_mmio_miss;
+    // Keep the walk and hold decision out of both way verdicts.
+    assign s2_mmio_way[w] = s2_mmio_ok_nonatomic && s1c_way_perm_ok[w] &&
+        !s1c_way_hi[w] && s1c_way_device[w];
   end
-  assign s2_mmio_s1c = s1c_way_hit_ctl[0] ? s2_mmio_way[0] :
-      (s1c_way_hit_ctl[1] ? s2_mmio_way[1] : s2_mmio_miss);
+  // A stale hit with no live lookup still takes the miss result.
+  assign s2_mmio_s1c = !s2_mmio_live ? s2_mmio_miss :
+      (s1c_way_hit_ctl[0] ? s2_mmio_way[0] :
+      (s1c_way_hit_ctl[1] ? s2_mmio_way[1] : s2_mmio_miss));
   assign s2_mmio_next = (s2_mmio_live && tlb_hit[0]) ? (s2_mmio_ok && tlb_is_mmio) : s2_mmio_s1c;
 
   // The TLB verdicts (hit, permission, high PPN, atomic and device page)
