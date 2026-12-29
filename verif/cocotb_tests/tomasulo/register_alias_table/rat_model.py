@@ -60,6 +60,7 @@ class CheckpointSlot:
     valid: bool = False
     branch_tag: int = 0
     branch_epoch: int = 0
+    link_reg: int = 0
     ras_tos: int = 0
     ras_valid_count: int = 0
     ras_top: int = 0
@@ -181,6 +182,7 @@ class RATModel:
         overlay_rename: tuple[int, int, int] | None = None,
         rob_entry_epoch: int = 0,
         ras_top: int = 0,
+        link_reg: int = 0,
     ) -> None:
         """Save current RAT state into a checkpoint slot.
 
@@ -195,11 +197,13 @@ class RATModel:
                 epochs, but post-allocation epochs for the branch and overlay,
                 so restore can reject reused tags.
             ras_top: RAS top entry.
+            link_reg: Integer destination of the jump, zero for no link.
         """
         slot = self.checkpoints[checkpoint_id]
         slot.valid = True
         slot.branch_tag = branch_tag & MASK_TAG
         slot.branch_epoch = ((rob_entry_epoch >> slot.branch_tag) & 1) ^ 1
+        slot.link_reg = link_reg
         slot.ras_tos = ras_tos
         slot.ras_valid_count = ras_valid_count
         slot.ras_top = ras_top
@@ -229,34 +233,6 @@ class RATModel:
         slot.int_rat = int_snapshot
         slot.fp_rat = fp_snapshot
 
-    def _restored_tag_still_live(
-        self,
-        restored_tag: int,
-        restored_epoch: int,
-        branch_tag: int,
-        branch_epoch: int,
-        rob_entry_valid: int,
-        rob_entry_epoch: int,
-        rob_head_tag: int,
-        check_epochs: bool,
-    ) -> bool:
-        """Return whether a checkpointed tag survives restore filtering."""
-        tag = restored_tag & MASK_TAG
-        branch = branch_tag & MASK_TAG
-        head = rob_head_tag & MASK_TAG
-        tag_age = (tag - head) & MASK_AGE
-        branch_age = (branch - head) & MASK_AGE
-        branch_still_live = bool((rob_entry_valid >> branch) & 1)
-        tag_still_live = bool((rob_entry_valid >> tag) & 1)
-        if check_epochs:
-            branch_still_live = branch_still_live and (
-                ((rob_entry_epoch >> branch) & 1) == (branch_epoch & 1)
-            )
-            tag_still_live = tag_still_live and (
-                ((rob_entry_epoch >> tag) & 1) == (restored_epoch & 1)
-            )
-        return branch_still_live and tag_still_live and tag_age < branch_age
-
     def checkpoint_restore(
         self,
         checkpoint_id: int,
@@ -279,46 +255,34 @@ class RATModel:
         """
         slot = self.checkpoints[checkpoint_id]
         assert slot.valid, f"Restoring from invalid checkpoint {checkpoint_id}"
-        check_epochs = rob_entry_valid is not None
-        valid_mask = (
-            ALL_ROB_ENTRIES_VALID if rob_entry_valid is None else rob_entry_valid
-        )
-        self.int_rat = [
-            RATEntry(
-                valid=e.valid
-                and self._restored_tag_still_live(
-                    e.tag,
-                    e.epoch,
-                    slot.branch_tag,
-                    slot.branch_epoch,
-                    valid_mask,
-                    rob_entry_epoch,
-                    rob_head_tag,
-                    check_epochs,
-                ),
-                tag=e.tag,
-                epoch=e.epoch,
+
+        def live(tag: int, epoch: int) -> bool:
+            if rob_entry_valid is None:
+                return True
+            valid = bool((rob_entry_valid >> tag) & 1)
+            return valid and ((rob_entry_epoch >> tag) & 1) == epoch
+
+        branch_live = live(slot.branch_tag, slot.branch_epoch)
+        branch_age = (slot.branch_tag - rob_head_tag) & MASK_AGE
+
+        def restore(entry: RATEntry) -> RATEntry:
+            age = (entry.tag - rob_head_tag) & MASK_AGE
+            valid = (
+                branch_live
+                and entry.valid
+                and age < branch_age
+                and live(entry.tag, entry.epoch)
             )
-            for e in slot.int_rat
-        ]
-        self.fp_rat = [
-            RATEntry(
-                valid=e.valid
-                and self._restored_tag_still_live(
-                    e.tag,
-                    e.epoch,
-                    slot.branch_tag,
-                    slot.branch_epoch,
-                    valid_mask,
-                    rob_entry_epoch,
-                    rob_head_tag,
-                    check_epochs,
-                ),
-                tag=e.tag,
-                epoch=e.epoch,
+            return RATEntry(valid, entry.tag, entry.epoch)
+
+        self.int_rat = [restore(entry) for entry in slot.int_rat]
+        self.fp_rat = [restore(entry) for entry in slot.fp_rat]
+        # The jump itself is never strictly older than the checkpoint.
+        # Its link supersedes even a same-register slot-1 rename.
+        if slot.link_reg:
+            self.int_rat[slot.link_reg] = RATEntry(
+                branch_live, slot.branch_tag, slot.branch_epoch
             )
-            for e in slot.fp_rat
-        ]
         return slot.ras_tos, slot.ras_valid_count, slot.ras_top
 
     def checkpoint_free(self, checkpoint_id: int) -> None:

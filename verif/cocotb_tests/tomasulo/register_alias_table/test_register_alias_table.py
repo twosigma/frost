@@ -1475,7 +1475,7 @@ async def test_checkpoint_save_for_slot2_overlays_slot1_rename(dut: Any) -> None
         ras_valid_count=2,
         for_slot2=True,
     )
-    model.checkpoint_save(0, 4, 1, 2, overlay_rename=(0, 5, 3))
+    model.checkpoint_save(0, 4, 1, 2, overlay_rename=(0, 5, 3), link_reg=6)
     model.rename(0, 5, 3)
     model.rename(0, 6, 4)
     await RisingEdge(dut_if.clock)
@@ -1495,7 +1495,9 @@ async def test_checkpoint_save_for_slot2_overlays_slot1_rename(dut: Any) -> None
     await RisingEdge(dut_if.clock)
     await FallingEdge(dut_if.clock)
     dut_if.clear_checkpoint_restore()
-    model.checkpoint_restore(0)
+    model.checkpoint_restore(
+        0, dut_if.rob_entry_valid_mask, dut_if.rob_entry_epoch_mask
+    )
 
     dut_if.set_int_src1(5, 0)
     await RisingEdge(dut_if.clock)
@@ -1507,6 +1509,7 @@ async def test_checkpoint_save_for_slot2_overlays_slot1_rename(dut: Any) -> None
     dut_if.set_int_src1(6, 0)
     await RisingEdge(dut_if.clock)
     result = dut_if.read_int_src1()
+    check_lookup(result, model.lookup_int(6, 0), "slot-2 link")
     assert result.renamed and result.tag == 4, "x6 should map back to the live branch"
 
     dut_if.set_int_src1(7, 0)
@@ -1515,6 +1518,24 @@ async def test_checkpoint_save_for_slot2_overlays_slot1_rename(dut: Any) -> None
     expected = model.lookup_int(7, 0)
     check_lookup(result, expected, "INT x7 after slot-2 checkpoint restore")
     assert not result.renamed, "x7 should not survive slot-2 restore"
+
+    # Keep the tag valid but change the generation. Neither the old link
+    # nor the snapshot of older producers belongs to the new owner.
+    await FallingEdge(dut_if.clock)
+    dut_if.set_rob_entry_epoch_mask(dut_if.rob_entry_epoch_mask ^ (1 << 4))
+    dut_if.drive_checkpoint_restore(0)
+    await RisingEdge(dut_if.clock)
+    await FallingEdge(dut_if.clock)
+    dut_if.clear_checkpoint_restore()
+    model.checkpoint_restore(
+        0, dut_if.rob_entry_valid_mask, dut_if.rob_entry_epoch_mask
+    )
+    for reg in (5, 6):
+        dut_if.set_int_src1(reg, 0)
+        await RisingEdge(dut_if.clock)
+        result = dut_if.read_int_src1()
+        check_lookup(result, model.lookup_int(reg, 0), f"stale checkpoint x{reg}")
+        assert not result.renamed
 
     cocotb.log.info("=== Test Passed ===")
 

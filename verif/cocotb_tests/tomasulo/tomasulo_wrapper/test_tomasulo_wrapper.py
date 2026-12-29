@@ -1134,6 +1134,78 @@ async def test_branch_checkpoint_save_and_correct_commit(dut: Any) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(start=[0, 30])
+async def test_restore_live_producers_and_jump_link(dut: Any, start: int) -> None:
+    """Restore an older f0 and the jump link, dropping a retired x5."""
+    b, model = await setup_test(dut)
+    b.set_commit_hold()
+
+    async def allocate(req: AllocationRequest, checkpoint: bool = False) -> int:
+        tag = await b.dispatch(req, checkpoint_save=checkpoint)
+        assert model.dispatch(req, checkpoint_save=checkpoint) == tag
+        return tag
+
+    async def retire(tag: int) -> None:
+        value = 0x8000 + tag
+        await mark_done_via_cdb(b, tag, value)
+        model.cdb_write(CDBWrite(tag, value))
+        await wait_for_rob_done_value(b, tag, value)
+        b.set_commit_hold(False)
+        commit = await wait_for_commit(b)
+        expected = model.try_commit()
+        assert expected and commit["tag"] == expected["tag"] == tag
+        b.set_commit_hold()
+
+    for i in range(start):
+        await retire(await allocate(make_int_req(pc=0x1000 + 4 * i, rd=8)))
+
+    stale = await allocate(make_int_req(pc=0x2000, rd=5))
+    older = await allocate(make_fp_req(pc=0x2004, fd=0))
+    cp_id = b.checkpoint_alloc_id
+    jalr = make_branch_req(pc=0x2008, rd=1, predicted_target=0x3000)
+    jalr.is_jalr = True
+    jump = await allocate(jalr, checkpoint=True)
+    assert (stale, older, jump) == (start, start + 1, (start + 2) % 32)
+    await allocate(make_int_req(pc=0x3000, rd=5))
+    await allocate(make_fp_req(pc=0x3004, fd=0))
+    wrong_link = await allocate(make_int_req(pc=0x3008, rd=1))
+    b.set_int_src2(1, 0)
+    await Timer(1, unit="ps")
+    assert b.read_int_src2().renamed and b.read_int_src2().tag == wrong_link
+    await retire(stale)
+    assert b.head_tag == model.rob.head_idx == older
+
+    # The checkpoint restore precedes the backend cut by one cycle.
+    update = BranchUpdate(jump, True, 0x4000, mispredicted=True)
+    b.drive_branch_update(update)
+    model.branch_update(update)
+    await b.step()
+    b.clear_branch_update()
+    dut.i_early_recovery_en.value = 1
+    dut.i_early_recovery_tag.value = jump
+    b.drive_checkpoint_restore(cp_id)
+    await b.step()
+    dut.i_early_recovery_en.value = 0
+    b.clear_checkpoint_restore()
+    b.drive_flush_en(jump)
+    await b.step()
+    b.clear_flush_en()
+    model.misprediction_recovery(cp_id, jump)
+    assert b.rob_count == model.rob.count == 2
+
+    b.set_int_src1(5, 0x8000 + stale)
+    b.set_int_src2(1, 0)
+    b.set_fp_src1(0, 0)
+    await Timer(1, unit="ps")
+    reg, link, fp = b.read_int_src1(), b.read_int_src2(), b.read_fp_src1()
+    assert not reg.renamed and reg.value == 0x8000 + stale
+    assert link.renamed and link.tag == jump and fp.renamed and fp.tag == older
+    check_rat_lookup(reg, model.lookup_int(5, 0x8000 + stale), "retired x5")
+    check_rat_lookup(link, model.lookup_int(1, 0), "live jump link")
+    check_rat_lookup(fp, model.lookup_fp(0, 0), "older f0")
+
+
+@cocotb.test()
 async def test_branch_misprediction_recovery(dut: Any) -> None:
     """Dispatch, checkpoint, post-branch renames, misprediction -> recover."""
     cocotb.log.info("=== Test: Branch Misprediction Recovery ===")
