@@ -94,6 +94,7 @@ try:
     from fpga.common.zvvm import (
         SWITCHES as ZVVM_SWITCHES,
         ZVVM_STATE_APPS,
+        check_app_profile as check_zvvm_app_profile,
         simulator_parameters,
         uint32_parameter,
         Profile as ZvvmProfile,
@@ -3159,8 +3160,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="vec_matrix_test",
             nic_mac_clocks=False,
             description=(
-                f"Board matrix check at VLEN {vlen}, all integer formats and BF16, "
-                "register groups, tails, vstart traps and machine timer interrupts"
+                f"VLEN {vlen}: The matrix test checks the available integer and BF16 "
+                "products, register groups, tails, illegal instructions, BF16 rounding "
+                "and flag ordering, and timer interrupts"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(
@@ -13214,6 +13216,7 @@ class CocotbRunner:
                     flags.append(f"-DSTREAM_LIMIT_CYCLES={budget}")
                 os.environ["EXTRA_CFLAGS"] = shlex.join(flags)
             zvvm_profile = self._zvvm_profile()
+            check_zvvm_app_profile(self.app_name, zvvm_profile)
             if self.app_name == "opensbi_smoke":
                 zvvm_profile = zvvm_profile.for_opensbi(bool(self._expected_misa_v()))
             caller_cflags = self._environment_before_overrides.get("EXTRA_CFLAGS")

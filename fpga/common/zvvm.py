@@ -285,6 +285,14 @@ def parse_verilator_switches(
     return resolved
 
 
+def check_app_profile(app: str, profile: "Profile") -> None:
+    """Reject matrix firmware programs when their required datapaths are off."""
+    if app == "vec_matrix_test" and not (profile.integer or profile.bf16):
+        raise ValueError(
+            "vec_matrix_test requires FROST_VECTOR_ZVVM_INT=1 or FROST_VECTOR_ZVVM_BF16=1"
+        )
+
+
 def sync_cflags(
     profile: "Profile", cflags: str | None, *, emit: bool = False
 ) -> str | None:
@@ -724,6 +732,7 @@ def native_firmware(app: str, env: dict[str, str]) -> bool:
     args = env.get("FROST_VERILATOR_EXTRA_ARGS", "")
     vector, vlen, advertise = simulator_parameters(args)
     profile = Profile.from_runner(env, args, vector=vector, vlen=vlen)
+    check_app_profile(app, profile)
     if app == "opensbi_smoke":
         profile = profile.for_opensbi(advertise)
     flags = sync_cflags(profile, env.get("EXTRA_CFLAGS"), emit=app in ZVVM_STATE_APPS)
