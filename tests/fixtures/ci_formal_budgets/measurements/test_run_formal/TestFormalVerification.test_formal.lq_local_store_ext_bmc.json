@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_local_store_ext_bmc]": {
+    "seconds": 192.098,
+    "source": "local-lq-local-store-ext",
+    "memory_peak_bytes": 1995448320,
+    "memory_source": "local-lq-local-store-ext"
+  }
+}
