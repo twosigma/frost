@@ -69,7 +69,9 @@ against independent expected values while sweeping the interrupt boundary.
 The [FPGA guide](../fpga/README.md#vector-unit) lists the vector configurations.
 See [advertised ISA](../linux/README.md#advertised-isa) for the extensions
 and vector lengths in the device tree. Bare-metal vector code enables
-`mstatus.VS` before using the vector registers or CSRs.
+`mstatus.VS` before using the vector registers or CSRs. Keep Zvksed and
+Zvksh out of target compiler flags. The Spike reference tests can exercise
+SM4 and SM3 instructions that raise illegal-instruction exceptions on FROST.
 
 The FPGA loader builds matrix tests for the selected
 [matrix switches](../fpga/README.md#vector-and-floating-point-switches).

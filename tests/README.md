@@ -511,8 +511,8 @@ broad publication, progress and complete profile qualification open.
 
 #### Linux payloads and discovery
 
-The optional build writes a static rv64gc launcher, eight payloads, their
-objects and audits, a missing-interpreter control and `build.json` into
+The optional build writes a static `rv64gc_zicntr` launcher, eight payloads,
+their objects and audits, a missing-interpreter control and `build.json` into
 an empty directory. The default Linux package and discovery programs
 do not link these probes. Use a mounted output directory to keep the files.
 

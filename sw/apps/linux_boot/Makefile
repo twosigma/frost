@@ -170,9 +170,9 @@ sw64.mem: sw.mem ../../common/make_dword_mem.py
 
 # Stage 1a: build the test initramfs. Buildroot's post-image hook also builds
 # OpenSBI; the firmware rule below checks it on every make.
-# Package-source and inittab prerequisites trigger frost-stress-rebuild;
-# Buildroot does not detect package-source edits itself. check_base_initramfs
-# in debian_kernel.py also rejects frost_stress without the counter token.
+# Rebuild frost-stress when its recipe, sources or inittab change. Buildroot
+# does not detect those edits. check_base_initramfs in debian_kernel.py
+# also rejects frost_stress without the counter token.
 #
 # Pass BR2_EXTERNAL on every call. The saved absolute BR2_EXTERNAL_FROST_PATH
 # still cannot be overridden this way, so reject builds configured through
@@ -181,7 +181,9 @@ sw64.mem: sw.mem ../../common/make_dword_mem.py
 # Reject configurations that build a kernel: their patch directory is absent
 # here. Rerunning defconfig would leave perf and elfutils in target/, since
 # Buildroot does not uninstall deselected packages; these builds need a new tree.
-FROST_STRESS_SRC := $(wildcard $(BR2_EXTERNAL)/package/frost-stress/src/*.c $(BR2_EXTERNAL)/package/frost-stress/src/*.S)
+FROST_STRESS_SRC := $(wildcard $(BR2_EXTERNAL)/package/frost-stress/frost-stress.mk \
+                              $(BR2_EXTERNAL)/package/frost-stress/src/*.c \
+                              $(BR2_EXTERNAL)/package/frost-stress/src/*.S)
 BR2_OVERLAY := $(wildcard $(BOARD_DIR)/rootfs-overlay-mmu/etc/inittab)
 BR2_RECORDED = $(patsubst "%",%,$(shell sed -n \
   's/^BR2_EXTERNAL_FROST_PATH=//p' "$(BR2_OUT)/.config" 2>/dev/null))

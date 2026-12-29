@@ -13,7 +13,7 @@
 # their loaders), the packed sw.{mem,txt} / sw_ddr.{mem,txt} boot images, and
 # frost.dtb.
 
-# --- Architecture: RISC-V 64-bit general purpose (rv64gc, lp64d), MMU ---
+# --- Architecture: RISC-V 64-bit general purpose (rv64g, lp64d), MMU ---
 BR2_riscv=y
 BR2_riscv_g=y
 BR2_RISCV_64=y
