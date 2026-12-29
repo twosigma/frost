@@ -386,6 +386,7 @@ def test_x3_final_clocks(
     [
         "passing",
         "vector",
+        "old_vector_clock",
         "coverage_gaps",
         "missing_clock_pin",
         "setup",
@@ -399,7 +400,13 @@ def test_x3_final_clocks(
 def test_vcu118_final_coverage_warnings(tmp_path: Path, case: str) -> None:
     """Missing constraints warn independently, while actual violations still stop."""
     output = _run_final_step(tmp_path, "vcu118", case)
-    passed = case in {"passing", "vector", "coverage_gaps", "missing_clock_pin"}
+    passed = case in {
+        "passing",
+        "vector",
+        "old_vector_clock",
+        "coverage_gaps",
+        "missing_clock_pin",
+    }
     assert f"RESULT failed={int(not passed)} image={int(passed)}" in output
     if case == "coverage_gaps":
         assert (
@@ -415,6 +422,9 @@ def test_vcu118_final_coverage_warnings(tmp_path: Path, case: str) -> None:
             "WARNING: VCU118 require_skew_coverage failed: Missing bus-skew coverage"
             in output
         )
+    elif case == "old_vector_clock":
+        assert "WARNING: VCU118 require_final_clocks failed:" in output
+        assert output.count("WARNING: VCU118") == 1
     elif case == "missing_clock_pin":
         assert (
             "WARNING: VCU118 require_final_clocks failed: Expected a single VCU118 CPU clock pin"
@@ -462,7 +472,9 @@ def _run_final_step(
             for fifo in ("u_tx_fifo", "u_rx_fifo", "u_tx_csum_fifo")
             for pointer in ("sync_rptr", "sync_wptr")
         ]
-        period = "6.153" if case == "vector" else "5.000"
+        period = "9.999" if case == "vector" else "5.000"
+        if case == "old_vector_clock":
+            period = "6.153"
     for i, dest in enumerate(crossings, 3):
         if case in ("omitted", "coverage_gaps") and i == 4:
             continue
@@ -487,7 +499,7 @@ def _run_final_step(
         MODEL_PERIOD="4.000" if case in ("wrong_clock", "coverage_gaps") else period,
         MODEL_TCK_PERIOD=str(tck_period),
         FROST_CPU_CLK_DIV=str(divider),
-        FROST_VECTOR=str(int(case == "vector")),
+        FROST_VECTOR=str(int(case in ("vector", "old_vector_clock"))),
         FROST_DEBUG_ILA=str(
             int(case in {"debug_probes", "missing_debug_probes", "missing_fetch_core"})
         ),

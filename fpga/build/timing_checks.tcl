@@ -13,6 +13,8 @@
 #    limitations under the License.
 
 
+set ::timing_checks_dir [file dirname [file normalize [info script]]]
+
 # Read only the whole-design row. A missing count cannot establish zero failures.
 proc get_setup_timing_summary {path} {
     set fh [open $path]
@@ -115,7 +117,18 @@ proc require_final_clocks {board} {
         set cpu_pin [get_pins -quiet u_clock_gen/u_mmcm/CLKOUT0]
         if {[llength $cpu_pin] != 1} {error "Expected a single VCU118 CPU clock pin"}
         set cpu [get_clocks -quiet -of_objects $cpu_pin]
-        set expected [expr {[vcu118_vector_enabled] ? 3.333 * 24 / 13 : 3.333 * 6 / 4}]
+        # The reference clock is constrained to 3.333 ns for 300 MHz.
+        # Check the same vector target frequency used for synthesis.
+        set cpu_hz 200000000
+        if {[vcu118_vector_enabled]} {
+            set path [file join $::timing_checks_dir .. common vcu118_vector_cpu_clock_hz.txt]
+            set fh [open $path r]
+            try {set cpu_hz [string trim [read $fh]]} finally {close $fh}
+            if {![regexp {^[1-9][0-9]*$} $cpu_hz]} {
+                error "Invalid VCU118 vector CPU clock frequency: $cpu_hz"
+            }
+        }
+        set expected [expr {3.333 * 300000000 / $cpu_hz}]
     }
     if {[llength $cpu] != 1 || abs([get_property PERIOD $cpu] - $expected) > 0.001} {
         error "Expected a single $board CPU clock with period $expected ns"
