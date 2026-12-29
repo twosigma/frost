@@ -533,7 +533,7 @@ See the [board guide](boards/README.md) for pinouts, clocking, and adding a boar
 ### Tests and Checks
 
 ```bash
-./scripts/frost.py check                     # CI's lint and fast Python test jobs
+./scripts/frost.py check                     # Local lint and fast Python checks
 ./scripts/frost.py pytest                    # the cocotb targets registered for pytest
 ./scripts/frost.py cocotb directed_traps     # a single target
 ./scripts/frost.py formal                    # formal proofs

@@ -6,7 +6,7 @@ formal tools. Build it and check your setup from the repository root.
 ```bash
 docker build -t frost .
 ./scripts/frost.py doctor      # read-only check of Docker, the image, submodules, file ownership, and the cache
-./scripts/frost.py check       # CI's lint and fast Python test jobs (including strict RTL elaboration)
+./scripts/frost.py check       # Local lint and fast Python checks
 ```
 
 Rebuild the image whenever its inputs change. FPGA tools run on the host. The loader also builds software payloads there.
