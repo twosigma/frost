@@ -6262,3 +6262,51 @@ def test_default_image_guard_rejects_other_install_routes(
     defconfig.write_text(defconfig.read_text() + setting + "\n")
     with pytest.raises(AssertionError, match="unlisted files|listed here"):
         _check_no_rva23_in_default_images(external, [])
+
+
+FROST_STRESS_SRC = (
+    REPO_ROOT
+    / "linux"
+    / "buildroot-external"
+    / "package"
+    / "frost-stress"
+    / "src"
+    / "frost_stress.c"
+)
+RV64_BUILDROOT_CFLAGS = (
+    "-O2",
+    "-march=rv64imafd_zicsr_zifencei",
+    "-mabi=lp64d",
+    "-fstack-protector-strong",
+    "-fPIE",
+    "-pie",
+    "-D_FORTIFY_SOURCE=1",
+    "-D_LARGEFILE_SOURCE",
+    "-D_LARGEFILE64_SOURCE",
+    "-D_FILE_OFFSET_BITS=64",
+    "-Wl,-z,relro,-z,now",
+)
+
+
+def test_frost_stress_counter_observer_builds_for_rv64_pie(tmp_path: Path) -> None:
+    """Stripped RV64 PIE frost_stress exposes one unambiguous STATUS site."""
+    gcc = shutil.which("riscv64-linux-gcc")
+    strip = shutil.which("riscv64-linux-strip")
+    objdump = shutil.which("riscv64-linux-objdump")
+    if not (gcc and strip and objdump):
+        pytest.skip("riscv64-linux toolchain not available")
+    exe = tmp_path / "frost_stress"
+    subprocess.run(
+        [gcc, *RV64_BUILDROOT_CFLAGS, "-o", str(exe), str(FROST_STRESS_SRC)],
+        check=True,
+        timeout=30,
+    )
+    subprocess.run([strip, str(exe)], check=True, timeout=30)
+    stress_test = _load_script(
+        "test_linux_stress_helper",
+        REPO_ROOT / "tests" / "test_linux_stress.py",
+        REPO_ROOT,
+    )
+    user_insns = stress_test._observer(tmp_path, binary=exe)
+    assert user_insns > 800_000
+    assert (tmp_path / "observe.so").is_file()

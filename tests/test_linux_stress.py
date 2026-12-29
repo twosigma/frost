@@ -49,10 +49,11 @@ def _checksum(seed: int, iterations: int) -> str:
     return f"{seed:08x}"
 
 
-def _observer(work: Path) -> int:
+def _observer(work: Path, binary: Path | None = None) -> int:
     """Locate both loops in the actual stripped ELF and build a host observer."""
+    target = PROGRAMS / "frost_stress" if binary is None else binary
     listing = subprocess.check_output(
-        ["riscv64-linux-objdump", "-d", PROGRAMS / "frost_stress"], text=True
+        ["riscv64-linux-objdump", "-d", target], text=True
     )
     asm = {
         int(pc, 16): (word, " ".join(op.split()))
@@ -65,14 +66,22 @@ def _observer(work: Path) -> int:
     def probe(pc: int, action: str) -> None:
         sites.append(f"{{0x{pc & 4095:x}, 0x{asm[pc][0]}, {action}}},")
 
+    status_sites: list[tuple[int, str]] = []
     for pc, (_, op) in asm.items():
         if op.endswith("<ioctl@plt>"):
             probe(pc, "CALL")
             probe(pc + 4, "RESULT")
         if op.endswith("<execvp@plt>"):
             probe(pc, "EXEC")
-        if op == "andi a5,a5,127":  # WIFEXITED, before masking the wait status
-            probe(pc, "STATUS")
+        status_match = re.fullmatch(r"andi zero,([a-z0-9]+),127", op)
+        if status_match:
+            status_sites.append((pc, status_match.group(1)))
+
+    assert len(status_sites) == 1, (
+        f"expected 1 counter status site, found {status_sites}"
+    )
+    status_pc, status_reg = status_sites[0]
+    probe(status_pc, "STATUS")
 
     # Fail explicitly on a folded loop or a changed code shape. Validate the
     # registers that carry the two checksums before sampling them.
@@ -102,7 +111,11 @@ def _observer(work: Path) -> int:
             print(f"{pc:x} {asm[pc][1]}")
 
     template = Path(__file__).with_name("fixtures") / "linux_counter.c.in"
-    source = template.read_text().replace("@SITES@", "\n    ".join(sites))
+    source = (
+        template.read_text()
+        .replace("@SITES@", "\n    ".join(sites))
+        .replace("@STATUS_REG@", status_reg)
+    )
     flags = subprocess.check_output(
         ["pkg-config", "--cflags", "--libs", "glib-2.0"], text=True
     )
