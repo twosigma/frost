@@ -15,7 +15,8 @@ cover: depth 16
 smtbmc boolector
 
 [script]
-read_slang --top register_alias_table --single-unit --no-synthesis-define -DFORMAL riscv_pkg.sv sdp_dist_ram.sv register_alias_table.sv
+~cover: read_slang --top register_alias_table --single-unit --no-synthesis-define -DFORMAL riscv_pkg.sv sdp_dist_ram.sv register_alias_table.sv
+cover: read_slang --top register_alias_table --single-unit --no-synthesis-define -DFORMAL riscv_pkg.sv sdp_dist_ram.sv register_alias_table.sv rat_restore_cover.sv
 hierarchy -top register_alias_table
 script free_undefined.ys
 prep -top register_alias_table -flatten
@@ -23,10 +24,12 @@ memory_map -keepdc
 opt -keepdc
 opt_clean -purge
 select -assert-count 23 t:$check r:FLAVOR=assert %i
-select -assert-count 6 t:$check r:FLAVOR=cover %i
+~cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/lib/ram/sdp_dist_ram.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/register_alias_table/register_alias_table.sv
 free_undefined.ys
+rat_restore_cover.sv

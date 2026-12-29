@@ -2087,7 +2087,7 @@
   "rat_checkpoint_restore:prove_int_ckpt_lo": [],
   "rat_checkpoint_restore:prove_int_ckpt_mid": [],
   "register_alias_table:bmc": ["design 0 read 1: read_slang --no-synthesis-define -DFORMAL riscv_pkg.sv sdp_dist_ram.sv register_alias_table.sv"],
-  "register_alias_table:cover": ["design 0 read 1: read_slang --no-synthesis-define -DFORMAL riscv_pkg.sv sdp_dist_ram.sv register_alias_table.sv"],
+  "register_alias_table:cover": ["design 0 read 1: read_slang --no-synthesis-define -DFORMAL riscv_pkg.sv sdp_dist_ram.sv register_alias_table.sv rat_restore_cover.sv"],
   "register_alias_table:prove": ["design 0 read 1: read_slang --no-synthesis-define -DFORMAL riscv_pkg.sv sdp_dist_ram.sv register_alias_table.sv"],
   "reorder_buffer:bmc": [],
   "reorder_buffer:cover": [],
