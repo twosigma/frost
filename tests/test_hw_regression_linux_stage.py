@@ -756,6 +756,100 @@ def test_saturated_ecc_polls_cannot_establish_liveness(before: int) -> None:
     assert "did not advance" not in note
 
 
+@pytest.mark.parametrize(
+    ("mode", "expected_restore"),
+    [
+        ("bound", 0),
+        ("unbound", 1),
+        ("rmmod_fail", 9),
+        ("insmod_fail", 5),
+    ],
+)
+def test_memerr_restore_requires_binding(
+    tmp_path: Path, mode: str, expected_restore: int
+) -> None:
+    """Running LINUX_MEMERR_COMMAND must report failure if daily reload leaves the device unbound."""
+    dev = tmp_path / "dev"
+    dbg = tmp_path / "dbg"
+    (dbg / hw.MEMERR.name).mkdir(parents=True)
+    dev.mkdir()
+    for name, value in (
+        ("ecc_active", "1"),
+        ("ecc_polls", "10"),
+        ("ce_count", "0"),
+        ("ue_count", "0"),
+        ("axi_read_errors", "0"),
+        ("axi_write_errors", "0"),
+        ("scrubbed_lines", "64"),
+        ("scrub_skipped", "1"),
+        ("patrol_lines", "20"),
+        ("patrol_passes", "0"),
+    ):
+        (dev / name).write_text(f"{value}\n")
+    (dbg / hw.MEMERR.name / "selftest").write_text(f"{hw.LINUX_MEMERR_SELFTEST_PASS}\n")
+
+    phase_file = tmp_path / "insmod_calls"
+    stubs = (
+        f'MODE={mode}; DEV="{dev}"; PHASE="{phase_file}"; '
+        "mountpoint() { return 0; }; "
+        "sleep() { "
+        '  echo 20 > "$DEV/ecc_polls"; '
+        '  echo 16760832 > "$DEV/patrol_lines"; '
+        '  echo 1 > "$DEV/patrol_passes"; '
+        "}; "
+        "rmmod() { "
+        '  if [ -f "$PHASE" ]; then '
+        '    rm -f "$DEV/patrol_lines"; '
+        '    if [ "$MODE" = rmmod_fail ]; then return 9; fi; '
+        "  fi; "
+        "  return 0; "
+        "}; "
+        "insmod() { "
+        '  if [ ! -f "$PHASE" ]; then '
+        '    echo 1 > "$PHASE"; '
+        '    echo 20 > "$DEV/patrol_lines"; '
+        "    return 0; "
+        "  fi; "
+        '  if [ "$MODE" = insmod_fail ]; then return 5; fi; '
+        '  if [ "$MODE" = bound ]; then echo 0 > "$DEV/patrol_lines"; fi; '
+        "  return 0; "
+        "}; "
+    )
+    cmd = hw.LINUX_MEMERR_COMMAND.replace(hw.LINUX_MEMERR_DEVICE, str(dev)).replace(
+        "/sys/kernel/debug", str(dbg)
+    )
+    done = subprocess.run(
+        ["/bin/sh", "-c", stubs + cmd],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    values = hw.memerr_values(done.stdout)
+    assert values is not None, done.stdout
+    assert values["restore"] == expected_restore
+    transcript = (
+        COUNTER_TRANSCRIPT
+        + MEMERR_ECHO
+        + done.stdout.replace("\n", "\r\r\n")
+        + PROMPT
+        + ISA_ABSENT_ECHO
+        + ISA_ABSENT_LINES
+        + SUPM_ECHO
+        + SUPM_LINES
+        + NET_ECHO
+        + NET_START
+        + NET_PASS
+        + NET_ALIVE
+    )
+    ok, note = stage().judge(transcript)
+    if expected_restore == 0:
+        assert ok, note
+    else:
+        assert not ok and "reloading the daily patrol failed" in note
+
+
 def test_an_unbound_memory_error_driver_prints_no_counts() -> None:
     """Without the driver's sysfs files the echoed line carries no digits."""
     unbound = (

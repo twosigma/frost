@@ -431,7 +431,7 @@ LINUX_MEMERR_COMMAND = (
     "rd=$(cat $d/axi_read_errors) wr=$(cat $d/axi_write_errors) "
     "scrubbed=$(cat $d/scrubbed_lines) skipped=$(cat $d/scrub_skipped) "
     'patrol=$l,$(cat $d/patrol_lines) passes=$b,$(cat $d/patrol_passes)"; '
-    f"rmmod {MEMERR.name} && insmod {LINUX_MEMERR_MODULE}; r=$?; "
+    f'rmmod {MEMERR.name} && insmod {LINUX_MEMERR_MODULE} && test -r "$d/patrol_lines"; r=$?; '
     f"echo {LINUX_MEMERR_TOKEN} $m restore=$r; "
     "else echo FROST_MEMERR_LOAD_FAIL; fi"
 )
