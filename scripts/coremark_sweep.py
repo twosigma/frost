@@ -224,6 +224,8 @@ def main(argv: list[str] | None = None) -> int:
                 settings["APP_TUNE_FLAGS"] = args.tune_flags
             command = [
                 str(ROOT / "scripts/frost.py"),
+                "--image",
+                metadata["docker_image"],
                 "run",
                 "env",
                 "MAKEFLAGS=-j16",
