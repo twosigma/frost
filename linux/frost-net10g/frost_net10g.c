@@ -288,9 +288,10 @@ struct frost_priv {
 	struct timer_list refill_timer;
 	struct delayed_work enable_work;
 
-	/* Protects running, promisc, reenables and all non-RESET CTRL writes */
+	/* Protects running, irq_gen, promisc, reenables and all non-RESET CTRL writes */
 	spinlock_t ctrl_lock;
 	bool running;
+	u32 irq_gen;		/* incremented on each open so a delayed poll cannot unmask */
 	bool promisc;
 	unsigned long reenables;	/* CTRL writes that restored at least one direction */
 
@@ -708,7 +709,7 @@ static int frost_poll(struct napi_struct *napi, int budget)
 	struct net_device *ndev = priv->ndev;
 	bool refresh;
 	int work;
-	u32 st;
+	u32 st, gen;
 
 	/*
 	 * A zero budget (netpoll) reaps TX only. It acknowledges nothing: with
@@ -719,6 +720,8 @@ static int frost_poll(struct napi_struct *napi, int budget)
 		frost_tx_reap(priv, 0);
 		return 0;
 	}
+
+	gen = READ_ONCE(priv->irq_gen);
 
 	/*
 	 * Busy polling calls this without a scheduling request, possibly with
@@ -767,10 +770,18 @@ static int frost_poll(struct napi_struct *napi, int budget)
 		mod_timer(&priv->refill_timer,
 			  jiffies + msecs_to_jiffies(FROST_REFILL_MS));
 
-	/* An exhausted budget keeps the device masked for the next poll */
-	if (work < budget && napi_complete_done(napi, work))
-		writel(NET10G_IRQ_RX | NET10G_IRQ_TX | NET10G_IRQ_LINK,
-		       priv->base + NET10G_IRQ_MASK_SET);
+	/*
+	 * An exhausted budget keeps the device masked for the next poll.
+	 * napi_complete_done() releases NAPI ownership before returning, so
+	 * serialize unmasking with frost_quiesce() under ctrl_lock.
+	 */
+	if (work < budget && napi_complete_done(napi, work)) {
+		spin_lock_bh(&priv->ctrl_lock);
+		if (priv->running && priv->irq_gen == gen)
+			writel(NET10G_IRQ_RX | NET10G_IRQ_TX | NET10G_IRQ_LINK,
+			       priv->base + NET10G_IRQ_MASK_SET);
+		spin_unlock_bh(&priv->ctrl_lock);
+	}
 	return work;
 }
 
@@ -1102,6 +1113,8 @@ static int frost_up(struct net_device *ndev)
 		priv->promisc = !!(ndev->flags & IFF_PROMISC);
 		writel(frost_ctrl_value(priv, enables), priv->base + NET10G_CTRL);
 		enabled = (readl(priv->base + NET10G_CTRL) & enables) == enables;
+		if (enabled)
+			WRITE_ONCE(priv->irq_gen, priv->irq_gen + 1);
 		priv->running = enabled;
 		spin_unlock_bh(&priv->ctrl_lock);
 		if (enabled)
@@ -2063,5 +2076,5 @@ module_platform_driver(frost_driver);
 
 MODULE_DESCRIPTION("FROST net10g 10GBASE-R Ethernet driver");
 /* The DKMS package version: PACKAGE_VERSION in dkms.conf matches it */
-MODULE_VERSION("1.7");
+MODULE_VERSION("1.8");
 MODULE_LICENSE("Dual BSD/GPL");
