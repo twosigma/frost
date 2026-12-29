@@ -67,6 +67,9 @@ module coherence_array_equiv #(
   logic init_done[2], req_ready[2], update_ready[2], resp_valid[2], resp_hit[2];
   logic resp_available[2], resp_data_valid[2];
   logic impl_no_bank;
+`ifdef COHERENCE_ARRAY_LANE_WITNESS
+  logic hp_ready, hp_hit;
+`endif
   logic [WayBits-1:0] resp_way[2];
   logic [ADDR_WIDTH-1:0] resp_addr[2];
   logic [1:0] resp_state[2];
@@ -127,8 +130,13 @@ module coherence_array_equiv #(
       .i_update_data,
       .i_hp_valid(HIT_PORT && i_hp_valid),
       .i_hp_addr,
+`ifdef COHERENCE_ARRAY_LANE_WITNESS
+      .o_hp_ready(hp_ready),
+      .o_hp_hit(hp_hit),
+`else
       .o_hp_ready(),
       .o_hp_hit(),
+`endif
       .o_hp_dword(),
       .o_hp_data()
   );
@@ -249,6 +257,8 @@ Rows
   logic [$clog2(Rows)-1:0] masked_row_q;
   wire held_pair = f_past_valid && !i_rst && masked_pair_q && masked_row_q == response_row &&
       resp_valid[1] && resp_hit[1] && resp_data_valid[1] && written_q[response_row] &&
+      resp_valid[0] && resp_hit[0] && resp_data_valid[0] && !data_mismatch &&
+      resp_addr[0] == resp_addr[1] && resp_way[0] == resp_way[1] &&
       resp_data[1][8*Lane+:8] != resp_data[1][8*neighbor+:8];
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -258,9 +268,26 @@ Rows
           i_update_data[8*Lane+:8] != i_update_data[8*neighbor+:8];
       masked_row_q <= update_row;
     end
-    if (held_pair && $past(held_pair && !i_resp_ready) && response_row == $past(response_row)) begin
+    if (held_pair && $past(
+            held_pair && !i_resp_ready
+        ) && $stable(
+            resp_addr[1]
+        ) && $stable(
+            resp_data[1][8*Lane+:8]
+        )) begin
       c_witness_held_pair : cover (1'b1);
-      c_witness_data_enabled : cover (DATA_BYTE >= 0);
+      // A separate bank read is accepted during the stall and hits
+      // two cycles later, when the original response is finally taken.
+      c_witness_data_enabled :
+      cover (DATA_BYTE >= 0 && i_resp_ready && (!HIT_PORT || (hp_hit && $past(
+          held_pair && !i_resp_ready && i_hp_valid && hp_ready &&
+                              i_hp_addr[5+:SetBits] != response_set,
+          2
+      ) && resp_addr[1] == $past(
+          resp_addr[1], 2
+      ) && resp_data[1][8*Lane+:8] == $past(
+          resp_data[1][8*Lane+:8], 2
+      ))));
     end
   end
 `endif

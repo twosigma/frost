@@ -1,10 +1,10 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[array_held_hit_bram_cover]": {
-    "seconds": 13.940071018,
+    "seconds": 34.72,
     "sby_elapsed_whole_seconds": 12,
-    "memory_peak_bytes": 411258880,
-    "source": "local-in-contract-witnesses-post1167",
-    "memory_source": "local-in-contract-witnesses-post1167",
+    "memory_peak_bytes": 981491712,
+    "source": "local-response-contracts",
+    "memory_source": "local-response-contracts",
     "observations": [
       {
         "seconds": 13.434289074,
@@ -17,6 +17,12 @@
         "sby_elapsed_whole_seconds": 12,
         "memory_peak_bytes": 411258880,
         "source": "local-in-contract-witnesses-post1167"
+      },
+      {
+        "seconds": 13.940071018,
+        "source": "local-in-contract-witnesses-post1167",
+        "memory_peak_bytes": 411258880,
+        "memory_source": "local-in-contract-witnesses-post1167"
       }
     ]
   }
