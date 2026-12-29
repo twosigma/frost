@@ -364,9 +364,11 @@ before `frost_nettest`, the Linux stage reads `/sys/module/frost_net10g/version`
 and fails with the same step 3 rebuild instructions if the loaded driver
 version differs, is missing, or is unreadable.
 
-`--linux-timeout` (default 1200 seconds) covers the build, the JTAG load, the
-boot, and the tests. Raise it for a divided-clock bitstream, or for a first
-build that must download the Buildroot toolchain or the kernel.
+`--linux-timeout` (default 1200 seconds) sets the stage timeout. The initial
+firmware preparation and NFS root preflight run before the Linux stage timer
+starts. The stage timeout covers the loader's firmware check, image packing
+and JTAG load, Linux boot through the NFS mount, systemd startup, and the
+stage tests. Extra repetitions and slower images can take longer.
 
 On a loopback carrier timeout, `frost_nettest` prints the
 [link registers](../linux/frost-net10g/README.md#diagnosing-carrier-loss)

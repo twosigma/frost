@@ -2380,6 +2380,7 @@ def _isa_case_problems(
     expect: str,
     vlenb: int | None,
     zvvm_mask: int | None = None,
+    zvvm_state: bool | None = None,
 ) -> list[str]:
     """Validate required positive coverage fields for one passing case record."""
 
@@ -2397,7 +2398,8 @@ def _isa_case_problems(
         if (
             state not in (0, 1)
             or (hw and not state)
-            or ((expect == "absent" or vlenb not in (16, 32)) and (hw or state))
+            or ((expect == "absent" or vlenb not in (16, 32, 64)) and (hw or state))
+            or (zvvm_state is not None and state != int(zvvm_state))
         ):
             problems.append(f"zvvm state={state}")
         # Four tile operations, three integer dot widths and one BF16 form.
@@ -2515,6 +2517,7 @@ def isa_probe_verdict(
     expect: str = LINUX_ISA_EXPECT_DEFAULT,
     vlenb: int | None = None,
     zvvm_mask: int | None = None,
+    zvvm_state: bool | None = None,
 ) -> tuple[bool, bool, str]:
     """Return ``(terminal_failure, passed, note)`` for ``frost_isa_probe`` output.
 
@@ -2626,7 +2629,11 @@ def isa_probe_verdict(
     bad: list[str] = []
     for case in expected_cases:
         _, fields = cases[case]
-        bad.extend(_isa_case_problems(case, fields, expect, effective_vlenb, zvvm_mask))
+        bad.extend(
+            _isa_case_problems(
+                case, fields, expect, effective_vlenb, zvvm_mask, zvvm_state
+            )
+        )
     if bad:
         return True, False, f"{LINUX_ISA_PROBE_PROGRAM}: " + "; ".join(bad)
 
@@ -2849,6 +2856,7 @@ def linux_stage(
     isa_run_id: str | None = None,
     isa_vlenb: int | None = None,
     isa_zvvm_mask: int | None = None,
+    isa_zvvm_state: bool | None = None,
 ) -> UartStage:
     """Build UART checks for Debian booting from the NFS root.
 
@@ -2913,7 +2921,7 @@ def linux_stage(
                 f"sync exited {alive}"
             )
         isa_fail, _, isa_note = isa_probe_verdict(
-            serial_buf, run_id, isa_expect, isa_vlenb, isa_zvvm_mask
+            serial_buf, run_id, isa_expect, isa_vlenb, isa_zvvm_mask, isa_zvvm_state
         )
         if isa_fail:
             hit.append(isa_note)
@@ -2934,7 +2942,7 @@ def linux_stage(
         if not set(counter_values(serial_buf)) >= set(LINUX_COUNTER_EVENTS):
             return False
         if not isa_probe_verdict(
-            serial_buf, run_id, isa_expect, isa_vlenb, isa_zvvm_mask
+            serial_buf, run_id, isa_expect, isa_vlenb, isa_zvvm_mask, isa_zvvm_state
         )[1]:
             return False
         if not supm_probe_verdict(serial_buf, run_id)[1]:
@@ -3020,7 +3028,7 @@ def linux_stage(
         if memerr_bad:
             return False, f"{LINUX_MEMERR_TOKEN}: " + "; ".join(memerr_bad)
         _, isa_ok, isa_note = isa_probe_verdict(
-            serial_buf, run_id, isa_expect, isa_vlenb, isa_zvvm_mask
+            serial_buf, run_id, isa_expect, isa_vlenb, isa_zvvm_mask, isa_zvvm_state
         )
         if not isa_ok:
             return False, isa_note
@@ -4419,11 +4427,13 @@ def _main() -> int:
         type=float,
         default=DEFAULT_LINUX_TIMEOUT,
         help=(
-            "linux_boot timeout in seconds covering rebuild, the JTAG DDR image "
-            "load, boot through the NFS mount, systemd's startup and every "
-            f"program the stage types (default: {DEFAULT_LINUX_TIMEOUT:.0f}; "
-            "raise it for a divided-clock bitstream, or for a first build that "
-            "must download the Buildroot toolchain or the kernel)"
+            "linux_boot timeout in seconds (default: "
+            f"{DEFAULT_LINUX_TIMEOUT:.0f}). The initial firmware preparation "
+            "and NFS root preflight run before the Linux stage timer starts. "
+            "The stage timeout covers the loader's firmware check, image "
+            "packing and JTAG load, Linux boot through the NFS mount, "
+            "systemd startup, and the stage tests. Extra repetitions and "
+            "slower images can take longer."
         ),
     )
     parser.add_argument(
@@ -4963,6 +4973,7 @@ def _main() -> int:
                         board=board,
                         isa_expect=isa_expect,
                         isa_zvvm_mask=profile.mask,
+                        isa_zvvm_state=profile.has_state,
                         isa_vlenb=resolve_isa_vlenb(
                             args.repo,
                             board,
