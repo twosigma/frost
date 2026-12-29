@@ -14,6 +14,7 @@
 
 """Tests for Linux configurations, the device tree, and boot-image packaging."""
 
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -27,6 +28,7 @@ import subprocess
 import sys
 import tarfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -5057,6 +5059,43 @@ def test_debian_kernel_initramfs_appends_a_second_real_archive(
         assert driver.pass_token in script.decode()
     for directory in ("lib", "lib/modules", f"lib/modules/{release}"):
         assert members[directory][0] == 0o040755, directory
+
+
+def test_debian_kernel_snapshots_modules_before_unlock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second build can update the same output as soon as the lock drops."""
+    helper = _load_module(DEBIAN_KERNEL)
+    base = tmp_path / "base.cpio"
+    base.write_bytes(_newc_archive(BASE_ENTRIES))
+    cache = tmp_path / "cache"
+    for driver in helper.DRIVERS:
+        monkeypatch.delenv(driver.env, raising=False)
+
+    @contextlib.contextmanager
+    def unlock_then_replace(root: Path) -> Iterator[None]:
+        yield
+        for module in root.glob("*/*.ko"):
+            module.write_bytes(b"next build")
+
+    def finish_build(module: Path, root: Path, objcopy: str, name: str) -> None:
+        module.write_bytes(name.encode())
+
+    monkeypatch.setattr(helper, "cache_lock", unlock_then_replace)
+    monkeypatch.setattr(helper, "fetch", lambda root: root)
+    monkeypatch.setattr(helper, "toolchain_bin", lambda root, cross: root)
+    monkeypatch.setattr(
+        helper, "module_dir", lambda root, cross, driver: root / driver.name
+    )
+    monkeypatch.setattr(helper, "run_logged", lambda command, env: None)
+    monkeypatch.setattr(helper, "verify_module", finish_build)
+    out = helper.compose_initramfs(base, tmp_path / "out.cpio", cache)
+    members = {n: data for n, _, data in helper.cpio_members(out.read_bytes())}
+    for driver in helper.DRIVERS:
+        name = f"{driver.name}.ko"
+        assert (cache / driver.name / name).read_bytes() == b"next build"
+        packed = members[f"lib/modules/{helper.KERNEL_RELEASE}/{name}"]
+        assert packed == driver.name.encode()
 
 
 def test_debian_kernel_loader_script_checks_the_running_release(
