@@ -1971,7 +1971,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_csr_ring.sby",
-        "CSR token wrap across vector retirement and recovery",
+        "FP issue queue wrap with admission and flags at the staged input",
         tasks=("fp_ring_cover",),
     ),
     FormalTarget(
@@ -7216,7 +7216,10 @@ SBY_TASKS = [
         "maint_cross_prod_cover",
         "Production cache maintenance through delayed rewrite, discard and consecutive fences",
     ),
-    ("fp_ring_cover", "CSR token wrap across vector retirement and recovery"),
+    (
+        "fp_ring_cover",
+        "FP issue queue wrap with admission and flags at the staged input",
+    ),
     (
         "vscalar_wrap_nc_bmc",
         "Scalar and vector boundary behavior at tag wrap for all three memory paths",

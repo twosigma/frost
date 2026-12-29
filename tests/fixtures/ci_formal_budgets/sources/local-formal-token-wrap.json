@@ -1,0 +1,5 @@
+{
+  "local-formal-token-wrap": {
+    "description": "Complete SBY tasks in the pinned frost image, one at a time. Estimates round up elapsed or child CPU time, including model preparation, solver and witness generation. Memory peaks retain their separate source."
+  }
+}

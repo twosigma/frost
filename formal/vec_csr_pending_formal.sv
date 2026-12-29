@@ -184,6 +184,13 @@ module vec_csr_pending_formal #(
       if (flags_valid) a_flags : assume (contexts.valid_q[flags_id]);
     end
   end
+`ifdef CSR_RING_COVER
+  logic small_history_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) small_history_q <= 1'b1;
+    else if (count_q > 4) small_history_q <= 1'b0;
+  end
+`endif
   always_ff @(posedge i_clk) begin
     past_valid <= 1'b1;
     if (!past_valid) a_reset : assume (i_rst);
@@ -192,6 +199,7 @@ module vec_csr_pending_formal #(
     if (past_valid && !i_rst) begin
 
 `ifdef CSR_RING_COVER
+      // Stress the abstract queue beyond the live caller's contract.
       c_replace_wrap :
       cover (count_q == 8 && head_q == 7 && tail_q == 7 && push && pop_fp_exec && o_fp_flags_valid);
       c_release_trigger :
@@ -220,7 +228,16 @@ module vec_csr_pending_formal #(
       c_overlap : cover (&contexts.valid_q && o_csr_pending == 2'b10);
       c_younger_finish :
       cover (&contexts.valid_q && contexts.finished_q == (2'b10 >> contexts.head_q));
+`ifdef CSR_RING_COVER
+      // The live caller forbids full pushes, even with a pop.
+      c_flags_and_admission :
+      cover (head_q == 0 && $past(
+          !i_rst && small_history_q && count_q > 0 &&
+             count_q <= 4 && head_q == 7 && push && pop_fp_exec && o_fp_flags_valid
+      ));
+`else
       c_flags_and_admission : cover (o_fp_flags_valid && pop_fp_exec);
+`endif
       c_last_flags : cover (!busy && o_fp_flags_valid && o_csr_pending[1]);
       c_drained : cover (overlap_seen_q && o_csr_pending == 0);
     end
