@@ -796,6 +796,76 @@ async def test_widen_commit_ok_blocks_slot2_commit(dut: Any) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(head=[0, 1])
+async def test_split_tag_misses_keep_the_next_checkpoint(dut: Any, head: int) -> None:
+    """A late load must own both tag halves before its branch can retire with it."""
+    port, _ = await setup_test(dut)
+    pc = 0x8000_1000
+    if head:
+        assert await drive_single_alloc(port, make_simple_alloc_request(pc - 4, 7)) == 0
+        await port.step()
+        await port.cdb_write(CDBWrite(0, 42))
+        assert port.empty
+
+    # Exchange even and odd allocation banks. The load can bypass at the
+    # head, while the following branch owns the checkpoint in either bank.
+    load = make_simple_alloc_request(pc, 8)
+    load.rs_type = RS_MEM
+    branch = make_branch_request(pc + 4, branch_target=pc + 0x100)
+    port.drive_checkpoint(6)
+    first, second = await drive_dual_alloc(port, load, branch)
+    port.clear_checkpoint()
+    assert first == (True, head, False)
+    assert second == (True, head + 1, False)
+    for offset in range(2, 9):
+        req = make_simple_alloc_request(pc + 4 * offset, 8 + offset)
+        req.rs_type = RS_MUL if offset in (7, 8) else RS_INT
+        assert await drive_single_alloc(port, req) == head + offset
+
+    port.drive_branch_update(BranchUpdate(head + 1, False, pc + 0x100, False))
+    await port.step()
+    port.clear_branch_update()
+
+    # A product and an integer result share a cycle. With five-bit tags
+    # split after bit 2, only the product matches the low part and only
+    # the integer result matches the high part. Both broadcasts are live.
+    port.drive_cdb_write(CDBWrite(head + 8, 0x8765))
+    port.drive_cdb_write_2(CDBWrite(head + 2, 0x2345))
+    await RisingEdge(port.clock)
+    assert not dut.o_commit_valid_raw.value
+    slot2_on_miss = port.commit_2_valid_raw
+    assert not slot2_on_miss
+    assert not dut.o_commit_correct_branch_2_raw.value
+    await FallingEdge(port.clock)
+    port.clear_cdb_writes()
+    assert not unpack_commit(int(dut.o_commit.value))["valid"]
+    assert not unpack_commit(int(dut.o_commit_2.value))["valid"]
+    assert port.head_tag == head and port.count == 9
+
+    # A second product wins lane 0 and the real head returns on lane 1.
+    port.drive_cdb_write(CDBWrite(head + 7, 0x7654))
+    port.drive_cdb_write_2(CDBWrite(head, 0xFEDC_BA98_7654_3210))
+    await RisingEdge(port.clock)
+    assert dut.o_commit_valid_raw.value and port.commit_2_valid_raw
+    assert dut.o_commit_correct_branch_2_raw.value
+    await FallingEdge(port.clock)
+    port.clear_cdb_writes()
+    retired = unpack_commit(int(dut.o_commit.value))
+    partner = unpack_commit(int(dut.o_commit_2.value))
+    assert retired["valid"] and retired["tag"] == head
+    assert retired["value"] == 0xFEDC_BA98_7654_3210
+    assert partner["valid"] and partner["tag"] == head + 1
+    assert partner["is_branch"] and not partner["misprediction"]
+    assert partner["has_checkpoint"] and partner["checkpoint_id"] == 6
+    assert port.head_tag == head + 2 and port.count == 7
+    await port.step()
+    younger = unpack_commit(int(dut.o_commit.value))
+    assert younger["valid"] and younger["tag"] == head + 2
+    assert younger["value"] == 0x2345
+    assert not dut.o_commit_correct_branch_2_raw.value
+
+
+@cocotb.test()
 async def test_slot2_branch_checkpoint_metadata_and_no_widen_commit(dut: Any) -> None:
     """Slot-2 correct branch widen-commits; mispredicted still blocks.
 
