@@ -274,8 +274,16 @@ normalize subnormal operands or handle an exact magnitude below the minimum
 normal, even when rounding produces a normal result. For example,
 `FNMSUB.D(2^-1022, 2^-127, 2^-1022)` takes 38 cycles and rounds back to
 the minimum normal under RNE. The FP-to-integer conversion
-latencies apply to subnormal inputs as well. A double-precision FMA on
-subnormal operands takes about 90 cycles.
+latencies apply to subnormal inputs as well.
+
+For binary64, let `s` be the smallest positive subnormal and `t` the
+largest. With round-to-nearest, ties-to-even, `FMADD.D(t, t, t)` takes
+16 cycles and `FNMSUB.D(s, s, s)` takes 77. A subnormal addend can take
+longer with two normal factors. In `FNMSUB.D(2^-1022, 2^-179, s)`, the
+engine shifts the addend left 52 places, aligns the product across a
+127-bit gap, then shifts back to the subnormal range. The result is
+`s` with UF and NX after 98 cycles. At a gap of 128 the aligner folds
+the product into a sticky bit in one cycle.
 
 ## Flushes
 
@@ -375,7 +383,9 @@ the same seven tags with a different divide width and mixed products.
 `mul_adapter_grant` proves the integrated acceptance
 and same-cycle flush contract with the arbiter.
 
-The `fp_shim` cocotb bench exercises the engine alone. `fp_shim_pipe` enables
+The `fp_shim` cocotb bench exercises the engine alone, including latency
+and underflow flags on both sides of the 128-bit alignment cutoff.
+`fp_shim_pipe` enables
 the arithmetic pipeline and checks ROB tags, forward wake, values and FIFO
 completion against the issue history. It stalls acceptance across all 16
 credits with a divide in flight, checks mixed half and single results and

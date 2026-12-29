@@ -49,10 +49,10 @@ RM_RMM = 4
 
 FLAG_NV = 0x10
 FLAG_OF = 0x04
+FLAG_UF = 0x02
 FLAG_NX = 0x01
 
-# Longest engine operation, with margin (the slowest, a double-precision FMA
-# on subnormal operands, takes 139 cycles).
+# Watchdog with margin. The long FNMSUB.D case below takes 98 cycles.
 MAX_LATENCY = 200
 
 DP_1_0 = 0x3FF0_0000_0000_0000
@@ -290,7 +290,7 @@ async def check_op(
 
 @cocotb.test()
 async def test_double_ops_through_shim(dut: Any) -> None:
-    """Check operand, opcode, and tag routing with distinct random sources."""
+    """Check double operations and the latency and flags of tiny fused results."""
     iface = await setup(dut)
     rng = random.Random(0x5EED_F9)
     ops = [
@@ -315,6 +315,21 @@ async def test_double_ops_through_shim(dut: Any) -> None:
             expected, flags = rne_reference(op, a, b, c)
             await check_op(iface, tag, op, a, b, c, RM_RNE, expected, flags)
             tag = (tag + 7) % 32
+
+    # All four tiny results require rounding. The last two products
+    # are 127 and 128 bits below the least subnormal addend. At 128
+    # the aligner collapses the product into a sticky bit.
+    min_normal = 1 << 52  # binary64 encoding
+    max_sub = min_normal - 1
+    for op, a, b, c, rm, value, cycles in (
+        ("FMADD_D", max_sub, max_sub, max_sub, RM_RNE, max_sub, 16),
+        ("FNMSUB_D", 1, 1, 1, RM_RNE, 1, 77),
+        ("FNMSUB_D", min_normal, dp_bits(2.0**-179), 1, RM_RNE, 1, 98),
+        ("FNMSUB_D", min_normal, dp_bits(2.0**-180), 1, RM_RDN, 0, 77),
+    ):
+        latency = await check_op(iface, tag, op, a, b, c, rm, value, FLAG_UF | FLAG_NX)
+        assert latency == cycles, (op, hex(a), hex(b), hex(c), latency, cycles)
+        tag = (tag + 7) % 32
 
 
 @cocotb.test()
