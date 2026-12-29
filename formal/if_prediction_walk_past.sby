@@ -151,6 +151,8 @@ queue_checks: select -assert-count 1 t:$check r:FLAVOR=assume %i
 queue_checks: select -set queue_source c:p_queue_source_on_use
 queue_checks: select -assert-count 1 t:$check r:FLAVOR=assert %i @queue_source %i
 queue_checks: select -set original c:u_if_stage.p_false_btb_* c:u_if_stage.p_wp_*
+queue_checks: select -assert-count 4 t:$check r:FLAVOR=assert %i c:u_if_stage.p_false_btb_* %i
+queue_checks: select -assert-count 5 t:$check r:FLAVOR=assert %i c:u_if_stage.p_wp_* %i
 queue_checks: select -assert-count 9 t:$check r:FLAVOR=assert %i @original %i
 queue_checks: select -set drain c:u_if_stage.p_wp_drain_avail_s1_exact c:u_if_stage.p_wp_drain_avail_s2_exact
 queue_checks: select -assert-count 2 @original @drain %i
@@ -166,7 +168,9 @@ lemmas: select -assert-count 1 t:$check r:FLAVOR=assert %i c:p_walk_queue_state 
 lemmas: select -assert-count 9 t:$check r:FLAVOR=assert %i @request %i
 lemmas: select -assert-count 3 @request @shape %i
 lemmas: select -assert-count 3 t:$check r:FLAVOR=assert %i @ports %i
+lemmas: select -assert-count 4 t:$check r:FLAVOR=assert %i c:gen_walk_push*.p_walk_push_parcel %i
 lemmas: select -assert-count 6 t:$check r:FLAVOR=assert %i @inputs %i
+lemmas: select -assert-count 8 t:$check r:FLAVOR=assert %i c:gen_walk_meta*.p_walk_link_target %i
 lemmas: select -assert-count 9 t:$check r:FLAVOR=assert %i @links %i
 lemmas: select -assert-count 3 t:$check r:FLAVOR=assert %i c:p_walk_pair_geometry c:p_walk_boundary_owner c:p_walk_pair_target %u %u %i
 

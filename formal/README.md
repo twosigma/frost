@@ -5195,9 +5195,9 @@ safety checks, including the head reuse tasks. The table-only
 and the `vec_head_admission:decode_prove` induction check the disabled
 settings. The corresponding enabled inductions are
 `vec_issue_admission:early_prove` and `vec_head_stride_span:decode_prove`.
-The matrix equivalence checks also compare head decode with spans
-disabled at VLEN 128 and 256 in `zvvm_off_equiv` and at VLEN 256 in
-`zvvm_tile_equiv`. Separate stride tasks check the enabled paths.
+With spans disabled, `zvvm_off_equiv` checks VLEN 128 and 256 in CI and
+VLEN 512 through its CLI tasks. `zvvm_tile_equiv` checks VLEN 256 in CI
+and VLEN 512 through its CLI task. Separate stride tasks enable spans.
 
 ### Vector memory allowance audit
 
@@ -5801,6 +5801,13 @@ address into the next F1 request and across adjacent metadata records.
   successors. `bmc_pair_target` checks the full emitted address from the
   proved geometry, ownership, and address statements for arbitrary current
   state. `bmc` uses that result at depth 12.
+
+Each assertion-name wildcard in the queue proof has its own expected count.
+`c:u_if_stage.p_false_btb_*` selects 4 assertions and `c:u_if_stage.p_wp_*`
+selects 5 (9 in `@original`), `c:gen_walk_push*.p_walk_push_parcel` selects
+4 (6 in `@inputs` with `p_walk_pop_mask` and `p_walk_safe_drain`), and
+`c:gen_walk_meta*.p_walk_link_target` selects 8 (9 in `@links` with
+`p_walk_latest_target`).
 
 Only `prove_queue_source` and `prove_walk_requests` are unconditionally
 unbounded; the downstream inductive lemmas inherit the 12-cycle bound from
