@@ -194,13 +194,13 @@ def test_sweep_pins_recorded_docker_image_id(
         raise AssertionError(f"unexpected capture command: {command}")
 
     def fake_check_output(command: list[str], **_kwargs: Any) -> bytes:
-        if command[:2] == ["git", "diff"]:
-            return b""
         if command[:2] == ["git", "ls-files"]:
             return b""
         raise AssertionError(f"unexpected check_output command: {command}")
 
     def fake_run(command: list[str], *, stdout: Any, **_kwargs: Any) -> SimpleNamespace:
+        if command[:2] == ["git", "diff"]:
+            return SimpleNamespace(returncode=0)
         seen_commands.append(list(command))
         stdout.write(report("performance"))
         return SimpleNamespace(returncode=0)

@@ -155,9 +155,15 @@ uses one iteration and a synthetic timer. The sweep archives the sources
 and the upstream checksum list with each set of simulated cycle counts.
 These diagnostics are ineligible for benchmark scoring. The sweep uses
 branch profiles by default. `--pgo 0` keeps the tuning flags and disables
-profile use. Both settings fingerprint profile files and archive non-ignored
-untracked files. If you use `--tune-flags`, check the recorded flags to see
-which options were active.
+profile use. Both settings archive non-ignored untracked files and check
+profile files for edits after each successful simulation. If you use
+`--tune-flags`, check the recorded flags to see which options were active.
+
+The source fingerprint covers the Git revision, saved patch, untracked
+files, benchmark inputs and any separate copies in `profiles/`. Only
+`--pgo 1` creates that directory. Artifact hashes in `result.json` describe
+the saved copies. An edit restored between source checks can go undetected,
+so the archive cannot establish which bytes a concurrent compiler read.
 
 The native simulator and demo require the UART log to open with the port's
 blank line and a single startup banner. The banner must agree with the
