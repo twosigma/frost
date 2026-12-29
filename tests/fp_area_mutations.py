@@ -113,6 +113,7 @@ class Mutation:
         # original assertion is still mandatory and captured in the diagnostic log.
         if self.name in {
             "carry-high",
+            "clmul-align",
             "cross-term",
             "crypto-interlock",
             "aes-interlock",
@@ -253,11 +254,18 @@ class Mutation:
     assume (i_src1 == 64'h3ff0000000000000 && i_src2 == 64'h4008000000000000);
   end"""
         if self.target == "vec_ghash_karatsuba_equiv":
-            # Force a nonzero high product in both the byte-reversed group
-            # and the separate lane. Keep owner, half and reset free.
-            return """always @(posedge i_clk) begin
-    assume (i_a == 64'h8000000000000000 && i_b == 64'h8000000000000000);
+            # Only the diagnostic replay fixes data and ownership. Use
+            # concrete values for the partial products on both sides.
+            carry = int(self.name != "cross-term")
+            return f"""always @(posedge i_clk) begin
+    assume (i_rst == !seen && i_valid == seen && i_carry == {carry});
+    assume (i_high && i_c1_en);
+    assume (i_a == 64'h8000000000000000 && i_b == i_a && i_a1 == i_a && i_b1 == i_b);
+    // Quarter product [3][3] has bit 30 set and byte row 7 has bit 126 set.
+    assume (g_rows.p == (512'd1 << 510) && g_rows.odd_rows == (512'd1 << 510));
+    // Byte reversal moves bit 64 to bit 7 of the upper half in each operand.
     assume (i_vd == 128'h10000000000000000 && i_vs2 == i_vd && i_vs1 == 0);
+    assume (ll == 0 && lh == 0 && hl == 0 && hh == (128'd1 << 14));
   end"""
         if self.name == "half-integer-limit":
             # RNE rounds 65584 to a nonzero fraction at the mutant's overflow
@@ -713,8 +721,8 @@ MUTATIONS = (
         "vec_ghash_karatsuba_equiv",
         "prove",
         "vec_clmul_lane",
-        "<< (8 * g)",
-        "<< (g == 7 ? 55 : 8 * g)",
+        "{p1[1], p1[0]}",
+        "{p1[1] >> 1, p1[0]}",
         "assert (y == r)",
     ),
     Mutation(

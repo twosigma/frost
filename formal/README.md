@@ -6376,13 +6376,22 @@ the two sets of counts. The `--write` option updates the matching SBY and
 runner pins together after validating the compiled ports. Then rerun both
 twin tasks. The command never changes the CI guard at proof time.
 
-The carry-less multiplication proof checks each concrete byte row against
-the XOR of shifted multiplicands, then checks registration and selection
-of the result half. Distributivity over XOR gives the middle Karatsuba
-product as the XOR of the four schoolbook products. The group proof
-shares these arbitrary products only after the sampling pins match and
-the lane delay has elapsed. Both folds, owner selection, carry result
-and return delays remain concrete.
+The carry-less multiplication proof checks uncut copies of the byte-row
+reference and the two-level Karatsuba lane against shifted multiplicands.
+It checks the captured operands, each partial product and its register.
+For the assembly check, sixteen independent 16-by-16 products represent
+all pairs of quarters of the two inputs. Four independent odd byte rows
+and the corresponding columns of quarter products determine the even
+rows. Distributivity over XOR gives each split product from the same
+sixteen terms. The proof connects these two expansions at the partial
+register inputs and checks both joins, the full product, the selected
+half and the valid pipeline.
+
+The group proof shares four arbitrary schoolbook products only after
+matching the sampling pins and accounting for the lane delay. Their
+XOR gives the middle Karatsuba product. Both folds, owner selection
+and return delays remain concrete. The direct path uses the standalone
+carry result after checking the launch inputs.
 
 The two standalone lane inductions check the complete current return
 calendar and follow one arbitrary operation. On any accepted launch a
