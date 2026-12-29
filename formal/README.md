@@ -6590,6 +6590,12 @@ independently, saves the even response in the reference, checks the
 whole saved register and takes its upper half on the odd beat with
 unrelated data on the live port. This includes responses from any fixed
 snapshot. The joint covers retain the common snapshot.
+The harness checks the reducer input word and activity on every valid
+beat and the seed on the first beat. The DUT uses up to four reduction
+lanes even when it has eight multiply lanes. The proof and covers give
+the idle multipliers independent arbitrary results through their packed
+return buses. The reduction feed, accumulator and writeback use the
+executor logic throughout.
 Both sides independently track the seed, mask, active elements, tree
 stages, early exit, accumulator and truncation. The checks include
 width extension and associativity over identical active elements, mask

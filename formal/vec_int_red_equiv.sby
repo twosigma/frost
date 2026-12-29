@@ -1,13 +1,13 @@
 [tasks]
 gold128_prove v128 gold prove
 dut128_prove v128 dut prove
-v128_cover v128 both cover
+v128_cover v128 gold dut cover
 gold256_prove v256 gold prove
-dut256_prove v256 dut_m4 dut prove
-v256_cover v256 both_m4 both cover
+dut256_prove v256 dut prove
+v256_cover v256 gold dut cover
 gold512_prove v512 gold prove
-dut512_prove v512 dut_m4 dut prove extended
-v512_cover v512 both_m4 both cover extended
+dut512_prove v512 dut prove extended
+v512_cover v512 gold dut cover extended
 
 [options]
 prove: mode prove
@@ -35,40 +35,29 @@ dut512_prove: read_slang --single-unit --top vec_int_red_equiv_formal -GVLEN=512
 v512_cover: read_slang --single-unit --top vec_int_red_equiv_formal -GVLEN=512 -GSIDE=2 -GCOVER_MODE=1 -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=0 -DFROST_VECTOR_ZVVM_TILE=0 -DFROST_VECTOR_ZVVM_INT=0 -DFROST_VECTOR_ZVVM_BF16=0 -DFROST_ZFBFMIN=0 -DFROST_VECTOR_ZVFBFMIN=0 -DFROST_VECTOR_ZVFBFWMA=0 -DFROST_VECTOR_BF16_ROLLING=0 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv gold_vec_int_exec.sv vec_int_red_equiv_formal.sv
 hierarchy -top vec_int_red_equiv_formal
 script free_undefined.ys
-# Sound over-approximation for unreachable non-reduction leaves only.
-# Every reduction datapath net (gold.beat_a, gold.red_act_in, gold.u_red,
-# dut.red_word_in, dut.red_act_in, dut.u_red, gold.o_wdata, dut.o_wdata)
-# remains completely concrete and uncut.
+# Both proofs assert that only IDLE, PRE, GR_FEED and GR_WAIT occur.
+# Use the same independent free inputs in the joint covers. -nomap changes
+# only the named destination, never another use of its source.
+#
+# No product is issued or in flight (gm_read_q and gm_valid_q are zero).
+# The operand beats, widening addend, activity, byte enables and multiply
+# returns can affect only inactive multiply or fixed-point slots. The DUT
+# packed buses include lane zero and every gen_mul instance, including the
+# fractional result and overflow. gm_valid_q gates writeback and saturation.
+# Gold beat_a feeds u_red and stays concrete. The DUT uses red_word_in
+# directly from the VRF or its saved high half, with separate red_act_in.
 gold: connect -nomap -set g_gold.gold.u_mul.o_result dead_mul_g[63:0]
 gold: connect -nomap -set g_gold.gold.u_mul.o_wide dead_mul_g[191:64]
-gold: connect -nomap -set g_gold.gold.u_mask.o_result dead_mask_g
-gold: connect -nomap -set g_gold.gold.u_fixed.o_result dead_fix_g[63:0]
-gold: connect -nomap -set g_gold.gold.u_fixed.o_sat dead_fix_g[64]
-gold: connect -nomap -set g_gold.gold.u_div.o_result dead_div_g
-gold: connect -nomap -set g_gold.gold.ml_merged dead_ml_g
 gold: connect -nomap -set g_gold.gold.beat_b dead_bc_g[63:0]
 gold: connect -nomap -set g_gold.gold.beat_c dead_bc_g[127:64]
 gold: connect -nomap -set g_gold.gold.wide_addend dead_wadd_g
 gold: connect -nomap -set g_gold.gold.beat_be dead_misc_g[15:0]
 gold: connect -nomap -set g_gold.gold.gm_wdata_next dead_gmwdata_g
 gold: connect -nomap -set g_gold.gold.gm_wbe_next dead_gmwbe_g
-gold: connect -nomap -set g_gold.gold.abyte dead_misc_g[31:16]
-gold: connect -nomap -set g_gold.gold.bbyte dead_misc_g[47:32]
-gold: connect -nomap -set g_gold.gold.dbyte dead_misc_g[63:48]
-dut: connect -nomap -set g_dut.dut.u_mul.o_result dead_mul_d[63:0]
-dut: connect -nomap -set g_dut.dut.u_mul.o_wide dead_mul_d[191:64]
-dut: connect -nomap -set \g_dut.dut.gen_mul[1].u_mul.o_result dead_mul_extra_d[63:0]
-dut: connect -nomap -set \g_dut.dut.gen_mul[1].u_mul.o_wide dead_mul_extra_d[191:64]
-dut_m4: connect -nomap -set \g_dut.dut.gen_mul[2].u_mul.o_result dead_mul_extra_d[255:192]
-dut_m4: connect -nomap -set \g_dut.dut.gen_mul[2].u_mul.o_wide dead_mul_extra_d[383:256]
-dut_m4: connect -nomap -set \g_dut.dut.gen_mul[3].u_mul.o_result dead_mul_extra_d[447:384]
-dut_m4: connect -nomap -set \g_dut.dut.gen_mul[3].u_mul.o_wide dead_mul_extra_d[575:448]
-dut: connect -nomap -set g_dut.dut.u_mask.o_result dead_mask_d
-dut: connect -nomap -set g_dut.dut.u_div.o_result dead_div_d
-dut: connect -nomap -set \g_dut.dut.gen_div[1].u_div.o_result dead_div_extra_d[63:0]
-dut: connect -nomap -set \g_dut.dut.gen_div[2].u_div.o_result dead_div_extra_d[127:64]
-dut: connect -nomap -set \g_dut.dut.gen_div[3].u_div.o_result dead_div_extra_d[191:128]
-dut: connect -nomap -set g_dut.dut.ml_merged dead_ml_d
+dut: connect -nomap -set g_dut.dut.mul_lane_result dead_mul_d
+dut: connect -nomap -set g_dut.dut.mul_lane_wide dead_mul_wide_d
+dut: connect -nomap -set g_dut.dut.mul_scaled dead_scaled_d
+dut: connect -nomap -set g_dut.dut.mul_overflow dead_overflow_d
 dut: connect -nomap -set g_dut.dut.beat_a dead_beat_a_d
 dut: connect -nomap -set g_dut.dut.beat_b dead_beat_b_d
 dut: connect -nomap -set g_dut.dut.beat_c dead_beat_c_d
@@ -77,49 +66,26 @@ dut: connect -nomap -set g_dut.dut.mul_act_in dead_mul_act_d
 dut: connect -nomap -set g_dut.dut.beat_be dead_beat_be_d
 dut: connect -nomap -set g_dut.dut.gm_wdata_next dead_gmwdata_d
 dut: connect -nomap -set g_dut.dut.gm_wbe_next dead_gmwbe_d
-both: connect -nomap -set g_gold.gold.u_mul.o_result dead_mul_g[63:0]
-both: connect -nomap -set g_gold.gold.u_mul.o_wide dead_mul_g[191:64]
-both: connect -nomap -set g_gold.gold.u_mask.o_result dead_mask_g
-both: connect -nomap -set g_gold.gold.u_fixed.o_result dead_fix_g[63:0]
-both: connect -nomap -set g_gold.gold.u_fixed.o_sat dead_fix_g[64]
-both: connect -nomap -set g_gold.gold.u_div.o_result dead_div_g
-both: connect -nomap -set g_gold.gold.ml_merged dead_ml_g
-both: connect -nomap -set g_gold.gold.beat_b dead_bc_g[63:0]
-both: connect -nomap -set g_gold.gold.beat_c dead_bc_g[127:64]
-both: connect -nomap -set g_gold.gold.wide_addend dead_wadd_g
-both: connect -nomap -set g_gold.gold.beat_be dead_misc_g[15:0]
-both: connect -nomap -set g_gold.gold.gm_wdata_next dead_gmwdata_g
-both: connect -nomap -set g_gold.gold.gm_wbe_next dead_gmwbe_g
-both: connect -nomap -set g_gold.gold.abyte dead_misc_g[31:16]
-both: connect -nomap -set g_gold.gold.bbyte dead_misc_g[47:32]
-both: connect -nomap -set g_gold.gold.dbyte dead_misc_g[63:48]
-both: connect -nomap -set g_dut.dut.u_mul.o_result dead_mul_d[63:0]
-both: connect -nomap -set g_dut.dut.u_mul.o_wide dead_mul_d[191:64]
-both: connect -nomap -set \g_dut.dut.gen_mul[1].u_mul.o_result dead_mul_extra_d[63:0]
-both: connect -nomap -set \g_dut.dut.gen_mul[1].u_mul.o_wide dead_mul_extra_d[191:64]
-both_m4: connect -nomap -set \g_dut.dut.gen_mul[2].u_mul.o_result dead_mul_extra_d[255:192]
-both_m4: connect -nomap -set \g_dut.dut.gen_mul[2].u_mul.o_wide dead_mul_extra_d[383:256]
-both_m4: connect -nomap -set \g_dut.dut.gen_mul[3].u_mul.o_result dead_mul_extra_d[447:384]
-both_m4: connect -nomap -set \g_dut.dut.gen_mul[3].u_mul.o_wide dead_mul_extra_d[575:448]
-both: connect -nomap -set g_dut.dut.u_mask.o_result dead_mask_d
-both: connect -nomap -set g_dut.dut.u_div.o_result dead_div_d
-both: connect -nomap -set \g_dut.dut.gen_div[1].u_div.o_result dead_div_extra_d[63:0]
-both: connect -nomap -set \g_dut.dut.gen_div[2].u_div.o_result dead_div_extra_d[127:64]
-both: connect -nomap -set \g_dut.dut.gen_div[3].u_div.o_result dead_div_extra_d[191:128]
-both: connect -nomap -set g_dut.dut.ml_merged dead_ml_d
-both: connect -nomap -set g_dut.dut.beat_a dead_beat_a_d
-both: connect -nomap -set g_dut.dut.beat_b dead_beat_b_d
-both: connect -nomap -set g_dut.dut.beat_c dead_beat_c_d
-both: connect -nomap -set g_dut.dut.wide_addend dead_wadd_d
-both: connect -nomap -set g_dut.dut.mul_act_in dead_mul_act_d
-both: connect -nomap -set g_dut.dut.beat_be dead_beat_be_d
-both: connect -nomap -set g_dut.dut.gm_wdata_next dead_gmwdata_d
-both: connect -nomap -set g_dut.dut.gm_wbe_next dead_gmwbe_d
-# Reduction must keep every fixed-point slot empty. Check this even
-# with arbitrary data, byte enables and saturation on the idle path.
-dut512_prove: cutpoint w:g_dut.dut.fx_result w:g_dut.dut.fx_sat w:g_dut.dut.fx_be_q
-dut512_prove: setattr -unset keep
-dut512_prove: opt_clean -purge
+# Neither side reaches mask logic (ml_merged), mask scans or division.
+# Gold byte offsets are for element extraction and formatting only.
+gold: connect -nomap -set g_gold.gold.u_mask.o_result dead_mask_g
+gold: connect -nomap -set g_gold.gold.u_div.o_result dead_div_g
+gold: connect -nomap -set g_gold.gold.ml_merged dead_ml_g
+gold: connect -nomap -set g_gold.gold.abyte dead_misc_g[31:16]
+gold: connect -nomap -set g_gold.gold.bbyte dead_misc_g[47:32]
+gold: connect -nomap -set g_gold.gold.dbyte dead_misc_g[63:48]
+dut: connect -nomap -set g_dut.dut.u_mask.o_result dead_mask_d
+dut: connect -nomap -set g_dut.dut.div_lane_result dead_div_d
+dut: connect -nomap -set g_dut.dut.ml_merged dead_ml_d
+# Gold never launches u_fixed. The DUT proves fx_pipe_q and fx_valid_q
+# empty, so fixed-point data, saturation and byte enables cannot commit.
+gold: connect -nomap -set g_gold.gold.u_fixed.o_result dead_fix_g[63:0]
+gold: connect -nomap -set g_gold.gold.u_fixed.o_sat dead_fix_g[64]
+dut: connect -nomap -set g_dut.dut.fx_result dead_fx_result_d
+dut: connect -nomap -set g_dut.dut.fx_sat dead_fx_sat_d
+dut: connect -nomap -set g_dut.dut.fx_be_q dead_fx_be_d
+dut: setattr -unset keep
+dut: opt_clean -purge
 prep -top vec_int_red_equiv_formal -flatten
 memory_map -keepdc
 setattr -unset keep
