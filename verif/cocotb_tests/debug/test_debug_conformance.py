@@ -241,10 +241,14 @@ async def test_progbuf_read_while_busy(dut: Any) -> None:
 async def test_command_reads_zero(dut: Any) -> None:
     """Both write-only command fields read as zero (§3.12.7 and Table 1.2)."""
     dm = await _start(dut)
-    err = await dm.command(READ_X5)
-    value = await dm.dtm.read(DM_COMMAND)
-    cocotb.log.info(f"command<={READ_X5:#010x} cmderr={err} command={value:#010x}")
-    assert value == 0
+    for command, expected in (
+        (READ_X5, CMDERR_NONE),
+        (READ_X5 | (0xFF << 24), CMDERR_NOT_SUPPORTED),
+    ):
+        err = await dm.command(command, expect=expected)
+        value = await dm.dtm.read(DM_COMMAND)
+        cocotb.log.info(f"command<={command:#010x} cmderr={err} command={value:#010x}")
+        assert value == 0
 
 
 @cocotb.test()
