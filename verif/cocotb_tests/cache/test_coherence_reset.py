@@ -297,6 +297,33 @@ async def hit_touches_precede_following_lookups(dut: Any) -> None:
         assert (hit, selected) == (0, victim)
 
 
+@cocotb.test(skip=hasattr(getattr(cocotb, "top", None), "i_read_valid"))
+async def held_early_reply_preserves_payload(dut: Any) -> None:
+    """Hold a tag-only response stable when data returns from the bank."""
+    b = ResetArray(dut)
+    await b.reset()
+    first, second = b.row_address(0, 1), b.row_address(1, 2)
+    await b.update(first, 0, 0x1111)
+    await b.update(second, 1, 0x2222)
+    tag_latency, data_latency = (3, 6) if b.ultra else (1, 2)
+    assert (await b.lookup(first, data_valid=True))[4] == 0x1111
+
+    # Both queries read the bank containing 0x2222. A miss wanting only hit
+    # data and a hit wanting only victim data can both reply at tag latency.
+    for hit in (0, 1):
+        await b.drive(i_req_data_if_hit=1 - hit, i_req_data_if_victim_modified=hit)
+        response = await b.lookup(
+            second if hit else b.row_address(1, 3),
+            exclude=0 if hit else 0b1101,
+            data_valid=False,
+            latency=tag_latency,
+            hold=data_latency + 2,
+        )
+        assert response[:4] == (hit, 1, second, 3)
+    await b.drive(i_req_data_if_hit=0, i_req_data_if_victim_modified=0)
+    assert await b.lookup(second, data_valid=True) == (1, 1, second, 3, 0x2222)
+
+
 @cocotb.test()
 async def snapshot_credit_selects_the_matching_way(dut: Any) -> None:
     """Select independent versions of four same-set tags across tag-only writes."""
