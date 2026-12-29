@@ -413,6 +413,22 @@ async def test_divider_radix16_boundaries(dut: Any) -> None:
 
     cases: list[Operation] = []
 
+    # Either side of 2**(size-4) gives the largest trial differences.
+    # The power itself takes the shortcut. The W-form sweep below
+    # already covers the upper neighbor with an all-ones dividend.
+    # Separate quotient and remainder requests so both miss the memo.
+    for rem in (False, True):
+        above = (1 << (width - 4)) + 1
+        cases.append(Operation(mask, above, False, False, rem))
+        for word, size in ((False, width), (True, half)):
+            if size < 8:
+                continue
+            d = (1 << (size - 4)) - 1
+            # Adjacent dividends change the two digits from 0,F to 1,0
+            # and the remainder from d-1 to zero.
+            cases.append(Operation(16 * d - 1, d, False, word, rem))
+            cases.append(Operation(16 * d, d, False, word, rem))
+
     # 1. Every radix-16 quotient digit (0..15) at exact multiple and +/-1 remainder
     # boundaries, both single-step and multi-step, across non-pow2 divisors.
     for d in (3, 5, 7, 9, 13, (1 << (half - 2)) + 3):
