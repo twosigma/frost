@@ -547,6 +547,43 @@ int main(void) {
     subprocess.run([exe], check=True, timeout=5)
 
 
+@pytest.mark.parametrize("flags", [(), ("-DVSTR_STABLE_LAYOUT",)])
+def test_vector_memcpy_symbols_cover_shared_code(
+    tmp_path: Path, flags: tuple[str, ...]
+) -> None:
+    """Both shared copy paths have their own local function ranges."""
+    obj = tmp_path / "string_rvv.o"
+    subprocess.run(
+        [
+            CC,
+            "-march=rv64imafdcv_zbb",
+            "-c",
+            *flags,
+            SW / "apps/vec_string/string_rvv.S",
+            "-o",
+            obj,
+        ],
+        check=True,
+        timeout=30,
+    )
+    table = subprocess.check_output(
+        ["riscv64-linux-nm", "--format=posix", "--print-size", "--defined-only", obj],
+        text=True,
+        timeout=30,
+    )
+    symbols = {}
+    for line in table.splitlines():
+        name, *fields = line.split()
+        symbols[name] = fields
+    entry_kind, entry_address, entry_size = symbols["memcpy_m8_rvv"]
+    bulk_kind, bulk_address, bulk_size = symbols["memcpy_rvv_bulk"]
+    tail_kind, tail_address, tail_size = symbols["memcpy_rvv_remainder"]
+    assert (entry_kind, bulk_kind, tail_kind) == ("T", "t", "t")
+    assert int(entry_address, 16) + int(entry_size, 16) == int(bulk_address, 16)
+    assert int(bulk_address, 16) + int(bulk_size, 16) == int(tail_address, 16)
+    assert int(tail_size, 16) > 0
+
+
 def test_freestanding_limits_header(tmp_path: Path) -> None:
     """Include paths must resolve <limits.h> to the toolchain header."""
     src = tmp_path / "limits_check.c"
