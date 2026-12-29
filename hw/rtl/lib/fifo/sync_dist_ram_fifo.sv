@@ -86,4 +86,27 @@ module sync_dist_ram_fifo #(
   assign o_full        = (fill_count == FillCountWidth'(FifoDepth));
   assign o_empty       = fifo_is_empty;
 
+`ifdef FORMAL
+  logic f_past_valid = 1'b0;
+  always_ff @(posedge i_clk) begin
+    f_past_valid <= 1'b1;
+    if (f_past_valid) begin
+      p_pointer_steps :
+      assert (read_pointer == ($past(
+          i_rst
+      ) ? '0 : $past(
+          read_pointer
+      ) + ADDR_WIDTH'($past(
+          i_read_enable && !o_empty
+      ))) && write_pointer == ($past(
+          i_rst
+      ) ? '0 : $past(
+          write_pointer
+      ) + ADDR_WIDTH'($past(
+          i_write_enable
+      ))));
+    end
+  end
+`endif
+
 endmodule : sync_dist_ram_fifo
