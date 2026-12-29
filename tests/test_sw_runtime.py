@@ -453,3 +453,58 @@ int main(void) {
         ["riscv64-linux-objdump", "-d", scalar_obj], text=True
     )
     assert "csrs" not in disasm and "mstatus" not in disasm
+
+
+@pytest.mark.skipif(not shutil.which("gcc"), reason="needs a host C compiler")
+def test_guarded_free_rejects_heap_end_and_undersized(tmp_path: Path) -> None:
+    """Guarded free must ignore exclusive heap end and sub-block sizes."""
+    drv = tmp_path / "drv.c"
+    drv.write_text(
+        r"""#include <assert.h>
+#include <stdint.h>
+#include "memory.h"
+__asm__(".bss\n.balign 16\n.globl _heap_start\n_heap_start:\n.space 1024\n.globl _heap_end\n_heap_end:\n");
+int main(void) {
+    void *a = malloc(16);
+    assert(a != NULL);
+    arena_t ar = arena_alloc(16);
+    free(a);
+    uintptr_t ar_start = (uintptr_t) ar.start;
+    uintptr_t end = ar_start + 16;
+    *(uint32_t *) (end - 4) = 16;
+    free((void *) end);
+    void *b = malloc(16);
+    assert((uintptr_t) b >= ar_start + 16 || (uintptr_t) b + 16 <= ar_start);
+
+    uint32_t *c = malloc(16);
+    assert(c != NULL);
+    c[0] = 0xa5a5a5a5u;
+    arena_t ar2 = arena_alloc(16);
+    *(uint32_t *) ((uintptr_t) ar2.start - 4) = 16;
+    free(ar2.start);
+    assert(c[0] == 0xa5a5a5a5u);
+    void *d = malloc(16);
+    assert((uintptr_t) d >= (uintptr_t) ar2.start + 16 || (uintptr_t) d + 16 <= (uintptr_t) ar2.start);
+    return 0;
+}
+"""
+    )
+    exe = tmp_path / "guard_free"
+    subprocess.run(
+        [
+            "gcc",
+            "-O2",
+            "-fno-builtin-malloc",
+            "-fno-builtin-free",
+            "-DFROST_MALLOC_GUARD_FREE=1",
+            "-I",
+            SW / "lib/include",
+            drv,
+            SW / "lib/src/memory.c",
+            SW / "lib/src/string.c",
+            "-o",
+            exe,
+        ],
+        check=True,
+    )
+    subprocess.run([exe], check=True, timeout=5)
