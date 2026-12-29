@@ -42,6 +42,17 @@ def test_target_agrees_with_build_and_verification() -> None:
     assert target.check() == []
 
 
+@pytest.mark.parametrize("address", [0x10A, 0x60A, 0x60C, 0x60D, 0x60E, 0x60F])
+def test_non_h_csr_boundary(monkeypatch: pytest.MonkeyPatch, address: int) -> None:
+    """Detect either losing senvcfg or adding guest controls to the non-H target."""
+    addresses = target.csr_existence_addresses()
+    monkeypatch.setattr(
+        target, "csr_existence_addresses", lambda root: addresses ^ {address}
+    )
+    expected = "Ssnpm senvcfg" if address == 0x10A else "non-H henvcfg and hstateen"
+    assert any(expected in error for error in target.check())
+
+
 def test_wrapper_values_follow_parameter_defaults() -> None:
     """A board top may bind its own parameters, which may name one another."""
     source = (
@@ -681,7 +692,9 @@ def test_ssstateen_status_follows_csr_existence(
         return result
 
     monkeypatch.setattr(target, "load_json", changed)
-    monkeypatch.setattr(target, "csr_existence_addresses", lambda root: addresses)
+    monkeypatch.setattr(
+        target, "csr_existence_addresses", lambda root: addresses | {0x10A}
+    )
     errors = target.check()
     assert f"Ssstateen status: found 'excluded'; expected {expected!r}" in errors
     assert any("Ssstateen CSR advertisement" in error for error in errors) == (
@@ -1190,7 +1203,7 @@ def test_bound_companions() -> None:
     )
     assert arch.WITNESSES["Zvknc"] - arch.WITNESSES["Zvkn"] == {"CLMUL", "CLMULH"}
     assert arch.WITNESSES["Zvkng"] - arch.WITNESSES["Zvkn"] == {"GHASH", "GMUL"}
-    words = [1 << 21, 0, 32, 0, 32, 0, 16, 0, 8, 0, 4, 0, 12, 0, 16, 0]
+    words = [0x34112F, 0x80000000, 32, 0, 32, 0, 16, 0, 8, 0, 4, 0, 12, 0, 16, 0]
     for value in results.values():
         words.extend((value >> shift) & 0xFFFFFFFF for shift in range(0, 256, 32))
     arch.verify(words, 256)

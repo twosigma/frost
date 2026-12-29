@@ -38,7 +38,7 @@ conformance bugs fixed for
 | [`vector.py`](vector.py) | Random vector-instruction tests (see [The vector extension](#the-vector-extension)) |
 | [`vector_segments.py`](vector_segments.py) | Seeded deterministic generator for five segment memory matrix traces covering all 252 base-V segment encodings (`--vector-segments`) |
 | [`sail_frost.json`](sail_frost.json) | FROST architectural settings with the development harness memory map |
-| `sail_frost_vlen128.json`, `sail_frost_vlen256.json`, `sail_frost_vlen512.json` | Overlays on `sail_frost.json` that turn on the vector unit (`V`, `Zvfh`, `Zvfhmin`, `Zvbb`, `Zvbc`, `Zvkg`, `Zvkned`, `Zvknha`, `Zvknhb`, `Zvkt`) at one vector length; they differ only in `V.vlen_exp` |
+| `sail_frost_vlen128.json`, `sail_frost_vlen256.json`, `sail_frost_vlen512.json` | Overlays on `sail_frost.json` that turn on the vector unit (`V`, `Zvfh`, `Zvfhmin`, `Zvfbfmin`, `Zvfbfwma`, `Zvbb`, `Zvbc`, `Zvkg`, `Zvkned`, `Zvknha`, `Zvknhb`, `Zvkt`) at one vector length; they differ only in `V.vlen_exp` |
 | [`traces/`](traces/) | Saved counterexamples, replayed in CI |
 | [`traces/ssstateen.S`](traces/ssstateen.S) | Smstateen/Ssstateen reset, shared WARL fields and M/S/U access controls, with explicit expected-value and trap assertions |
 | [`sscofpmf/controls.S`](sscofpmf/controls.S) | Deterministic Sscofpmf delegation, controls and implemented HPM aliases, replayed with `--sscofpmf` in CI |
@@ -324,7 +324,7 @@ different implementation choice:
 
 | Setting | FROST |
 |---------|-------|
-| Extensions | RV64IMAFDC, B, Zfa, Zfh, Zfhmin, Zcb, Zcmop, Zihintntl, Zimop, Zicond, Zbc, Zbkb, Zbkc, Zbkx, Zkt, Zihintpause, Zicntr, Zihpm, Zic64b, Ziccif, Zicclsm, Zicboz, Zicbom, Zicbop, Zawrs, S, U, Sv39, Svade, Svinval, Svnapot, Svpbmt, Ssnpm, Svvptc, Sstc, Sscofpmf, Sscounterenw, Sstvala, Sstvecd; `misa` read-only. The comparison builds omit the custom profiling counters (`PERF_COUNTERS=0`), so `misa.X` is clear on both sides. |
+| Extensions | RV64IMAFDC, B, Zfa, Zfh, Zfhmin, Zfbfmin, Zcb, Zcmop, Zihintntl, Zimop, Zicond, Zbc, Zbkb, Zbkc, Zbkx, Zkt, Zihintpause, Zicntr, Zihpm, Zic64b, Ziccif, Zicclsm, Zicboz, Zicbom, Zicbop, Zawrs, S, U, Sv39, Svade, Svinval, Svnapot, Svpbmt, Ssnpm, Svvptc, Sstc, Sscofpmf, Sscounterenw, Sstvala, Sstvecd; `misa` read-only. The comparison builds omit the custom profiling counters (`PERF_COUNTERS=0`), so `misa.X` is clear on both sides. |
 | Memory regions | The development harness PMA map: low BRAM, MMIO, APLIC, IMSIC, and configurable DDR (1 GiB default), the only region page-table walks read |
 | Physical addresses | 64 bits wide, so an untranslated access beyond the memory map faults with its full address in `mtval` |
 | Misaligned accesses | Sv39 checks translation and permissions before PMA. Bare mode starts with PMA. Both checks take priority over scalar misalignment, including for atomics and builds with `MISALIGNED_HW=0`. The assist handles plain loads and stores to cached DDR (`Zicclsm` in `sail_frost.json`). Permitted misaligned accesses to low BRAM and device windows trap. Atomics bypass `ma_engine`. |

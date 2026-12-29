@@ -2262,10 +2262,10 @@
         "RVA23S64"
       ],
       "status": "implemented",
-      "note": "Implementation evidence is not a conformance result.",
+      "note": "The non-H target implements senvcfg.PMM for PMLEN 0, 7 and 16. Full RVA23S64 also requires henvcfg.PMM for at least 0 and 7.",
       "enable": {
         "parameters": {},
-        "condition": "Always present in the selected core.",
+        "condition": "Effective U-mode data accesses use senvcfg.PMM with MXR clear.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
           "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
@@ -3810,7 +3810,7 @@
           "VLEN": 256,
           "VECTOR_ADVERTISE": 1
         },
-        "condition": "VECTOR=1, VLEN in {128, 256}, effective FROST_VECTOR_ZVVM_BF16=1.",
+        "condition": "VECTOR=1, VLEN in {128, 256, 512}, effective FROST_VECTOR_ZVVM_BF16=1.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv",
           "hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_bf16_pair.sv"
@@ -3850,7 +3850,7 @@
           "VLEN": 256,
           "VECTOR_ADVERTISE": 1
         },
-        "condition": "VECTOR=1, VLEN in {128, 256}, effective FROST_VECTOR_ZVVM_INT=1.",
+        "condition": "VECTOR=1, VLEN in {128, 256, 512}, effective FROST_VECTOR_ZVVM_INT=1.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv"
         ]
@@ -3889,7 +3889,7 @@
           "VLEN": 256,
           "VECTOR_ADVERTISE": 1
         },
-        "condition": "VECTOR=1, VLEN in {128, 256}, effective FROST_VECTOR_ZVVM_INT=1.",
+        "condition": "VECTOR=1, VLEN in {128, 256, 512}, effective FROST_VECTOR_ZVVM_INT=1.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv"
         ]
@@ -3928,7 +3928,7 @@
           "VLEN": 256,
           "VECTOR_ADVERTISE": 1
         },
-        "condition": "VECTOR=1, VLEN in {128, 256}, effective FROST_VECTOR_ZVVM_INT=1.",
+        "condition": "VECTOR=1, VLEN in {128, 256, 512}, effective FROST_VECTOR_ZVVM_INT=1.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv"
         ]
@@ -3967,7 +3967,7 @@
           "VLEN": 256,
           "VECTOR_ADVERTISE": 1
         },
-        "condition": "VECTOR=1, VLEN in {128, 256}, effective FROST_VECTOR_ZVVM_TILE=1.",
+        "condition": "VECTOR=1, VLEN in {128, 256, 512}, effective FROST_VECTOR_ZVVM_TILE=1.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv"
         ]
@@ -4006,7 +4006,7 @@
           "VLEN": 256,
           "VECTOR_ADVERTISE": 1
         },
-        "condition": "VECTOR=1, VLEN in {128, 256}, effective FROST_VECTOR_ZVVM_TILE=1.",
+        "condition": "VECTOR=1, VLEN in {128, 256, 512}, effective FROST_VECTOR_ZVVM_TILE=1.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv"
         ]
@@ -4884,6 +4884,14 @@
     }
   ],
   "limitations": [
+    {
+      "id": "hypervisor-state",
+      "routes": [
+        "T6",
+        "T9"
+      ],
+      "reason": "Full RVA23S64 requires Sha and the hypervisor side of Ssnpm. FROST has no H, hstateen0 through hstateen3 or henvcfg.PMM. The implemented Ssnpm and Ssstateen rows describe the supervisor controls only."
+    },
     {
       "id": "harness-pma",
       "routes": [

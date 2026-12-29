@@ -11595,7 +11595,7 @@ for _vlen in (256, 128):
     TEST_REGISTRY[f"vec_arch_test_v{_vlen}"] = replace(
         _irq,
         description=(
-            f"Advertised VLEN {_vlen}, VLMAX and Zvkn/c/g functional signatures, "
+            f"RV64 misa, VLEN {_vlen}, VLMAX and Zvkn/c/g functional signatures, "
             f"SHA-512 m{256 // _vlen} traps, restart and timer sweep"
         ),
         verilator_extra_args=(

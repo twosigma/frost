@@ -2607,19 +2607,29 @@ def test_vector_profile_result_images(vector_oracle: Any, width: int) -> None:
     """The signature reader rejects any corrupt or omitted result word."""
     expected = vector_oracle.expected_results(width)
     fields = [
-        1 << 21,
+        0x800000000034112F,
         width // 8,
         *(width // sew for sew in vector_oracle.SEWS),
         15 if width == 128 else 12,
         16,
     ]
     record_words = 16 if width == 512 else 8
-    words = [word for value in fields for word in (value, 0)]
+    words = [word for value in fields for word in (value & 0xFFFFFFFF, value >> 32)]
     for result in expected.values():
         words.extend(
             (result >> shift) & 0xFFFFFFFF for shift in range(0, 32 * record_words, 32)
         )
     assert "checked 16 results" in vector_oracle.verify(words, width)
+    for bit in range(64):
+        broken = words.copy()
+        broken[bit // 32] ^= 1 << (bit % 32)
+        with pytest.raises(AssertionError, match="misa"):
+            vector_oracle.verify(broken, width)
+    with pytest.raises(AssertionError, match="misa"):
+        vector_oracle.verify(words, width, perf_counters=True)
+    profiled = words.copy()
+    profiled[0] |= 1 << 23
+    vector_oracle.verify(profiled, width, perf_counters=True)
     for index, name in enumerate(expected):
         for word in range(record_words):
             broken = words.copy()

@@ -390,13 +390,15 @@ Ssnpm: the DTB lists `ssnpm`, and the pinned Debian `trixie-backports` 7.3
 kernel enables `CONFIG_RISCV_ISA_SUPM`, offering user pointer masking (Supm):
 `prctl(PR_SET_TAGGED_ADDR_CTRL, PR_TAGGED_ADDR_ENABLE | PMLEN << 24)` sets
 `senvcfg.PMM` for the process, and the kernel grants the smallest of FROST's
-PMLEN 7 and 16 that covers the request (HWASAN's 8 tag bits get 16). U-mode
-loads, stores, AMOs, LR/SC and CBOs then ignore the top PMLEN address bits;
-instruction fetch and the kernel's own accesses are never masked.
+PMLEN 7 and 16 that covers the request (HWASAN's 8 tag bits get 16). With
+MXR clear, U-mode scalar and vector data accesses, AMOs, LR/SC and CBOs
+ignore the top PMLEN address bits. Masking does not affect instruction
+fetch or effective S-mode data accesses.
 `riscv_hwprobe` reports `RISCV_HWPROBE_EXT_SUPM` and `/proc/cpuinfo` lists
-`ssnpm`. `frost_supm_probe` verifies discovery, tagged loads and stores at
-PMLEN 7 and 16, syscall untagging, and `SIGSEGV` faults on tagged loads and
-stores after disabling tagging.
+`ssnpm`. `frost_supm_probe` verifies discovery, tagged loads and stores,
+syscall untagging, and `SIGSEGV` faults on tagged accesses after disabling
+tagging. It logs the granted length and accepts at least 7 for a request
+of 7. Requests of 8 and 16 must both return 16.
 
 Svnapot: the DTB lists `svnapot`. With `CONFIG_RISCV_ISA_SVNAPOT` and
 hugetlb enabled, Linux offers 64 KiB hugetlb pages (`hugepages-64kB`). A
