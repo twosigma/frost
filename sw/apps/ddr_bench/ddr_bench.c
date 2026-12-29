@@ -35,6 +35,11 @@
  *   - write: 256 KiB, every word.
  * DDR_BENCH_SHIFT divides the sizes and counts by a power of two for
  * simulation. Check all results outside the profiling windows.
+ * Two additional rows, seq_read_shift16 and record_read_shift16, repeat
+ * seq_read and record_read on the same re-flushed regions so layout
+ * sensitivity is visible without moving the original rows or code addresses.
+ * With default optimization, each repeated hot loop starts 16 bytes away
+ * from its original entry modulo 32.
  */
 
 #include <stdint.h>
@@ -335,6 +340,11 @@ static unsigned check(const char *name, uint64_t actual, uint64_t expected)
     return 1;
 }
 
+uint64_t seq_read_shift16(volatile uint64_t *p, uint32_t words);
+uint64_t record_read_shift16(volatile uint64_t *p, uint32_t reads);
+static void flush_region(uintptr_t base, unsigned bytes);
+static void flush_records(void);
+
 int main(void)
 {
     volatile uint64_t *const copy_src = (volatile uint64_t *) COPY_SRC_BASE;
@@ -446,10 +456,43 @@ int main(void)
         }
     }
 
+    flush_region(SEQ_READ_BASE, SEQ_READ_BYTES);
+    begin_region();
+    start_cycles = rdcycle64();
+    result = seq_read_shift16((volatile uint64_t *) SEQ_READ_BASE, SEQ_READ_BYTES / 8u);
+    kernel_cycles = rdcycle64() - start_cycles;
+    end_region("seq_read_shift16", kernel_cycles);
+    failures += check("seq_read_shift16", result, seq);
+
+    flush_records();
+    begin_region();
+    start_cycles = rdcycle64();
+    result = record_read_shift16((volatile uint64_t *) RECORD_BASE, RECORD_READS);
+    kernel_cycles = rdcycle64() - start_cycles;
+    end_region("record_read_shift16", kernel_cycles);
+    failures += check("record_read_shift16", result, records);
+
     if (failures == 0) {
         uart_printf("<<PASS>>\n");
     } else {
         uart_printf("<<FAIL>>\n");
     }
     return (int) failures;
+}
+
+static void flush_region(uintptr_t base, unsigned bytes)
+{
+    for (unsigned block = 0; block < bytes; block += 64)
+        flush(base + block);
+    __asm__ volatile("fence rw,rw" ::: "memory");
+}
+
+static void flush_records(void)
+{
+    uint32_t x = 0x2468aceu;
+    for (unsigned i = 0; i < RECORD_READS; i++) {
+        x = xorshift32(x);
+        flush(RECORD_BASE + (x % RANDOM_SPAN_RECORDS) * 64u);
+    }
+    __asm__ volatile("fence rw,rw" ::: "memory");
 }
