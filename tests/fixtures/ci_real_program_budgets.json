@@ -258,7 +258,7 @@
       "vec_mem_reserved_forms_test_v256": 1800,
       "vec_mem_source_eew_test_v256": 187,
       "vec_mem_test_v256": 651,
-      "vec_order_test_v256": 1037,
+      "vec_order_test_v256": 1269,
       "vec_page_reuse_test_v256": 570,
       "vec_ptw_bus_error_test_v256": 120,
       "vec_perf_bench_shapes_v128": 2700,
@@ -1860,7 +1860,7 @@
       "vec_mem_reserved_forms_test_v256": 800,
       "vec_mem_source_eew_test_v256": 87,
       "vec_mem_test_v256": 251,
-      "vec_order_test_v256": 307,
+      "vec_order_test_v256": 591,
       "vec_page_reuse_test_v256": 430,
       "vec_ptw_bus_error_test_v256": 120,
       "vec_segment_test_v256": 660,
@@ -2025,6 +2025,16 @@
     }
   },
   "local_measurements": [
+    {
+      "base_commit": "360c5e795dacd2e039711ca7ebac90969ecf2d3e",
+      "description": "Clean VLEN 256 model builds and program runs with randomized startup and memory service using seeds order-256-bram-2 and order-256-ddr-3. The BRAM run includes line and branch coverage and two boots. The DDR run uses one boot without coverage.",
+      "program": "vec_order_test_v256",
+      "measured_seconds": {
+        "bram": 576.495,
+        "ddr": 268.277
+      },
+      "allowance_multiplier": 2.2
+    },
     {
       "base_commit": "877d16490d7e9cc08b132dc4f885c114ffd21255",
       "test_source_sha256": {
@@ -2794,7 +2804,7 @@
       "Vector programs, FP software shapes VLEN256": 3260,
       "Vector programs, utilization": 3500,
       "Vector programs, FP software shapes VLEN512": 3740,
-      "Vector programs, memory and strides": 5930,
+      "Vector programs, memory and strides": 6186,
       "Vector programs, scalar comparisons": 7526,
       "Vector strings 001": 9889,
       "Vector strings 002": 9889,
@@ -2849,7 +2859,7 @@
       "Vector crypto interrupts": 2635,
       "Vector programs": 1369,
       "Vector programs, CSR ordering": 1950,
-      "Vector programs, memory and strides": 3083,
+      "Vector programs, memory and strides": 3164,
       "Zicboz": 699,
       "Zicboz eviction": 1029,
       "Vector programs, BF16": 697

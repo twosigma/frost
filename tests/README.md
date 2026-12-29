@@ -4170,9 +4170,29 @@ It checks each sector against client intervals and home admission order.
 A separate race requires the vector and DMA writers to overlap on a shared
 sector with different patterns. After both writers drain, a vector readback
 checks the last writer's bytes for every sector.
+
+After readback, each boot runs masked and unmasked ordered indexed and
+reverse-stride loads and stores with one or two fields in BRAM and cached
+DDR. Each operation faults halfway through on a missing Sv39 leaf. The
+program checks the prefix, changes the data, maps the page and retries
+the same instruction at the saved `vstart`. It compares both registers
+and memory against a scalar model. The observer checks each active field
+request and reply, including repeated indices, against a separate sequence.
+It checks each store's bytes and strobes even when a later lane overwrites it.
+It requires the preceding reply before another field issues, matching the
+implementation of these forms.
+The BRAM operands use two pages at `0x28000`, beyond the linker limit for
+BSS and well below the stack pointer in this program. The DDR operands
+use the pages at `0x83450000`, separate from the page tables and DMA buffers.
+
+`test_vec_element_order.py` tests the observer with bad field sequences
+and runs the guest checks on Spike with corrupted trap state, register
+values and memory. It also forces a retry from zero and an empty retry
+to check that the program notices repeated and skipped elements.
 The VLEN 256 memory and ordering programs run in the Vector programs, memory and strides CI shard.
 `FROST_VEC_ORDER_CHECK_WAITS=0` disables only the observer's wait assertions
-for negative tests; the program still checks all three architectural results.
+for negative tests. The program still checks the three fence results, the
+DMA races and the translated operations.
 
 The `vec_vmu_v*` benches time the first request from an idle unit. They
 expect two cycles after acceptance for a retired 16- or 32-byte contiguous
