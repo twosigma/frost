@@ -3360,7 +3360,9 @@ tags and payloads, LQ look-ahead, permission changes, invalidation and remapping
 A partial flush overlaps a killed S1 resolution with an older bypass.
 A refusal read for a flushed operation leaves a later load or store on the
 same page waiting for its own walk, and a clean leaf read for it resolves
-that operation.
+that operation. A store arriving with the refusal follows the replacement
+load through translation. After DTLB eviction and an S1 refill, both early
+store ports must distinguish that NC or IO mapping from plain BRAM.
 `ptw_leaf_change` builds `cpu_top` with `PTW` and small L1/L2 caches and checks
 Sv39 wrong-path page walks whose leaf PTE is overwritten by `sd` and
 invalidated by a targeted `sfence.vma va, asid` before an architectural
