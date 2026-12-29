@@ -706,10 +706,15 @@ class ReorderBufferModel:
     # =========================================================================
 
     def flush_partial(self, flush_tag: int) -> int:
-        """Partial flush: invalidate entries after flush_tag.
+        """Drop younger entries and return their count.
 
-        Returns number of entries flushed.
+        A live branch survives a partial flush. When recovery follows its
+        retirement, every remaining entry is younger. The retired tag then
+        equals head - 1, also the youngest live tag in a full ROB.
         """
+        if self.flush_after_head_commit:
+            return self.flush_all()
+
         flushed = 0
 
         # Invalidate entries from flush_tag+1 to tail
