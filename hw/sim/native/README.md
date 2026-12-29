@@ -406,8 +406,10 @@ docker run --rm -it -e COLORTERM frost-demo:local
 
 [`demo/run_demo.sh`](../../../demo/run_demo.sh) selects 4 simulator threads
 when at least 4 effective CPUs are available after CPU affinity and cgroup
-`--cpus` limits (`1` otherwise). By default it starts `frost-show`, which runs
-two programs in BRAM, each in its own `frost-native` process with `--stats`:
+`--cpus` limits (`1` otherwise). `--threads N` accepts a positive decimal integer
+and selects the largest bundled build with at most that many threads.
+By default it starts `frost-show`, which runs two programs in BRAM, each in its
+own `frost-native` process with `--stats`:
 
 1. The ray tracer (a glossy red sphere and a glossy blue sphere on a cream and teal
    tiled floor under a sunset, one ray a pixel, 8 bits a color channel, in the scene
@@ -439,21 +441,23 @@ programs stay in the lines above and below it. Every figure comes from the
 guest's UART output or the `--stats` counters. Both programs must exit
 cleanly with a terminal PASS and exactly one final counter sample. A failed
 self-check ends the run with exit status 1 and one sentence.
-`frost-show` draws in 24-bit color or in the 256-color palette (the nearest of
-the 6x6x6 cube and the gray ramp in CIELAB, no dithering). It decides only from
-these, in order: `--truecolor` or `--256` (also accepted by `run_demo.sh`;
-`--color auto|truecolor|256|none` is the long form); `NO_COLOR`; the
-`COLORTERM` variable (`truecolor` or `24bit`, forwarded into the container by
-`docker run -e COLORTERM`); a `TERM` that names direct color (such as
-`xterm-direct`); otherwise 256 colors, and on a terminal it then prints one
-line under the picture saying how to get full color (not with `--256`). It
-never queries the terminal and never changes the terminal's modes. It prints
-plain text with no status line, cursor or erase commands, and no color, when
-`NO_COLOR` is set (to any non-empty value), `TERM` is not one of the known
-cursor-addressable types (xterm and relatives, screen, tmux, rxvt, vt100 and
-later, linux, alacritty, kitty, foot, wezterm, ghostty, konsole, gnome, st,
-iterm; the terminfo database is not consulted), or the output is not a
-terminal. A picture wider than the terminal is scaled down by
+`frost-show` and `run_demo.sh` accept `--color auto|truecolor|256|none`.
+`--truecolor` and `--256` select explicit modes. An explicit mode overrides
+color detection. In `auto`, a nonempty `NO_COLOR`, redirected output or an
+unrecognized `TERM` selects plain text. On a recognized terminal,
+`COLORTERM=truecolor`, `COLORTERM=24bit` or a direct-color `TERM` such as
+`xterm-direct` selects 24-bit color. Pass `docker run -e COLORTERM` to
+forward `COLORTERM`. Otherwise the picture falls back to 256 colors with
+a hint for getting full color. The 256-color mode chooses the nearest of the
+6x6x6 cube and the gray ramp in CIELAB, with no dithering. `frost-show` reads
+the window size via `ioctl` and leaves terminal modes intact.
+
+Live status and cursor updates in any color mode require a terminal of a
+recognized type (not redirected output) with `NO_COLOR` unset or empty.
+Recognized terminal families include
+xterm and relatives, screen, tmux, rxvt, vt100 and later, linux, alacritty,
+kitty, foot, wezterm, ghostty, konsole, gnome, st, iterm and iterm2. The program
+uses its own list. A picture wider than the terminal is scaled down by
 a whole factor (averaging blocks of pixels) and all prose is wrapped to the
 terminal's width; below the least width a picture can be drawn at (39 columns
 for 76x44) one sentence replaces it. The demo requires the guest's final
