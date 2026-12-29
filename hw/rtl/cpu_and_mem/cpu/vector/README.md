@@ -35,11 +35,11 @@ zero honor the rounding mode.
 `vec_ordered_sum` is the integration boundary: request valid, source width,
 accumulator width, rounding mode, source and accumulator enter; result valid,
 result bits and flags leave. Widths remain fixed from the cycle before a
-request until its completion. A widening request also holds its operands and
-rounding mode that long. One `vec_f2f_widen` serves both source formats: the
-exact conversion passes through two register stages (`u_widen` plus
-`converted_q`/`signaling_q`), the add starts two cycles after
-the request, and the conversion's NV flag follows the result. This gives
+request until its completion. A widening request holds its operands and
+rounding mode from the request through the return. One `vec_f2f_widen` serves
+both source formats. The exact conversion takes two stages, `u_widen`
+and `converted_q`/`signaling_q`. The add starts two cycles after the
+request. The conversion's NV flag follows the result. This gives
 six clocks through the widening unit before executor state
 overhead. Same-width operations bypass conversion. Min/max reductions use
 `vec_fp_lane` and, in four-lane builds, `vec_fp_fma_lite_lane`.
@@ -865,8 +865,9 @@ m4 conversion spacing from 39 to 30 clocks for a dependent follower and from
 clocks with either setting. A dot-read conflict can add one clock.
 
 `vec_dot_fp_pair` tests shared register-file ports. `vec_dot_fp_serial`
-uses exclusive ports and `vec_dot_fp_pair_sum` adds a separate sum unit to
-the shared ports. All three disable FP read-ahead and BF16.
+uses exclusive ports. Both inherit the separate sum unit setting, enabled
+by default. `vec_dot_fp_pair_sum` explicitly enables it with shared ports.
+All three disable FP read-ahead and BF16.
 `vec_dot_fp_all` enables sharing, ordinary FP read-ahead and BF16 together.
 CI runs the pair and all-options tests and the `vec_fp_exclusive` proof. The
 [formal notes](../../../../../formal/README.md#packed-dots-beside-fp) list the

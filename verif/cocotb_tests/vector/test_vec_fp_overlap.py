@@ -1061,6 +1061,54 @@ async def detached_sums(dut: Any) -> None:
 
 
 @cocotb.test()
+async def switch_sum_order_while_busy(dut: Any) -> None:
+    """Queue the other FP64 evaluation order, then overwrite its mask."""
+    start_clock_in_reset(dut, 10)
+    dut.i_rdata.value = 0
+    b = OverlapBench(dut)
+    if not b.sum_unit:
+        return
+    await b.tick(reset=True)
+    await b.tick(reset=True)
+    n = 8 * b.vlen // 64
+    ordered = Instruction("wredosum", 32, 2 * n - 1, 4, 8, 2, vm=0, rm=3)
+    unordered = Instruction("redusum", 64, n - 1, 5, 16, 3, vm=0)
+    clear = Instruction(
+        "mv_v_f", vl=b.vlen // 32, vd=0, vs2=0, scalar=0xFFFFFFFF00000000
+    )
+    for first, second in ((ordered, unordered), (unordered, ordered)):
+        b.fill(317)
+        # Both m8 inputs have a partial final beat. The widening fold
+        # rounds upward from one and raises NX. The tree raises NV on
+        # its last live element. Mask holes must contribute neither.
+        mask = sum(1 << i for i in range(2 * n) if i % 4 != 1)
+        b.model.regs[0] = mask
+        b.model.set_elem(2, 0, 64, 0x3FF0000000000000)
+        b.model.set_elem(3, 0, 64, 0)
+        for i in range(2 * n):
+            b.model.set_elem(8, i, 32, 1 if mask >> i & 1 else 0x7F800001)
+        for i in range(n):
+            b.model.set_elem(16, i, 64, 0x3FF0000000000000)
+        b.model.set_elem(16, n - 2, 64, 0x7FF0000000000001)
+        b.memory[:] = b.model.regs
+        before = b.completed
+        await b.send(first, next_head=second)
+        await b.send(second, next_head=clear)
+        assert b.completed == before and not int(dut.sum_free.value)
+        # The second descriptor is already live while the adder still
+        # belongs to the first. Only the first may select its return age.
+        assert int(dut.sum_new_q.value) and not int(dut.operands_ready.value)
+        await b.send(clear)
+        assert b.completed == before + 1
+        await b.drain()
+        assert b.completed == before + 3
+        assert b.memory[0] == 0
+        increments = (mask & ((1 << ordered.vl) - 1)).bit_count()
+        assert b.model.elem(4, 0, 64) == 0x3FF0000000000000 + increments
+        assert b.model.elem(5, 0, 64) == 0x7FF8000000000000
+
+
+@cocotb.test()
 async def reset_half_sum_queue(dut: Any) -> None:
     """Cancel a queued LMUL=8 reduction, then reuse its destination and sources."""
     start_clock_in_reset(dut, 10)
