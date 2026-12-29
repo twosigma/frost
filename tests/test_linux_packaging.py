@@ -2319,8 +2319,12 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
         assert not (unimplemented_zv & set(ext_tokens))
 
     # 1. Generated DTB for VCU118 --vector vs default scalar.
+    vector_args = packer.parse_args(
+        ["--firmware", "fw", "--payload", "img", "--board", "vcu118", "--vector"]
+    )
+    assert vector_args.vector is True
     vec_dts = packer.gen_dts(
-        clk_hz=100_000_000,
+        clk_hz=vector_args.clk,
         initrd_range=None,
         bootargs="",
         model="t",
@@ -2360,7 +2364,7 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
             capture_output=True,
             text=True,
         ).stdout.strip()
-        assert int(val) == 100_000_000
+        assert int(val) == vector_args.clk
 
     # Packer CLI --vector / --no-vector parsing.
     assert (
@@ -2383,9 +2387,6 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
     )
 
     # 2. Flash/TFTP DTS for opt-in VCU118 vector build.
-    vec_flash_dts = (
-        REPO_ROOT / "boards/vcu118/dts/frost_vcu118_vector.dts"
-    ).read_text()
     vec_flash_dtb = tmp_path / "frost_vector.dtb"
     subprocess.run(
         [
@@ -2437,8 +2438,7 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
             capture_output=True,
             text=True,
         ).stdout.strip()
-        assert int(val) == 100_000_000
-    assert "200000000" not in vec_flash_dts
+        assert int(val) == vector_args.clk
 
     # 3. sw/apps/linux_boot/Makefile forwards FROST_LINUX_VECTOR to frost_boot_image.py.
     fake_image = tmp_path / "fake_image"

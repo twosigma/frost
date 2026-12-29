@@ -262,6 +262,11 @@ def test_v512_hosted_limits(tmp_path: Path) -> None:
         path = fp512.stage(target, directory, seconds)
         task = sby_config.source(path).task(name)
         assert int(task.options["timeout"]) == seconds, case
+        alt_dir = directory / "alt"
+        alt_dir.mkdir()
+        alt_path = fp512.stage(target, alt_dir, seconds + 1)
+        alt_task = sby_config.source(alt_path).task(name)
+        assert int(alt_task.options["timeout"]) == seconds + 1, case
 
 
 def test_v512_idle_replay() -> None:
