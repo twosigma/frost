@@ -409,11 +409,11 @@
     "nic_rx_engine": 23,
     "nic_rx_fifo_limit": 167,
     "nic_rx_preamble_er": 25,
-    "nic_top": 57,
-    "nic_top_64g": 90,
+    "nic_top": 72,
+    "nic_top_64g": 105,
     "nic_top_gmii_diag": 120,
-    "nic_top_rx_fifo": 63,
-    "nic_top_unrelated_clocks": 69,
+    "nic_top_rx_fifo": 78,
+    "nic_top_unrelated_clocks": 73,
     "nic_tx_engine": 42,
     "nic_tx_segment": 23,
     "ooo_pipeline_control": 19,
@@ -3982,7 +3982,7 @@
     "Unit Tests D": 2889,
     "Unit Tests E": 3692,
     "Unit Tests F": 6660,
-    "Unit Tests G": 2410,
+    "Unit Tests G": 2419,
     "Unit Tests H": 3595,
     "Unit Tests I": 2925,
     "Unit Tests J": 4491
@@ -7091,7 +7091,11 @@
       "coherence_cbo_mgmt_fast_tag": 204,
       "coherence_cbo_mgmt_misses": 199,
       "coherence_cbo_mgmt_links": 221,
-      "frost_reset_release_vcu118": 292
+      "frost_reset_release_vcu118": 292,
+      "nic_top": 57,
+      "nic_top_64g": 90,
+      "nic_top_rx_fifo": 63,
+      "nic_top_unrelated_clocks": 69
     },
     "simulation_seconds": {
       "x3_ecc_reader": 0.55,
@@ -7101,7 +7105,11 @@
       "coherence_cbo_mgmt_fast_tag": 0.75,
       "coherence_cbo_mgmt_misses": 0.75,
       "coherence_cbo_mgmt_links": 0.75,
-      "frost_reset_release_vcu118": 1.13
+      "frost_reset_release_vcu118": 1.13,
+      "nic_top": 6.49,
+      "nic_top_64g": 6.49,
+      "nic_top_rx_fifo": 6.49,
+      "nic_top_unrelated_clocks": 1.71
     }
   }
 }
