@@ -6013,13 +6013,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_vrf": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_vrf",
         hdl_toplevel_module="vec_vrf",
-        description="Vector register file, 32 entries of 256 bits, 5 read and 2 write ports with unwritten aliases and byte conflicts",
+        description="Vector register file, 32 entries of 256 bits, 5 read and 2 write ports with unwritten bytes across readers and byte conflicts",
         verilator_extra_args=("-GDEPTH=32", "-GWIDTH=256", "-GNR=5", "-GNW=2"),
     ),
     "vec_vrf_3w": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_vrf",
         hdl_toplevel_module="vec_vrf",
-        description="Vector register file, 64 entries of 128 bits, 3 read and 3 write ports with unwritten aliases and byte conflicts",
+        description="Vector register file, 64 entries of 128 bits, 3 read and 3 write ports with unwritten bytes across readers and byte conflicts",
         verilator_extra_args=("-GDEPTH=64", "-GWIDTH=128", "-GNR=3", "-GNW=3"),
     ),
     **{
@@ -6588,9 +6588,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_engine_split",
             hdl_toplevel_module="vec_engine",
             description=(
-                "First-use equal operands across all four executors, split-issue hazards, "
-                "four-cycle compare spacing, dependent reads, mixed-width MAC forwarding, "
-                f"crypto port handoff and o_grp_ready at VLEN {vlen}"
+                "First-use equal operands across all four executors, tail bytes across "
+                "readers, split-issue hazards, four-cycle compare spacing, dependent reads, "
+                f"mixed-width MAC forwarding, crypto port handoff and o_grp_ready at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GSPLIT_ISSUE=1"),
         )

@@ -37,9 +37,8 @@ _start:
     // establish it explicitly rather than depending on reset GPR contents.
 4:  li   a4, 0
 #ifdef FROST_COUNT_ZVK
-    // The masked ACT macros clear vd with vxor.vv vd,vd,vd. Before the
-    // first write, randomized VRF read-port copies can disagree. Establish
-    // Spike's zero initial contents in every byte, including mask bits.
+    // The initial vector contents are unspecified. Establish Spike's
+    // zero initial contents in every byte, including mask bits.
     li   t1, 0x600
     csrs mstatus, t1
     vsetvli t0, zero, e8, m8, ta, ma
