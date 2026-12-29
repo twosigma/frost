@@ -144,7 +144,14 @@ module sync_dist_ram_fifo_formal #(
       // Reach full occupancy, simultaneous push+pop while full, empty pop, and pointer wraparound.
       c_full : cover (o_full);
       c_push_pop_when_full : cover (o_full && i_write_enable && i_read_enable);
-      c_empty_pop_then_push : cover ($past(!i_rst && o_empty && i_read_enable) && i_write_enable);
+      c_empty_pop_then_push :
+      cover ($past(!i_rst && o_empty && i_read_enable && !i_write_enable) && i_write_enable);
+      c_watched_across_wrap :
+      cover (wrap_pushes == 5'(FifoDepth) && f_watched_live && f_watched_pos == '0 &&
+             o_read_data == f_watched_data &&
+             $past(
+          !i_rst && wrap_pushes == 5'(FifoDepth - 1) && f_watched_live && f_watched_pos == 1
+      ));
       c_wrapped_and_drained : cover ((wrap_pushes >= 5'(2 * FifoDepth)) && o_empty);
     end
   end

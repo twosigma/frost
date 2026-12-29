@@ -141,6 +141,7 @@ module mwp_dist_ram_formal #(
   end
 
   // Collision event helpers for reachability covers on watch_addr.
+  wire staged0_only = i_write_enable[0] && (i_write_address[0] == watch_addr) && !i_write_enable[1];
   wire staged_live_same_cycle = (StagedPorts > 0) && i_write_enable[0] &&
       i_write_enable[NUM_WRITE_PORTS-1] && (i_write_address[0] == watch_addr) &&
       (i_write_address[NUM_WRITE_PORTS-1] == watch_addr) &&
@@ -155,15 +156,28 @@ module mwp_dist_ram_formal #(
         // Reach same-cycle staged vs live collision followed by immediate read of winning staged value.
         c_staged_beats_live_same_cycle :
         cover ($past(
-            staged_live_same_cycle
-        ) && (i_read_address == watch_addr) && (i_read_onehot != '0));
+            staged_live_same_cycle && staged0_only
+        ) && (i_read_address == watch_addr) && (i_read_onehot != '0) && o_read_data_oh == $past(
+            i_write_data[0]
+        ));
 
-        // Reach drain-cycle live write overriding the previous cycle's staged write.
+        // Port 0 writes, then the last live port replaces it during drain.
+        // Observe the distinct new value with no staged writer in the way.
         c_live_beats_staged_drain_cycle :
         cover ($past(
-            i_write_enable[0] && (i_write_address[0] == watch_addr)
-        ) && i_write_enable[NUM_WRITE_PORTS-1] && !i_write_enable[0] &&
-            (i_write_address[NUM_WRITE_PORTS-1] == watch_addr));
+            f_past_valid
+        ) && $past(
+            staged0_only, 2
+        ) && $past(
+            i_write_enable[NUM_WRITE_PORTS-1] && !i_write_enable[0] &&
+                     !i_write_enable[1] && (i_write_address[NUM_WRITE_PORTS-1] == watch_addr)
+        ) && $past(
+            i_write_data[0], 2
+        ) != $past(
+            i_write_data[NUM_WRITE_PORTS-1]
+        ) && (i_read_address == watch_addr) && (i_read_onehot != '0) && (o_read_data_oh == $past(
+            i_write_data[NUM_WRITE_PORTS-1]
+        )));
       end
 
       if ((StagedPorts >= 2) && (NarrowPorts >= 2)) begin
