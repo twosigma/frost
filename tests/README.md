@@ -7918,6 +7918,10 @@ the first clock edge. To repeat with another draw, set
 limit. A peer accepting eight writes on ID zero holds off the next address
 and data until B and checks release only after the last response.
 
+`memory_error_unit` checks saturation of all five counters, reports that
+coincide with a write-one-to-clear on each status bit, corrected address
+retention and reset during active writes and reports.
+
 `x3_ecc_consumer` connects the poller to the real MMIO unit. It samples
 reports on the consumer edge and checks sticky UE across boots, split
 maintenance writes, delayed SLVERR and DECERR responses, interrupt enable

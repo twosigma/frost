@@ -10681,7 +10681,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "memory_error_unit": CocotbRunConfig(
         python_test_module="cocotb_tests.test_memory_error_unit",
         hdl_toplevel_module="memory_error_unit",
-        description="Memory error unit registers, counters and interrupt",
+        description=(
+            "Memory error registers, five saturating counters, concurrent status "
+            "clears and reports, interrupt and reset"
+        ),
         verilator_extra_args=("-GID_BITS=5",),
     ),
     # The APLIC's direct-mode shapes: two harts and two bitmap words; the
