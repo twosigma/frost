@@ -76,6 +76,11 @@
  * waiting for i_core_in_reset, so a resumereq in the same
  * write raises no GO. That write also leaves resumeack clear, unless haltreq
  * suppresses the resume, even when an earlier resume completes on its edge.
+ * Clearing ndmreset with haltreq set before first publication clears
+ * readback immediately. The module keeps o_ndmreset high until it presents
+ * the halt or the debugger cancels it. Sampling an independent core reset
+ * with haltreq set before publication also asserts o_ndmreset without
+ * changing readback. CPU reset can briefly release as the request travels.
  * An accepted command can still finish on re-park after SYSRESET.
  * i_power_on_rst synchronously clears the DMI pending-request bit, which
  * must survive system reset.
@@ -226,7 +231,7 @@ module debug_module #(
   // clocks later. A request that has not reached GO by the ndmreset write
   // never raises it. A GO that is due then can still read 1 for one clock;
   // the next edge withdraws it and cancels a take on that edge.
-  assign unavail = i_core_in_reset || ndmreset_q || i_hart_fatal_stop;
+  assign unavail = i_core_in_reset || o_ndmreset || i_hart_fatal_stop;
   assign halted  = i_debug_mode && !unavail;
 
   // ---------------------------------------------------------------------------
@@ -645,6 +650,19 @@ module debug_module #(
   // Hart-facing outputs
   // ---------------------------------------------------------------------------
   assign o_haltreq = haltreq_q && park_ready_q;
+  // Debug 0.13.2 sections 3.2 and 4.5 require a halt out of reset
+  // before the first instruction. The first halt needs the park word
+  // published, even if the loader owns the port across reset release.
+  // Keep dmcontrol readback separate from the registered reset output
+  // that drives the asynchronous reset synchronizers, and hold off
+  // release of any independent core reset seen while haltreq is held.
+  always_ff @(posedge i_clk) begin
+    if (i_rst || dm_clear) o_ndmreset <= 1'b0;
+    else if (dmcontrol_write)
+      o_ndmreset <= wdata[1] || ((o_ndmreset || i_core_in_reset) && wdata[31] && !park_ready_q);
+    else if (park_ready_q) o_ndmreset <= ndmreset_q;
+    else if (i_core_in_reset && haltreq_q) o_ndmreset <= 1'b1;
+  end
   always_ff @(posedge i_clk) begin
     if (i_rst || dm_clear) begin
       o_go <= 1'b0;
@@ -658,7 +676,6 @@ module debug_module #(
     end
   end
   assign o_data = {data1_q, data0_q};
-  assign o_ndmreset = ndmreset_q;
 
 `ifndef SYNTHESIS
   // A resume GO raised in Debug Mode can read 1 on the first clock outside it,
@@ -745,6 +762,15 @@ module debug_module #(
         assert (!park_ready_q && !o_haltreq);
       if (haltreq_q && $past(park_ready_q || (slice_clean && !dmactive_rise)))
         assert (o_haltreq);
+      if ($past(o_ndmreset) && !o_ndmreset) assert (!haltreq_q || o_haltreq);
+      if (ndmreset_q) assert (o_ndmreset);
+      if (!ndmreset_q && (!haltreq_q || $past(park_ready_q))) assert (!o_ndmreset);
+      if ($past(i_core_in_reset && !i_rst && !dm_clear) && haltreq_q && !o_haltreq)
+        assert (o_ndmreset);
+      if ($past(!o_ndmreset && !i_core_in_reset) && !ndmreset_q) assert (!o_ndmreset);
+      cover ($past(o_ndmreset && !ndmreset_q && haltreq_q) && !o_ndmreset && o_haltreq);
+      cover ($past(!o_ndmreset && i_core_in_reset && !ndmreset_q && haltreq_q && !park_ready_q) &&
+             o_ndmreset && !ndmreset_q);
       cover ($past(i_hart_fatal_stop && !i_rst && !dm_clear && cmd_busy));
       cover ($past(i_hart_fatal_stop && !i_rst && !dm_clear && res_busy));
       cover (o_go && i_go_taken && o_go_addr == riscv_pkg::DebugAbstractAddr);

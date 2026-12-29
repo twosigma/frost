@@ -1275,6 +1275,88 @@ async def test_ndmreset_and_command_take(dut: Any, take: str) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(release=("publish", "cancel", "deactivate", "run"))
+async def test_first_halt_on_reset_release(dut: Any, release: str) -> None:
+    """Keep reset or halt asserted until the hart can fetch its first park word."""
+    await _setup(dut)
+    await _go_edge(dut, i_rst=0, i_slice_req_ready=0)
+    halt = 1 << 31
+    await _request(dut, OP_WRITE, DM_DMCONTROL, 1)
+    await _request(dut, OP_WRITE, DM_DMCONTROL, halt | 3)
+    assert dut.o_ndmreset.value and not dut.o_haltreq.value
+    control = 1 if release == "run" else halt | 1
+    await _request(dut, OP_WRITE, DM_DMCONTROL, control)
+    assert await _request(dut, OP_READ, DM_DMCONTROL) == (STATUS_OK, 1)
+    if release == "run":
+        assert not dut.o_ndmreset.value and not dut.o_haltreq.value
+        return
+
+    # The DMI request bit has cleared. The physical reset must bridge
+    # the delay to first publication even without core reset feedback.
+    assert dut.o_ndmreset.value and not dut.o_haltreq.value
+    assert await _dmstatus(dut) & DMSTATUS_UNAVAIL == DMSTATUS_UNAVAIL
+    if release != "publish":
+        await _request(dut, OP_WRITE, DM_DMCONTROL, int(release == "cancel"))
+        assert not dut.o_ndmreset.value and not dut.o_haltreq.value
+        return
+
+    await _go_edge(dut, i_slice_req_ready=1, i_slice_all_done=0)
+    await _drain_slice(dut)
+    assert dut.o_ndmreset.value and not dut.o_haltreq.value
+    dut.i_slice_all_done.value = 1
+    for _ in range(8):
+        await FallingEdge(dut.i_clk)
+        if not dut.o_ndmreset.value:
+            assert dut.o_haltreq.value, "released reset without the requested halt"
+            return
+    raise AssertionError("reset held after the park word was published")
+
+
+@cocotb.test()
+@cocotb.parametrize(order=("halt_first", "reset_first"))
+@cocotb.parametrize(release=("publish", "cancel", "deactivate"))
+async def test_first_halt_on_independent_core_reset(
+    dut: Any, order: str, release: str
+) -> None:
+    """Hold off an independent core reset (SYSRESET or fabric reset) until publication."""
+    await _setup(dut)
+    await _go_edge(dut, i_rst=0, i_slice_req_ready=0, i_core_in_reset=0)
+    halt = 1 << 31
+    await _request(dut, OP_WRITE, DM_DMCONTROL, 1)
+    if order == "halt_first":
+        await _request(dut, OP_WRITE, DM_DMCONTROL, halt | 1)
+        # Ordinary first halt on a running hart must not assert reset.
+        assert not dut.o_ndmreset.value and not dut.o_haltreq.value
+        await _go_edge(dut, i_core_in_reset=1)
+    else:
+        await _go_edge(dut, i_core_in_reset=1)
+        await _request(dut, OP_WRITE, DM_DMCONTROL, halt | 1)
+
+    assert dut.o_ndmreset.value and not dut.o_haltreq.value
+    # Drop the independent reset input; physical reset stays held while
+    # dmcontrol.ndmreset readback stays clear.
+    await _go_edge(dut, i_core_in_reset=0)
+    assert dut.o_ndmreset.value and not dut.o_haltreq.value
+    assert await _request(dut, OP_READ, DM_DMCONTROL) == (STATUS_OK, 1)
+    assert await _dmstatus(dut) & DMSTATUS_UNAVAIL == DMSTATUS_UNAVAIL
+    if release != "publish":
+        await _request(dut, OP_WRITE, DM_DMCONTROL, int(release == "cancel"))
+        assert not dut.o_ndmreset.value and not dut.o_haltreq.value
+        return
+
+    await _go_edge(dut, i_slice_req_ready=1, i_slice_all_done=0)
+    await _drain_slice(dut)
+    assert dut.o_ndmreset.value and not dut.o_haltreq.value
+    dut.i_slice_all_done.value = 1
+    for _ in range(8):
+        await FallingEdge(dut.i_clk)
+        if not dut.o_ndmreset.value:
+            assert dut.o_haltreq.value, "released reset without the requested halt"
+            return
+    raise AssertionError("reset held after the park word was published")
+
+
+@cocotb.test()
 async def test_first_halt_before_park_write(dut: Any) -> None:
     """Hold i_slice_req_ready low from activation and assert haltreq before word 0 drains."""
     await _setup(dut)

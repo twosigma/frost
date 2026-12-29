@@ -103,4 +103,3 @@ hw/rtl/soc_top/soc_top.sv: reg_axil_done
 hw/rtl/soc_top/soc_top.sv: reg_axil_rready
 hw/rtl/soc_top/soc_top.sv: reset_request_soc
 hw/rtl/soc_top/soc_top.sv: soc_cpu_rst
-hw/rtl/soc_top/soc_top.sv: u_debug_module.i_core_in_reset
