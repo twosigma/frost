@@ -2552,6 +2552,11 @@ drains, each test waits for two ready requests to issue. The younger one
 finishes first and both must retire together in program order. The tests
 check that the ROB and stations are empty before the final flush.
 
+`cpu_top_boundary` checks accrued floating-point flags and `mstatus.FS`
+when retirement overlaps branch recovery, after a squash and at ECALL
+entry. Both floating-point engines check malformed single-precision boxes
+on divide and square root against SoftFloat.
+
 `cpu_top_boundary` checks a [backing-BTB call](../verif/cocotb_tests/integration/test_cpu_top.py)
 on the wrong path of an older branch. The test holds the bimodal direction low
 and masks tagged predictor hits so the conditional branch predicts not taken
@@ -9125,9 +9130,9 @@ shard checks require each unit bench to appear once.
 
 | Shard | Workers | Benches | Planned seconds (`shard_planned_seconds`) | Notes |
 | --- | ---: | ---: | ---: | --- |
-| Unit Tests A | 4 | 77 | 2,428 | Default complement shard |
+| Unit Tests A | 4 | 77 | 2,434 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
-| Unit Tests C | 4 | 16 | 2,555 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
+| Unit Tests C | 4 | 16 | 2,562 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 69 | 2,889 | Includes `cpu_top_operand_timing`, `cpu_top_vec_ff_irq` and `cpu_top_writethrough` |
 | Unit Tests E | 4 | 48 | 3,692 | Includes `dmmu_pa56`, tile and matrix tests at all three widths |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
@@ -10240,7 +10245,8 @@ threshold with room for changes to the other programs.
 ### BF16 checks
 
 CI covers default-on BF16 in `Unit Tests C` (`bf16_scalar_boxes`, checking
-`Zfbfmin` scalar conversions, NaN-boxing and 4-cycle latency) and `Unit Tests H`
+`Zfbfmin` scalar conversions in five rounding modes, NaN-boxing, kill,
+reset and 4-cycle latency) and `Unit Tests H`
 (`vec_bf16_mac` and `vec_bf16_widths`, checking `Zvfbfmin`/`Zvfbfwma` lane
 arithmetic, legacy widening reentry, geometry and restart bounds) without
 explicit `-DFROST_*BF16*` build overrides.

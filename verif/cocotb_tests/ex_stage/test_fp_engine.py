@@ -410,6 +410,23 @@ async def test_half_boxes(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_single_boxes(dut: Any) -> None:
+    """One zero among a single operand's upper 32 bits makes it canonical NaN on FDIV/FSQRT."""
+    await setup(dut)
+    inj = Injector(dut)
+    operands = (box(0x7F80_0001), box(0x0000_0000), box(0xBF80_0000))
+    two = box(sp(2.0))
+    for bit in range(32, 64):
+        for good in operands:
+            bad = good ^ (1 << bit)
+            await inj.run("FDIV_S", 0, bad, two)
+            await inj.run("FDIV_S", 0, two, bad)
+            await inj.run("FSQRT_S", 0, bad)
+    _check_counters(dut, inj.count)
+    dut._log.info("single-precision div/sqrt box vectors: %d", inj.count)
+
+
+@cocotb.test()
 async def test_half_unary(dut: Any) -> None:
     """FSQRT.H, FROUND.H, FCLASS.H and FCVT to integers across the half range."""
     await setup(dut)
@@ -1283,26 +1300,78 @@ if os.getenv("FROST_TEST_BF16"):
 
     @cocotb.test()
     async def bf16_boxes(dut: Any) -> None:
-        """Exercise both scalar formats, including every malformed upper bit."""
+        """Exercise both scalar formats, negative rounding/tininess, boxes and kill."""
         await setup(dut)
         injector = Injector(dut)
         for rm in range(5):
             for op, width, payloads in (
-                ("FCVT_S_BF16", 16, (0x7F81, 0xFFC1, 1, 0x8000, 0x7F7F)),
+                (
+                    "FCVT_S_BF16",
+                    16,
+                    (0x7F81, 0xFFC1, 0x0001, 0x8000, 0x7F7F, 0x8001, 0xFF7F),
+                ),
                 (
                     "FCVT_BF16_S",
                     32,
-                    (0x7F800001, 0x007F8000, 0x007FC000, 0x7F7FFFFF, 0x3F808000),
+                    (
+                        0x7F800001,
+                        0x007F8000,
+                        0x007FC000,
+                        0x7F7FFFFF,
+                        0x3F808000,
+                        # Negative odd ties, negative overflow, negative tininess.
+                        0x807F8000,
+                        0x807F8001,
+                        0x807FBFFF,
+                        0x807FC000,
+                        0xFF7FFFFF,
+                        0xFF7F8000,
+                        0x3F818000,
+                        0xBF818000,
+                        0xBF808000,
+                        0x80000000,
+                        0xFF800000,
+                    ),
                 ),
             ):
-                for x in payloads:
+                for idx, x in enumerate(payloads):
                     value = box16(x) if width == 16 else box(x)
                     await injector.run(op, rm, value)
                     assert int(dut.o_last_latency.value) == 4
-                    for bit in range(width, 64):
-                        await injector.run(op, rm, value ^ (1 << bit))
-                        assert int(dut.o_last_latency.value) == 4
+                    # Sweep every upper NaN-box bit on the primary payloads.
+                    if idx < 5:
+                        for bit in range(width, 64):
+                            await injector.run(op, rm, value ^ (1 << bit))
+                            assert int(dut.o_last_latency.value) == 4
         _check_counters(dut, injector.count)
+
+        # In-flight kill and reset must flush bf16_convert cleanly without residue.
+        dut.i_kill_enable.value = 1
+        for use_reset in (False, True):
+            dut.i_use_reset.value = int(use_reset)
+            counter = dut.o_resets if use_reset else dut.o_kills
+            for op, a in (
+                ("FCVT_S_BF16", box16(0x7F81)),
+                ("FCVT_BF16_S", box(0x807F8000)),
+            ):
+                dropped: list[int] = []
+                visible: list[int] = []
+                for delay in range(6):
+                    dut.i_kill_delay.value = delay
+                    before = int(counter.value)
+                    done = int(dut.o_visible_done.value)
+                    await injector.run(op, 0, a, 0, 0, cycles=KILL_VECTOR_CYCLES)
+                    if int(counter.value) != before:
+                        assert int(counter.value) == before + 1
+                        dropped.append(delay)
+                    if int(dut.o_visible_done.value) != done:
+                        visible.append(delay)
+                _check_counters(dut, injector.count)
+                assert (
+                    len(visible) == 1 and dropped and dropped == list(range(visible[0]))
+                ), (use_reset, op, dropped, visible)
+        dut.i_kill_enable.value = 0
+        dut.i_use_reset.value = 0
 
 
 @cocotb.test()

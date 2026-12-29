@@ -88,7 +88,7 @@
     "axil_register_slice": 18,
     "backing_btb": 26,
     "backing_btb_four_way": 24,
-    "bf16_scalar_boxes": 20,
+    "bf16_scalar_boxes": 23,
     "bram_ownership": 134,
     "branch_jump_unit": 14,
     "branch_resolution": 21,
@@ -213,7 +213,7 @@
     "cpu_debug_slice_cross_page": 22,
     "cpu_memory_fabric": 28,
     "cpu_memory_fabric_line": 16,
-    "cpu_top_boundary": 636,
+    "cpu_top_boundary": 656,
     "cpu_top_custom_map": 292,
     "cpu_top_debug_vector": 547,
     "cpu_top_early_jal_ras_flush": 200,
@@ -270,8 +270,8 @@
     "fetch_provider_direct128": 18,
     "fetch_provider_errors": 33,
     "fetch_provider_uncached": 37,
-    "fp_div_equiv": 281,
-    "fp_engine_equiv": 249,
+    "fp_div_equiv": 282,
+    "fp_engine_equiv": 250,
     "fp_fma_pipe_equiv": 57,
     "fp_shim": 23,
     "fp_shim_pipe": 26,
@@ -3976,9 +3976,9 @@
     "allowance_multiplier": 2.2
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 2428,
+    "Unit Tests A": 2434,
     "Unit Tests B": 7017,
-    "Unit Tests C": 2555,
+    "Unit Tests C": 2562,
     "Unit Tests D": 2889,
     "Unit Tests E": 3692,
     "Unit Tests F": 6660,
@@ -7100,7 +7100,11 @@
       "nic_pause_10g": 55,
       "nic_pause_gmii": 825,
       "l0_cached_store_vector": 468,
-      "coherent_cpu_local_contention": 1609
+      "coherent_cpu_local_contention": 1609,
+      "cpu_top_boundary": 636,
+      "bf16_scalar_boxes": 20,
+      "fp_div_equiv": 281,
+      "fp_engine_equiv": 249
     },
     "simulation_seconds": {
       "x3_ecc_reader": 0.55,
@@ -7119,7 +7123,11 @@
       "nic_pause_10g": 0.2,
       "nic_pause_gmii": 0.13,
       "l0_cached_store_vector": 29.13,
-      "coherent_cpu_local_contention": 5.85
+      "coherent_cpu_local_contention": 5.85,
+      "cpu_top_boundary": 8.98,
+      "bf16_scalar_boxes": 0.93,
+      "fp_div_equiv": 0.06,
+      "fp_engine_equiv": 0.08
     }
   }
 }
