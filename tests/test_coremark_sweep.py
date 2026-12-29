@@ -12,10 +12,17 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Tests for the CoreMark sweep's report parsing and link orders."""
+"""Tests for the CoreMark sweep's report parsing, archiving, and link orders."""
+
+import json
+from pathlib import Path
+import subprocess
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+import scripts.coremark_sweep as coremark_sweep
 from scripts.coremark_sweep import SOURCES, link_orders, parse_reports
 from sw.apps.coremark_report import (
     CRCS,
@@ -151,3 +158,81 @@ def test_ensemble_is_deterministic_and_contains_all_sources() -> None:
     assert orders[0] == SOURCES
     assert len(set(orders)) == 120
     assert all(set(order) == set(SOURCES) for order in orders)
+
+
+def _setup_fake_sweep_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    benchmark = repo / "sw/apps/coremark/coremark"
+    benchmark.mkdir(parents=True)
+    for source in SOURCES:
+        (benchmark / f"{source}.c").write_text(f"/* {source} */\n")
+    (benchmark / "coremark.md5").write_text("md5\n")
+    return repo
+
+
+def test_sweep_pins_recorded_docker_image_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every configuration in a sweep must run in the recorded Docker image ID."""
+    repo = _setup_fake_sweep_repo(tmp_path)
+    out = tmp_path / "out"
+    image_id = "sha256:" + "a" * 64
+    seen_commands: list[list[str]] = []
+
+    monkeypatch.setattr(coremark_sweep, "ROOT", repo)
+
+    def fake_capture(*command: str) -> str:
+        if command[:3] == ("docker", "image", "inspect"):
+            return image_id
+        if command[:2] == ("git", "rev-parse"):
+            return "deadbeef"
+        if command[:2] == ("git", "ls-tree"):
+            return "160000 commit feedface\tsw/apps/coremark/coremark"
+        if command[:2] == ("git", "ls-files"):
+            return ""
+        raise AssertionError(f"unexpected capture command: {command}")
+
+    def fake_check_output(command: list[str], **_kwargs: Any) -> bytes:
+        if command[:2] == ["git", "diff"]:
+            return b""
+        if command[:2] == ["git", "ls-files"]:
+            return b""
+        raise AssertionError(f"unexpected check_output command: {command}")
+
+    def fake_run(command: list[str], *, stdout: Any, **_kwargs: Any) -> SimpleNamespace:
+        seen_commands.append(list(command))
+        stdout.write(report("performance"))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(coremark_sweep, "capture", fake_capture)
+    monkeypatch.setattr(subprocess, "check_output", fake_check_output)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    rc = coremark_sweep.main(
+        [
+            "--output",
+            str(out),
+            "--orders",
+            "1",
+            "--compressed",
+            "0",
+            "1",
+            "--memory",
+            "bram",
+            "--seeds",
+            "performance",
+            "--pgo",
+            "0",
+        ]
+    )
+    assert rc == 0
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["docker_image"] == image_id
+    assert len(seen_commands) == 2
+    for command in seen_commands:
+        assert command[:4] == [
+            str(repo / "scripts/frost.py"),
+            "--image",
+            image_id,
+            "run",
+        ]
