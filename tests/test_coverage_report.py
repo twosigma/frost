@@ -14,8 +14,10 @@
 
 """Fast tests of the coverage merge and report (tests/coverage_report.py)."""
 
+import errno
 import shutil
 from pathlib import Path
+from typing import IO, Any
 
 import pytest
 
@@ -236,6 +238,151 @@ def test_merge_counts_each_resolved_file_once(tmp_path: Path) -> None:
     assert coverage_report.merge([runs, first, alias, runs], merged) == [first, second]
     (point,) = coverage_report.read_points(merged)
     assert (point.count, point.soc_count) == (12, 12)
+
+
+@pytest.mark.parametrize("order", ["sorted", "last_descends", "shuffled", "raw"])
+def test_report_sums_shared_points(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: str
+) -> None:
+    """Compare shared job points with a per-run merge, including a late alias."""
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    shared = _record("line", "m__W2", "block", 3, recorded="sim_build/m.sv")
+    alias = _record(
+        "line",
+        "m__W8",
+        "block",
+        7,
+        recorded=f"{ROOT}/.ci-cocotb-w2-7_5/sim_build/m.sv",
+        top="frost.other",
+    )
+    soc = _record("toggle", "m", "ready", 0)
+    bench = _record("toggle", "m", "ready", 11, top="bench")
+    first = _write(runs / "a.dat", shared, shared, soc, bench)
+    second = _write(runs / "b.dat", soc, bench, shared, alias)
+    (runs / "runs.txt").write_text("a.dat\nb.dat\n")
+    expected = tmp_path / "expected.dat"
+    coverage_report.merge([runs], expected, require_runs=True)
+
+    jobs = tmp_path / "jobs"
+    a, b = jobs / first.name, jobs / second.name
+    coverage_report.merge([first], a)
+    coverage_report.merge([second], b)
+    if order == "raw":
+        b.write_bytes(second.read_bytes())
+    elif order != "sorted":
+        records = b.read_text().splitlines(keepends=True)[1:]
+        if order == "last_descends":
+            records.append(records.pop(0).rstrip("\n"))
+        else:
+            records.reverse()
+        _write(b, *records)
+
+    decoded: list[bytes] = []
+    split = coverage_report.split_record
+
+    def track(record: bytes) -> tuple[dict[str, str], int] | None:
+        if record.startswith(b"C ") and record.endswith(b"' 11\n"):
+            decoded.append(record)
+        return split(record)
+
+    monkeypatch.setattr(coverage_report, "split_record", track)
+    monkeypatch.setattr(coverage_report, "write_lcov", lambda *args: None)
+    link = tmp_path / "link.dat"
+    link.symlink_to(a)
+    output = jobs / "report"
+    output.mkdir()
+    merged = _write(output / "coverage.dat", shared)
+    assert coverage_report.report([jobs, link, b], output) == 0
+    assert merged.read_bytes() == expected.read_bytes()
+    assert "Merged from 2 coverage files." in (output / "summary.md").read_text()
+    points = {p.comment: p for p in coverage_report.read_points(merged)}
+    assert (points["block"].count, points["block"].soc_count) == (16, 16)
+    assert points["ready"].soc_instrumented
+    assert (points["ready"].count, points["ready"].soc_count) == (22, 0)
+    if order == "sorted":
+        # Both jobs supply the same bench point. Its merged record has 22 hits.
+        assert len(decoded) == 1
+
+
+def _job_line(count: str) -> str:
+    """Return a canonical line record with the given count text."""
+    return f"C '\x01f\x02{ROOT}/m.sv\x01t\x02line' {count}"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "",
+        coverage_report.HEADER,
+        "C broken",
+        _record("unknown", "m", "block", 3),
+        _record("line", "m", "block", 3, recorded=""),
+        *[_job_line(n) for n in ("", "-1", "+1", "1_0", "2x")],
+    ],
+)
+def test_report_rejects_bad_peer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], tail: str
+) -> None:
+    """A valid peer cannot supply a missing record or validate a second count."""
+    valid = _job_line("3\n")
+    first = _write(tmp_path / "a.dat", valid)
+    other = tmp_path / "b.dat"
+    other.write_text(valid + tail if tail.startswith("C ") else tail)
+    output = tmp_path / "report"
+    output.mkdir()
+    stale = _write(output / "coverage.dat", valid)
+    command = ["report", str(first), str(other), "--output-dir", str(output)]
+    assert coverage_report.main(command) == 1
+    assert str(other) in capsys.readouterr().err
+    assert not stale.exists()
+
+
+def test_report_distinguishes_invalid_key_bytes(tmp_path: Path) -> None:
+    """A malformed field name must not match a valid replacement character."""
+    record = _job_line("1\n").replace("line'", "line\x01\ufffd\x02extra'")
+    first = _write(tmp_path / "a.dat", record)
+    other = tmp_path / "b.dat"
+    other.write_bytes(record.encode().replace("\ufffd".encode(), b"\xff"))
+    assert coverage_report.report([first, other], tmp_path / "out") == 1
+
+
+@pytest.mark.parametrize("open_error", [False, True])
+def test_report_reads_one_file_at_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_error: bool
+) -> None:
+    """A report works with a single input descriptor and propagates I/O errors."""
+    record = _job_line("3\n")
+    first = _write(tmp_path / "a.dat", record)
+    second = _write(tmp_path / "b.dat", record)
+    output = tmp_path / "report"
+    original = Path.open
+    streams: list[IO[Any]] = []
+
+    def limited_open(path: Path, *args: Any, **kwargs: Any) -> IO[Any]:
+        if path == second:
+            if any(not stream.closed for stream in streams):
+                raise OSError(errno.EMFILE, "only one input descriptor")
+            if open_error:
+                raise OSError(errno.EIO, "injected open error")
+        stream = original(path, *args, **kwargs)
+        if path == first:
+            streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(Path, "open", limited_open)
+    monkeypatch.setattr(coverage_report, "write_lcov", lambda *args: None)
+    status = coverage_report.report([first, second], output)
+    assert streams and all(stream.closed for stream in streams)
+    merged = output / "coverage.dat"
+    if open_error:
+        assert len(streams) == 1
+        assert status == 1
+        assert not merged.exists()
+    else:
+        assert status == 0
+        (point,) = coverage_report.read_points(merged)
+        assert point.count == 6
 
 
 @pytest.mark.skipif(
