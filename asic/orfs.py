@@ -1158,7 +1158,19 @@ def _run_build(
     variables = make_variables(
         args.num_cores, core if args.first else args.clock_period, cpu
     )
-    return _run_flow([*variables, *goals], memory_limit, log_path, signals, record)
+    try:
+        return _run_flow([*variables, *goals], memory_limit, log_path, signals, record)
+    except (KeyboardInterrupt, SystemExit):
+        # The flow container has already had its cleanup attempt. Don't start
+        # make elapsed during shutdown or obscure the signal if reporting fails.
+        if record.status is None:
+            try:
+                (directory / "summary.md").write_text(summary_markdown(directory, ""))
+            except Exception as error:
+                print(
+                    f"Warning: could not save partial summary: {error}", file=sys.stderr
+                )
+        raise
 
 
 def run(args: argparse.Namespace) -> int:
@@ -1382,6 +1394,35 @@ def _electrical_checks(final: dict[str, object]) -> list[str]:
     ]
 
 
+def _global_route_times(log: Path) -> list[str]:
+    """Separate routing from repair in the global routing step's own log."""
+    try:
+        text = log.read_text(errors="replace")
+    except OSError:
+        return []
+    seconds: dict[str, int] = defaultdict(int)
+    for match in re.finditer(
+        r"^Took ([0-9]{1,9}) seconds: "
+        r"(pin_access|global_route(?: -end_incremental)?|repair_design|repair_timing)"
+        r"(?: |$)",
+        text,
+        re.M,
+    ):
+        seconds[match[2]] += int(match[1])
+    if not seconds:
+        return []
+    return [
+        "",
+        "## Global routing and repairs",
+        "",
+        "Selected commands in `5_1_grt.log`, summed over logged calls.",
+        "",
+        "| Command | Seconds |",
+        "| --- | ---: |",
+        *(f"| {name} | {total:,} |" for name, total in seconds.items()),
+    ]
+
+
 def summary_markdown(build_directory: Path, elapsed: str) -> str:
     """Return a Markdown summary of the cell counts, slack, and run time."""
     record = Build.read(build_directory)
@@ -1415,6 +1456,13 @@ def summary_markdown(build_directory: Path, elapsed: str) -> str:
     if record.cpu is not None:
         lines += [f"CPU clock period: {format_period(record.cpu)} ns.", ""]
     lines += characterization_notes(record.warnings)
+    if completed and record.target not in trusted:
+        lines += [
+            "With unchanged inputs, retry `./asic/orfs.py run` with "
+            f"`--from {STAGES[completed]} --target {record.target}` "
+            "and your resource limits.",
+            "",
+        ]
     lines += [
         "| Metric | After synthesis | Final |",
         "| --- | ---: | ---: |",
@@ -1464,6 +1512,9 @@ def summary_markdown(build_directory: Path, elapsed: str) -> str:
     else:
         lines += ["The final report has not run."]
     lines += _electrical_checks(final)
+    logs = build_directory / FLOW_SUBDIRECTORY.format(kind="logs")
+    if "grt" in trusted:
+        lines += _global_route_times(logs / "5_1_grt.log")
     if record.target in trusted:
         lines += [
             "",
@@ -1498,9 +1549,7 @@ def summary_markdown(build_directory: Path, elapsed: str) -> str:
                     f"{count * width * height:,.0f} |"
                 )
 
-    mocked = mocked_memories(
-        build_directory / FLOW_SUBDIRECTORY.format(kind="logs") / "1_2_yosys.log"
-    )
+    mocked = mocked_memories(logs / "1_2_yosys.log")
     if mocked:
         lines += [
             "",
