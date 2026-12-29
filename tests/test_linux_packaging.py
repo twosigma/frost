@@ -2542,8 +2542,9 @@ def test_advertised_isa_lists_agree() -> None:
     X3 and the opt-in VCU118 vector build also advertise V, its Zve and Zvl
     subsets, and the implemented Zv extensions. The README's V row matches
     the highest Zvl*b entries, the loader and build width lists for VCU118,
-    and the VCU118 build default. Also checks that the predecode Python twin
-    serializes the three Svinval words.
+    and the VCU118 build default. The CPU guide pairs each width with its
+    register size and highest Zvl*b. Also check that the predecode Python
+    twin serializes the three Svinval words.
     """
     packer = _load_module(SBI_PACKER)
     assert packer.ISA_BASE == "rv64i"
@@ -2646,6 +2647,16 @@ def test_advertised_isa_lists_agree() -> None:
         max_zvl(packer.vector_length_extensions(packer.X3_ISA_EXTENSIONS, vlen))
         for vlen in loader.SUPPORTED_VECTOR_VLENS
     )
+    cpu_guide = (REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/README.md").read_text()
+    register_sizes = re.findall(
+        r"^\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*`Zvl(\d+)b`\s*\|$", cpu_guide, re.M
+    )
+    assert [(int(bits), int(size), int(zvl)) for bits, size, zvl in register_sizes] == [
+        (vlen, vlen // 8, maximum)
+        for vlen, maximum in zip(
+            fpga_build.VECTOR_VLENS, advertised_vcu118_vlens, strict=True
+        )
+    ]
 
     readme = (REPO_ROOT / "README.md").read_text()
     ext_section = readme.split("### Supported RISC-V Extensions\n", 1)[1].split(

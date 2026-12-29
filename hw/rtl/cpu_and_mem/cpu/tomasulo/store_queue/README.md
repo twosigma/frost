@@ -263,13 +263,17 @@ When `CACHE_NORMAL_MEMORY` and `CMO_HOME` are enabled and
 through the coalescing [write buffer](store_wbuf.sv). The buffer holds
 bytes pending handoff to L1D, which acquires coherence permissions.
 
-At reset the buffer owns the cached write port. At a retired FENCE with the
-SQ and buffer empty and no committed write pending, the wrapper selects the
-route for the next interval. It uses the direct SQ path if the last interval
-had vector activity or fewer than 16 eligible stores (one buffer's worth of
-dwords). Otherwise the buffer gathers the scalar stream. An interval with
-no eligible stores preserves the selection. The direct path avoids waiting
-for the last sector to close before a fence or a vector memory operation.
+At reset the buffer owns the cached write port. Each retired FENCE ends
+an interval and resets its counters. The route changes only if the interval
+had eligible stores, the SQ and buffer are empty and no write is pending.
+When choosing a route, the wrapper selects the direct SQ path for fewer than
+16 eligible stores, a vector configuration commit, or a cycle with a
+retired vector memory operation in flight during that interval. A stream of
+16 or more eligible stores with only register arithmetic on the vector unit
+selects the buffered route.
+
+The direct path avoids waiting for the last sector to close before a fence
+or a vector memory operation.
 It uses L1D credit, SQ lookahead, L1D completion and SQ invalidation. The
 buffer sees neither a request nor a response and passes the SQ payload
 through its idle drain mux. The wrapper enables the write port for a
