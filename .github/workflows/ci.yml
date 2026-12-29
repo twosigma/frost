@@ -2429,6 +2429,28 @@ jobs:
               or test_port4_rejects_capture_grant_theft
               or test_vec_vmu_mutations
               or test_vec_vmu_pipe_mutations
+          - shard: Coherence system 10
+            memory_index: 21
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[coherence_store_bank_coh_store_bank_class_bmc]
+              or test_formal[coherence_store_boundary_bmc_intervening_same_value_w1]
+              or test_formal[coherence_store_home_bmc_conflict]
+              or test_formal[coherence_store_home_bmc_conflict_second]
+              or test_formal[coherence_store_home_bmc_pressure_second]
+              or test_formal[coherence_store_home_bmc_rows]
+              or test_formal[coherence_store_home_bmc_rows_second]
+              or test_formal[coherence_store_home_bmc_siblings]
+              or test_formal[coherence_store_home_bmc_siblings_second]
+              or test_formal[coherence_store_home_bmc_wide]
+              or test_formal[coherence_store_home_cover_conflict]
+              or test_formal[coherence_store_home_cover_free_siblings]
+              or test_formal[coherence_store_home_cover_rows]
+              or test_formal[coherence_store_home_cover_siblings]
+              or test_formal[coherence_store_home_link_bmc_
+              or test_formal[coherence_store_record_
           - shard: Vector and floating-point 4
             memory_index: 32
             workers: 2
@@ -2687,28 +2709,6 @@ jobs:
               or test_formal[coherence_l1d_coh_l1d_zero_grants_bmc]
               or test_formal[coherence_l1d_coh_l1d_zero_lookahead_cover]
               or test_formal[coherence_l1d_coh_l1d_zero_progress_cover]
-          - shard: Coherence system 10
-            memory_index: 21
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[coherence_store_bank_coh_store_bank_class_bmc]
-              or test_formal[coherence_store_boundary_bmc_intervening_same_value_w1]
-              or test_formal[coherence_store_home_bmc_conflict]
-              or test_formal[coherence_store_home_bmc_conflict_second]
-              or test_formal[coherence_store_home_bmc_pressure_second]
-              or test_formal[coherence_store_home_bmc_rows]
-              or test_formal[coherence_store_home_bmc_rows_second]
-              or test_formal[coherence_store_home_bmc_siblings]
-              or test_formal[coherence_store_home_bmc_siblings_second]
-              or test_formal[coherence_store_home_bmc_wide]
-              or test_formal[coherence_store_home_cover_conflict]
-              or test_formal[coherence_store_home_cover_free_siblings]
-              or test_formal[coherence_store_home_cover_rows]
-              or test_formal[coherence_store_home_cover_siblings]
-              or test_formal[coherence_store_home_link_bmc_
-              or test_formal[coherence_store_record_
           - shard: Vector and floating-point 5
             memory_index: 78
             workers: 2

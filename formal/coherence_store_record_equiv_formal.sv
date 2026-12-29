@@ -16,9 +16,9 @@
 
 `include "coherence_types.svh"
 
-// Unbounded lockstep equivalence between a four-record store buffer and an
-// eight-record store buffer under free non-zero inputs with at most MAX_PUSHES
-// pushes (3 or 4). Paired with the 14-frame whole-L1D miter below; in
+// Compare live records and service outputs under the access and push
+// restrictions below. Readiness can differ starting with the fourth push.
+// This unbounded check complements the 14-frame L1D miter below. In
 // coherence_store_boundary.sby the deep tasks run on four store records under
 // the three/four-store harness envelope, while eight records are checked
 // directly to 70, 80 and 85 frames and covered to 120.
@@ -42,6 +42,7 @@ module coherence_store_buffer_equiv_formal #(
     input logic [EP_BITS-1:0] i_acquire_ep,
     input logic i_acquire_pair,
     input logic i_merge_claim,
+    input logic i_head_miss,
     input logic [1:0] i_read_index
 );
   `FROST_COHERENCE_TYPES(ADDR_WIDTH)
@@ -103,6 +104,7 @@ module coherence_store_buffer_equiv_formal #(
       .i_acquire_ep(i_acquire_ep),
       .i_acquire_pair(i_acquire_pair),
       .i_merge_claim(i_merge_claim),
+      .i_head_miss(i_head_miss),
       .i_read_index(i_read_index),
       .o_ready(ready4),
       .o_done(done4),
@@ -155,6 +157,7 @@ module coherence_store_buffer_equiv_formal #(
       .i_acquire_ep(i_acquire_ep),
       .i_acquire_pair(i_acquire_pair),
       .i_merge_claim(i_merge_claim),
+      .i_head_miss(i_head_miss),
       .i_read_index({1'b0, i_read_index}),
       .o_ready(ready8),
       .o_done(done8),
@@ -184,8 +187,8 @@ module coherence_store_buffer_equiv_formal #(
   );
 
   // Interface envelope: at most MAX_PUSHES non-zero stores, valid pop/acquire/seal
-  // only on occupied records, and pair-acquire only when the next record is an
-  // upper record (never slot 0, which is allocated when empty).
+  // only on occupied records, and no pair acquisition wrapping to slot 0.
+  // The idle read selector can still point to a previously popped row.
   always_comb begin
     if (!rst) begin
       assume (push_count_q <= 3'(MAX_PUSHES));
@@ -196,7 +199,6 @@ module coherence_store_buffer_equiv_formal #(
         assume (valid4[i_acquire_index]);
         if (i_acquire_pair) assume (i_acquire_index != 2'd3);
       end
-      if (count4 != 3'd0) assume (valid4[i_read_index]);
     end
   end
 
@@ -209,6 +211,21 @@ module coherence_store_buffer_equiv_formal #(
       if (i_push) push_count_q <= push_count_q + 3'd1;
       if (i_push && !combined4) alloc_count_q <= alloc_count_q + 3'd1;
       if (i_pop) pop_count_q <= pop_count_q + 3'd1;
+    end
+  end
+
+  // The fourth push can expose different credit for a fifth. With
+  // three records still present, slots 1 and 2 are the last two
+  // allocations. A page change between them rules out a line run.
+  // A miss on the preceding edge also rules out quiet credit.
+  if (MAX_PUSHES == 4) begin : gen_fourth_credit
+    always @(posedge i_clk) begin
+      if (!rst && count4 == 3 && i_push && !i_merge_claim &&
+          addr4[1][ADDR_WIDTH-1:12] != addr4[2][ADDR_WIDTH-1:12] &&
+          $past(
+              !rst && i_head_miss
+          ))
+        p_no_deep_credit : assert (!ready4 && !ready8);
     end
   end
 
@@ -263,7 +280,8 @@ module coherence_store_buffer_equiv_formal #(
       p_out_combined_eq : assert (combined4 == combined8);
       if (count4 != 3'd0) begin
         p_out_head_meta_eq :
-        assert (head_mask4 == head_mask8 && head_tag4 == head_tag8 && read_mask4 == read_mask8);
+        assert (head_mask4 == head_mask8 && head_tag4 == head_tag8 &&
+                (!valid4[i_read_index] || read_mask4 == read_mask8));
         for (int b = 0; b < 32; b++) begin
           if (head_mask4[b]) assert (head_data4[8*b+:8] == head_data8[8*b+:8]);
         end

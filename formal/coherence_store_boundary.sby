@@ -85,9 +85,9 @@ timeout 2400
 # Opening undefined values with free_undefined.ys prevents merging duplicate
 # RAM write-enable muxes across the store queue, load queue and L1D. Deep
 # tasks run on four store records under the three/four-store harness envelope;
-# in coherence_store_record_equiv.sby the four- and eight-record store buffers
-# are proven equivalent (unbounded), while the whole-L1D miter is a 14-frame
-# BMC. Eight records are checked directly to 70 (bmc_four_8rec), 80
+# coherence_store_record_equiv.sby compares live records without a time bound
+# and allows credit to differ from the fourth push. Its L1D miter checks 14
+# frames. Eight records are checked directly to 70 (bmc_four_8rec), 80
 # (bmc_probe_kept_other_{flow,value}) and 85 (bmc_amo_same_8rec) frames and
 # covered to 120 (cover_four). Every intervening partition stays within the
 # 16,200 s cap for slower runners with at least 2.2x margin.
