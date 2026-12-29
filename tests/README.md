@@ -2725,6 +2725,9 @@ The `decoded_bundle_queue` and `decoded_bundle_queue_depth2` benches run
 the FIFO scoreboard at depths four and two. The
 `decoded_bundle_queue_split_stall` and `decoded_bundle_queue_split_stall_depth2`
 variants use separate early and late stall inputs for the shadow controls.
+The depth-four split case drives two 794-bit packets and 181 shadow bits.
+It checks replacement across all 25 groups of the head register and all
+four late-stall copies. The depth-two split case uses three copies.
 All four also connect the queue to pipeline control, the frontend validity
 tracker and dispatch. With a tagged bundle held in ID, they flush a buffered
 indirect jump or a consumed bypass, check both ROB allocation requests through

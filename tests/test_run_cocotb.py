@@ -10837,12 +10837,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "decoded_bundle_queue_split_stall": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.frontend.test_decoded_bundle_queue",
         hdl_toplevel_module="decoded_bundle_queue_tb",
-        description="Shadow selection and flush of a held ID bundle with split stalls at depth four",
+        description=(
+            "Decoded bundles across all packet groups and four shadow stall copies at depth four"
+        ),
+        # Two 794-bit ID packets and the shadow with the steered load base.
         verilator_extra_args=(
-            "-GWIDTH=32",
-            "-GSHADOW_WIDTH=11",
+            "-GWIDTH=1588",
+            "-GSHADOW_WIDTH=181",
             "-GSPLIT_SHADOW_STALL=1",
-            "-GSTALL_LATE_COPIES=3",
+            "-GSTALL_LATE_COPIES=4",
         ),
     ),
     "decoded_bundle_queue_split_stall_depth2": CocotbRunConfig(
