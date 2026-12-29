@@ -137,6 +137,14 @@ adds the modules to the test initramfs. The [kernel](../README.md#kernel) and
 [module](../README.md#driver-modules) sections of the Linux reference describe
 its commands.
 
+The base `rootfs.cpio` must contain `/usr/bin/frost_stress`. In a layered
+archive, every spelling of that path must name a regular file with the
+`FROST_COUNTERS` marker. A later archive can replace an earlier member.
+
+`make -C sw/apps/linux_boot` rebuilds the composed test initramfs when
+`FROST_NET10G_MODULE` or `FROST_MEMERR_MODULE` is set or cleared, its
+path changes, or the named module's contents change.
+
 CI builds these images and boots them under QEMU. With the NFS and image
 overrides unset, `fpga/linux_boot_soak.py` repeatedly boots the test image on
 X3 and scalar VCU118. The `linux_boot` stage in `hw_regression.py` boots
@@ -148,7 +156,7 @@ Debian from NFS with this tree's OpenSBI. RTL simulation does not boot Linux.
 | --- | --- |
 | `frost_stress` | Boot-time stress of signals, process and memory operations, futexes, and atomics; prints `FROST_USERSPACE_STRESS_PASS` or `FROST_USERSPACE_STRESS_FAIL` |
 | `frost_stress --counters` | Runs a fixed workload in a child process and reports its cycles and instructions (counted through `perf_event_open` from the child's exec to its exit), the elapsed time, and IPC; replaces `perf stat` in this image |
-| `frost_sigprobe` | vDSO signal-return probe |
+| `frost_sigprobe [index]` | vDSO signal-return probe. With no index it runs every variant in order. An index selects one variant by number. |
 | `frost_isa_probe` | Queries the ISA extensions the kernel exposes through the live device tree, `/proc/cpuinfo`, `riscv_hwprobe`, `AT_HWCAP`, and `prctl`, checks that the two device tree ISA properties agree on Zfbfmin, Zvfbfmin and Zvfbfwma and their prerequisites, and runs the matching discovery and register-state verification matrix (`FROST_ISA_PROBE` / `FROST_ISA_PROBE_SUMMARY`) |
 | `frost_supm_probe` | Verifies Supm discovery (`riscv_hwprobe` and `/proc/cpuinfo`), enables user pointer masking through `prctl(PR_SET_TAGGED_ADDR_CTRL)` at PMLEN 7 and 16, exercises tagged loads, tagged stores, and syscall untagging, and verifies `SIGSEGV` faults on tagged loads and stores once tagging is disabled (`FROST_SUPM_PROBE` / `FROST_SUPM_PROBE_PASS`) |
 | `frost_nettest` | Driver loopback test; an optional interface argument selects the NIC. Prints `FROST_NET_LOOPBACK_PASS` or `FROST_NET_LOOPBACK_FAIL <reason>` and leaves the interface down with loopback disabled |
