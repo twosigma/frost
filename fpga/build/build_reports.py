@@ -31,6 +31,7 @@ finally:
 
 X3_NETLIST_CONFIG_NAME = "netlist_config.json"
 X3_NETLIST_SCHEMA = "x3_netlist_config_v8"
+X3_PLACE_LOG_NAME = "post_place_vivado.log"
 X3_BASE_CLOCK = 322265625
 GTY_RX_EQ_ENV = "FROST_GTY_RX_EQ"
 GTY_RX_EQ_DEFAULT = "LPM"
@@ -300,9 +301,9 @@ def require_gty_rx_eq(config: Mapping[str, Any], selected: str) -> str:
     return recorded
 
 
-def read_x3_netlist_config(main_work: Path) -> dict[str, Any]:
-    """Validate synthesis settings and fill optional defaults in memory only."""
-    config = json.loads((main_work / X3_NETLIST_CONFIG_NAME).read_text())
+def _parse_x3_netlist_config(raw: bytes) -> dict[str, Any]:
+    """Validate synthesis settings from JSON bytes and fill optional defaults."""
+    config = json.loads(raw.decode("utf-8"))
     if not isinstance(config, dict):
         raise ValueError(f"{X3_NETLIST_CONFIG_NAME} must be a JSON object")
     if config.get("schema") != X3_NETLIST_SCHEMA:
@@ -339,17 +340,17 @@ def read_x3_netlist_config(main_work: Path) -> dict[str, Any]:
     return config
 
 
-def is_reference_x3_netlist(main_work: Path) -> bool:
-    """Only a default X3 build, with the vector unit and no probes or counters.
+def read_x3_netlist_config(main_work: Path) -> dict[str, Any]:
+    """Validate synthesis settings and fill optional defaults in memory only."""
+    return _parse_x3_netlist_config((main_work / X3_NETLIST_CONFIG_NAME).read_bytes())
 
-    Its vector, floating-point, and GTY RX equalization settings must be
-    recorded and have their defaults.
-    """
+
+def _is_reference_x3_config(config: Mapping[str, Any]) -> bool:
+    """Return True when parsed X3 synthesis settings match the reference build."""
     try:
-        config = read_x3_netlist_config(main_work)
         require_fp_switches(config, FP_SWITCHES)
         require_gty_rx_eq(config, GTY_RX_EQ_DEFAULT)
-    except (OSError, ValueError):
+    except ValueError:
         return False
     return (
         config["cpu_base_clock_hz"] == X3_BASE_CLOCK
@@ -363,23 +364,76 @@ def is_reference_x3_netlist(main_work: Path) -> bool:
     )
 
 
-def report_identity(work: Path, board: str, stage: str) -> dict[str, str]:
-    """Tie the selected reports to the exact producing checkpoint and configuration."""
+def is_reference_x3_netlist(main_work: Path) -> bool:
+    """Only a default X3 build, with the vector unit and no probes or counters.
+
+    Its vector, floating-point, and GTY RX equalization settings must be
+    recorded and have their defaults.
+    """
+    try:
+        config = read_x3_netlist_config(main_work)
+    except (OSError, ValueError):
+        return False
+    return _is_reference_x3_config(config)
+
+
+def _normalize_report_text(raw: bytes) -> str:
+    """Decode verified report bytes with universal newline normalization."""
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _build_report_identity(
+    work: Path,
+    board: str,
+    stage: str,
+    *,
+    config_bytes: bytes | None = None,
+    util_bytes: bytes | None = None,
+    timing_bytes: bytes | None = None,
+    place_log_bytes: bytes | None = None,
+    include_place_log: bool | None = None,
+) -> dict[str, str]:
+    """Build the verified report receipt from bytes read once."""
     if stage not in STEP_REPORT_PREFIX.values():
         raise ValueError("Unknown report stage")
     record = {"board": board, "stage": stage}
+    cfg_raw = (
+        (work / X3_NETLIST_CONFIG_NAME).read_bytes()
+        if config_bytes is None
+        else config_bytes
+    )
     if board == "x3":
-        config = read_x3_netlist_config(work)
+        config = _parse_x3_netlist_config(cfg_raw)
         record["gty_rx_eq"] = config["gty_rx_eq"]
-    for name in (
-        X3_NETLIST_CONFIG_NAME,
-        f"{stage}.dcp",
-        f"{stage}_util.rpt",
-        f"{stage}_timing.rpt",
-    ):
-        with (work / name).open("rb") as handle:
-            record[name] = hashlib.file_digest(handle, "sha256").hexdigest()
+    record[X3_NETLIST_CONFIG_NAME] = hashlib.sha256(cfg_raw).hexdigest()
+    with (work / f"{stage}.dcp").open("rb") as handle:
+        record[f"{stage}.dcp"] = hashlib.file_digest(handle, "sha256").hexdigest()
+    util_raw = (
+        (work / f"{stage}_util.rpt").read_bytes() if util_bytes is None else util_bytes
+    )
+    timing_raw = (
+        (work / f"{stage}_timing.rpt").read_bytes()
+        if timing_bytes is None
+        else timing_bytes
+    )
+    record[f"{stage}_util.rpt"] = hashlib.sha256(util_raw).hexdigest()
+    record[f"{stage}_timing.rpt"] = hashlib.sha256(timing_raw).hexdigest()
+    if board == "x3" and stage == "post_place":
+        log_path = work / X3_PLACE_LOG_NAME
+        bind_log = (
+            log_path.is_file() if include_place_log is None else include_place_log
+        )
+        if bind_log:
+            log_raw = (
+                log_path.read_bytes() if place_log_bytes is None else place_log_bytes
+            )
+            record[X3_PLACE_LOG_NAME] = hashlib.sha256(log_raw).hexdigest()
     return record
+
+
+def report_identity(work: Path, board: str, stage: str) -> dict[str, str]:
+    """Tie the selected reports to the exact producing checkpoint and configuration."""
+    return _build_report_identity(work, board, stage)
 
 
 def record_reports(work: Path, board: str, stage: str) -> None:
@@ -389,9 +443,22 @@ def record_reports(work: Path, board: str, stage: str) -> None:
         (work / "completed_reports.json").write_text(json.dumps(data, indent=2) + "\n")
 
 
-def completed_report_stage(work: Path, board: str, requested: str | None) -> str | None:
-    """Ignore stray later files, stale records and non-reference configurations."""
-    if board != "x3" or not is_reference_x3_netlist(work):
+def completed_report_stage(
+    work: Path,
+    board: str,
+    requested: str | None,
+    *,
+    report_text: dict[str, str] | None = None,
+) -> str | None:
+    """Verify the completed reference stage and optionally snapshot its reports."""
+    if board != "x3":
+        return None
+    try:
+        config_bytes = (work / X3_NETLIST_CONFIG_NAME).read_bytes()
+        config = _parse_x3_netlist_config(config_bytes)
+    except (OSError, ValueError):
+        return None
+    if not _is_reference_x3_config(config):
         return None
     try:
         data = json.loads((work / "completed_reports.json").read_text())
@@ -399,9 +466,34 @@ def completed_report_stage(work: Path, board: str, requested: str | None) -> str
             stage := data.get("stage"), str
         ):
             return None
+        if stage not in STEP_REPORT_PREFIX.values():
+            return None
         if requested is not None and requested != stage:
             return None
-        if data == report_identity(work, board, stage):
+        util_bytes = (work / f"{stage}_util.rpt").read_bytes()
+        timing_bytes = (work / f"{stage}_timing.rpt").read_bytes()
+        has_place_log = (
+            board == "x3" and stage == "post_place" and X3_PLACE_LOG_NAME in data
+        )
+        place_log_bytes = (
+            (work / X3_PLACE_LOG_NAME).read_bytes() if has_place_log else None
+        )
+        expected = _build_report_identity(
+            work,
+            board,
+            stage,
+            config_bytes=config_bytes,
+            util_bytes=util_bytes,
+            timing_bytes=timing_bytes,
+            place_log_bytes=place_log_bytes,
+            include_place_log=has_place_log,
+        )
+        if data == expected:
+            if report_text is not None:
+                report_text["util"] = _normalize_report_text(util_bytes)
+                report_text["timing"] = _normalize_report_text(timing_bytes)
+                if place_log_bytes is not None:
+                    report_text["place_log"] = _normalize_report_text(place_log_bytes)
             return stage
     except (OSError, ValueError) as error:
         print(f"Warning: Selected reports could not be verified: {error}")
