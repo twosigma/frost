@@ -36,7 +36,7 @@ VCU118_VECTOR_VLENS = (128, 256, 512)
 VCU118_DEFAULT_VECTOR_VLEN = 256
 VCU118_SCALAR_CLOCK_FREQ = 200_000_000
 VCU118_VECTOR_CLOCK_FREQ = int(
-    Path(__file__).with_name("vcu118_vector_cpu_clock_hz.txt").read_text()
+    Path(__file__).resolve().with_name("vcu118_vector_cpu_clock_hz.txt").read_text()
 )
 # Register stages on the cluster-memory links. The SLR1 cluster-memory floorplan
 # needs one register on each side of the SLR boundary.
