@@ -40,6 +40,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/perf_event.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -121,6 +122,9 @@ static long futex(volatile uint32_t *addr, int op, uint32_t val)
 #define PEER_WAIT_SLICE_NS (50L * 1000L * 1000L)
 #ifndef PEER_WAIT_TIMEOUT_S
 #define PEER_WAIT_TIMEOUT_S 30
+#endif
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
 #endif
 
 static long futex_wait_timeout(volatile uint32_t *addr, uint32_t val, const struct timespec *ts)
@@ -269,6 +273,31 @@ static void cleanup_peer(struct shared *sh, pid_t peer, int peer_reaped)
     }
 }
 
+static int readable(int fd)
+{
+    struct pollfd p = {fd, POLLIN, 0};
+    return poll(&p, 1, PEER_WAIT_TIMEOUT_S * 1000) == 1 && (p.revents & POLLIN);
+}
+
+static int wait_child(pid_t pid, int *st)
+{
+    int fd = (int) syscall(SYS_pidfd_open, pid, 0);
+    if (fd < 0) {
+        int done = 0;
+        const char *why;
+        if (wait_peer_exit(pid, &done, st, &why))
+            return 1;
+        cleanup_peer(NULL, pid, done);
+        return 0;
+    }
+    (void) readable(fd);
+    close(fd);
+    pid_t r = waitpid(pid, st, WNOHANG);
+    if (!r)
+        cleanup_peer(NULL, pid, 0);
+    return r == pid;
+}
+
 static struct shared *map_shared(int create)
 {
     int flags = create ? (O_RDWR | O_CREAT | O_TRUNC) : O_RDWR;
@@ -393,7 +422,7 @@ static int cow_phase(void)
             _exit(1 + (int) (hash % 63u));
         }
         int st = 0;
-        if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st)) {
+        if (!wait_child(pid, &st) || !WIFEXITED(st)) {
             free(buf);
             return 0;
         }
@@ -535,7 +564,7 @@ static int child_counter_deltas(uint64_t *cycles, uint64_t *instret, uint64_t *t
         char byte = 0;
         close(ready[0]);
         close(go[1]);
-        if (write(ready[1], &byte, 1) != 1 || read(go[0], &byte, 1) != 1)
+        if (write(ready[1], &byte, 1) != 1 || !readable(go[0]) || read(go[0], &byte, 1) != 1)
             _exit(126);
         close(ready[1]);
         close(go[0]);
@@ -555,17 +584,17 @@ static int child_counter_deltas(uint64_t *cycles, uint64_t *instret, uint64_t *t
     close(ready[1]);
     close(go[0]);
     int fd_cycles = -1, fd_instr = -1;
-    if (read(ready[0], &byte, 1) == 1) {
+    if (readable(ready[0]) && read(ready[0], &byte, 1) == 1) {
         fd_cycles = perf_open_child(PERF_COUNT_HW_CPU_CYCLES, pid);
         fd_instr = perf_open_child(PERF_COUNT_HW_INSTRUCTIONS, pid);
     }
     uint64_t t0 = read_time64();
     /* Release the child whether or not the events opened: it must not be left
      * blocked on the pipe. A closed write end ends its read with 0. */
-    int released = write(go[1], &byte, 1) == 1;
+    int released = signal(SIGPIPE, SIG_IGN) != SIG_ERR && write(go[1], &byte, 1) == 1;
     close(go[1]);
     int status = 0;
-    int reaped = waitpid(pid, &status, 0) == pid;
+    int reaped = wait_child(pid, &status);
     if (reaped) {
 #ifdef __riscv
         /* Unambiguous RV64I marker carrying waitpid status for the observer. */
@@ -638,11 +667,17 @@ int main(int argc, char **argv)
     fflush(stdout);
 
     /* ---- Phase 1: timer storm + signal delivery ---- */
+    sigset_t m;
+    sigemptyset(&m);
+    sigaddset(&m, SIGALRM);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = alarm_handler;
     if (sigaction(SIGALRM, &sa, NULL) != 0)
         return fail("sigaction");
+    if (sigprocmask(SIG_UNBLOCK, &m, NULL))
+        return fail("sigprocmask");
+    g_ticks = 0;
     struct itimerval itv = {{0, 5000}, {0, 5000}}; /* 5 ms period */
     if (setitimer(ITIMER_REAL, &itv, NULL) != 0)
         return fail("setitimer");
@@ -671,7 +706,7 @@ int main(int argc, char **argv)
         if (pid < 0)
             return fail("fork");
         int st = 0;
-        if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+        if (!wait_child(pid, &st) || !WIFEXITED(st))
             return fail("waitpid");
         if (WEXITSTATUS(st) != i % 64)
             return fail("child-status");

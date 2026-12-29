@@ -7588,3 +7588,114 @@ def test_frost_isa_probe_rejects_unknown_stack_mode(tmp_path: Path) -> None:
         assert res.returncode == 0, res.stdout + res.stderr
         assert res.stdout.strip() == good
         assert res.stderr == ""
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_frost_stress_unblocks_inherited_sigalrm(tmp_path: Path, pending: bool) -> None:
+    """Inherited blocked SIGALRM must not cause Phase 1 timer-ticks failure."""
+    shm_path = tmp_path / "stress_sigalrm.shm"
+    binary = _compile_host_frost_stress(
+        tmp_path, shm_path=shm_path, name="stress_sigalrm"
+    )
+    launcher = (
+        "import os, signal, sys\n"
+        "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})\n"
+        f"if {pending}: os.kill(os.getpid(), signal.SIGALRM)\n"
+        "os.execv(sys.argv[1], sys.argv[1:])\n"
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", launcher, str(binary)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "FROST_USERSPACE_STRESS_PASS" in res.stdout
+    assert not shm_path.exists()
+
+
+def test_frost_stress_bounds_cow_exec_and_counter_child_waits(tmp_path: Path) -> None:
+    """Stopped CoW/exec/counter children and early counter-child death fail cleanly."""
+
+    def stop_cow_child(src: str) -> str:
+        target = (
+            "        if (pid == 0) {\n            for (int i = 0; i < COW_BYTES; i++)"
+        )
+        assert target in src
+        return src.replace(
+            target,
+            "        if (pid == 0) {\n            raise(SIGSTOP);\n"
+            "            for (int i = 0; i < COW_BYTES; i++)",
+            1,
+        )
+
+    cow_bin = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=tmp_path / "cow_stop.shm",
+        mutate=stop_cow_child,
+        name="stress_cow_stop",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+    res_cow = subprocess.run([str(cow_bin)], capture_output=True, text=True, timeout=6)
+    assert res_cow.returncode == 1, res_cow.stdout + res_cow.stderr
+    assert "verdict=FAIL(cow)" in res_cow.stdout
+
+    def stop_exec_child(src: str) -> str:
+        target = "    unsigned n = (unsigned) atoi(arg);"
+        assert target in src
+        return src.replace(target, "    raise(SIGSTOP);\n" + target, 1)
+
+    exec_bin = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=tmp_path / "exec_stop.shm",
+        mutate=stop_exec_child,
+        name="stress_exec_stop",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+    res_exec = subprocess.run(
+        [str(exec_bin)], capture_output=True, text=True, timeout=6
+    )
+    assert res_exec.returncode == 1, res_exec.stdout + res_exec.stderr
+    assert "verdict=FAIL(waitpid)" in res_exec.stdout
+
+    def counter_child_dies_before_release(src: str) -> str:
+        child_target = "        if (write(ready[1], &byte, 1) != 1 || !readable(go[0])"
+        assert child_target in src
+        # Close the only other reader before the parent sees ready.
+        return src.replace(
+            child_target,
+            "        close(go[0]);\n"
+            "        if (write(ready[1], &byte, 1) == 1) _exit(125);\n" + child_target,
+            1,
+        )
+
+    pipe_bin = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=tmp_path / "counter_pipe.shm",
+        mutate=counter_child_dies_before_release,
+        name="stress_counter_pipe",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+    res_pipe = subprocess.run(
+        [str(pipe_bin), "--counters"], capture_output=True, text=True, timeout=6
+    )
+    assert res_pipe.returncode == 1, res_pipe.stdout + res_pipe.stderr
+    assert "verdict=FAIL" in res_pipe.stdout
+
+    def counter_child_stops_before_ready(src: str) -> str:
+        target = "        if (write(ready[1], &byte, 1) != 1 || !readable(go[0])"
+        assert target in src
+        return src.replace(target, "        raise(SIGSTOP);\n" + target, 1)
+
+    cstop_bin = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=tmp_path / "counter_stop.shm",
+        mutate=counter_child_stops_before_ready,
+        name="stress_counter_stop",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+    res_cstop = subprocess.run(
+        [str(cstop_bin), "--counters"], capture_output=True, text=True, timeout=6
+    )
+    assert res_cstop.returncode == 1, res_cstop.stdout + res_cstop.stderr
+    assert "verdict=FAIL" in res_cstop.stdout
