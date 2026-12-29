@@ -3222,7 +3222,8 @@ width and version in `dtmcs` each time. A successful read returns the
 full seven-bit address alongside its data. The test also checks all
 41 bits after hard reset with and without an outstanding transaction.
 A soft status clear preserves both a pending read and its result.
-The test also captures busy while shifting in a write, then resets the TAP.
+The test also captures busy while shifting in a write. It checks that
+an idle edge with DTMCS selected preserves busy before resetting the TAP.
 Sticky busy clears, the pending read returns its data and the write never
 reaches the module. On every DMI update the driver checks that a new
 request and a busy transport cannot coincide after a normal capture.

@@ -478,8 +478,9 @@ async def test_tap_reset_clears_busy_without_abandoning_read(dut: Any) -> None:
     # Capture sees busy. Even a write shifted into this scan must be ignored.
     status, _ = await jtag.dmi(OP_WRITE, 0x04, 0xBAD0_1234)
     assert status == STATUS_BUSY
-    assert _dmistat(await jtag.dtmcs()) == STATUS_BUSY
+    # An idle edge with DTMCS selected must preserve sticky busy.
     await jtag.edge(dtmcs=True)
+    assert _dmistat(await jtag.dtmcs()) == STATUS_BUSY
     await jtag.edge(tlr=True)
     assert _dmistat(await jtag.dtmcs()) == STATUS_OK
     assert int(dut.busy.value), "TAP reset abandoned the pending read"
