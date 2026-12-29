@@ -183,11 +183,16 @@ def test_coherent_cache_geometry(address: int, line: int) -> None:
 @pytest.mark.parametrize(
     "address,line,ways,ultra", [(32, 64, 4, 1), (56, 32, 4, 0), (32, 32, 1, 1)]
 )
-def test_home_array_geometry(address: int, line: int, ways: int, ultra: int) -> None:
+def test_home_array_geometry(
+    address: int, line: int, ways: int, ultra: int, tmp_path: Path
+) -> None:
     """Independent array ports elaborate both RAM forms and packed tag groups."""
     runner = YosysRunner(memory_images=False)
     cache = runner.root_dir / "hw/rtl/lib/cache"
     sources = runner.parse_filelist(cache / "coherence_home.f")
+    # coherence_home.f parses tdp_bram_dc_byte_en.sv, whose unused default
+    # initialization opens sw.mem relative to the working directory.
+    (tmp_path / "sw.mem").write_text("")
     top = "coherence_home_array"
     script = f"read_verilog -sv -DSYNTHESIS -I{cache} " + " ".join(sources)
     script += f"; chparam -set ADDR_WIDTH {address} -set LINE_BYTES {line} "
@@ -199,7 +204,7 @@ def test_home_array_geometry(address: int, line: int, ways: int, ultra: int) -> 
         capture_output=True,
         text=True,
         timeout=180,
-        cwd=runner.test_dir,
+        cwd=tmp_path,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
