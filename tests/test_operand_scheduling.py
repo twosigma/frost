@@ -711,33 +711,31 @@ def test_core_scheduling(tmp_path: Path, vlen: int) -> None:
 
 @pytest.mark.parametrize("vlen", [128, 256, 512])
 def test_vector_register_scheduling(tmp_path: Path, vlen: int) -> None:
-    """Protect storage ports and reader/writer selection under equal byte enables."""
+    """Protect storage ports and writer selection under equal byte enables."""
     opts = f"-GWIDTH={vlen} -GNR=5 -GNW=2"
     net = _elaborate(
         tmp_path, "vec_vrf", opts, [CPU / "vector/vec_vrf.sv"], keep_ram=True
     )
     m = _Model(net, {}, [])
-    m.mark("i_wdata copy_q read_copy", private=True)
-    # Collect memories so we can check every physical port before it
-    # becomes a register enable or a mux. Storage data is arbitrary,
-    # including the initial contents of every independent copy.
+    m.mark("i_wdata read_copy", private=True)
+    # Each writer has one memory with all five read ports. Collect
+    # memories before mapping so every address and enable is visible.
+    # Allow every read result to vary, even on equal-address reads.
     pins = "RD_ADDR RD_ARST RD_CLK RD_EN RD_SRST WR_ADDR WR_CLK WR_EN"
-    for reader in range(5):
-        if reader:
-            m.mark(f"gen_alias[{reader}].same_q")
-        for writer in range(2):
-            name = f"gen_w[{writer}].gen_r[{reader}].mem"
-            bank = net["cells"][name]
-            assert bank["type"] == "$mem_v2"
-            m.observe_ports(bank, pins)
-            ports = bank["connections"]
-            word = m.nets["i_wdata"]["bits"][writer * vlen : (writer + 1) * vlen]
-            assert len(set(word)) == vlen and set(word) <= set(ports["WR_DATA"])
-            assert len(ports["RD_DATA"]) == vlen
-            for bit in ports["RD_DATA"]:
-                assert isinstance(bit, int)
-                m.inputs.add(bit)
-                m.secrets[bit] = name
+    for writer in range(2):
+        name = f"gen_w[{writer}].mem"
+        bank = net["cells"][name]
+        assert bank["type"] == "$mem_v2"
+        assert int(bank["parameters"]["RD_PORTS"], 2) == 5
+        m.observe_ports(bank, pins)
+        ports = bank["connections"]
+        word = m.nets["i_wdata"]["bits"][writer * vlen : (writer + 1) * vlen]
+        assert len(set(word)) == vlen and set(word) <= set(ports["WR_DATA"])
+        assert len(ports["RD_DATA"]) == 5 * vlen
+        for bit in ports["RD_DATA"]:
+            assert isinstance(bit, int)
+            m.inputs.add(bit)
+            m.secrets[bit] = name
     # A last-writer table carries control, including its write data.
     # The normal driver walk through these cells includes all writes.
     m.mark("gen_lvt.wsel")
@@ -749,4 +747,4 @@ def test_vector_register_scheduling(tmp_path: Path, vlen: int) -> None:
         for reader in range(5):
             m.mark(f"{row}gen_r[{reader}].sel_q")
     m.check()
-    m.require_path("copy_q", "o_rdata")
+    m.require_path("read_copy", "o_rdata")
