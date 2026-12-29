@@ -37,6 +37,8 @@ module zvkt_exec_formal #(
   (* anyseq *) logic [1:0][63:0] scalar;
   (* anyseq *) logic [1:0][3:0][VLEN-1:0] data;
   logic [1:0] idle, we;
+  logic [1:0][3:0][4:0] raddr;
+  logic [1:0][4:0] waddr;
   (* anyseq *) logic pair_grant, pair_yield;
   (* anyseq *) logic [31:0] rw_mask, wr_mask;
   (* anyseq *) logic fp_prepare;
@@ -339,10 +341,10 @@ module zvkt_exec_formal #(
           .o_rd_slot_next(slot_next[c]),
           .o_idle(idle[c]),
           .o_sat(),
-          .o_raddr(),
+          .o_raddr(raddr[c]),
           .i_rdata(operand_data[c]),
           .o_we(we[c]),
-          .o_waddr(),
+          .o_waddr(waddr[c]),
           .o_wdata(),
           .o_wbe()
       );
@@ -362,10 +364,10 @@ module zvkt_exec_formal #(
           .o_stream_ready(),
           .o_final_read(),
           .o_idle(idle[c]),
-          .o_raddr(),
+          .o_raddr(raddr[c]),
           .i_rdata(operand_data[c]),
           .o_we(we[c]),
-          .o_waddr(),
+          .o_waddr(waddr[c]),
           .o_wdata(),
           .o_wbe()
       );
@@ -400,17 +402,17 @@ module zvkt_exec_formal #(
           .o_idle(idle[c]),
           .o_flags_valid(),
           .o_flags(),
-          .o_raddr(),
+          .o_raddr(raddr[c]),
           .i_rdata(operand_data[c]),
           .o_we(we[c]),
-          .o_waddr(),
+          .o_waddr(waddr[c]),
           .o_wdata(),
           .o_wbe()
       );
     end
   end
   // Proved control-state relations expose the induction argument. Data
-  // results, register addresses and byte masks are not latency observations.
+  // results and byte masks are outside the general address contract.
   // Preserve the layout of long hierarchical assertion expressions.
   // verilog_format: off
   if (KIND == 0) begin : gen_relation_0
@@ -419,6 +421,9 @@ module zvkt_exec_formal #(
     wire [5:0] busy = {gen_copy[0].gen_int.dut.fx_valid_q,
         gen_copy[0].gen_int.dut.fx_pipe_q[4:0]};
     wire [1:0][5:0] last;
+    localparam int LaneBits = $clog2(VLEN / 64);
+    // The low bits of each write tag hold the lane, then vd.
+    wire [6:0] live_tag = gen_copy[0].gen_int.dut.gm_valid_q | {4'b0, busy[4:2]};
     for (genvar c = 0; c < 2; c++) begin : gen_packed
       assign last[c] = {gen_copy[c].gen_int.dut.fx_last_q,
           gen_copy[c].gen_int.dut.fx_last_pipe_q[2:0],
@@ -426,6 +431,10 @@ module zvkt_exec_formal #(
     end
     always_comb begin
       if (started && !rst) begin
+        // An accepted instruction initializes all four read selectors.
+        // The last product can still be writing after that handoff.
+        if (issued) assert (raddr[0] == raddr[1]);
+        if (we[0]) assert (waddr[0] == waddr[1]);
         assert (slot_next[0] == slot_next[1]);
         assert (final_read[0] == final_read[1]);
         assert (stream_ready[0] == stream_ready[1]);
@@ -459,6 +468,18 @@ module zvkt_exec_formal #(
           assert (gen_copy[0].gen_int.dut.rd_beat_q == gen_copy[1].gen_int.dut.rd_beat_q);
           assert (gen_copy[0].gen_int.dut.rd_last_q == gen_copy[1].gen_int.dut.rd_last_q);
         end
+        // The packed pipe borrows the first three product tags. Track
+        // the destination through both paths while each stage is live.
+        if (busy[0] || gen_copy[0].gen_int.dut.gm_read_q[0])
+          assert (gen_copy[0].gen_int.dut.r1_q.vd == gen_copy[1].gen_int.dut.r1_q.vd);
+        if (busy[1] || gen_copy[0].gen_int.dut.gm_read_q[1])
+          assert (gen_copy[0].gen_int.dut.ex_q.vd == gen_copy[1].gen_int.dut.ex_q.vd);
+        for (int k = 0; k < $bits(live_tag); k++)
+          if (live_tag[k])
+            assert (gen_copy[0].gen_int.dut.gm_tag_q[k][LaneBits+:5] ==
+                    gen_copy[1].gen_int.dut.gm_tag_q[k][LaneBits+:5]);
+        if (busy[5])
+          assert (gen_copy[0].gen_int.dut.fx_vd_q == gen_copy[1].gen_int.dut.fx_vd_q);
         // Carry consumes v0 as data. Only position controls its byte enables.
         if (carry_data) begin
           if (busy[0]) begin
@@ -568,6 +589,8 @@ module zvkt_exec_formal #(
             assert (gen_copy[0].gen_int.dut.sl_g_q == gen_copy[1].gen_int.dut.sl_g_q);
             assert (gen_copy[0].gen_int.dut.sl_reg_off_q == gen_copy[1].gen_int.dut.sl_reg_off_q);
             assert (gen_copy[0].gen_int.dut.sl_byte_off_q == gen_copy[1].gen_int.dut.sl_byte_off_q);
+            assert (gen_copy[0].gen_int.dut.sl_byte_zero_q ==
+                    gen_copy[1].gen_int.dut.sl_byte_zero_q);
             assert (gen_copy[0].gen_int.dut.sl_vstart_blo_q ==
                     gen_copy[1].gen_int.dut.sl_vstart_blo_q);
             assert (gen_copy[0].gen_int.dut.sl_vlm1_bhi_q ==
@@ -588,6 +611,8 @@ module zvkt_exec_formal #(
               assert (gen_copy[0].gen_int.dut.mask0_q == gen_copy[1].gen_int.dut.mask0_q);
           end
           if (gen_copy[0].gen_int.dut.state == 5'd23) begin
+            assert (gen_copy[0].gen_int.dut.ga_sc_q == !gather_vector);
+            assert (gen_copy[0].gen_int.dut.ga_bw_q == gen_copy[1].gen_int.dut.ga_bw_q);
             assert (gen_copy[0].gen_int.dut.ga_sc_q == gen_copy[1].gen_int.dut.ga_sc_q);
             assert (gen_copy[0].gen_int.dut.ga_single_q == gen_copy[1].gen_int.dut.ga_single_q);
             assert (gen_copy[0].gen_int.dut.ga_iss_q == gen_copy[1].gen_int.dut.ga_iss_q);
@@ -814,7 +839,7 @@ module zvkt_exec_formal #(
           assert (gen_copy[0].gen_crypto.dut.split_delay_addr_q ==
                   gen_copy[1].gen_crypto.dut.split_delay_addr_q);
         if (we[0]) begin
-          assert (gen_copy[0].gen_crypto.dut.o_waddr == gen_copy[1].gen_crypto.dut.o_waddr);
+          assert (waddr[0] == waddr[1]);
           assert (gen_copy[0].gen_crypto.dut.o_wbe == gen_copy[1].gen_crypto.dut.o_wbe);
         end
         assert (gen_copy[0].gen_crypto.dut.aes_mid_valid_q ==
@@ -879,7 +904,7 @@ module zvkt_exec_formal #(
                   gen_copy[1].gen_crypto.dut.vl_m1_lo_q);
           assert (gen_copy[0].gen_crypto.dut.first_q == gen_copy[1].gen_crypto.dut.first_q);
           assert (gen_copy[0].gen_crypto.dut.pause_q == gen_copy[1].gen_crypto.dut.pause_q);
-          assert (gen_copy[0].gen_crypto.dut.raddr_q == gen_copy[1].gen_crypto.dut.raddr_q);
+          assert (raddr[0] == raddr[1]);
           if (legal_q) assert (gen_copy[0].gen_crypto.dut.insn_q == running_insn);
         end
         // Before the first response the saved masks may be unrelated.
@@ -941,6 +966,8 @@ module zvkt_exec_formal #(
   if (KIND == 2) begin : gen_relation_2
     always_ff @(posedge i_clk) begin
       if (started && !rst) begin
+        if (issued) assert (raddr[0] == raddr[1]);
+        if (we[0]) assert (waddr[0] == waddr[1]);
         assert (gen_copy[0].gen_fp_slide.dut.o_wr_mask == gen_copy[1].gen_fp_slide.dut.o_wr_mask);
         assert (gen_copy[0].gen_fp_slide.dut.o_rw_mask == gen_copy[1].gen_fp_slide.dut.o_rw_mask);
         assert (gen_copy[0].gen_fp_slide.dut.state == gen_copy[1].gen_fp_slide.dut.state);
@@ -1141,8 +1168,23 @@ module zvkt_exec_formal #(
                 && !gen_copy[c].gen_fp_slide.dut.broadcast_q
             );
           end
+          // A slide never forwards beats or rolls into the next register.
+          // An idle context's forwardable bit can be stale.
+          if (gen_copy[c].gen_fp_slide.dut.state != 0)
+            assert (!gen_copy[c].gen_fp_slide.dut.forwardable_q[
+                    gen_copy[c].gen_fp_slide.dut.context_q]);
+          assert (gen_copy[c].gen_fp_slide.dut.pre_q ==
+                  (gen_copy[c].gen_fp_slide.dut.state == 1));
+          assert (!gen_copy[c].gen_fp_slide.dut.roll_q);
+          assert (!gen_copy[c].gen_fp_slide.dut.roll_retry_q);
+          assert (!gen_copy[c].gen_fp_slide.dut.bf_roll_q);
+          assert (!gen_copy[c].gen_fp_slide.dut.request_next);
+          assert (!gen_copy[c].gen_fp_slide.dut.prefetch_candidate);
           // Registered decode is valid after PRE.
           if (gen_copy[c].gen_fp_slide.dut.state >= 2) begin
+            assert (gen_copy[c].gen_fp_slide.dut.aw == gen_copy[c].gen_fp_slide.dut.aw_d);
+            assert (gen_copy[c].gen_fp_slide.dut.bw == gen_copy[c].gen_fp_slide.dut.bw_d);
+            assert (gen_copy[c].gen_fp_slide.dut.dw == gen_copy[c].gen_fp_slide.dut.dw_d);
             assert (
                 gen_copy[c].gen_fp_slide.dut.slide_op
                 && !gen_copy[c].gen_fp_slide.dut.scalar_move

@@ -25,7 +25,7 @@ their own operand-independent latency requirement and are included here.
 | `zkt_scalar` | Both ALU shift-hint settings and their production adapter parameters, including ALU2's two-entry buffer (`DEPTH=2`) and precomputed flush-age input; scalar multiply with production `VECTOR=1`, direct/buffered output and short/full-width MULW. Compares FU busy, FU completion valid/tag, CDB completion valid/tag, adapter pending, and adapter full. Full/partial flushes, tags, write hints, age hints and grants vary freely but equally. The ALU operation code is unrestricted, also covering Zicond and the other implemented ALU operations. |
 | `zkt_products` | Actual 64-bit signed-correction multiplier, 32-bit word multiplier and carry-less multiplier, the last with one stage and, in the `*_cl2` tasks, with two. Compares result-valid and completion preview between copies and against the exact pipeline delay, including resets and consecutive launches. |
 | `zvkt_lane` | All 32 integer lane operation selectors and SEW 8/16/32/64. Compares valid and proves the three-cycle pipeline delay with independent operands and merge-mask bits. |
-| `zvkt_exec` | Production integer, crypto and floating-point slide-one executors, at VLEN 128/256/512. Compares idle/completion and the register-file write strobe; result values, register addresses and byte masks are outside this latency contract. Uses the registered VRF-read setting used by `vec_engine`. The FP slide tasks issue an instruction only while the executor is ready, as `vec_engine` does. The proof tracks a single slide context in each copy and excludes the lane-result and broadcast states. It checks entry, selection and return strobes on both full lanes and, at VLEN 256 and 512, both reduced lanes. It proves that every FP lane, the beat FIFO and the separate sum unit stay empty from reset. No sum can reserve a write or return flags, and the ordered adder remains idle. Slide covers use idle stand-ins for the lanes and adder (`zvkt_fp_idle_units.sv`). The slide proofs use the real units. |
+| `zvkt_exec` | Production integer, crypto and floating-point slide-one executors, at VLEN 128/256/512. Compares idle/completion, the register-file write strobe, all four read rows after the first accepted instruction and the destination on enabled writes. Result data are free. The crypto check also compares active byte enables. Uses the registered VRF-read setting used by `vec_engine`. The FP slide tasks issue an instruction only while the executor is ready, as `vec_engine` does. The proof tracks a single slide context in each copy and excludes the lane-result and broadcast states. It checks entry, selection and return strobes on both full lanes and, at VLEN 256 and 512, both reduced lanes. It proves that every FP lane, the beat FIFO and the separate sum unit stay empty from reset. No sum can reserve a write or return flags, and the ordered adder remains idle. Slide covers use idle stand-ins for the lanes and adder (`zvkt_fp_idle_units.sv`). The slide proofs use the real units. |
 | `zvkt_group` | Production group sequencer, dependency masks and integer lanes, at VLEN 128/256/512. Compares idle, group-ready, pending destination register masks, VRF write strobes and unsupported indication, including overlapping group instructions. Also checks compare ownership, the mask write port and the merge of an arbitrary bit. Registered VRF read responses are cut to independent unconstrained values, overapproximating all stored data. Auxiliary execution units are quiescent; their active contracts are checked separately. The proofs also keep the idle FP executor's contexts, beats and lane entries empty, so the cover tasks replace the FP lanes and the ordered-sum adder with the same idle stand-ins. |
 | `zvkt_vtox` | Off-head VMV.X.S at VLEN 128/256/512: oldest-tag selection, older-ROB/backend hazards, the production port-4 arbiter, data capture and CDB grant. Compares state, acceptance, port-4 request/grant, read enable, active read address, completion valid/tag, grant completion and local idle. Independent port-4 data can change every cycle. |
 
@@ -55,13 +55,27 @@ read, a legal successor on a finishing write and a product read resuming
 after a paired grant. A replacement clears eligibility for the isolated
 instruction covers so an older write cannot satisfy a successor's witness.
 
+On acceptance each executor initializes its four read selectors.
+`zvkt_exec` compares their outputs on every subsequent clock until reset,
+including any later idle clocks. A write destination is compared only
+while the write strobe is high. In the integer executor an older multiply
+can write after its successor changes the decoded destination. The proof
+therefore tracks the destination through both read stages and every live
+product tag. Carry and extension share the first three tag stages before
+their shorter return path. The relation also preserves the saved slide
+offset's zero test and the gather index width. Vector gather indices and
+variable slide distances remain public.
+
 The slide proof uses registered hazards, predecoded overlap and external
 read selection. FP rolling and dot pairing are enabled at VLEN 256 and
 512. The selection, preparation request and dependency masks are shared
 symbolic inputs. Slides issue singly with pairing and overlap inactive.
 The copies must also agree on the outstanding read/write and destination
 masks. A slide cannot request a paired read port or leave a paired read
-outstanding.
+outstanding. The address check relates all three registered element
+widths to their decodes. It proves that a slide cannot obtain reads
+through rolling or prefetch and that its active context cannot forward
+a beat. Unallocated contexts can hold stale state.
 
 The group proof keeps four induction frames. It checks that the idle
 auxiliary pipelines cannot produce a write, including after an arbitrary
@@ -452,9 +466,11 @@ memory peers in the vector model. The paired proofs above justify the
 stated handshake equalities for their instruction subsets. Dispatch
 controls are inputs. The two netlists stop at the wrapper boundaries,
 so their composition through the rest of the core, including the wiring
-between commit and vector issue, is exercised in simulation. Other controls,
-including integer and slide register addresses, are premises wherever they
-cross these boundaries. Byte enables and result data are outside the general
+between commit and vector issue, is exercised in simulation. Register
+selectors from the auxiliary units are inputs to the arbitration check.
+The executor proofs justify equal selectors for the cases above. They
+exclude uninitialized rows before the first acceptance and disabled
+write destinations. Byte enables and result data are outside the general
 timing contract.
 
 There is no unbounded proof here of the whole path from fetch to retirement.

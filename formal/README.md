@@ -69,7 +69,9 @@ At VLEN 128, 256 and 512, `zvkt_exec` compares the integer executor's
 port reservations, read pauses and stream readiness. Separate covers
 reach a last-read replacement, a finishing write with a successor, and
 resumption after a paired FP grant. The FP slide tasks check dependency
-masks and the absence of paired requests. Crypto covers exercise dependent
+masks and the absence of paired requests. All three executors compare
+four read selectors from the first accepted instruction onward, and
+the destination on each enabled write. Crypto covers exercise dependent
 stream handoffs including the early AES tap, distance-four forwarding
 and the split SHA-512 write tap at VLEN 128.
 
