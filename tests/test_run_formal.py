@@ -5492,8 +5492,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "btb_invalidate_hold.sby",
         "BTB invalidate holds for four cycles in decoupled if_stage, clears both valid "
-        "banks of fetch_btb_2w, drops updates arriving during the hold, and requests "
-        "the backing BTB's clear",
+        "banks of fetch_btb_2w, drops updates during the hold, installs eligible "
+        "training on release and requests the backing BTB's clear",
         tasks=("prove", "cover"),
     ),
     FormalTarget(

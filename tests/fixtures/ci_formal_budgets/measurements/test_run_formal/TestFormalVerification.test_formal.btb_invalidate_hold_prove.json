@@ -19,6 +19,11 @@
       {
         "seconds": 1.818,
         "source": "local-complete-fetch-windows-composed"
+      },
+      {
+        "seconds": 6.761,
+        "source": "local-response-contracts",
+        "memory_peak_bytes": 347181056
       }
     ]
   }
