@@ -542,3 +542,35 @@ int main(void) {
     exe = tmp_path / "nic_abi"
     subprocess.run(["gcc", "-O2", "-I", SW / "lib/include", drv, "-o", exe], check=True)
     subprocess.run([exe], check=True, timeout=5)
+
+
+def test_freestanding_limits_header(tmp_path: Path) -> None:
+    """Include paths must resolve <limits.h> to the toolchain header."""
+    src = tmp_path / "limits_check.c"
+    src.write_text(
+        """#include <limits.h>
+_Static_assert(CHAR_BIT == 8, "CHAR_BIT");
+_Static_assert(SCHAR_MIN < 0 && UCHAR_MAX == 255, "char");
+_Static_assert(SHRT_MIN < 0 && USHRT_MAX == 65535, "short");
+_Static_assert(INT_MAX == 2147483647 && UINT_MAX == 4294967295U, "int");
+_Static_assert(LONG_MAX == 9223372036854775807L, "long");
+_Static_assert(LLONG_MAX == 9223372036854775807LL, "llong");
+_Static_assert(ULLONG_MAX == 18446744073709551615ULL, "ullong");
+"""
+    )
+    subprocess.run(
+        [
+            CC,
+            "-march=rv64imafdc",
+            "-mabi=lp64d",
+            "-ffreestanding",
+            "-nostdlib",
+            "-I",
+            SW / "lib/include",
+            "-c",
+            src,
+            "-o",
+            tmp_path / "limits_check.o",
+        ],
+        check=True,
+    )
