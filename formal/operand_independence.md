@@ -263,6 +263,36 @@ beat asserts the write strobe, even when the byte enables are all
 zero. The two-copy timing check varies the mask as well as the data
 on this path. The instruction holds the executor until its final write.
 
+## Checking the inventory
+
+The [form inventory](../verif/cocotb_tests/integration/operand_forms.py)
+is independent of the program's assembly loops. It requires 72 Zkt
+forms, both Zicond instructions, 169 Zvkt forms and 16 additional vector
+crypto forms. Different element widths of the same mnemonic count once.
+The [input checks](../tests/test_operand_forms.py) use the assembled
+instruction words and check their offsets against the binary.
+
+For the scalar shims and the three auxiliary vector executors, the input
+checks read the safety task's Slang command and turn the elaborated
+assumptions into assertions. On one issue clock after reset, they ask
+whether those assertions hold with these inputs.
+
+* For each ALU configuration the entire issue packet is free. For each
+  multiply configuration only the operation field is fixed, in turn,
+  to the eight products including CLMULR. C.MUL uses MUL.
+* For integer, crypto and FP slide executors at all three default widths,
+  fix the opcode, function and any subopcode or required mask bit.
+  Leave register numbers and other operand bits free. The FP slide
+  check requires idle. The other two leave idle free, so the check
+  includes stream replacement.
+
+The checks require at least one rejected assignment for DIVU on each
+multiply task and for the all-zero word on each vector executor task.
+These checks catch a missing selector in the formal assumptions. They
+do not establish reachability from reset. The group
+and off-head move proofs have no comparable opcode filter in their
+assumptions. Their dispatch is checked in simulation.
+
 ## Proof and cover matrix
 
 CI selects 24 safety proofs and 24 separate reachability tasks. Each
@@ -542,6 +572,15 @@ MMIO success store. The test requires the complete sequence
 of retired PCs before WFI, different multiply results and different
 enabled vector write bytes.
 
+Only the first integer issue port carries a PC. The test records the
+last integer or multiply issue for each ROB tag, then checks the port
+class and operation against the retiring PC and the disassembled form.
+This includes the operation after compressed expansion. The vector
+comparison counts the instruction words observed at each queue pop
+and at off-head move acceptance, preserving multiplicity. Each schedule's
+reference trace must match the inventory. The other inputs must reproduce
+that trace cycle for cycle.
+
 The four input words run once with periodic backpressure and delayed reads
 and once with always-ready request channels and short reads. Within each
 schedule the cycle counts and sampled records must match. Each record
@@ -568,5 +607,6 @@ Run the formal targets and integration checks through the pinned image.
 ./scripts/frost.py formal --target zvkt_group
 ./scripts/frost.py formal --target zvkt_vtox
 ./scripts/frost.py run python3 -m pytest -q tests/test_operand_scheduling.py
+./scripts/frost.py run python3 -m pytest -q tests/test_operand_forms.py
 ./scripts/frost.py cocotb cpu_top_operand_timing
 ```

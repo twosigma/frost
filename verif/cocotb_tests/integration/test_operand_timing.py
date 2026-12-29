@@ -15,16 +15,20 @@
 
 """Compare issue, register use, retirement and bus activity on every clock."""
 
+from collections import Counter
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 from typing import Any
 
 import cocotb
+from cocotb_tests.integration.operand_forms import Instruction, disassemble
 from cocotb_tests.integration.test_cpu_top import System
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import unpack_cdb_broadcast
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_model import FU_MUL
 from cocotb_tests.tomasulo.reservation_station.rs_interface import unpack_rs_issue
+from cocotb_tests.tomasulo.fu_shims.fp_shim_interface import _parse_instr_op_enum
+from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_interface import unpack_commit
 
 INPUT = 0x18000
 REPORT = 0x40000000
@@ -173,7 +177,7 @@ def _program() -> str:
     return "\n".join(code) + "\n"
 
 
-def _image() -> bytes:
+def _image() -> tuple[bytes, list[Instruction]]:
     with TemporaryDirectory() as name:
         root = Path(name)
         obj, image = root / "code.o", root / "code.bin"
@@ -189,7 +193,7 @@ def _image() -> bytes:
             check=True,
             timeout=30,
         )
-        return image.read_bytes()
+        return image.read_bytes(), disassemble(obj)
 
 
 def _pcs(boot: int, image: bytes) -> list[int]:
@@ -265,6 +269,13 @@ class Trace:
 
         cpu = d.hart.cpu_inst
         w = cpu.u_tomasulo
+        # Only the first integer issue port carries a PC. Match the
+        # other ports by ROB tag against both registered commit packets.
+        for slot, commit_port in enumerate(("o_commit", "o_commit_2")):
+            if row["o_debug_commit_valid"] & (1 << slot):
+                packet = unpack_commit(int(getattr(w, commit_port).value))
+                assert packet["valid"] and packet["pc"] == row[f"pc{slot}"]
+                row[f"tag{slot}"] = packet["tag"]
         row["wfi"] = int(cpu.wfi_waiting_q.value)
         assert not cpu.dbg_trap_taken_raw.value, self.pcs[-4:]
         for issue_port in (
@@ -319,6 +330,12 @@ class Trace:
             "eng_grp_ready",
         ):
             row[signal] = int(getattr(unit, signal).value)
+        for path in ("pop_grp", "pop_int_exec", "pop_fp_exec", "pop_crypto_exec"):
+            if row[path]:
+                row[path + "_word"] = int(unit.e_insn.value)
+        if row["ov_accept"]:
+            tag = int(unit.ov_pick_tag.value)
+            row["ov_accept_word"] = int(unit.insn_q[tag].value)
         engine = unit.u_engine
         # The VRF continuously addresses its rows. Idle selectors can hold
         # unreset state, including the preceding run's last instruction.
@@ -401,6 +418,47 @@ async def _run(dut: Any, image: bytes, secret: int, fast: bool) -> Trace:
     return trace
 
 
+def _check_paths(trace: Trace, instructions: list[Instruction]) -> None:
+    # Match scalar issue against retirement by tag. Vector arithmetic
+    # leaves the VIQ after commit, so count its actual instruction words
+    # at the executor inputs, including repeated encodings.
+    expected = Counter(
+        (x.path, x.offset if x.path in ("alu", "mul") else x.word) for x in instructions
+    )
+    scalar = {x.offset: x for x in instructions if x.path in ("alu", "mul")}
+    codes = _parse_instr_op_enum()
+    observed: Counter[tuple[str, int]] = Counter()
+    pending: dict[int, tuple[str, int]] = {}
+    for row in trace.samples:
+        for slot in range(2):
+            if f"tag{slot}" in row:
+                issued = pending.pop(row[f"tag{slot}"], None)
+                offset = row[f"pc{slot}"] - trace.system.boot
+                if offset in scalar:
+                    insn = scalar[offset]
+                    assert issued and issued[1] == codes[insn.scalar_op], (insn, issued)
+                    observed[issued[0], offset] += 1
+        for port in ("o_rs_issue", "int_rs_issue_2_w", "o_mul_rs_issue"):
+            if port in row:
+                pending[row[port]] = (
+                    "mul" if port == "o_mul_rs_issue" else "alu",
+                    row[port + "_op"],
+                )
+        for path in (
+            "pop_grp",
+            "pop_int_exec",
+            "pop_fp_exec",
+            "pop_crypto_exec",
+            "ov_accept",
+        ):
+            if row[path]:
+                observed[(path, row[path + "_word"])] += 1
+    assert observed == expected, {
+        "extra": observed - expected,
+        "missing": expected - observed,
+    }
+
+
 def _compare(reference: Trace, other: Trace) -> None:
     assert len(reference.samples) == len(other.samples)
     for cycle, (left, right) in enumerate(
@@ -420,8 +478,9 @@ def _compare(reference: Trace, other: Trace) -> None:
 @cocotb.test()
 async def operand_timing(dut: Any) -> None:
     """Retire the same binary under two bus schedules with different operands."""
-    image = _image()
+    image, instructions = _image()
     for fast in (False, True):
         reference = await _run(dut, image, 0, fast)
+        _check_paths(reference, instructions)
         for secret in (0xFFFFFFFFFFFFFFFF, 0x800000007F800001, 0xA13C78549E20C6DF):
             _compare(reference, await _run(dut, image, secret, fast))

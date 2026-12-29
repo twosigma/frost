@@ -4500,7 +4500,12 @@ and peaked at 8.34 GB. Job E runs `nic_pause_gmii`, D also runs
 `./scripts/frost.py cocotb cpu_top_operand_timing` runs a
 [straight-line program](../verif/cocotb_tests/integration/test_operand_timing.py)
 on the same VLEN 256 model. The program covers the implemented Zkt and Zvkt
-forms, both Zicond operations, AES, SHA-2 and GHASH. Four inputs run under
+forms, both Zicond operations, AES, SHA-2 and GHASH. The test disassembles
+the binary and matches scalar issue by ROB tag and retirement PC. It
+compares the actual operations after compressed expansion and counts
+the instruction words at each vector execution path. The [input
+checks](test_operand_forms.py) separately validate the form selectors
+against the scalar and auxiliary vector proof assumptions. Four inputs run under
 each of two AXI schedules. The test checks both integer issue slots, multiply,
 memory and FP issue, result-bus grants, vector dispatch, register-file reads
 and writes, retired PCs and all five AXI channels every clock through WFI and
@@ -9165,7 +9170,8 @@ The `cpu_top_operand_timing` budget allows 454 seconds. This estimate
 uses local measurements for the new test. It takes
 the larger of 2.2 times the measured cold run and the hosted cost of
 `cpu_top_vec_ff_irq` plus 2.2 times the measured simulation. Both cases
-use the same Verilator parameters.
+use the same Verilator parameters. The remeasurement with instruction-path
+checks fits the original allowance, which is retained.
 
 The `vec_cfg_unit_v*` budgets keep the hosted allowance and add 2.2 times
 the measured local simulation time for the full AVL sweep, rounded up.

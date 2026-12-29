@@ -7074,10 +7074,15 @@
     "allowance_multiplier": 2.2
   },
   "cpu_top_operand_timing": {
-    "description": "Cold local VLEN 256 build and simulation with four compile jobs. Use the larger of 2.2 times the elapsed cost and the hosted cpu_top_vec_ff_irq cost plus 2.2 times the simulation cost. Reserve at least the memory of that matching model.",
+    "description": "Cold local VLEN 256 build and simulation with four compile jobs. Use the larger of 2.2 times the elapsed cost and the hosted cpu_top_vec_ff_irq cost plus 2.2 times the simulation cost. Reserve at least the memory of that matching model. Keep the higher original allowance after remeasuring with instruction-path checks.",
     "wall_seconds": 203.427,
     "simulation_seconds": 57.93,
     "memory_peak_bytes": 2890104832,
+    "instruction_path_check": {
+      "wall_seconds": 157.984,
+      "simulation_seconds": 41.75,
+      "memory_peak_bytes": 2799079424
+    },
     "allowance_multiplier": 2.2
   },
   "case_extensions": {
