@@ -1,0 +1,5 @@
+{
+  "local-vector-write-bytes": {
+    "description": "Vector proofs of byte enables and register selection ran one at a time in the frost image. Seconds measure the full test_run_formal.py command on a shared host. Memory is the largest container memory.current sample in bytes at 50 ms intervals during each command."
+  }
+}

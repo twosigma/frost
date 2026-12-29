@@ -90,9 +90,15 @@
         "memory_source": "local-vector-scalar-insert",
         "seconds": 352.187,
         "source": "local-vector-scalar-insert"
+      },
+      {
+        "seconds": 943.513,
+        "source": "local-vector-write-bytes",
+        "memory_peak_bytes": 1378447360,
+        "memory_source": "local-vector-write-bytes"
       }
     ],
-    "seconds": 891.368,
-    "source": "local-vector-packed-512"
+    "seconds": 943.513,
+    "source": "local-vector-write-bytes"
   }
 }

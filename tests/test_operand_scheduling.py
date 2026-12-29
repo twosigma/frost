@@ -242,10 +242,14 @@ class _Model:
                     queue.append(src)
         return reached
 
-    def check(self) -> None:
+    def check(self, *, extra_private: str = "") -> None:
         """Reject even a single operand bit in a control cone."""
         assert self.controls and self.secrets
         reached = self._cone(self.controls)
+        for name in extra_private.split():
+            for bit in self.nets[name]["bits"]:
+                if isinstance(bit, int):
+                    assert bit not in reached, f"{name} can reach {reached[bit]}"
         for bit, name in self.secrets.items():
             assert bit not in reached, f"{name} can reach {reached[bit]}"
 
@@ -405,7 +409,8 @@ def test_vector_scheduling(tmp_path: Path, vlen: int) -> None:
     """Cover queue admission, cross-unit hazards, ownership and port selection."""
     m = _model(tmp_path, vlen=vlen, vector=True)
     m.mark(
-        "i_commit_value i_rf_read_data i_fp_read_data xr_data e_scalar", private=True
+        "i_commit_value i_rf_read_data i_fp_read_data xr_data e_scalar xw_data",
+        private=True,
     )
     m.mark(
         "rf_rdata rf_rdata_q int_exec_wdata crypto_wdata fp_wdata int_wdata",
@@ -430,10 +435,26 @@ def test_vector_scheduling(tmp_path: Path, vlen: int) -> None:
     """,
         prefix="u_engine.",
     )
-    m.check()
+    # No scheduler, including the paired FP write grant, may inspect
+    # the producer byte enables. Whole-port strobes are separate inputs.
+    m.check(
+        extra_private="""
+        u_engine.int_exec_wbe u_engine.crypto_wbe u_engine.fp_wbe
+        u_engine.int_wbe u_engine.rf_wbe
+    """
+    )
     m.require_path("i_commit_value", "e_scalar")
     m.require_path("u_engine.crypto_wdata", "u_engine.rf_wdata")
     m.require_path("xr_data", "o_vtox_complete")
+
+    # Now follow the byte selects themselves under equal producer masks.
+    # Only the group pipe computes a mask inside this netlist. The paired
+    # group proof compares it where used under equal execution predicates.
+    group = m.nets["u_engine.w_wbe_q"]["bits"]
+    assert len(group) == vlen // 8 and all(isinstance(b, int) for b in group)
+    m.inputs.update(group)
+    m.mark("u_engine.rf_wbe")
+    m.check()
 
 
 @pytest.mark.parametrize("vlen", [128, 256, 512])

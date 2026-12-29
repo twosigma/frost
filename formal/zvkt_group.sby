@@ -18,7 +18,7 @@ cover: vcd off
 prove: timeout 600
 group256_prove: timeout 660
 group256_lanes2_prove: timeout 660
-group512_prove: timeout 1020
+group512_prove: timeout 1320
 group512_lanes2_prove: timeout 960
 cover: timeout 600
 group512_cover: timeout 1200
