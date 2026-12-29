@@ -30,14 +30,11 @@
  * samples the core's retirement, branch and reorder-buffer signals. Only a
  * final sample with work in the requested region can populate the table.
  *
- * Output adapts to the terminal. Plain text, with no color and no cursor or
- * erase commands, when NO_COLOR is set, TERM is not a known cursor-addressable
- * type (see term_supports_controls), or the output is not a terminal (no status
- * line then). Otherwise color, chosen only from this, in order: --truecolor or
- * --256; the COLORTERM variable (truecolor, 24bit); a TERM that names direct
- * color; else the nearest color of the 256-color palette (no dithering), with
- * a line under the picture saying how to get full color. The terminal is never
- * queried and its modes are never changed.
+ * In auto mode, use plain text with nonempty NO_COLOR, redirected stdout,
+ * or an unrecognized TERM. Otherwise select 24-bit color from COLORTERM
+ * or TERM, or use the fixed 256-color palette entries (16–255).
+ * Explicit color options override auto mode. Cursor and erase controls
+ * require a recognized terminal and an empty or unset NO_COLOR.
  */
 
 #include <algorithm>
@@ -1751,8 +1748,8 @@ int main(int argc, char **argv)
         term.color = ColorMode::Ansi256;
         term.fallback_256 = true;
     }
-    /* Cursor movement, erase and in-place redraw only on a real terminal that
-       can do them, and never with NO_COLOR set. */
+    /* Cursor movement, erasing and in-place redraw require a recognized
+       terminal and an empty or unset NO_COLOR. */
     term.live = term.tty && !dumb && !(no_color != nullptr && no_color[0] != '\0');
     if (term.tty) {
         struct winsize ws;
