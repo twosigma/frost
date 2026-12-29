@@ -479,7 +479,8 @@ int main(void)
         __asm__ volatile(".insn i 0x57, 7, %0, x0, 0x010" : "=r"(rd)::"memory");
         check("zvvm seq 8", read_vtype(), 0x1000000000000010ul);
 
-        /* All matrix and tile encodings must trap when only state is enabled. */
+        /* Check precise traps for disabled groups and execute the same compute
+         * probes when their groups are enabled. */
 #define CHECK_ZVVM_TRAP(label, word)                                                               \
     do {                                                                                           \
         unsigned long pc, before = g_traps;                                                        \
@@ -490,13 +491,30 @@ int main(void)
         check(label " epc", g_epc, pc);                                                            \
         check(label " tval", g_tval, (unsigned long) (word));                                      \
     } while (0)
+#define CHECK_ZVVM_EXEC(label, word)                                                               \
+    do {                                                                                           \
+        unsigned long before = g_traps;                                                            \
+        __asm__ volatile(".word %0" : : "i"(word) : "memory");                                     \
+        check(label " executes", g_traps - before, 0);                                             \
+    } while (0)
+        /* Use vd=v16 (0x857) so VLEN 512 isolates decode disable from alignment traps. */
 #if !(defined(FROST_VECTOR_ZVVM_INT) && FROST_VECTOR_ZVVM_INT)
-        CHECK_ZVVM_TRAP("vwmmacc.vv", 0xe6410457u);
-        CHECK_ZVVM_TRAP("vqmmacc.vv", 0xea410457u);
-        CHECK_ZVVM_TRAP("v8wmmacc.vv", 0xee410457u);
+        CHECK_ZVVM_TRAP("vwmmacc.vv", 0xe6410857u);
+        CHECK_ZVVM_TRAP("vqmmacc.vv", 0xea410857u);
+        CHECK_ZVVM_TRAP("v8wmmacc.vv", 0xee410857u);
+#else
+        CHECK_ZVVM_EXEC("vwmmacc.vv", 0xe6410857u);
+        CHECK_ZVVM_EXEC("vqmmacc.vv", 0xea410857u);
+        CHECK_ZVVM_EXEC("v8wmmacc.vv", 0xee410857u);
 #endif
+        /* Enable FS (Initial) for OPFVV and set both input format bits with e32/m1. */
+        csr_set(mstatus, 1ul << 13);
+        do_vsetvl(4, 0x0600000000000010ul);
+        check("zvvm bf16 vtype", read_vtype(), 0x1600000000000010ul);
 #if !(defined(FROST_VECTOR_ZVVM_BF16) && FROST_VECTOR_ZVVM_BF16)
-        CHECK_ZVVM_TRAP("vfwmmacc.vv", 0x56411457u);
+        CHECK_ZVVM_TRAP("vfwmmacc.vv", 0x56411857u);
+#else
+        CHECK_ZVVM_EXEC("vfwmmacc.vv", 0x56411857u);
 #endif
 #if !(defined(FROST_VECTOR_ZVVM_TILE) && FROST_VECTOR_ZVVM_TILE)
         CHECK_ZVVM_TRAP("vmtl.v", 0x12b57107u);
@@ -504,6 +522,7 @@ int main(void)
         CHECK_ZVVM_TRAP("vmttl.v", 0x16b57107u);
         CHECK_ZVVM_TRAP("vmtts.v", 0x16b57127u);
 #endif
+#undef CHECK_ZVVM_EXEC
 #undef CHECK_ZVVM_TRAP
     }
 #endif
