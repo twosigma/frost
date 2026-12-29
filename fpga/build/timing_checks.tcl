@@ -286,6 +286,17 @@ proc require_skew_coverage {board path} {
             }
         }
     }
+    # oq::auditSkew normalizes event names only in its report. Restore
+    # the actual spelling recorded by oq::grayInventory for each bus.
+    set names {}
+    if {$board eq "x3" && [file tail $path] eq "skew.normalized.rpt" &&
+        [info exists ::oq::grayPins]} {
+        foreach pin $::oq::grayPins {
+            if {[regexp {(nic_mac/u_cdc/g_events\[[0-9]+\])/u_count/} $pin -> parent]} {
+                dict set names $parent.u_count/ $parent/u_count/
+            }
+        }
+    }
     set fh [open $path]
     try {
         set current ""
@@ -306,7 +317,8 @@ proc require_skew_coverage {board path} {
             if {[llength $entry] && [regexp {^\s*Endpoints:\s+([0-9]+)\s*$} $line -> endpoints]} {
                 lassign $entry crossing from to
                 set entry {}
-                set missing [skew_shortfall $board $crossing $from $to $endpoints]
+                set missing [skew_shortfall $board [string map $names $crossing] \
+                    [string map $names $from] [string map $names $to] $endpoints]
                 if {$missing eq ""} {
                     set required [lsearch -all -inline -not -exact $required $crossing]
                     dict unset shortfalls $crossing

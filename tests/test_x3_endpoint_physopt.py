@@ -441,6 +441,13 @@ def test_vcu118_final_coverage_warnings(tmp_path: Path, case: str) -> None:
 
 # The final checkpoint model handles named cells and treats each D pin as
 # its net. Supply multi-bit first stages and independent launch pins for X3.
+X3_EVENTS = (0, 1, 2, 3, 4, 5, 8, 9, 10, 15)
+X3_CROSSINGS = [
+    f"nic_mac/u_cdc/{fifo}/{pointer}"
+    for fifo in ("u_tx_fifo", "u_rx_fifo", "u_tx_csum_fifo")
+    for pointer in ("sync_rptr", "sync_wptr")
+] + [f"nic_mac/u_cdc/g_events[{i}].u_count/sync_gray" for i in X3_EVENTS]
+
 X3_SKEW_PINS = r"""
 proc unexpected_selector {} {puts "UNEXPECTED_SELECTOR"}
 proc get_cells {args} {
@@ -454,7 +461,7 @@ proc get_pins {args} {
     }
     if {[regexp {^NAME =~ "\*(\S+)/stage_q_reg\[0\]\*/D"$} \
             [string trim [lindex $args end]] -> bus]} {
-        if {$::env(CASE) eq "no_stages"} {return {}}
+        if {$::env(CASE) eq "no_stages" || ![dict exists $::captures $bus]} {return {}}
         return [dict get $::captures $bus]
     }
     return [unknown get_pins {*}$args]
@@ -585,6 +592,72 @@ def test_x3_final_skew_membership(tmp_path: Path, case: str, expected: str) -> N
         assert "RESULT failed=0 image=1" in output
 
 
+def test_x3_ooc_normalized_skew(tmp_path: Path) -> None:
+    """Feed the OOC audit mixed live hierarchies and explicit cell lists."""
+    buses = [
+        bus.replace("].u_count", "]/u_count") if i % 2 else bus
+        for i, bus in enumerate(X3_CROSSINGS)
+    ]
+    pins = "".join(_x3_skew_entry(bus, "passing")[0] for bus in buses)
+    audit = r"""
+cd $::env(WORK)
+source $::env(CHECKS)
+source $::env(OOC)/queries.tcl
+source $::env(OOC)/gray.tcl
+proc rows {path} {
+    set f [open $path r]
+    try {return [lrange [split [read $f] "\n"] 0 end-1]} finally {close $f}
+}
+proc get_nets {args} {return [lindex $args end]}
+proc get_cells {args} {
+    set names [lindex $args end]
+    if {[lindex $args 0] ne "-of_objects"} {return $names}
+    return [lmap pin $names {file dirname $pin}]
+}
+set groups [open skew_groups.tsv w]
+set report [open skew.rpt w]
+set id 0
+dict for {bus pins} $captures {
+    set src {}
+    set dst {}
+    foreach pin $pins {
+        lappend oq::grayPins $pin
+        set driver [file dirname [dict get $launches $pin]]
+        puts $groups [join [list $bus [llength $dst] tx sys $driver $pin 3 3] "\t"]
+        lappend src $driver
+        lappend dst [file dirname $pin]
+    }
+    puts $report "Id: [incr id]"
+    puts $report [format {set_bus_skew -from [get_cells [list %s]] -to [get_cells [list %s]] 3.000} $src $dst]
+    puts $report "Endpoints: [llength $pins]"
+    puts $report $::env(RESULT_LINE)
+}
+close $groups
+close $report
+oq::auditSkew
+# The OOC destination check alone cannot catch a missing driver.
+set original [rows skew.rpt]
+set missing {nic_mac/u_cdc/g_events[1]/u_count/src_gray_q_reg[1]}
+set f [open skew.rpt w]
+foreach line $original {
+    puts $f [string map [list $missing other] $line]
+}
+close $f
+if {![catch {oq::auditSkew} reason] || [string first "no skew constraint on $missing" $reason] < 0} {
+    error "Expected the missing live driver in the coverage failure: $reason"
+}
+"""
+    run_tcl(
+        tmp_path,
+        pins + X3_SKEW_PINS + audit,
+        WORK=str(tmp_path),
+        CASE="ooc",
+        RESULT_LINE=BUS_SKEW_REPORT.splitlines()[-1],
+        CHECKS=str(SCRIPT.with_name("timing_checks.tcl")),
+        OOC=str(SCRIPT.parents[1] / "ooc"),
+    )
+
+
 def _run_final_step(
     tmp_path: Path, board: str, case: str, *, divider: int = 1, tck_period: float = 50.0
 ) -> str:
@@ -593,13 +666,8 @@ def _run_final_step(
         report = report.replace("Slack (MET) : 2.300", "Slack (VIOLATED) : 0.000")
     elif case == "incomplete":
         report = report[: report.index("Id: 2")]
-    events = (0, 1, 2, 3, 4, 5, 8, 9, 10, 15)
     if board == "x3":
-        crossings = [
-            f"nic_mac/u_cdc/{fifo}/{pointer}"
-            for fifo in ("u_tx_fifo", "u_rx_fifo", "u_tx_csum_fifo")
-            for pointer in ("sync_rptr", "sync_wptr")
-        ] + [f"nic_mac/u_cdc/g_events[{i}].u_count/sync_gray" for i in events]
+        crossings = X3_CROSSINGS
         # Model the checkpoint's rounded CPU period independently of the
         # divider requested at export.
         actual = divider
@@ -607,7 +675,9 @@ def _run_final_step(
             actual = 2 if divider == 1 else 1
         period = ("3.103", "6.206", "9.308", "12.411")[actual - 1]
     else:
-        crossings = [f"nic_mac/u_cdc/g_events[{i}].u_count/sync_gray" for i in events]
+        crossings = [
+            f"nic_mac/u_cdc/g_events[{i}].u_count/sync_gray" for i in X3_EVENTS
+        ]
         crossings += [
             f"nic_1g_mac/u_cdc/g_events[{i}].u_count/sync_gray"
             for i in (0, 1, 2, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20)
