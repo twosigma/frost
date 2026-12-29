@@ -70,14 +70,10 @@ caches tool downloads under
 is for the cocotb targets registered in `tests/test_run_cocotb.py`. Use
 `run python3 -m pytest` with a `path::test_name` node ID for a plain Python test.
 
-The wrapper mounts the checkout at `/workspace`, so pytest sees `workspace`
-as its directory name even if the host checkout is named `frost-dev`. In a
-nested clone inside the container, check `pwd` and run the same
-`python3 -m pytest` command from that clone's root. `--collect-only` lists
-items without running item setup. If a checkout reports `attempted relative
-import with no known parent package` from its root `__init__.py` during setup,
-invoke the wrapper from that checkout's root on the host to mount it at
-`/workspace`.
+The wrapper mounts the checkout at `/workspace`. For a clone inside the
+container, run the same `python3 -m pytest` command from the clone's root.
+Node IDs work with checkout names such as `frost-dev`. `--collect-only`
+lists items without running item setup.
 
 Variables starting with `COCOTB_` or `FROST_`, plus `WAVES`,
 `DDR_MODEL_LATENCY`, and a few other build and proxy variables, pass through
@@ -89,9 +85,10 @@ Weekly full sweeps for enabled secondary and purecap profiles run in the
 standalone `.github/workflows/multi-config-sweep.yml` workflow triggered by
 `.github/workflows/multi-config-weekly.yml`.
 
-`./scripts/frost.py check` runs lint and the fast Python suite. It keeps going
-after a failed phase unless you add `--fail-fast`. Its lint hooks may modify
-files. Run `./scripts/frost.py --help` for every option.
+`./scripts/frost.py check` runs lint and the fast Python suite, including
+`fpga/ooc/tests`. It keeps going after a failed phase unless you add
+`--fail-fast`. Its lint hooks may modify files. Run
+`./scripts/frost.py --help` for every option.
 
 The fast Python suite, dedicated frontend CI job, and manual
 `slang-frontend` hook share the [strict elaboration matrix](../tests/README.md#strict-systemverilog-elaboration).
