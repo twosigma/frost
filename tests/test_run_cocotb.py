@@ -7633,7 +7633,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
         hdl_toplevel_module="coherence_l1d",
-        description="Write overlap and same-set exclusion, speculative ownership and merged-load counts with three request endpoints",
+        description=(
+            "Write overlap and same-set exclusion, speculative ownership, SC retry, "
+            "grant order after read errors and merged-load counts with three "
+            "request endpoints"
+        ),
     ),
     "coherence_l1d_stream_4": CocotbRunConfig(
         verilator_extra_args=(
@@ -7644,7 +7648,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
         hdl_toplevel_module="coherence_l1d",
-        description="Write overlap and same-set exclusion, speculative GetS ownership, read data isolation, demand attachment and merged-load counts with 4 endpoints",
+        description=(
+            "Write overlap and same-set exclusion, speculative GetS ownership, read "
+            "data isolation, demand attachment, SC retry, grant order after read "
+            "errors and merged-load counts with 4 endpoints"
+        ),
     ),
     "coherence_l1d_stream_8": CocotbRunConfig(
         verilator_extra_args=(
@@ -7657,7 +7665,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_l1d",
         description=(
             "Speculative ownership, attached data, merged-load counts, grant acceptance "
-            "beside owned reads, response fairness, store/probe races and four independent "
+            "beside owned reads, SC retry and grant order after read errors, response fairness, "
+            "store/probe races and four independent "
             "read misses beside eight store records, overlapping fills, set locks and reset with 8 endpoints"
         ),
     ),
@@ -7733,7 +7742,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GCACHE_BYTES=512"),
         python_test_module="cocotb_tests.cache.test_coherence_l1d",
         hdl_toplevel_module="coherence_l1d",
-        description="Buffered stores, masked hits, merged-hit counts across read ID reuse, fast load bursts beside confidence-gated store-miss deferral and full resident store buffers, lookup under store pressure, read turns, grants, snapshot versions, credited eviction, frozen writebacks and W selection after absorption",
+        description=(
+            "Buffered stores, masked hits, merged-hit counts across read ID reuse, "
+            "fast load bursts beside confidence-gated store-miss deferral and full "
+            "resident store buffers, lookup under store pressure, read turns, "
+            "grants, probe invalidation during maintenance, queued AMO replies, "
+            "snapshot versions, credited eviction, frozen writebacks and W "
+            "selection after absorption"
+        ),
     ),
     "coherence_l1d_probe_filter": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GCACHE_BYTES=512", "-GPROBE_FILTER=2"),

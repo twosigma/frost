@@ -1129,8 +1129,10 @@ async def frozen_writeback_blocks_buffered_tail_until_ack(dut: Any) -> None:
         assert not b.get("o_fatal")
 
 
-@cocotb.test()
-async def reserved_store_credit_survives_maintenance_offer(dut: Any) -> None:
+@cocotb.parametrize(absorbed=[False, True])
+async def reserved_store_credit_survives_maintenance_offer(
+    dut: Any, absorbed: bool
+) -> None:
     """Capture an already launched store when maintenance closes admission."""
     b = Private(dut)
     await b.reset()
@@ -1155,23 +1157,30 @@ async def reserved_store_credit_survives_maintenance_offer(dut: Any) -> None:
     put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
     assert put[3] == base and put[4] == 0x1122 | (0x3344 << 64)
     assert put[5] and not b.get("o_maint_done")
-    await b.set(i_w_ready=1)
-    await b.tick()
-    await b.set(i_w_ready=0)
+    if absorbed:
+        # A clean leaves a Shared tag. Invalidate it while the unaccepted W
+        # still owns the dirty image and require the probe to take that put.
+        frozen = b.get("o_w")
+        reply = await probe_reply(b, base, 1)
+        assert (reply[0], reply[5], reply[7], reply[8]) == (1, 0, 1, put[4])
+        assert (reply[9], reply[10]) == (1, put[1])
+        assert b.get("o_w") == frozen
+    else:
+        await b.set(i_w_ready=1)
+        await b.tick()
+        await b.set(i_w_ready=0)
     await b.tick(12)
     assert not b.get("o_maint_done")
-    await b.set(
-        i_wa_valid=1,
-        i_wa=pack(
-            (1, put[0]), (1, put[1]), (1, put[2]), (b.p, base), (1, 0), (6, 0), (1, 0)
-        ),
-    )
+    await b.set(i_wa_valid=1, i_wa=put_ack(b, put, absorbed))
     await b.wait("o_wa_ready")
     await b.tick()
     await b.set(i_wa_valid=0)
     await b.wait("o_maint_done")
     assert b.acknowledged == 2 and b.installed == 2
     assert not b.get("o_pending_store") and not b.get("o_fatal")
+    await b.set(i_maint_valid=0)
+    snapshot = await probe_reply(b, base, 3)
+    assert (snapshot[5], snapshot[7], snapshot[9]) == (0 if absorbed else 2, 0, 0)
 
 
 async def local_atomic(
@@ -1189,8 +1198,9 @@ async def local_atomic(
     reservation_size: int | None = None,
     lose_reservation_stage: int | None = None,
     pending_grant: int | None = None,
+    held_load_data: int | None = None,
 ) -> int:
-    """Hold a selected probe across a tagged local update or failed SC."""
+    """Test a local update or failed SC with a probe or an older load reply."""
     success = bool(
         reservation
         and reservation_offset == 0
@@ -1221,6 +1231,21 @@ async def local_atomic(
         await b.set(i_read_valid=1)
         await b.tick()
         await b.set(i_read_valid=0)
+    if held_load_data is not None:
+        # Hold the older reply through the AMO's local read. Its result has
+        # to wait in the read slot until the shared output becomes free.
+        for _ in range(60):
+            assert b.get("o_read_valid") and not b.get("o_read_error")
+            assert b.get("o_read_id") == 5
+            assert b.get("o_read_data") == held_load_data
+            if b.get("phase_q") == 11:  # LocalWaitWrite
+                break
+            await b.tick()
+        else:
+            raise AssertionError("local AMO stalled behind a held reply")
+        await b.set(i_read_ready=1)
+        await b.tick()
+        await b.set(i_read_ready=0)
     offered = False
     for _ in range(60):
         assert not b.get("o_d_valid"), "resident M atomic allocated a home identity"
@@ -1252,6 +1277,7 @@ async def local_atomic(
     if sc:
         assert b.get("o_sc_success") == success and not b.get("o_sc_error")
     else:
+        assert not b.get("o_read_error")
         assert b.get("o_read_data") == old and b.get("o_read_id") == 4
     if pending_grant is not None:
         await b.set(i_g_valid=1, i_g=pending_grant)
@@ -1377,6 +1403,28 @@ async def local_modified_atomics_hold_service_through_installation(dut: Any) -> 
                 mask = ((1 << (64 if size == 3 else 32)) - 1) << (8 * offset)
                 shifted = data << (8 * (offset & ~7))
                 assert actual == (pattern & ~mask) | (shifted & mask)
+
+
+@cocotb.test()
+async def local_atomic_queues_behind_held_load(dut: Any) -> None:
+    """Keep both returns when an older load owns the AMO reply port."""
+    b = Private(dut)
+    await b.reset()
+    address = 0x80000000
+    old = 0x4321ABCD
+    other = 0xCAFEBABE
+    new = 0xBADDCAFE
+    await store(b, address, old)
+    await getm(b, address, old | (other << 64))
+    await b.set(i_read_valid=1, i_read_id=5, i_address=address + 8)
+    await b.tick()
+    await b.set(i_read_valid=0)
+    await b.wait("o_read_valid")
+    await local_atomic(b, address, old, new, probe_stage=None, held_load_data=other)
+    assert not b.get("o_read_valid")
+    reply = await probe_reply(b, address, 3)
+    assert (reply[7], reply[8]) == (1, new | (other << 64))
+    assert not b.get("o_read_valid")
 
 
 @cocotb.test()
