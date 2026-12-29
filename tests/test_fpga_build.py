@@ -266,7 +266,6 @@ def test_readme_stage_override_ignores_stale_later_reports(
         ("post_place", 42),
     ):
         _write_stage_utilization(work_dir, stage, luts)
-    _record_stage(work_dir, override_stage or "final")
     refinement_marker = (
         "Applied two X3 PD target physical pin maps; logical function, "
         "location and fixed flags unchanged"
@@ -278,6 +277,7 @@ def test_readme_stage_override_ignores_stale_later_reports(
         f'# puts "{refinement_marker}"\n'
         + (f"{refinement_marker}\n" if pin_refinement else "")
     )
+    _record_stage(work_dir, override_stage or "final")
 
     all_util = timing_util_summary.collect_all_board_utilization(
         tmp_path,
@@ -418,8 +418,8 @@ Set x3 CPU setup clock uncertainty to 0.5 ns (place overconstraint)
     work_dir = tmp_path / "x3/work"
     work_dir.mkdir(parents=True)
     _write_stage_utilization(work_dir, "post_place", 42)
-    _record_stage(work_dir, "post_place")
     (work_dir / "post_place_vivado.log").write_text(vivado_log)
+    _record_stage(work_dir, "post_place")
     monkeypatch.setattr(
         timing_util_summary,
         "extract_utilization",
@@ -438,10 +438,14 @@ Set x3 CPU setup clock uncertainty to 0.5 ns (place overconstraint)
     assert "Virtex" not in section
     assert "MHz" not in section
 
+    # Editing post_place_vivado.log without re-recording invalidates the receipt.
     (work_dir / "post_place_vivado.log").write_text(
         vivado_log
         + "Set CELL_BLOAT_FACTOR LOW on 1 cell(s) matching '*u_tomasulo/u_int_rs'\n"
     )
+    assert timing_util_summary.collect_all_board_utilization(tmp_path) == {}
+
+    _record_stage(work_dir, "post_place")
     utilization = timing_util_summary.collect_all_board_utilization(tmp_path)
     provenance = utilization["x3"]["report_provenance"]
     assert provenance == (
@@ -450,6 +454,61 @@ Set x3 CPU setup clock uncertainty to 0.5 ns (place overconstraint)
     assert provenance in timing_util_summary.format_readme_utilization_section(
         utilization
     )
+
+
+def test_collect_utilization_uses_verified_report_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Collector parses verified snapshot bytes, including post_place log and CRLF."""
+    work_dir = tmp_path / "x3/work"
+    work_dir.mkdir(parents=True)
+    _write_stage_utilization(work_dir, "post_place", 42)
+    # Use CRLF timing/util reports to verify universal newline normalization.
+    passing_timing = _timing_text("0.050 0.000 0").replace("\n", "\r\n")
+    (work_dir / "post_place_timing.rpt").write_bytes(passing_timing.encode("utf-8"))
+    (work_dir / "post_place_util.rpt").write_bytes(
+        (work_dir / "post_place_util.rpt").read_text().replace("\n", "\r\n").encode()
+    )
+    quick_log = (
+        "# Command line : vivado -tclargs x3 place Quick input.dcp 0\r\n"
+        "Set x3 CPU setup clock uncertainty to 0.35 ns (place overconstraint)\r\n"
+    )
+    (work_dir / "post_place_vivado.log").write_bytes(quick_log.encode("utf-8"))
+    _record_stage(work_dir, "post_place")
+
+    real_verify = timing_util_summary.completed_report_stage
+    swapped = False
+
+    def verify_then_swap(
+        work: Path,
+        board: str,
+        requested: str | None,
+        **options: dict[str, str] | None,
+    ) -> str | None:
+        nonlocal swapped
+        stage = real_verify(work, board, requested, **options)
+        if stage is not None:
+            swapped = True
+            _write_stage_utilization(work, "post_place", 999)
+            (work / "post_place_vivado.log").write_text(
+                "# Command line : vivado -tclargs x3 place Explore input.dcp 0\n"
+            )
+            cfg = json.loads((work / fpga_build.X3_NETLIST_CONFIG_NAME).read_text())
+            cfg["vector"] = False
+            cfg["vector_fp_lanes"] = 0
+            (work / fpga_build.X3_NETLIST_CONFIG_NAME).write_text(json.dumps(cfg))
+        return stage
+
+    monkeypatch.setattr(timing_util_summary, "completed_report_stage", verify_then_swap)
+    all_util = timing_util_summary.collect_all_board_utilization(tmp_path)
+    assert swapped is True
+    assert all_util["x3"]["luts_used"] == 42
+    assert all_util["x3"]["timing_met"] is True
+    assert all_util["x3"]["report_provenance"] == "`Quick`/0.350"
+
+    # A subsequent collection sees the mutated scalar netlist/report and rejects it.
+    monkeypatch.setattr(timing_util_summary, "completed_report_stage", real_verify)
+    assert timing_util_summary.collect_all_board_utilization(tmp_path) == {}
 
 
 def test_readme_utilization_uses_xcux35_and_plain_formatting() -> None:

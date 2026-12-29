@@ -246,20 +246,24 @@ def collect_all_board_utilization(
     all_util: dict[str, dict[str, Any]] = {}
     for board in BOARD_INFO:
         work = script_dir / board / "work"
-        stage = completed_report_stage(work, board, (stage_overrides or {}).get(board))
+        snapshot: dict[str, str] = {}
+        stage = completed_report_stage(
+            work, board, (stage_overrides or {}).get(board), report_text=snapshot
+        )
         if stage is None:
             continue
-        util = extract_utilization((work / f"{stage}_util.rpt").read_text())
-        timing = (work / f"{stage}_timing.rpt").read_text()
+        util = extract_utilization(snapshot["util"])
+        timing = snapshot["timing"]
         util["clock_freq_mhz"] = extract_clock_info(timing).get("main_clock_freq_mhz")
         util["timing_met"] = extract_timing_summary(timing)["timing_met"]
         util["stage"] = stage
-        if board == "x3" and stage == "post_place":
-            log = work / "post_place_vivado.log"
-            if log.is_file() and (
-                provenance := extract_x3_place_provenance(log.read_text())
-            ):
-                util["report_provenance"] = provenance
+        if (
+            board == "x3"
+            and stage == "post_place"
+            and "place_log" in snapshot
+            and (provenance := extract_x3_place_provenance(snapshot["place_log"]))
+        ):
+            util["report_provenance"] = provenance
         all_util[board] = util
     return all_util
 
