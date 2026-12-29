@@ -43,6 +43,7 @@ import pytest
 import yaml  # type: ignore[import-untyped]
 
 import ci_reuse
+import formal_process
 from ci_formal import SETUP_SECONDS as FORMAL_SHARD_SETUP_S
 from ci_formal import (
     FORMAL_MEMORY_BUDGET_BYTES,
@@ -13791,10 +13792,9 @@ def test_smtbmc_complete_batch_checks_every_base_frame(
         "[script]\nread -formal -sv top.sv\nprep -top top\n"
         "[files]\ntop.sv\n"
     )
-    result = subprocess.run(
+    result = formal_process.run(
         ["sby", "-f", "batch.sby"],
         cwd=tmp_path,
-        text=True,
         capture_output=True,
         timeout=45,
         check=False,
@@ -14511,11 +14511,10 @@ def test_store_completion_cofactor_production_inputs(tmp_path: Path) -> None:
         assert resolved == expected, task
 
         setup = tmp_path / task
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "--setup", "-d", str(setup), proof.name, task],
             cwd=formal,
             capture_output=True,
-            text=True,
             timeout=20,
         )
         assert result.returncode == 0, result.stdout + result.stderr
@@ -15485,7 +15484,7 @@ def test_overlap_task_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     def unexpected_tool(*args: Any, **kwargs: Any) -> None:
         pytest.fail("Local overlap checks require an explicit target")
 
-    monkeypatch.setattr(subprocess, "run", unexpected_tool)
+    monkeypatch.setattr(formal_process, "run", unexpected_tool)
     for task in local:
         monkeypatch.setattr(sys, "argv", ["test_run_formal.py", "--task", task])
         with pytest.raises(SystemExit) as error:
@@ -15502,7 +15501,7 @@ def test_formal_cli_rejects_empty_selection(monkeypatch: pytest.MonkeyPatch) -> 
     def unexpected_tool(*args: Any, **kwargs: Any) -> None:
         pytest.fail("An empty selection must fail before invoking a tool")
 
-    monkeypatch.setattr(subprocess, "run", unexpected_tool)
+    monkeypatch.setattr(formal_process, "run", unexpected_tool)
     with pytest.raises(SystemExit) as error:
         main()
     assert error.value.code == 2
@@ -18770,7 +18769,7 @@ def test_diagnostic_task_requires_target(monkeypatch: pytest.MonkeyPatch) -> Non
     def unexpected_tool(*args: Any, **kwargs: Any) -> None:
         pytest.fail("Local diagnostics must require --target before invoking a tool")
 
-    monkeypatch.setattr(subprocess, "run", unexpected_tool)
+    monkeypatch.setattr(formal_process, "run", unexpected_tool)
     monkeypatch.setattr(sys, "argv", ["test_run_formal.py", "--task", "mask_ff_bmc"])
     with pytest.raises(SystemExit) as error:
         main()
@@ -19565,7 +19564,7 @@ def test_home_cmo_replays_verified_run(
         if case == "artifact failure":
             raise ValueError("invalid guided model")
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(formal_process, "run", run)
     monkeypatch.setattr(runner, "verify_model_artifacts", verify)
     if case == "artifact failure":
         with pytest.raises(ValueError, match="invalid guided model"):
@@ -27569,10 +27568,9 @@ def test_l1d_home_partition_history_preserves_first_failure(
         "endmodule\n",
         encoding="ascii",
     )
-    result = subprocess.run(
+    result = formal_process.run(
         ["sby", "-f", "history.sby"],
         cwd=tmp_path,
-        text=True,
         capture_output=True,
         timeout=45,
         check=False,
@@ -27606,10 +27604,9 @@ def test_l1d_home_lemma_checks_the_last_legal_sample(tmp_path: Path) -> None:
         "endmodule\n",
         encoding="ascii",
     )
-    result = subprocess.run(
+    result = formal_process.run(
         ["sby", "-f", "lemma.sby"],
         cwd=tmp_path,
-        text=True,
         capture_output=True,
         timeout=45,
         check=False,
@@ -30897,7 +30894,7 @@ class FormalRunner:
             def run_sby(
                 directory: Path, budget: float
             ) -> subprocess.CompletedProcess[str]:
-                return subprocess.run(
+                return formal_process.run(
                     [
                         "sby",
                         *(["-j", "2"] if limit_replays else []),
@@ -30910,7 +30907,6 @@ class FormalRunner:
                         task,
                     ],
                     capture_output=capture_output or check_fatal_frame,
-                    text=True,
                     cwd=sby_path.parent,
                     timeout=budget,
                 )
@@ -30952,11 +30948,10 @@ class FormalRunner:
                     ]
                     if remaining <= 0:
                         raise subprocess.TimeoutExpired(replay_cmd, timeout)
-                    replay = subprocess.run(
+                    replay = formal_process.run(
                         replay_cmd,
                         cwd=self.formal_dir,
                         capture_output=capture_output,
-                        text=True,
                         timeout=remaining,
                     )
                     if capture_output:
@@ -31056,7 +31051,7 @@ def test_keep_failed_proof_attempts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
 ) -> None:
     """Keep the run directory through errors and successful retries."""
-    original_run = subprocess.run
+    original_run = formal_process.run
     attempts: list[Path] = []
 
     def simulate_sby(
@@ -31077,7 +31072,7 @@ def test_keep_failed_proof_attempts(
         passed = "engine_0 (smtbmc) returned pass\nDONE (PASS, rc=0)"
         return subprocess.CompletedProcess(command, 0, passed, "")
 
-    monkeypatch.setattr(subprocess, "run", simulate_sby)
+    monkeypatch.setattr(formal_process, "run", simulate_sby)
     monkeypatch.setattr(FormalRunner, "verify_model_artifacts", lambda *args: None)
     monkeypatch.setattr(
         sys.modules[__name__],
@@ -31158,10 +31153,9 @@ def test_memid_crash_matches_sby_log(tmp_path: Path) -> None:
     (tmp_path / "abort.sby").write_text(
         "[options]\nmode bmc\n[engines]\nabc bmc3 -c\n[script]\nprep -top top\n"
     )
-    result = subprocess.run(
+    result = formal_process.run(
         ["sby", "--yosys", str(yosys), "abort.sby"],
         cwd=tmp_path,
-        text=True,
         capture_output=True,
         timeout=10,
     )
@@ -31188,10 +31182,9 @@ def test_memid_crash_ignores_unknown_user_path(tmp_path: Path) -> None:
     )
     workdir = stub_dir / "abort"
     workdir.mkdir()
-    result = subprocess.run(
+    result = formal_process.run(
         ["sby", "-f", "-d", str(workdir), "--yosys", str(yosys), "abort.sby"],
         cwd=tmp_path,
-        text=True,
         capture_output=True,
         timeout=10,
     )
@@ -31379,7 +31372,7 @@ def test_formal_runner_memid_retry(
         return subprocess.CompletedProcess(command, rc)
 
     monkeypatch.setattr(time, "monotonic", lambda: elapsed)
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(formal_process, "run", run)
     monkeypatch.setattr(
         runner,
         "verify_model_artifacts",
@@ -31467,7 +31460,7 @@ def test_formal_runner_memid_no_retry(
         calls += 1
         return subprocess.CompletedProcess(command, rc, output, "")
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(formal_process, "run", run)
     runner = FormalRunner()
     result = runner.run_formal(target, "bmc_amo_same_owner")
     assert calls == 1 and result.stdout == output
@@ -32134,7 +32127,7 @@ def test_fatal_frame_validation(
         assert kwargs["capture_output"]
         return subprocess.CompletedProcess(command, 0, output, "")
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(formal_process, "run", run)
     monkeypatch.setattr(
         FormalRunner, "verify_model_artifacts", lambda *args, **kwargs: None
     )
@@ -32332,7 +32325,7 @@ def test_formal_runner_task_timeout(
     """CLI and captured runs apply each task's measured wall-clock allowance."""
     target = next(target for target in FORMAL_TARGETS if target.name == target_name)
     assert task in target.tasks
-    original_run = subprocess.run
+    original_run = formal_process.run
     calls: list[dict[str, Any]] = []
 
     def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -32354,7 +32347,7 @@ def test_formal_runner_task_timeout(
             )
         return subprocess.CompletedProcess(command, 0, stdout, "")
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(formal_process, "run", run)
     monkeypatch.setattr(
         FormalRunner, "verify_model_artifacts", lambda *args, **kwargs: None
     )
@@ -32697,7 +32690,7 @@ def test_formal_runner_include_and_artifact_checks(
             )
         return subprocess.CompletedProcess(command, 0, sby_stdout, "")
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(formal_process, "run", fake_run)
     runner = FormalRunner()
     runner.root_dir = repo
     runner.formal_dir = repo / "formal"
@@ -33029,10 +33022,9 @@ class TestFormalVerification:
     def test_sby_installed(self) -> None:
         """Test that SymbiYosys is installed and available."""
         try:
-            result = subprocess.run(
+            result = formal_process.run(
                 ["sby", "--version"],
                 capture_output=True,
-                text=True,
                 timeout=SBY_VERSION_TIMEOUT_S,
             )
             if result.returncode != 0:
@@ -33068,7 +33060,14 @@ class TestFormalVerification:
     ) -> None:
         """Run formal verification for a specific target and task."""
         try:
-            subprocess.run(["sby", "--version"], capture_output=True, check=True)
+            formal_process.run(
+                ["sby", "--version"],
+                capture_output=True,
+                check=True,
+                timeout=SBY_VERSION_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            pytest.fail("sby version check timed out")
         except (FileNotFoundError, subprocess.CalledProcessError):
             pytest.fail("sby (SymbiYosys) not installed - required for formal tests")
 
@@ -33344,16 +33343,18 @@ With pytest:
         parser.error("the selected targets declare none of the requested tasks")
 
     try:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "--version"],
             capture_output=True,
-            text=True,
             timeout=SBY_VERSION_TIMEOUT_S,
         )
         if result.returncode != 0:
             print("Error: sby (SymbiYosys) not found or failed to run")
             return 1
         print(f"Found: {result.stdout.strip()}")
+    except subprocess.TimeoutExpired:
+        print("Error: sby version check timed out")
+        return 1
     except FileNotFoundError:
         print("Error: sby (SymbiYosys) is not installed or not in PATH")
         return 1

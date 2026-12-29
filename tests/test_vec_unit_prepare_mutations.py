@@ -22,6 +22,7 @@ import subprocess
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
 
 MUTATION_TIMEOUT_S = 6300
@@ -83,7 +84,7 @@ def test_vec_unit_arith_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     source.write_text(text.replace(old, new), encoding="utf-8")
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, "arith_bmc"],
             cwd=proof.parent,
             stdout=log,

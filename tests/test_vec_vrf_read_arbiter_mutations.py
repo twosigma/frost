@@ -21,6 +21,7 @@ import subprocess
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
 
 MUTATION_TIMEOUT_S = 60
@@ -60,7 +61,7 @@ def test_port4_rejects_capture_grant_theft(tmp_path: Path) -> None:
     )
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, "port4_control_prove"],
             cwd=proof.parent,
             stdout=log,

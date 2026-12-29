@@ -17,9 +17,9 @@
 import argparse
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 
+import formal_process
 import sby_config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -207,7 +207,7 @@ def run_task(
             raise ValueError(f"{target}:{name} has the wrong timeout")
         print(f"VLEN 512 {target}:{name} {config.options}", flush=True)
         command = ["sby", "-f", *(["--setup"] if setup else []), path.name, name]
-        subprocess.run(command, cwd=path.parent, check=True, timeout=timeout)
+        formal_process.run(command, cwd=path.parent, check=True, timeout=timeout)
 
 
 def main() -> None:

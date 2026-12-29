@@ -228,6 +228,7 @@ NOT_LOADED = tuple(
         "tests/ci_sim_plan.py",
         "tests/dmmu_ppn_equiv_check.py",
         "tests/formal_predicates.py",
+        "tests/formal_process.py",
         "tests/l0_store_boundary.py",
         "tests/rs_int_equiv_check.py",
         "tests/sby_config.py",

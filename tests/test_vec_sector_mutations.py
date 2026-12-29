@@ -22,6 +22,7 @@ import subprocess
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,7 +56,7 @@ def test_vec_sector_rejects_response_class_mutation(tmp_path: Path) -> None:
     rtl.write_text(source, encoding="utf-8")
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, "prove_lemmas_ff"],
             cwd=proof.parent,
             stdout=log,

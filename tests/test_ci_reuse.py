@@ -143,6 +143,7 @@ def formal_tree(root: Path) -> Path:
         "tests/sby_dump.sby",
         "tests/formal_model.cc",
         "tests/formal_predicates.py",
+        "tests/formal_process.py",
         "tests/conftest.py",
         "pyproject.toml",
     ):
@@ -202,6 +203,7 @@ def edit(path: Path, old: str, new: str) -> None:
         "helper:tests/sby_dump.sby",
         "helper:tests/formal_model.cc",
         "helper:tests/formal_predicates.py",
+        "helper:tests/formal_process.py",
         "new_helper",
     ],
 )
@@ -1358,7 +1360,7 @@ def formal_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any
             command, outcome["returncode"], outcome["output"], ""
         )
 
-    monkeypatch.setattr(subprocess, "run", sby)
+    monkeypatch.setattr(test_run_formal.formal_process, "run", sby)
     monkeypatch.setattr(
         test_run_formal.FormalRunner,
         "verify_model_artifacts",

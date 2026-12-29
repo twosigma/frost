@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
 
 MUTATION_TIMEOUT_S = 120
@@ -75,7 +76,7 @@ def test_wide_bridge_rejects_32_bit_offset(
 
     logfile = tmp_path / "sby.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, "bmc_64g"],
             cwd=proof.parent,
             stdout=log,

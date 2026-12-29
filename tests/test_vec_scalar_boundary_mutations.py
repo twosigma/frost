@@ -21,6 +21,7 @@ import subprocess
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
 
 MUTATION_TIMEOUT_S = 600
@@ -64,7 +65,7 @@ def test_vec_scalar_boundary_rejects_missing_mmio(
     source_path.write_text(source.replace(original, replacement), encoding="utf-8")
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, "vscalar_nc_bmc"],
             cwd=proof.parent,
             stdout=log,

@@ -20,6 +20,7 @@ import shutil
 import subprocess
 
 import pytest
+import formal_process
 from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,7 +59,7 @@ def test_csr_memory_rejects_lost_ownership(tmp_path: Path, bug: str) -> None:
     rtl.write_text(text.replace(before, after))
     logfile = tmp_path / "mutation.log"
     with logfile.open("w") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, "csr_memory_bmc"],
             cwd=proof.parent,
             stdout=log,

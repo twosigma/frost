@@ -22,6 +22,7 @@ import time
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,7 +73,7 @@ def test_store_walk_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
             )
         logfile = tmp_path / f"{engine}.log"
         with logfile.open("w", encoding="utf-8") as log:
-            result = subprocess.run(
+            result = formal_process.run(
                 ["sby", "-f", "-d", engine, proof.name, "store_walk_bmc"],
                 cwd=proof.parent,
                 stdout=log,

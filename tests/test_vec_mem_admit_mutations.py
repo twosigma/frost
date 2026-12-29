@@ -23,6 +23,7 @@ import time
 
 import pytest
 
+import formal_process
 from sby_config import read_source, source as sby_source, stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -312,7 +313,7 @@ def test_admission_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
             path.write_text(text.replace(address, "64'h80000100"), encoding="utf-8")
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, "admit_bmc"],
             cwd=proof.parent,
             stdout=log,

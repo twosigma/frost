@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
 
 MUTATION_TIMEOUT_S = 180
@@ -136,7 +137,7 @@ def test_lq_port1_amo_exclusive_rejects_fault(tmp_path: Path, case: str) -> None
     run = tmp_path / "counterexample"
     logfile = tmp_path / "sby.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", "-d", str(run), proof.name, "prove_port1_amo"],
             cwd=proof.parent,
             stdout=log,
@@ -169,7 +170,7 @@ def test_lq_port1_amo_prove_rejects_dropped_fence(tmp_path: Path) -> None:
     run = tmp_path / "induction_fail"
     logfile = tmp_path / "sby.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", "-d", str(run), proof.name, "prove_port1_amo"],
             cwd=proof.parent,
             stdout=log,

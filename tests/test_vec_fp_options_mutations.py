@@ -24,6 +24,7 @@ from typing import NamedTuple
 import pytest
 
 from run_vec_fp_v512 import script_512
+import formal_process
 from sby_config import stage_proof
 
 MUTATION_TIMEOUT_S = 180
@@ -201,7 +202,7 @@ def check_mutation(
     proof = stage_mutation(tmp_path, bug, vlen, timeout)
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, "prove"],
             cwd=proof.parent,
             stdout=log,
