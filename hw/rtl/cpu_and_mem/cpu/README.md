@@ -2283,9 +2283,12 @@ every operation and operand, as Zvkt requires. A 72-bit adder with a
 separator bit after each byte serves every element width: a separator inside
 an element propagates the carry, one at an element boundary stops it and
 yields the element's carry out, which the compares and minimum and maximum
-use. Compares write one bit per element to `o_mask`. Two segmented barrels
-share constant taps across widths. The narrow port packs the shift result
-on every operation, including a rotate right for non-shift operations.
+use. Compares write one bit per element to `o_mask`. One segmented barrel
+handles both directions. To shift or rotate left, the lane reverses its
+data bits on entry and exit. It reads the shift amounts in reverse element
+order without reversing the bits of each amount. The narrow port packs
+the shift result on every operation, including a rotate right for
+non-shift operations.
 Byte counts combine into wider leading, trailing and population counts.
 `vec_mul_lane` forms each element's full product with the signedness the
 operation selects and returns the low or high half, or an accumulate; its full

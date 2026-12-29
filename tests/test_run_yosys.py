@@ -1452,6 +1452,25 @@ def _evaluate_module(
 
 
 @pytest.mark.synthesis
+def test_vec_int_lane_lut_budget() -> None:
+    """Allow mapping variation while catching a second full shift barrel."""
+    vector = "hw/rtl/cpu_and_mem/cpu/vector"
+    _evaluate_module(
+        "read_verilog",
+        "vec_int_lane",
+        [f"{vector}/vec_pkg.sv", f"{vector}/vec_int_lane.sv"],
+        {},
+        [],
+        [
+            "synth_xilinx -family xcup -flatten -noiopad -noclkbuf -top vec_int_lane",
+            "check -assert",
+            "select -assert-any vec_int_lane/t:LUT*",
+            "select -assert-max 2500 vec_int_lane/t:LUT*",
+        ],
+    )
+
+
+@pytest.mark.synthesis
 @pytest.mark.parametrize("reader", READERS)
 @pytest.mark.parametrize("vlen", [128, 256, 512])
 def test_vec_engine_byte_enables(vlen: int, reader: str) -> None:

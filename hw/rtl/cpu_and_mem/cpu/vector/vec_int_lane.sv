@@ -129,34 +129,40 @@ module vec_int_lane (
   logic [7:0] byte_eq;
   always_comb for (int i = 0; i < 8; i++) byte_eq[i] = (s0_a[8*i+:8] == s0_b[8*i+:8]);
 
-  // Both barrels share the preceding stage across widths. All taps, wrap
-  // points and sign sources are elaboration constants.
-  logic [63:0] left_stage[7], right_stage[7];
-  assign left_stage[0]  = s0_a;
-  assign right_stage[0] = s0_a;
+  // Reverse the lane at both ends for a left shift or rotate. This also
+  // reverses the element order, so take each distance from the mirrored
+  // element of B without reversing the bits of the distance itself.
+  logic left;
+  logic [63:0] right_stage[7];
+  logic [63:0] shift_sel;
+  assign left = (s0_op == vec_pkg::VI_SLL) || (s0_op == vec_pkg::VI_ROL);
+  for (genvar i = 0; i < 64; i++) begin : g_direction
+    assign right_stage[0][i] = left ? s0_a[63-i] : s0_a[i];
+    assign shift_sel[i] = left ? right_stage[6][63-i] : right_stage[6][i];
+  end
+  // Select the step enable separately so each bit needs just one bypass
+  // mux. Steps at least as wide as the element always bypass the tap.
+  // The narrow port observes ROR for every non-shift opcode, even ADD.
   for (genvar k = 0; k < 6; k++) begin : g_step
     for (genvar i = 0; i < 64; i++) begin : g_bit
-      logic [3:0] lhs, rhs;
+      logic [3:0] rhs, step;
       for (genvar f = 0; f < 4; f++) begin : g_width
         localparam int W = 8 << f;
         localparam int Base = i / W * W;
         localparam int P = i - Base;
         localparam int D = 1 << k;
         if (D >= W) begin : g_pass
-          assign lhs[f] = left_stage[k][i];
-          assign rhs[f] = right_stage[k][i];
+          assign step[f] = 1'b0;
+          assign rhs[f]  = 1'b0;
         end else begin : g_shift
-          wire l = left_stage[k][Base+(P+W-D)%W];
           wire r = right_stage[k][Base+(P+D)%W];
-          wire fill_l = (s0_op == vec_pkg::VI_ROL) && l;
           wire fill_r = (s0_op == vec_pkg::VI_SRA) ? s0_a[Base+W-1] :
-                        (s0_op != vec_pkg::VI_SRL) && r;
-          assign lhs[f] = s0_b[Base+k] ? (P < D ? fill_l : l) : left_stage[k][i];
-          assign rhs[f] = s0_b[Base+k] ? (P + D >= W ? fill_r : r) : right_stage[k][i];
+                        (s0_op != vec_pkg::VI_SLL) && (s0_op != vec_pkg::VI_SRL) && r;
+          assign step[f] = left ? s0_b[64-W-Base+k] : s0_b[Base+k];
+          assign rhs[f]  = P + D >= W ? fill_r : r;
         end
       end
-      assign left_stage[k+1][i]  = lhs[s0_sew];
-      assign right_stage[k+1][i] = rhs[s0_sew];
+      assign right_stage[k+1][i] = step[s0_sew] ? rhs[s0_sew] : right_stage[k][i];
     end
   end
 
@@ -180,9 +186,6 @@ module vec_int_lane (
   logic [3:0] s1_lz8[8], s1_tz8[8], s1_pop8[8];
   logic [4:0] s1_lz16[4], s1_tz16[4], s1_pop16[4];
   logic [5:0] s1_lz32[2], s1_tz32[2], s1_pop32[2];
-  // The narrow port observes ROR for every non-shift opcode, even ADD.
-  wire [63:0] shift_sel = (s0_op == vec_pkg::VI_SLL || s0_op == vec_pkg::VI_ROL) ?
-                          left_stage[6] : right_stage[6];
   always_ff @(posedge i_clk) begin
     if (i_rst) s1_valid <= 1'b0;
     else s1_valid <= s0_valid;
@@ -218,7 +221,7 @@ module vec_int_lane (
   // --------------------------------------------------------------------------
   // Stage 2: per-element flags, counts, reversals and the result select
   // --------------------------------------------------------------------------
-  // Per-element flags, kept at the element's lowest byte index for the
+  // Per-element flags, kept at the element's highest byte index for the
   // replication below: eq, a < b unsigned, a < b signed.
   logic [7:0] el_eq, el_ltu, el_lt;
   logic [7:0] tops2;
