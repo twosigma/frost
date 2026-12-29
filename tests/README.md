@@ -1818,6 +1818,11 @@ drained hit and miss totals with the requests issued. The three multi-load
 configurations also return two grants back to back. They check a different-set
 lookup during write retirement, same-set blocking, reset on the commit edge
 and exactly one response per surviving read while C and U are delayed.
+With two load grants and a store grant waiting, the store gets the second
+turn even if the first load reports an error. A store on a borrowed
+endpoint can already have installed the line when a store-conditional
+arrives. The bench withdraws the reservation before releasing the store
+and checks for one failed result with no change to the bytes.
 
 The local `coherence_l1d_overlap_races` bench requires an idle cold read
 to present GetS four clocks after acceptance and hold it under backpressure.
@@ -1870,6 +1875,11 @@ Its probe service case supplies P after the home bytes are ready. It checks
 the first and repeated reads and a fast-cut invalidation of both a retained
 Modified copy and a downgraded Shared copy. A local AMO or successful SC
 between reads makes the next snapshot supply the new bytes.
+A held load also occupies the reply port while a local AMO reads a
+different word. The bench checks both replies and the updated line.
+During a line clean an invalidating probe can take the frozen dirty
+bytes before the put is accepted. The bench checks the probe data,
+the invalidated tag and the wait for the matching acknowledgement.
 Its buffered-store cases check overlapping byte masks, same-sector order,
 held sector coverage, probe-driven reacquisition, frozen writeback conflicts
 and fatal acquisition errors. Stream cases witness registered LR/AMO cancellation

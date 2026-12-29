@@ -496,8 +496,9 @@ decision. It includes grants accepted into endpoints on the preceding
 edge, even on a probe reply.
 The same decision sees a demand attaching to a prefetch and credit returned
 by a successful PutM acknowledgement or the end of a reservation on that
-edge. After one demand turn, `grant_store_turn_q` gives the head the next
-turn through any gaps in write-back credit. The registered
+edge. After one demand turn, even if the load failed,
+`grant_store_turn_q` gives the head the next turn through any gaps in
+write-back credit. The registered
 `store_grant_head_waiting` tracks the next head and grants entering and
 leaving each endpoint together. When the head grant is open, lower nonzero
 endpoints cannot pass it in selection or bypass. This also applies when the
