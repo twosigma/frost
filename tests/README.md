@@ -7635,8 +7635,9 @@ and data until B and checks release only after the last response.
 
 `x3_ecc_consumer` connects the poller to the real MMIO unit. It samples
 reports on the consumer edge and checks sticky UE across boots, split
-maintenance writes, delayed errors, interrupt enable and simultaneous
-STATUS clear. The board peer permits only ECC_ON_OFF before core release.
+maintenance writes, delayed SLVERR and DECERR responses, interrupt enable
+and simultaneous STATUS clear. The reader tests both errors on reads.
+The board peer permits only ECC_ON_OFF before core release.
 
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5

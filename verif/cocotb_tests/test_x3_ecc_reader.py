@@ -71,6 +71,7 @@ STATUS_CE = 0x2
 CE_CNT_MAX = 255
 RESP_OKAY = 0
 RESP_SLVERR = 2
+RESP_DECERR = 3
 
 # The X3 controller's geometry (fpga/build/x3_ddr_bd.tcl): one rank, 17 row,
 # 10 column, 2 bank and 1 bank-group bits, 8 bytes per beat, 8 beats a burst.
@@ -254,7 +255,7 @@ class AxiLiteSlave:
 
     Ready signals rise with probability ``ready_p`` each cycle, and a response
     follows the request by up to ``max_delay`` cycles. ``fail_read`` makes
-    that read (counting from 0) answer SLVERR.
+    that read (counting from 0) answer ``read_error_response``.
     """
 
     def __init__(  # noqa: D107 - the class docstring covers the arguments
@@ -265,6 +266,7 @@ class AxiLiteSlave:
         ready_p: float = 0.6,
         max_delay: int = 4,
         fail_read: int | None = None,
+        read_error_response: int = RESP_SLVERR,
     ) -> None:
         self._dut = dut
         self._model = model
@@ -272,6 +274,7 @@ class AxiLiteSlave:
         self._ready_p = ready_p
         self._max_delay = max_delay
         self._fail_read = fail_read
+        self._read_error_response = read_error_response
         self.reads = 0
         self._held: dict[str, tuple[int, ...] | None] = {
             "ar": None,
@@ -372,7 +375,7 @@ class AxiLiteSlave:
                 assert offset in READ_OFFSETS, f"the reader read offset 0x{offset:03x}"
                 failed = self.reads == self._fail_read
                 value = 0 if failed else self._model.read(offset)
-                resp = RESP_SLVERR if failed else RESP_OKAY
+                resp = self._read_error_response if failed else RESP_OKAY
                 self.reads += 1
                 open_read = True
                 response = ("r", value, resp, self._rng.randint(0, self._max_delay))
@@ -735,12 +738,13 @@ async def test_checking_off(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_error_response_stops(dut: Any) -> None:
+@cocotb.parametrize(response=(RESP_SLVERR, RESP_DECERR))
+async def test_error_response_stops(dut: Any, response: int) -> None:
     """A response other than OKAY stops the reader, its polls and o_active."""
     rng = random.Random(0xECC6)
     await _start(dut)
     model = EccRegisters()
-    slave = AxiLiteSlave(dut, model, rng, fail_read=5)
+    slave = AxiLiteSlave(dut, model, rng, fail_read=5, read_error_response=response)
     reports = Reports(dut)
     for _ in range(20 * POLL_CYCLES):
         await RisingEdge(dut.i_clk)
