@@ -4376,10 +4376,23 @@ cached DDR sector receives an AXI read error with a machine timer interrupt
 pending under the shield. The test checks that the trim retires first, the
 handler reads the successor PC, `vl=10` and `vstart=0`, and all 16 destination
 words retain the expected values, including the entire failed sector.
-Job D runs this bench with a 1,440-second allowance and a 9.0 GB reservation.
+Job D runs this bench with a 326-second allowance and a 6.5 GB reservation.
 A clean local toggle coverage run of the masked load with four compile jobs took 646.75 seconds
 and peaked at 8.34 GB. Job E runs `nic_pause_gmii`, D also runs
 `coherence_home_progress_full` and E runs `vec_integer_exec_v256`.
+
+`./scripts/frost.py cocotb cpu_top_operand_timing` runs a
+[straight-line program](../verif/cocotb_tests/integration/test_operand_timing.py)
+on the same VLEN 256 model. The program covers the implemented Zkt and Zvkt
+forms, both Zicond operations, AES, SHA-2 and GHASH. Four inputs run under
+each of two AXI schedules. The test checks both integer issue slots, multiply
+issue, result-bus grants, vector dispatch, register-file writes, retired PCs
+and all five AXI channels every clock through WFI and bus drain (not
+`o_mem_rs_issue` or `o_fp_rs_issue`). AXI payloads are compared while valid,
+including stalls. Only the verified input word is removed from the comparison.
+This is a finite VLEN 256 regression, not a whole-core proof; [formal
+contracts](../formal/operand_independence.md) describe the unbounded proof
+boundaries.
 
 `cpu_top_debug_vector` checks Debug Mode against the vector unit through
 `cpu_top` at VLEN 256. The bench plays the debug module: it holds `haltreq`
@@ -8925,7 +8938,7 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 629 benches, with 77 in A, 24 in B, 16 in C, 68 in D, 48 in E,
+The ten jobs run 630 benches, with 77 in A, 24 in B, 16 in C, 69 in D, 48 in E,
 121 in F, 93 in G, 132 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
@@ -8952,13 +8965,19 @@ shard checks require each unit bench to appear once.
 | Unit Tests A | 4 | 77 | 2,426 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
 | Unit Tests C | 4 | 16 | 2,551 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
-| Unit Tests D | 4 | 68 | 2,406 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
+| Unit Tests D | 4 | 69 | 2,854 | Includes `cpu_top_operand_timing`, `cpu_top_vec_ff_irq` and `cpu_top_writethrough` |
 | Unit Tests E | 4 | 48 | 3,692 | Includes `dmmu_pa56`, tile and matrix tests at all three widths |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,410 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
 | Unit Tests H | 4 | 132 | 3,595 | Four VLEN 512 FP checks plus `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
 | Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
+
+The `cpu_top_operand_timing` budget allows 437 seconds. This estimate
+uses local measurements for the new test. It takes
+the larger of 2.2 times the measured cold run and the hosted cost of
+`cpu_top_vec_ff_irq` plus 2.2 times the measured simulation. Both cases
+use the same Verilator parameters.
 
 The `vec_cfg_unit_v*` budgets keep the hosted allowance and add 2.2 times
 the measured local simulation time for the full AVL sweep, rounded up.

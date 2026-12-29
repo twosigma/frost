@@ -678,7 +678,8 @@
     "vec_fp_roll_stall_v512": 300,
     "vec_matrix_exec_v512": 30,
     "vec_matrix_dual_exec_v512": 14,
-    "vec_matrix_dual_unit_v512": 519
+    "vec_matrix_dual_unit_v512": 519,
+    "cpu_top_operand_timing": 437
   },
   "hosted_parallel_measurements": {
     "run": 51719284497,
@@ -3962,7 +3963,7 @@
     "Unit Tests A": 2426,
     "Unit Tests B": 7017,
     "Unit Tests C": 2551,
-    "Unit Tests D": 2406,
+    "Unit Tests D": 2854,
     "Unit Tests E": 3692,
     "Unit Tests F": 6660,
     "Unit Tests G": 2410,
@@ -4006,6 +4007,7 @@
     "fu_cdb_adapter_2e": 1200000000,
     "cpu_top_debug_vector": 6500000000,
     "cpu_top_memory_errors": 6500000000,
+    "cpu_top_operand_timing": 6500000000,
     "cpu_top_vec_ff_irq": 6500000000,
     "cpu_top_vector_store_routes": 6800000000,
     "l0_cached_store_aliases": 6500000000,
@@ -7053,6 +7055,13 @@
       "vec_head_mmu_v256": 1.04,
       "vec_head_mmu_v512": 0.95
     },
+    "allowance_multiplier": 2.2
+  },
+  "cpu_top_operand_timing": {
+    "description": "Cold local VLEN 256 build and simulation with four compile jobs. Use the larger of 2.2 times the elapsed cost and the hosted cpu_top_vec_ff_irq cost plus 2.2 times the simulation cost. Reserve at least the memory of that matching model.",
+    "wall_seconds": 198.448,
+    "simulation_seconds": 47.57,
+    "memory_peak_bytes": 2818134016,
     "allowance_multiplier": 2.2
   }
 }

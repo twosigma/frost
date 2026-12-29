@@ -9669,6 +9669,27 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_PREFETCH=0",
         ),
     ),
+    "cpu_top_operand_timing": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_operand_timing",
+        required_cases=("operand_timing",),
+        hdl_toplevel_module="cpu_top",
+        # Share the fault-only-first bench's VLEN 256 model on shard D.
+        unit_shard="d",
+        description=(
+            "Finite VLEN 256 Zkt/Zvkt trace with four inputs under two AXI schedules. "
+            "Compare integer/multiply issue, grants, vector ops, retire and bus cycles."
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GSIM_FAST_MAINT=1",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=4096",
+            "-GL2_PREFETCH=0",
+        ),
+    ),
     "cpu_top_vec_ff_irq": CocotbRunConfig(
         python_test_module=(
             "cocotb_tests.integration.test_cpu_top_vec_ff_irq,"
