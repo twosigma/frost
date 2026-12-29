@@ -104,6 +104,61 @@ def test_vector_wrappers_and_unit_overrides(rows: list[vector.Case]) -> None:
     assert unit.mode == "unit" and unit.modules["vec_vmu"]["FastTurn"] == 1
 
 
+def test_fp_lane_gates(rows: list[vector.Case]) -> None:
+    """Separate the two-lane BF16 reader from general rolling and pairing."""
+    tasks = {row.name: row for row in rows}
+    for width in (256, 512):
+        # An omitted LANES uses four at these widths.
+        main = tasks[f"vec_bf16_stream_rolling_v{width}"]
+        two = tasks[f"vec_bf16_stream_rolling_two_v{width}"]
+        assert main.gated == {"vec_fp_exec": ["VectorBf16Rolling"]}
+        assert two.gated == {}
+        unreg = tasks[f"vec_bf16_stream_unreg_v{width}"]
+        assert set(unreg.gated["vec_fp_exec"]) == {"FpRolling", "VectorBf16Rolling"}
+        unit = tasks[f"vec_fp_roll_unit{'' if width == 256 else '_v512'}"]
+        assert not unit.gated
+    assert tasks["vec_fp_release:rolling_prove"].gated == {
+        "vec_fp_exec": ["VectorBf16Rolling"]
+    }
+    small = tasks["vec_bf16_stream_v128"]
+    assert set(small.gated["vec_fp_exec"]) == {"FpRolling", "VectorBf16Rolling"}
+    for prefix, disabled in (("", ["VectorBf16Rolling"]), ("lanes2_", [])):
+        pair = tasks[f"vec_fp_pair:{prefix}rolling_bmc"]
+        assert pair.modules["vec_fp_exec"]["DotFpPair"] == 1
+        assert pair.gated.get("vec_fp_exec", []) == disabled
+
+
+@pytest.mark.parametrize(
+    ("top", "child"),
+    [
+        ("cpu_ooo", "vec_unit"),
+        ("vec_unit", "vec_engine"),
+        ("vec_engine", "vec_fp_exec"),
+    ],
+)
+def test_fp_wrapper_gates(top: str, child: str) -> None:
+    """Follow a parent's qualified parameters through the actual instance."""
+    files = vector.consumers()
+    for width in (128, 256, 512):
+        overrides = {"VLEN": str(width)}
+        if top == "cpu_ooo":
+            overrides["VECTOR"] = "1"
+        if top == "vec_engine":
+            overrides.update(
+                SPLIT_ISSUE="1", FP_REGISTERED_HAZARD="1", FP_PREDECODED_OVERLAP="1"
+            )
+        for dot in (0, 1):
+            modules, _ = vector.design(
+                top,
+                overrides,
+                vector.shipped() | {"VectorDot4": dot},
+                {files[top], files[child]},
+                set(),
+            )
+            assert modules[child]["FpRolling"] == (width != 128)
+            assert modules[child]["DotFpPair"] == (width != 128 and bool(dot))
+
+
 def test_memory_completion_tasks() -> None:
     """Keep the extra completion checks on all three full-depth production runs."""
     proof = sby_config.source(vector.ROOT / "formal/vec_vmu_ctx.sby")

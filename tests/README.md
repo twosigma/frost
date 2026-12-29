@@ -7201,8 +7201,11 @@ One proof may read more than one design. Compare
 the values passed by the core. `missing_ci_proof` lists uncovered RTL
 consumers and `missing_by_target` shows gaps at individual proof targets,
 including local checks. The list in `missing_by_target` is for information
-only. `gated` identifies FP options disabled by the
-width or interface. Check the task's assumptions for the instructions
+only. `gated` identifies FP options disabled by the width, lane count or
+interface. The executor supports sums with two or four lanes. With registered
+data at VLEN 256 and 512, both lane counts support general read-ahead and,
+with the shared read mux and registered hazards, pairing. Only two lanes
+use the dedicated BF16 reader. Check the task's assumptions for the instructions
 and schedules it exercises.
 
 `test_vector_options.py` checks that a CI safety task uses all shipped
