@@ -24,7 +24,7 @@ module x3_ecc_consumer_formal (
     awready,
     wready,
     respond,
-    error,
+    input logic [1:0] resp,
     input logic inject_ce,
     inject_ue,
     clear,
@@ -47,7 +47,7 @@ module x3_ecc_consumer_formal (
   wire bv = applied && respond;
   wire [31:0] rdata = offset == 8 ? 1 : offset == 0 ? 32'(status) :
       offset == 12 ? 32'(cnt) : capture;
-  wire [1:0] resp = {error, 1'b0};
+  wire error = resp != 2'b00;
 
   x3_ecc_consumer dut (
       .i_clk(clk),

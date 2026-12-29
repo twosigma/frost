@@ -10580,7 +10580,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.test_x3_ecc_consumer",
         hdl_toplevel_module="x3_ecc_consumer",
         unit_shard="f",
-        description="ECC evidence through consumer resets, split maintenance writes and late errors",
+        description="ECC evidence across resets, split writes and all nonzero response codes",
     ),
     "x3_ecc_reader": CocotbRunConfig(
         unit_shard="f",
@@ -10588,7 +10588,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="x3_ecc_reader",
         description=(
             "X3 ECC poller reports the controller's error counts and addresses "
-            "and keeps the JTAG check's evidence, with split-write reset coverage"
+            "and keeps the JTAG check's evidence across split-write reset and read errors"
         ),
         verilator_extra_args=("-GPOLL_CYCLES=64",),
         extra_env=(("ECC_READER_POLL_CYCLES", "64"),),

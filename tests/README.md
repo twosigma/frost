@@ -7925,7 +7925,9 @@ retention and reset during active writes and reports.
 `x3_ecc_consumer` connects the poller to the real MMIO unit. It samples
 reports on the consumer edge and checks sticky UE across boots, split
 maintenance writes, delayed SLVERR and DECERR responses, interrupt enable
-and simultaneous STATUS clear. The reader tests both errors on reads.
+and simultaneous STATUS clear. The reader checks both errors on the
+enable and subsequent reads. Both targets also inject EXOKAY, which is
+invalid on AXI4-Lite, to check that the poller stops on any nonzero code.
 The board peer permits only ECC_ON_OFF before core release.
 
 The board reset benches use the physical tops with clock and DDR peers and a
@@ -9112,6 +9114,11 @@ shard checks require each unit bench to appear once.
 | Unit Tests H | 4 | 132 | 3,595 | Four VLEN 512 FP checks plus `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
 | Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
+
+The `case_extensions` entry in `ci_unit_budgets.json` records extra
+simulation time for checks that share a build. Each case budget adds
+2.2 times that estimate, rounded up to whole seconds. The ECC targets
+include the nonzero response codes in their estimates.
 
 The `cpu_top_operand_timing` budget allows 454 seconds. This estimate
 uses local measurements for the new test. It takes

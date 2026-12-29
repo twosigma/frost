@@ -27,6 +27,7 @@ from cocotb_tests.test_x3_ecc_reader import (
     ECC_ON_OFF,
     ECC_STATUS,
     RESP_DECERR,
+    RESP_EXOKAY,
     RESP_OKAY,
     RESP_SLVERR,
     UE_FFA_HI,
@@ -47,7 +48,7 @@ async def cycle(dut: Any, reset: bool = False) -> None:
 
 
 async def read(
-    dut: Any, addr: int, data: int, *, hold: bool = False, error: bool = False
+    dut: Any, addr: int, data: int, *, hold: bool = False, response: int = RESP_OKAY
 ) -> None:
     """Stall both presentation and response, including a reset on a stalled offer."""
     for _ in range(12):
@@ -63,7 +64,7 @@ async def read(
     assert not dut.o_arvalid.value and dut.o_rready.value
     await cycle(dut, hold)
     dut.i_rdata.value = data
-    dut.i_rresp.value = 2 if error else 0
+    dut.i_rresp.value = response
     dut.i_rvalid.value = 1
     await cycle(dut, hold)
     dut.i_rvalid.value = 0
@@ -125,8 +126,10 @@ async def boot(dut: Any) -> Reports:
     order=("aw", "w", "both"),
     failure=(
         (None, RESP_OKAY),
+        (ECC_STATUS, RESP_EXOKAY),
         (ECC_STATUS, RESP_SLVERR),
         (ECC_STATUS, RESP_DECERR),
+        (CE_CNT, RESP_EXOKAY),
         (CE_CNT, RESP_SLVERR),
         (CE_CNT, RESP_DECERR),
     ),
@@ -182,7 +185,8 @@ async def test_maintenance(
 
 
 @cocotb.test()
-async def test_sticky_and_rearm(dut: Any) -> None:
+@cocotb.parametrize(response=(RESP_EXOKAY, RESP_SLVERR, RESP_DECERR))
+async def test_sticky_and_rearm(dut: Any, response: int) -> None:
     """Each boot accepts sticky UE once, even across a suppressed high sample."""
     reports = await boot(dut)
     for count, expected in ((127, 127), (127, 0)):
@@ -216,8 +220,9 @@ async def test_sticky_and_rearm(dut: Any) -> None:
     await cycle(dut)
     assert reports.ue_count == 3
     await read(dut, ECC_STATUS, 1)
-    await read(dut, CE_CNT, 0, hold=True, error=True)
+    await read(dut, CE_CNT, 0, hold=True, response=response)
     await cycle(dut)
     assert await mmio(dut, 16) == 1 << 32 and await mmio(dut, 40) == 0
+    assert await mmio(dut, 56) == 0
     assert reports.ue_count == 4 and not dut.o_active.value
     await RisingEdge(dut.i_clk)
