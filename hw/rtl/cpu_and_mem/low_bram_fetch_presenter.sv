@@ -17,10 +17,9 @@
 /*
  * One-entry request repeater for the low instruction BRAM, whose fetches
  * outside the predecode overlay take a second cycle (imem_predecode). The
- * state is the request presented on the last edge. While its response is not
- * ready, or is ready but publication is held, the presenter repeats that
- * exact VA/PA/fault bundle on the memory pins, so the response stays
- * presented until it can publish; otherwise the live request goes out.
+ * state is the request presented on the last edge. Hold repeats a slow
+ * request. Without hold, only an unclaimed slow request waiting for ready
+ * repeats. Otherwise the live request goes out.
  * Overlay responses are ready every cycle and keep the live-PC path.
  *
  * A registered front-end retarget cancels a stale repeat on the same edge that
@@ -40,9 +39,8 @@ module low_bram_fetch_presenter #(
     input logic i_rst,
     input logic i_response_ready,
     input logic i_response_overlay_hit,
-    // IF accepted this live response, or captured it on the first backend-
-    // stall cycle for exactly one later replay. This only updates slow-response
-    // duplicate suppression; it never enters the request-address mux.
+    // IF accepted the live response. The registered claim suppresses a later
+    // slow repeat without a combinational path from claim to the address mux.
     input logic i_response_claim,
     input logic i_publish_hold,
     input logic i_owner_low,
@@ -100,13 +98,19 @@ module low_bram_fetch_presenter #(
   //
   // Publication hold has priority: synchronous BRAM data plus the held request
   // form a coherent one-entry response buffer through sustained stall and the
-  // registered release-lag cycle.
+  // registered release-lag cycle. Once a slow response has been claimed, do
+  // not re-present it merely because readiness later drops (e.g. a predecode
+  // write quarantine), or the presenter would re-issue and republish it when
+  // readiness returns instead of launching the live successor.
   assign repeat_presented = presented_owner_low_q && presented_pa_valid_q &&
-      !i_retarget && (!i_response_ready || (i_publish_hold && !i_response_overlay_hit));
+      !i_retarget &&
+      ((!i_response_ready && !slow_response_published_q) ||
+       (i_publish_hold && !i_response_overlay_hit));
 
   assign repeat_address = SEPARATE_ADDRESS_RETARGET ?
       (presented_owner_low_q && presented_pa_valid_q && !i_address_retarget &&
-       (!i_response_ready || (i_publish_hold && !i_response_overlay_hit))) : repeat_presented;
+       ((!i_response_ready && !slow_response_published_q) ||
+        (i_publish_hold && !i_response_overlay_hit))) : repeat_presented;
 
   assign o_fetch_pc = repeat_presented ? presented_pc_q : i_pc;
   assign o_fetch_address = o_fetch_pc[31:0];
@@ -159,10 +163,8 @@ module low_bram_fetch_presenter #(
       presented_fault1_q      <= o_fetch_fault1;
       presented_fault1_page_q <= o_fetch_fault1_page;
       // Publication state describes whether IF already saw the held response.
-      // Preserve it while publication is held: a response valid on the first
-      // (raw) stall cycle was captured by IF and must not publish again on
-      // release, whereas a response that first becomes ready under the hold
-      // still needs its one publication after release.
+      // Hold preserves a prior claim. A slow response first ready under
+      // hold still needs to publish after release.
       if (i_retarget) begin
         slow_response_published_q <= 1'b0;
       end else if (!i_publish_hold) begin
@@ -180,5 +182,44 @@ module low_bram_fetch_presenter #(
       end
     end
   end
+
+`ifndef SYNTHESIS
+  initial begin
+    if (PC_BITS < 32) $fatal(1, "low_bram_fetch_presenter: PC_BITS must be at least 32");
+  end
+
+  logic reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) reset_seen_q <= 1'b1;
+    else if (reset_seen_q && !$isunknown(
+            {
+        i_rst,
+        i_response_ready,
+        i_response_overlay_hit,
+        i_publish_hold,
+        i_retarget,
+        presented_owner_low_q,
+        presented_pa_valid_q,
+        slow_response_published_q,
+        live_matches_presented
+    }
+        )) begin
+      assert (!(o_response_valid && !i_response_overlay_hit) ||
+              (presented_owner_low_q && presented_pa_valid_q && i_response_ready &&
+               !i_publish_hold && !slow_response_published_q))
+      else $error("low_bram_fetch_presenter: slow o_response_valid without eligible presented req");
+
+      assert (!i_retarget || !repeat_presented)
+      else $error("low_bram_fetch_presenter: repeated presented request during retarget");
+
+      assert (presented_pa_valid_q || !repeat_presented)
+      else $error("low_bram_fetch_presenter: repeated unresolved physical pair");
+
+      assert (!(slow_response_published_q && !i_publish_hold && !i_retarget &&
+                !live_matches_presented) || !repeat_presented)
+      else $error("low_bram_fetch_presenter: repeated claimed slow response for moved live PC");
+    end
+  end
+`endif
 
 endmodule : low_bram_fetch_presenter
