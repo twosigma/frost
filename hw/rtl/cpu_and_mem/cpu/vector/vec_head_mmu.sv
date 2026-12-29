@@ -3039,8 +3039,19 @@ module vec_head_mmu #(
       c_partial : cover (o_desc_valid && f_page1_fault);
       c_retired : cover (o_desc_valid && !f_page1_fault);
       // The commit at the earliest cycle the registered buses allow.
-      c_earliest_commit : cover (i_commit_valid && !$past(f_cdb_registered));
-      c_earliest_commit_d1 : cover (f_vmem_clear_d1 && i_commit_valid && !$past(f_cdb_registered));
+      // Observe the actual head flag between acceptance and commit.
+      c_earliest_commit :
+      cover (!f_vmem_clear_d1 && i_commit_valid && !$past(
+          f_cdb_registered
+      ) && !$past(
+          i_head_is_vmem
+      ));
+      c_earliest_commit_d1 :
+      cover (f_vmem_clear_d1 && i_commit_valid && !$past(
+          f_cdb_registered
+      ) && $past(
+          i_head_is_vmem
+      ));
     end
   end
 
