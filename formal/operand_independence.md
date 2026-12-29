@@ -25,8 +25,8 @@ their own operand-independent latency requirement and are included here.
 | `zkt_scalar` | Both ALU shift-hint settings and their production adapter parameters, including ALU2's two-entry buffer (`DEPTH=2`) and precomputed flush-age input; scalar multiply with production `VECTOR=1`, direct/buffered output and short/full-width MULW. Compares FU busy, FU completion valid/tag, CDB completion valid/tag, adapter pending, and adapter full. Full/partial flushes, tags, write hints, age hints and grants vary freely but equally. The ALU operation code is unrestricted, also covering Zicond and the other implemented ALU operations. |
 | `zkt_products` | Actual 64-bit signed-correction multiplier, 32-bit word multiplier and carry-less multiplier, the last with one stage and, in the `*_cl2` tasks, with two. Compares result-valid and completion preview between copies and against the exact pipeline delay, including resets and consecutive launches. |
 | `zvkt_lane` | All 32 integer lane operation selectors and SEW 8/16/32/64. Compares valid and proves the three-cycle pipeline delay with independent operands and merge-mask bits. |
-| `zvkt_exec` | Production integer, crypto and floating-point slide-one executors, at VLEN 128/256/512. Compares idle/completion, the register-file write strobe, all four read rows after the first accepted instruction and the destination on enabled writes. Result data are free. The crypto check also compares active byte enables. Uses the registered VRF-read setting used by `vec_engine`. The FP slide tasks issue an instruction only while the executor is ready, as `vec_engine` does. The proof tracks a single slide context in each copy and excludes the lane-result and broadcast states. It checks entry, selection and return strobes on both full lanes and, at VLEN 256 and 512, both reduced lanes. It proves that every FP lane, the beat FIFO and the separate sum unit stay empty from reset. No sum can reserve a write or return flags, and the ordered adder remains idle. Slide covers use idle stand-ins for the lanes and adder (`zvkt_fp_idle_units.sv`). The slide proofs use the real units. |
-| `zvkt_group` | Production group sequencer, dependency masks and integer lanes, at VLEN 128/256/512. Compares idle, group-ready, pending destination register masks, VRF write strobes and unsupported indication, including overlapping group instructions. Also checks compare ownership, the mask write port and the merge of an arbitrary bit. Registered VRF read responses are cut to independent unconstrained values, overapproximating all stored data. Auxiliary execution units are quiescent; their active contracts are checked separately. The proofs also keep the idle FP executor's contexts, beats and lane entries empty, so the cover tasks replace the FP lanes and the ordered-sum adder with the same idle stand-ins. |
+| `zvkt_exec` | Production integer, crypto and floating-point slide-one executors, at VLEN 128/256/512. Compares idle/completion, the register-file write strobe, all four read rows after the first accepted instruction and the destination on enabled writes. Result data are free. Compares active byte enables under the predicate conditions below. Uses the registered VRF-read setting used by `vec_engine`. The FP slide tasks issue an instruction only while the executor is ready, as `vec_engine` does. The proof tracks a single slide context in each copy and excludes the lane-result and broadcast states. It checks entry, selection and return strobes on both full lanes and, at VLEN 256 and 512, both reduced lanes. It proves that every FP lane, the beat FIFO and the separate sum unit stay empty from reset. No sum can reserve a write or return flags, and the ordered adder remains idle. Slide covers use idle stand-ins for the lanes and adder (`zvkt_fp_idle_units.sv`). The slide proofs use the real units. |
+| `zvkt_group` | Production group sequencer, dependency masks and integer lanes, at VLEN 128/256/512. Compares idle, group-ready, pending destination register masks, VRF write strobes and unsupported indication, including overlapping group instructions. Checks the read rows on group issue and the destination on every active group write. Checks byte enables under the conditions below. Also checks compare ownership, the mask write port and the merge of an arbitrary bit. Registered VRF read responses are cut to independent unconstrained values, overapproximating all stored data. Auxiliary execution units are quiescent; their active contracts are checked separately. The proofs also keep the idle FP executor's contexts, beats and lane entries empty, so the cover tasks replace the FP lanes and the ordered-sum adder with the same idle stand-ins. |
 | `zvkt_vtox` | Off-head VMV.X.S at VLEN 128/256/512: oldest-tag selection, older-ROB/backend hazards, the production port-4 arbiter, data capture and CDB grant. Compares state, acceptance, port-4 request/grant, read enable, active read address, completion valid/tag, grant completion and local idle. Independent port-4 data can change every cycle. |
 
 The integer executor uses the split-issue engine's `STREAM_ISSUE=1`.
@@ -37,8 +37,8 @@ and yield controls can vary independently each clock but are shared across
 the copies. This includes pauses of the final product read.
 The proof compares acceptance, the next read reservation, product read,
 final read and write-slot selection as well as completion and write strobes.
-It compares both copies
-in the current frame and proves the relation across one arbitrary step.
+It compares both copies in the current frame and proves the relation
+across one arbitrary step.
 The relation includes the first-read flag, widening selector, predicate
 capture, beat index, product strobes and final-read history. Carry, borrow
 and extension occupy the short packed pipe. The proof pairs every read and
@@ -47,7 +47,7 @@ For extensions even an entirely masked beat retains its write slot.
 A scalar insert leaves PRE directly. Its write depends on zero vstart
 and nonzero vl. The proof relates this predicate across the two copies
 and excludes the old element loop. Mask logic still needs its snapshot.
-The proof frees write data and unused byte enables, divider completion
+The proof frees write data, unused byte enables, divider completion
 decisions and compression results independently in each copy. All
 selected operations must preserve the observed timing for every value
 on those wires. Three covers require a legal product handoff on the last
@@ -129,15 +129,41 @@ the rounding inputs for the covered operations. The executor proofs leave all
 operand read-data bits free, including inactive elements and old destination
 values, except for these explicit architectural control exemptions:
 
-- Execution masks match except for integer extensions and eight-lane
-  products, including packed dots and fractional multiply. The two copies
-  may use different predicates for these operations. Carry and borrow
-  inputs also vary independently. The integer lane and group scheduling proofs
-  also allow independent masks used by merge.
+- Execution masks match in the executor proofs except for integer
+  extensions and eight-lane products, including packed dots and
+  fractional multiply. The scheduling and whole-port write checks
+  allow different predicates for these operations. Carry and borrow
+  inputs vary independently. The integer lane and group scheduling
+  proofs also allow independent masks used by merge.
 - Vector gather indices in the vs1 read port are equal for VRGATHER.VV and
   VRGATHEREI16.VV. Their source vector data remain independent.
 - The scalar operand is equal for VRGATHER.VX and VSLIDEUP/DOWN.VX. It remains
   independent for VSLIDE1UP/DOWN.VX and VFSLIDE1UP/DOWN.VF.
+
+### Byte enables
+
+Byte enables select the bytes that an active write can change. They
+can depend on an execution predicate. The extra checks leave every
+handshake assertion in force even when those predicates differ.
+
+* In the integer executor the proof compares write enables per byte
+  until the first differing execution predicate captured since reset.
+  It tracks the instruction's mask role through the two read stages,
+  even if a successor issues before the response. Only the first packed
+  read captures v0. Carry and borrow use v0 as data, so differing carry
+  bits cannot disable this check. The proof checks that the base of
+  each live beat is aligned to its element count, including widening
+  beats and restarts at nonzero VSTART. It compares the destination of
+  each live multiply forwarding slot unconditionally. It compares the
+  slot's byte enables under the same predicate condition as the write.
+* The group proof checks the execution predicate per beat at E0. It
+  proves group alignment at the lane SEW and follows the predicate
+  comparison through E1 and E2 to the write port. It always compares
+  byte enables for unmasked beats, merges and mask-destination writes.
+  For merge, v0 selects result data.
+* Crypto and FP slide writes compare all byte enables on every write.
+
+### Reset and legal inputs
 
 Reset is required initially and remains free afterward. Vector configuration
 is symbolic across its full port widths; the proofs do not fix VL=2, LMUL=1,
@@ -502,7 +528,11 @@ the handshakes.
   hazards and queue pops, group pipeline occupancy, draining masks, read
   and write owners, port 4, register selectors, write strobes and
   vector-to-scalar result control. These checks include arbitration with
-  busy peers whose control signals are equal across copies.
+  busy peers whose control signals are equal across copies. They
+  reject even a single producer byte enable in a scheduling decision.
+  A second pass checks the byte enables selected at the VRF ports
+  given equal producer enables. It treats the group's registered
+  write mask as an input only for this second check.
 * A standalone check of `vec_vrf` follows all five readers and both
   writers at each width. Write data and every storage read may differ.
   Given equal addresses, write strobes and byte enables, the check
@@ -529,8 +559,8 @@ pins in the test define the scope of each check. Register
 selectors from the auxiliary units are inputs to the arbitration check.
 The executor proofs justify equal selectors for the cases above. They
 exclude uninitialized rows before the first acceptance and disabled
-write destinations. Byte enables and result data are outside the general
-timing contract.
+write destinations. The byte-enable comparisons require the public
+predicates described above. Result values remain free.
 
 There is no unbounded proof here of the whole path from fetch to retirement.
 Secret-dependent control flow, memory addresses, exceptions or control
@@ -556,6 +586,8 @@ one bit on the scalar path into the vector unit.
 In the vector register file, gate one byte write or last-writer update
 with a bit of write data, or let the choice between equal-address readers
 depend on one of the stored bits.
+At VLEN 256, gate the paired FP grant with an integer byte enable,
+or invert a selected VRF byte enable with a crypto result bit.
 For the paired checks, gating a lane's valid strobe with an operand bit
 in both copies must break the equality. A bounded failure from reset
 demonstrates reachability. An induction failure alone may start in an

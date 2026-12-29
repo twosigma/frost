@@ -32,7 +32,7 @@ int256_cover: vcd off
 int512_cover: vcd off
 prove: timeout 180
 int256_prove: timeout 480
-int512_prove: timeout 2160
+int512_prove: timeout 2340
 cover: timeout 600
 int128_cover: timeout 1440
 int256_cover: timeout 2760
@@ -80,9 +80,9 @@ int512_cover: setattr -unset keep
 int512_cover: opt_clean -purge
 prep -top zvkt_exec_formal -flatten
 integer: opt -fast -keepdc -purge
-# Flatten array reads before solving the largest integer relation.
-int512_prove: memory_map -keepdc
-int512_prove: opt -keepdc -purge
+# Map array reads in the live tag and forwarding checks at every width.
+integer: memory_map -keepdc
+integer: opt -keepdc -purge
 int512_cover: memory_map -keepdc
 int512_cover: opt -keepdc -purge
 select -assert-min 1 t:$check r:FLAVOR=assert %i

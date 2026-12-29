@@ -76,9 +76,15 @@ reach a last-read replacement, a finishing write with a successor, and
 resumption after a paired FP grant. The FP slide tasks check dependency
 masks and the absence of paired requests. All three executors compare
 four read selectors from the first accepted instruction onward, and
-the destination on each enabled write. Crypto covers exercise dependent
-stream handoffs including the early AES tap, distance-four forwarding
-and the split SHA-512 write tap at VLEN 128.
+the destination on each enabled write. The group check compares rows
+on issue and destinations on active writes. All four paths check byte
+enables for equal execution predicates. Carry, borrow and merge bits
+remain free. The integer proof also checks the destinations and byte
+enables of live forwarding slots. See the
+[mask conditions](operand_independence.md#byte-enables) for the exact
+comparison points. Crypto covers exercise dependent stream handoffs
+including the early AES tap, distance-four forwarding and the split
+SHA-512 write tap at VLEN 128.
 
 The off-head VMV.X.S target uses the `vec_unit.sv` region preserved in
 `zvkt_vtox_body.svh`; `tests/test_zvkt_vtox_projection.py` checks that its

@@ -3041,6 +3041,23 @@ jobs:
               or test_formal[coherence_array_coh_array4_uram_
               or test_formal[coherence_array_coh_array_
               or test_formal[coherence_store_boundary_bmc_probe_kept_other_value]
+          - shard: Core and vector serial 3
+            memory_index: 69
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[fetch_shadow_capture_prove_direct]
+              or test_formal[tomasulo_wrapper_commit_bus_cover]
+              or test_formal[tomasulo_wrapper_commit_bus_cover_translation]
+              or test_formal[vec_head_mmu_uncached_seg_bmc]
+              or test_formal[vec_unit_prepare_admit_cover]
+              or test_formal[zvkt_group_
+              or test_queue_overlap_rejects_planted_bug[newest_entry_checked_access]
+              or test_formal[bf16_walk_v256_
+              or test_formal[vec_vmu_ctx_route_bmc]
+              or test_formal[vec_vmu_ctx_v512_bmc]
+              or test_formal[vec_crypto_bypass_v256_long_cover]
           - shard: Coherence L1D serial 2
             memory_index: 35
             workers: 1
@@ -3066,23 +3083,6 @@ jobs:
               or test_formal[vec_scalar_
               or test_formal[rs_payload_twin_bmc_operands]
               or test_formal[vec_crypto_bypass_v256_interior_cover]
-          - shard: Core and vector serial 3
-            memory_index: 69
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[fetch_shadow_capture_prove_direct]
-              or test_formal[tomasulo_wrapper_commit_bus_cover]
-              or test_formal[tomasulo_wrapper_commit_bus_cover_translation]
-              or test_formal[vec_head_mmu_uncached_seg_bmc]
-              or test_formal[vec_unit_prepare_admit_cover]
-              or test_formal[zvkt_group_
-              or test_queue_overlap_rejects_planted_bug[newest_entry_checked_access]
-              or test_formal[bf16_walk_v256_
-              or test_formal[vec_vmu_ctx_route_bmc]
-              or test_formal[vec_vmu_ctx_v512_bmc]
-              or test_formal[vec_crypto_bypass_v256_long_cover]
           - shard: Scheduling and commit 1
             memory_index: 26
             workers: 2

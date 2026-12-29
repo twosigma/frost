@@ -169,6 +169,31 @@ module zvkt_group_formal #(
       end
     end
   end
+  // VSTART can skip groups. The mask slice for an issued group is
+  // still aligned to the number of elements at the lane SEW.
+  function automatic logic aligned(input logic [15:0] base, input logic [1:0] sew);
+    return (base & ((16'(VLEN / 8) >> sew) - 1'b1)) == 0;
+  endfunction
+
+  // A group read in E0 reaches the write slot through E1 and E2.
+  // Compare byte enables for the beat whose execution predicate was
+  // equal. Unmasked and merge beats never require equal v0 data.
+  wire merge_form = insn[6:0] == 7'h57 && insn[31:26] == 6'h17 &&
+      insn[14:12] inside {3'd0,3'd3,3'd4};
+  logic seq_predicate, r1_predicate, e0_predicate;
+  logic [2:0] check_bytes;
+  always_ff @(posedge i_clk) begin
+    if (valid) seq_predicate <= !insn[25] && !merge_form;
+    r1_predicate <= seq_predicate;
+    e0_predicate <= r1_predicate;
+    if (rst) check_bytes <= '0;
+    else
+      check_bytes <= {
+        check_bytes[1:0],
+        !e0_predicate || gen_copy[0].dut.rf_rdata_q[3] == gen_copy[1].dut.rf_rdata_q[3]
+      };
+  end
+
   // Proved control-state relation for the sequencer and its live pipeline.
   always_ff @(posedge i_clk) begin
     if (started && !rst) begin
@@ -213,6 +238,10 @@ module zvkt_group_formal #(
       assert (gen_copy[0].dut.mwr_pending_q == gen_copy[1].dut.mwr_pending_q);
       assert (gen_copy[0].dut.pipe_tail_wr_mask_q == gen_copy[1].dut.pipe_tail_wr_mask_q);
       if (gen_copy[0].dut.seq_valid_q) begin
+        assert (gen_copy[0].dut.seq_masked_q == seq_predicate);
+        assert (gen_copy[0].dut.seq_epr_shift_q == 3'($clog2(
+            VLEN / 8
+        )) - {1'b0, gen_copy[0].dut.seq_sew_q});
         assert (gen_copy[0].dut.seq_width_q == gen_copy[1].dut.seq_width_q);
         assert (gen_copy[0].dut.seq_on_last_q == gen_copy[1].dut.seq_on_last_q);
         assert (gen_copy[0].dut.seq_ok_q == gen_copy[1].dut.seq_ok_q);
@@ -237,21 +266,53 @@ module zvkt_group_formal #(
         assert (gen_copy[0].dut.seq_wr_mask_q == gen_copy[1].dut.seq_wr_mask_q);
       end
       if (gen_copy[0].dut.r1_valid_q) begin
+        assert (gen_copy[0].dut.r1_masked_q == r1_predicate);
+        assert (gen_copy[0].dut.r1_width_q == gen_copy[1].dut.r1_width_q);
+        assert (gen_copy[0].dut.r1_high_q == gen_copy[1].dut.r1_high_q);
+        assert (gen_copy[0].dut.r1_vl_q == gen_copy[1].dut.r1_vl_q);
+        assert (gen_copy[0].dut.r1_vstart_q == gen_copy[1].dut.r1_vstart_q);
+        assert (gen_copy[0].dut.r1_sew_q == gen_copy[1].dut.r1_sew_q);
+        assert (gen_copy[0].dut.r1_gbase_q == gen_copy[1].dut.r1_gbase_q);
+        assert (aligned(gen_copy[0].dut.r1_gbase_q, gen_copy[0].dut.r1_sew_q));
+        assert (gen_copy[0].dut.r1_masked_q == gen_copy[1].dut.r1_masked_q);
         assert (gen_copy[0].dut.r1_mask_dest_q == gen_copy[1].dut.r1_mask_dest_q);
         assert (gen_copy[0].dut.r1_last_q == gen_copy[1].dut.r1_last_q);
         assert (gen_copy[0].dut.r1_vd_reg_q == gen_copy[1].dut.r1_vd_reg_q);
       end
       if (gen_copy[0].dut.e0_valid_q) begin
+        assert (gen_copy[0].dut.e0_masked_q == e0_predicate);
+        assert (gen_copy[0].dut.e0_width_q == gen_copy[1].dut.e0_width_q);
+        assert (gen_copy[0].dut.e0_high_q == gen_copy[1].dut.e0_high_q);
+        assert (gen_copy[0].dut.e0_vl_q == gen_copy[1].dut.e0_vl_q);
+        assert (gen_copy[0].dut.e0_vstart_q == gen_copy[1].dut.e0_vstart_q);
+        assert (gen_copy[0].dut.e0_sew_q == gen_copy[1].dut.e0_sew_q);
+        assert (gen_copy[0].dut.e0_gbase_q == gen_copy[1].dut.e0_gbase_q);
+        assert (aligned(gen_copy[0].dut.e0_gbase_q, gen_copy[0].dut.e0_sew_q));
+        assert (gen_copy[0].dut.e0_masked_q == gen_copy[1].dut.e0_masked_q);
         assert (gen_copy[0].dut.e0_mask_dest_q == gen_copy[1].dut.e0_mask_dest_q);
         assert (gen_copy[0].dut.e0_last_q == gen_copy[1].dut.e0_last_q);
         assert (gen_copy[0].dut.e0_vd_reg_q == gen_copy[1].dut.e0_vd_reg_q);
       end
       if (gen_copy[0].dut.e1_valid_q) begin
+        assert (gen_copy[0].dut.e1_narrow_q == gen_copy[1].dut.e1_narrow_q);
+        assert (gen_copy[0].dut.e1_high_q == gen_copy[1].dut.e1_high_q);
+        assert (gen_copy[0].dut.e1_vl_q == gen_copy[1].dut.e1_vl_q);
+        assert (gen_copy[0].dut.e1_vstart_q == gen_copy[1].dut.e1_vstart_q);
+        assert (gen_copy[0].dut.e1_sew_q == gen_copy[1].dut.e1_sew_q);
+        assert (gen_copy[0].dut.e1_gbase_q == gen_copy[1].dut.e1_gbase_q);
+        assert (aligned(gen_copy[0].dut.e1_gbase_q, gen_copy[0].dut.e1_sew_q));
+        assert (gen_copy[0].dut.e1_masked_q == gen_copy[1].dut.e1_masked_q);
+        if (check_bytes[0] && gen_copy[0].dut.e1_masked_q)
+          assert (gen_copy[0].dut.e1_gmask_q == gen_copy[1].dut.e1_gmask_q);
         assert (gen_copy[0].dut.e1_mask_dest_q == gen_copy[1].dut.e1_mask_dest_q);
         assert (gen_copy[0].dut.e1_last_q == gen_copy[1].dut.e1_last_q);
         assert (gen_copy[0].dut.e1_vd_reg_q == gen_copy[1].dut.e1_vd_reg_q);
       end
       if (gen_copy[0].dut.e2_valid_q) begin
+        assert (gen_copy[0].dut.e2_narrow_q == gen_copy[1].dut.e2_narrow_q);
+        assert (gen_copy[0].dut.e2_high_q == gen_copy[1].dut.e2_high_q);
+        assert (gen_copy[0].dut.e2_sew_q == gen_copy[1].dut.e2_sew_q);
+        if (check_bytes[1]) assert (gen_copy[0].dut.e2_act_q == gen_copy[1].dut.e2_act_q);
         assert (gen_copy[0].dut.e2_mask_dest_q == gen_copy[1].dut.e2_mask_dest_q);
         assert (gen_copy[0].dut.e2_last_q == gen_copy[1].dut.e2_last_q);
         assert (gen_copy[0].dut.e2_vd_reg_q == gen_copy[1].dut.e2_vd_reg_q);
@@ -387,6 +448,14 @@ module zvkt_group_formal #(
       assert (wr_mask[0] == wr_mask[1]);
       assert (unsupported[0] == unsupported[1]);
       assert (gen_copy[0].dut.rf_we == gen_copy[1].dut.rf_we);
+      assert (gen_copy[0].dut.seq_issue_fire == gen_copy[1].dut.seq_issue_fire);
+      if (gen_copy[0].dut.seq_issue_fire)
+        assert (gen_copy[0].dut.rf_raddr == gen_copy[1].dut.rf_raddr);
+      if (gen_copy[0].dut.rf_we[0]) begin
+        assert (gen_copy[0].dut.rf_waddr[0] == gen_copy[1].dut.rf_waddr[0]);
+        if (check_bytes[2] || gen_copy[0].dut.mwr_pending_q)
+          assert (gen_copy[0].dut.rf_wbe[0] == gen_copy[1].dut.rf_wbe[0]);
+      end
       if (clean_stream && !unsupported[0] && (!valid || active_accept)) begin
         cover (active_write && !gen_copy[0].dut.mwr_pending_q);
         cover (active_write && gen_copy[0].dut.mwr_pending_q);

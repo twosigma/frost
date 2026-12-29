@@ -412,7 +412,7 @@ module zvkt_exec_formal #(
     end
   end
   // Proved control-state relations expose the induction argument. Data
-  // results and byte masks are outside the general address contract.
+  // results are free. Compare write enables at the public predicates.
   // Preserve the layout of long hierarchical assertion expressions.
   // verilog_format: off
   if (KIND == 0) begin : gen_relation_0
@@ -421,9 +421,36 @@ module zvkt_exec_formal #(
     wire [5:0] busy = {gen_copy[0].gen_int.dut.fx_valid_q,
         gen_copy[0].gen_int.dut.fx_pipe_q[4:0]};
     wire [1:0][5:0] last;
-    localparam int LaneBits = $clog2(VLEN / 64);
-    // The low bits of each write tag hold the lane, then vd.
     wire [6:0] live_tag = gen_copy[0].gen_int.dut.gm_valid_q | {4'b0, busy[4:2]};
+    // The first packed read snapshots v0. A mask used as a carry is
+    // operand data (vm high in the feed). Only an unequal execution
+    // predicate can waive the additional byte-enable comparison.
+    wire r1_live = busy[0] || gen_copy[0].gen_int.dut.gm_read_q[0];
+    wire ex_live = busy[1] || gen_copy[0].gen_int.dut.gm_read_q[1];
+    wire r1_first = r1_live && gen_copy[0].gen_int.dut.r1_q.first;
+    wire ex_first = ex_live && gen_copy[0].gen_int.dut.ex_q.first;
+    wire saved_equal = gen_copy[0].gen_int.dut.mask0_q == gen_copy[1].gen_int.dut.mask0_q;
+    wire ex_pred = ex_first ? !gen_copy[0].gen_int.dut.ex_q.vm : saved_equal;
+    wire r1_pred = r1_first ? !gen_copy[0].gen_int.dut.r1_q.vm : ex_pred;
+    // A nonzero vstart may skip beats. The first element of each
+    // read still starts at a multiple of the packed beat size.
+    function automatic logic aligned(input logic [15:0] base, input logic [1:0] sew,
+                                      input logic wide);
+      logic [15:0] count;
+      count = 16'(8 * MulLanes) >> ({1'b0, sew} + 3'(wide));
+      return (base & (count - 1'b1)) == 0;
+    endfunction
+    // Track the mask role from the accepted instruction, including an
+    // older product still reading as the next instruction takes over.
+    logic [1:0] predicate_pipe;
+    logic same_predicates;
+    always_ff @(posedge i_clk) begin
+      predicate_pipe <= {predicate_pipe[0], !running_insn[25] && !carry_data};
+      if (rst) same_predicates <= 1'b1;
+      else if (ex_first && predicate_pipe[1] &&
+               operand_data[0][3] != operand_data[1][3])
+        same_predicates <= 1'b0;
+    end
     for (genvar c = 0; c < 2; c++) begin : gen_packed
       assign last[c] = {gen_copy[c].gen_int.dut.fx_last_q,
           gen_copy[c].gen_int.dut.fx_last_pipe_q[2:0],
@@ -469,44 +496,95 @@ module zvkt_exec_formal #(
           assert (gen_copy[0].gen_int.dut.rd_last_q == gen_copy[1].gen_int.dut.rd_last_q);
         end
         // The packed pipe borrows the first three product tags. Track
-        // the destination through both paths while each stage is live.
-        if (busy[0] || gen_copy[0].gen_int.dut.gm_read_q[0])
+        // the destination and position through each active stage.
+        if (gen_copy[0].gen_int.dut.state == 1)
+          assert (gen_copy[0].gen_int.dut.rd_first_q);
+        if (r1_live) begin
+          assert (aligned(gen_copy[0].gen_int.dut.r1_q.base, gen_copy[0].gen_int.dut.r1_q.sew,
+                          gen_copy[0].gen_int.dut.r1_q.wide));
+          assert (gen_copy[0].gen_int.dut.r1_q.vm == !predicate_pipe[0]);
+          assert (gen_copy[0].gen_int.dut.r1_q.first == gen_copy[1].gen_int.dut.r1_q.first);
+          assert (gen_copy[0].gen_int.dut.r1_q.vm == gen_copy[1].gen_int.dut.r1_q.vm);
+          assert (gen_copy[0].gen_int.dut.r1_q.sew == gen_copy[1].gen_int.dut.r1_q.sew);
+          assert (gen_copy[0].gen_int.dut.r1_q.wide == gen_copy[1].gen_int.dut.r1_q.wide);
+          assert (gen_copy[0].gen_int.dut.r1_q.vl == gen_copy[1].gen_int.dut.r1_q.vl);
+          assert (gen_copy[0].gen_int.dut.r1_q.start == gen_copy[1].gen_int.dut.r1_q.start);
+          assert (gen_copy[0].gen_int.dut.r1_q.base == gen_copy[1].gen_int.dut.r1_q.base);
           assert (gen_copy[0].gen_int.dut.r1_q.vd == gen_copy[1].gen_int.dut.r1_q.vd);
-        if (busy[1] || gen_copy[0].gen_int.dut.gm_read_q[1])
+          assert (gen_copy[0].gen_int.dut.r1_q.lane == gen_copy[1].gen_int.dut.r1_q.lane);
+          assert (gen_copy[0].gen_int.dut.r1_q.mac == gen_copy[1].gen_int.dut.r1_q.mac);
+          assert (gen_copy[0].gen_int.dut.r1_q.swap_ac == gen_copy[1].gen_int.dut.r1_q.swap_ac);
+        end
+        if (ex_live) begin
+          assert (aligned(gen_copy[0].gen_int.dut.ex_q.base, gen_copy[0].gen_int.dut.ex_q.sew,
+                          gen_copy[0].gen_int.dut.ex_q.wide));
+          assert (gen_copy[0].gen_int.dut.ex_q.vm == !predicate_pipe[1]);
+          assert (gen_copy[0].gen_int.dut.ex_q.first == gen_copy[1].gen_int.dut.ex_q.first);
+          assert (gen_copy[0].gen_int.dut.ex_q.vm == gen_copy[1].gen_int.dut.ex_q.vm);
+          assert (gen_copy[0].gen_int.dut.ex_q.sew == gen_copy[1].gen_int.dut.ex_q.sew);
+          assert (gen_copy[0].gen_int.dut.ex_q.wide == gen_copy[1].gen_int.dut.ex_q.wide);
+          assert (gen_copy[0].gen_int.dut.ex_q.vl == gen_copy[1].gen_int.dut.ex_q.vl);
+          assert (gen_copy[0].gen_int.dut.ex_q.start == gen_copy[1].gen_int.dut.ex_q.start);
+          assert (gen_copy[0].gen_int.dut.ex_q.base == gen_copy[1].gen_int.dut.ex_q.base);
           assert (gen_copy[0].gen_int.dut.ex_q.vd == gen_copy[1].gen_int.dut.ex_q.vd);
+          assert (gen_copy[0].gen_int.dut.ex_q.lane == gen_copy[1].gen_int.dut.ex_q.lane);
+          assert (gen_copy[0].gen_int.dut.ex_q.mac == gen_copy[1].gen_int.dut.ex_q.mac);
+          assert (gen_copy[0].gen_int.dut.ex_q.swap_ac == gen_copy[1].gen_int.dut.ex_q.swap_ac);
+        end
         for (int k = 0; k < $bits(live_tag); k++)
           if (live_tag[k])
-            assert (gen_copy[0].gen_int.dut.gm_tag_q[k][LaneBits+:5] ==
-                    gen_copy[1].gen_int.dut.gm_tag_q[k][LaneBits+:5]);
-        if (busy[5])
+            assert (gen_copy[0].gen_int.dut.gm_tag_q[k] == gen_copy[1].gen_int.dut.gm_tag_q[k]);
+        if (busy[5]) begin
           assert (gen_copy[0].gen_int.dut.fx_vd_q == gen_copy[1].gen_int.dut.fx_vd_q);
-        // Carry consumes v0 as data. Only position controls its byte enables.
+          assert (gen_copy[0].gen_int.dut.fx_upper_q == gen_copy[1].gen_int.dut.fx_upper_q);
+        end
         if (carry_data) begin
-          if (busy[0]) begin
-            assert (gen_copy[0].gen_int.dut.r1_q.vm && gen_copy[1].gen_int.dut.r1_q.vm);
-            assert (gen_copy[0].gen_int.dut.r1_q.sew == gen_copy[1].gen_int.dut.r1_q.sew);
-            assert (gen_copy[0].gen_int.dut.r1_q.wide == gen_copy[1].gen_int.dut.r1_q.wide);
-            assert (gen_copy[0].gen_int.dut.r1_q.vl == gen_copy[1].gen_int.dut.r1_q.vl);
-            assert (gen_copy[0].gen_int.dut.r1_q.start == gen_copy[1].gen_int.dut.r1_q.start);
-            assert (gen_copy[0].gen_int.dut.r1_q.base == gen_copy[1].gen_int.dut.r1_q.base);
-          end
-          if (busy[1]) begin
-            assert (gen_copy[0].gen_int.dut.ex_q.vm && gen_copy[1].gen_int.dut.ex_q.vm);
-            assert (gen_copy[0].gen_int.dut.ex_q.sew == gen_copy[1].gen_int.dut.ex_q.sew);
-            assert (gen_copy[0].gen_int.dut.ex_q.wide == gen_copy[1].gen_int.dut.ex_q.wide);
-            assert (gen_copy[0].gen_int.dut.ex_q.vl == gen_copy[1].gen_int.dut.ex_q.vl);
-            assert (gen_copy[0].gen_int.dut.ex_q.start == gen_copy[1].gen_int.dut.ex_q.start);
-            assert (gen_copy[0].gen_int.dut.ex_q.base == gen_copy[1].gen_int.dut.ex_q.base);
-          end
-          if (busy[2]) begin
-            assert (gen_copy[0].gen_int.dut.first_tag.sew == gen_copy[1].gen_int.dut.first_tag.sew);
-            assert (gen_copy[0].gen_int.dut.first_tag.wide ==
-                    gen_copy[1].gen_int.dut.first_tag.wide);
-          end
+          if (busy[0]) assert (gen_copy[0].gen_int.dut.r1_q.vm);
+          if (busy[1]) assert (gen_copy[0].gen_int.dut.ex_q.vm);
           if (busy[2]) assert (gen_copy[0].gen_int.dut.act_q == gen_copy[1].gen_int.dut.act_q);
           if (busy[3]) assert (gen_copy[0].gen_int.dut.be_q[1] == gen_copy[1].gen_int.dut.be_q[1]);
           if (busy[4]) assert (gen_copy[0].gen_int.dut.be_q[2] == gen_copy[1].gen_int.dut.be_q[2]);
           if (busy[5]) assert (gen_copy[0].gen_int.dut.fx_be_q == gen_copy[1].gen_int.dut.fx_be_q);
+        end
+        if (same_predicates) begin
+          // Until the first response, the saved predicate can be stale.
+          // A younger read must see that response or the saved word.
+          if (ex_live && !gen_copy[0].gen_int.dut.ex_q.first &&
+              !gen_copy[0].gen_int.dut.ex_q.vm) assert (saved_equal);
+          if (r1_live && !r1_first && !gen_copy[0].gen_int.dut.r1_q.vm)
+            assert (ex_pred);
+          if (gen_copy[0].gen_int.dut.state inside {24,37} &&
+              !gen_copy[0].gen_int.dut.rd_first_q && !gen_copy[0].gen_int.dut.rd.vm)
+            assert (r1_pred);
+          if (live_tag[0]) assert (gen_copy[0].gen_int.dut.act_q == gen_copy[1].gen_int.dut.act_q);
+          for (int k = 1; k < $bits(live_tag); k++)
+            if (live_tag[k])
+              assert (gen_copy[0].gen_int.dut.be_q[k] == gen_copy[1].gen_int.dut.be_q[k]);
+          if (busy[5]) assert (gen_copy[0].gen_int.dut.fx_be_q == gen_copy[1].gen_int.dut.fx_be_q);
+          if (we[0]) assert (gen_copy[0].gen_int.dut.o_wbe == gen_copy[1].gen_int.dut.o_wbe);
+        end
+        // A carry-mask write collects selected bytes until the last
+        // return. The first beat clears the old byte enables.
+        if (gen_copy[0].gen_int.dut.state inside {37,38}) begin
+          if (gen_copy[0].gen_int.dut.rd_first_q) assert (busy == 0);
+          if (busy[0] && r1_first) assert (busy[5:1] == 0);
+          if (busy[1] && ex_first) assert (busy[5:2] == 0);
+          if (gen_copy[0].gen_int.dut.state == 38)
+            assert (!gen_copy[0].gen_int.dut.rd_first_q);
+          if (gen_copy[0].gen_int.dut.carry_mask && same_predicates) begin
+            if (busy[2]) begin
+              assert (gen_copy[0].gen_int.dut.cm_group_q == gen_copy[1].gen_int.dut.cm_group_q);
+              assert (gen_copy[0].gen_int.dut.cm_low_q == gen_copy[1].gen_int.dut.cm_low_q);
+            end
+            if (busy[3]) begin
+              assert (gen_copy[0].gen_int.dut.cm_group_ex_q ==
+                      gen_copy[1].gen_int.dut.cm_group_ex_q);
+              assert (gen_copy[0].gen_int.dut.cm_select_q == gen_copy[1].gen_int.dut.cm_select_q);
+            end
+            if (!gen_copy[0].gen_int.dut.rd_first_q &&
+                !(busy[0] && r1_first) && !(busy[1] && ex_first))
+              assert (gen_copy[0].gen_int.dut.cm_be_q == gen_copy[1].gen_int.dut.cm_be_q);
+          end
         end
         assert (gen_copy[0].gen_int.dut.u_mask.s0_valid == gen_copy[1].gen_int.dut.u_mask.s0_valid);
         assert (gen_copy[0].gen_int.dut.u_mask.s1_valid == gen_copy[1].gen_int.dut.u_mask.s1_valid);
@@ -517,6 +595,15 @@ module zvkt_exec_formal #(
         assert (gen_copy[0].gen_int.dut.u_mul.pv[1] == gen_copy[1].gen_int.dut.u_mul.pv[1]);
         assert (gen_copy[0].gen_int.dut.u_mul.pv[2] == gen_copy[1].gen_int.dut.u_mul.pv[2]);
         assert (gen_copy[0].gen_int.dut.byp_valid_q == gen_copy[1].gen_int.dut.byp_valid_q);
+        // Each of the ten recent product slots carries a destination
+        // and byte enables for forwarding old accumulator values.
+        for (int k = 0; k < 10; k++) begin
+          if (gen_copy[0].gen_int.dut.byp_valid_q[k]) begin
+            assert (gen_copy[0].gen_int.dut.byp_vd_q[k] == gen_copy[1].gen_int.dut.byp_vd_q[k]);
+            if (same_predicates)
+              assert (gen_copy[0].gen_int.dut.byp_be_q[k] == gen_copy[1].gen_int.dut.byp_be_q[k]);
+          end
+        end
         assert (!gen_copy[0].gen_int.dut.u_div.busy_q && !gen_copy[1].gen_int.dut.u_div.busy_q);
         // The read and return tags advance independently of operand data.
         assert (gen_copy[0].gen_int.dut.gm_read_q == gen_copy[1].gen_int.dut.gm_read_q);
@@ -525,14 +612,6 @@ module zvkt_exec_formal #(
         // read stages so the induction does not need a pipeline fill.
         if (issued)
           assert (gen_copy[0].gen_int.dut.rd_first_q == gen_copy[1].gen_int.dut.rd_first_q);
-        if (gen_copy[0].gen_int.dut.gm_read_q[0]) begin
-          assert (gen_copy[0].gen_int.dut.r1_q.wide == gen_copy[1].gen_int.dut.r1_q.wide);
-          assert (gen_copy[0].gen_int.dut.r1_q.first == gen_copy[1].gen_int.dut.r1_q.first);
-        end
-        if (gen_copy[0].gen_int.dut.gm_read_q[1]) begin
-          assert (gen_copy[0].gen_int.dut.ex_q.wide == gen_copy[1].gen_int.dut.ex_q.wide);
-          assert (gen_copy[0].gen_int.dut.ex_q.first == gen_copy[1].gen_int.dut.ex_q.first);
-        end
         assert (gen_copy[0].gen_int.dut.gm_valid_q == gen_copy[1].gen_int.dut.gm_valid_q);
         assert (gen_copy[0].gen_int.dut.final_read_q == gen_copy[1].gen_int.dut.final_read_q);
         assert (!gen_copy[0].gen_int.dut.red_read_q && !gen_copy[1].gen_int.dut.red_read_q);
@@ -968,6 +1047,8 @@ module zvkt_exec_formal #(
       if (started && !rst) begin
         if (issued) assert (raddr[0] == raddr[1]);
         if (we[0]) assert (waddr[0] == waddr[1]);
+        if (we[0])
+          assert (gen_copy[0].gen_fp_slide.dut.o_wbe == gen_copy[1].gen_fp_slide.dut.o_wbe);
         assert (gen_copy[0].gen_fp_slide.dut.o_wr_mask == gen_copy[1].gen_fp_slide.dut.o_wr_mask);
         assert (gen_copy[0].gen_fp_slide.dut.o_rw_mask == gen_copy[1].gen_fp_slide.dut.o_rw_mask);
         assert (gen_copy[0].gen_fp_slide.dut.state == gen_copy[1].gen_fp_slide.dut.state);

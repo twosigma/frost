@@ -834,7 +834,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_exec", "int128_cover"): 1440,
     ("zvkt_exec", "int256_prove"): 480,
     ("zvkt_exec", "int256_cover"): 2760,
-    ("zvkt_exec", "int512_prove"): 2160,
+    ("zvkt_exec", "int512_prove"): 2340,
     ("zvkt_exec", "int512_cover"): 4200,
     ("zvkt_exec", "crypto128_prove"): 180,
     ("zvkt_exec", "crypto128_cover"): 600,
@@ -855,7 +855,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_group", "group256_prove"): 660,
     ("zvkt_group", "group256_lanes2_prove"): 660,
     ("zvkt_group", "group256_cover"): 840,
-    ("zvkt_group", "group512_prove"): 1020,
+    ("zvkt_group", "group512_prove"): 1320,
     ("zvkt_group", "group512_lanes2_prove"): 960,
     ("zvkt_group", "group512_cover"): 1200,
     ("rs_int_equiv", "prove"): 1800,
@@ -2140,7 +2140,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zvkt_exec.sby",
-        "Vector integer, crypto and FP slide-one executors compare completion, read rows, enabled write destinations, integer read reservations, stream handoffs and FP dependency masks at VLEN 128, 256 and 512",
+        "Vector integer, crypto and FP slide-one executors compare completion, read rows, enabled destinations, integer reservations and forwarding, stream handoffs, FP dependency masks and write byte enables for equal predicates at VLEN 128, 256 and 512",
         tasks=(
             "int128_prove",
             "int128_cover",
@@ -2165,7 +2165,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zvkt_group.sby",
-        "Vector group sequencing, dependency tracking and completion ignore scalar and register-file data at every supported vector length",
+        "Vector group issue, dependency tracking, register addresses and completion ignore scalar and register-file data at all vector lengths. Write byte enables agree for equal execution predicates",
         tasks=(
             "group128_prove",
             "group128_cover",
