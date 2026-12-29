@@ -33,6 +33,7 @@ timeout 900
 smtbmc boolector
 
 [script]
+arbiter: verilog_defines -D COHERENCE_ARBITER_PROOF
 verilog_defines -D COHERENCE_HELPER_COVER
 arm_select: verilog_defines -D ATOMIC_SELECT_COVER
 arm_pair: verilog_defines -D ATOMIC_PAIR_COVER
@@ -113,7 +114,7 @@ guard: select -assert-count 12 t:$check r:FLAVOR=assert %i
 select: select -assert-count 4 t:$check r:FLAVOR=assert %i
 grant_select: select -assert-count 5 t:$check r:FLAVOR=assert %i
 
-arbiter: select -assert-count 16 t:$check r:FLAVOR=assert %i
+arbiter: select -assert-count 21 t:$check r:FLAVOR=assert %i
 arm_select: select -assert-count 4 t:$check r:FLAVOR=cover %i
 arm_pair: select -assert-count 6 t:$check r:FLAVOR=cover %i
 arbiter: select -assert-count 5 t:$check r:FLAVOR=cover %i
