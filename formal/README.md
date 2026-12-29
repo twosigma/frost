@@ -4172,7 +4172,7 @@ CI also runs both core-configuration BMCs, `cover_core_config` and
 Run `./scripts/frost.py formal --target lq_units` for all three tasks.
 Each uses depth 2 and a 180-second limit. The script
 rejects state and assumptions. Each helper has independent inputs.
-Use `--task prove` for all 117 assertions, `--task cover` for the 61 control
+Use `--task prove` for all 118 assertions, `--task cover` for the 61 control
 witnesses or `--task load_lanes_cover` for the 84 data patterns. The lane
 task omits the control logic from each waveform.
 
@@ -4195,8 +4195,9 @@ task omits the control logic from each waveform.
   fault priority and replacement. A partial flush closes the capture gate.
   A full flush can write a dead payload while clearing the pending state.
 * `lq_result_valid_prepare` checks both response choices with and without
-  a hit, then follows acceptance and dual allocation through the final
-  selectors. Its valid inputs describe buffered data. The parent qualifies
+  a hit. The harness checks reply acceptance separately, then checks that
+  either completion sets validity unless the row is allocated again.
+  Its valid inputs describe buffered data. The parent qualifies
   response ownership. Run `./scripts/frost.py cocotb load_queue` for
   `test_flush_cycle_sq_check_payload_capture_contract`,
   `test_flush_reuses_slot_and_tag_before_response` and
@@ -4234,8 +4235,8 @@ to check the cluster's four sources at the home interface. Its
 | `lq_units` | Linear age selection, aligned RV64 lane extraction, capture release classes and buffered result validity for arbitrary helper inputs. See [Load selection and completion](#load-selection-and-completion). |
 | `lq_age_groups` | Entry eligibility and grouped age selection equal their direct equations for every pin-input combination, including tails padded with zeros, in portable and primitive implementations |
 | `lq_capture_pins` | Capture-class, in-flight-mask, bypass-source, entry-release, staged-match, ring-gather and candidate-source choices equal independent Boolean references for every pin-input combination; portable and primitive implementations |
-| `lq_result_valid` | Every entry's result-valid next-state wire and register D equal the completion and allocation reference equations for arbitrary current state and inputs at depths 4, 8, and 16. Eight-entry tasks also cover disabling either or both of forwarding and L0 completion, and the primitive LUT implementations. Acceptance implies not-drop through the DUT producer equations. RAM outputs and register state are unconstrained; the DUT supplies all combinational control relationships |
-| `lq_result_pins` | Local-completion, response-acceptance and allocation LUT INITs and portable equations equal independent references for every pin-input combination |
+| `lq_result_valid` | Every entry's result-valid next-state wire and register D equal the completion and allocation reference equations for arbitrary current state and inputs at depths 4, 8, and 16. Eight-entry tasks also cover disabling either or both of forwarding and L0 completion, and the primitive LUTs, including the merge of both completions with allocation. Acceptance implies not-drop through the DUT producer equations. RAM outputs and register state are unconstrained; the DUT supplies all combinational control relationships |
+| `lq_result_pins` | The three standalone helpers for local completion, response acceptance and allocation match independent equations for every pin input in both portable and LUT forms |
 | `lq_state_pins` | With a 512-entry Normal-memory L0 and probe launch enabled, depth-3 induction checks all 64 CDB mux bits, SQ control on every edge including reset and full flush, and cached-slot invalidation and LR suppression after reset. The SQ index, tag, size, operation flags, PBMT IO bit and full address become defined on capture. Each of the three address copies has an independent enable and first write. Depth-6 covers exercise all four mux selector combinations, capture, hold, reset, full flush, LR suppression and relaunch, a probe invalidating one slot as a launch clears another, and a launch seeding invalidation from a shared fill conflict. The `load_queue_probe_inval` cocotb test checks admission through the connected queue. |
 | `lq_sector_copy` | The staged load's registered sector and holder matches equal its entry's registered matches at `sq_check_idx` after every edge, from any state, for arbitrary takes, raw address matches and stored sectors; candidate source/index and entry/staged match producers remain connected; portable and FDRE index cells; unbounded |
 | `lq_sector_holders` | CI runs five depth-10 covers with registered sector matching and probe launch enabled. They exercise holder turnover, an address update alongside a different preissue, a change in probe priority, a partial flush that leaves one load, and a cached response on a matching cut. This is the `lq_holders` diagnostic model. Safety is checked separately by `coherent_cpu:coh_lq_reg_sector_prove`. |

@@ -5032,8 +5032,8 @@ module load_queue #(
     assign lq_valid_next[i] = alloc_oh[i] || (lq_valid_unflushed[i] && !coherent_free_entry[i]);
   end
 
-  // Prepare local completion and response eligibility independently. Each
-  // entry applies hit, response acceptance and allocation at final selectors.
+  // Select local completion and the accepted reply in parallel.
+  // Only allocation can suppress either result at the entry.
   logic [3:0][DEPTH-1:0] lq_data_valid_choices;
   logic [1:0][DEPTH-1:0] lq_response_eligible;
   wire [DEPTH-1:0] lq_data_valid_next;
@@ -5059,7 +5059,7 @@ module load_queue #(
       .o_response_eligible(lq_response_eligible)
   );
   for (genvar i = 0; i < DEPTH; i++) begin : gen_lq_data_valid
-    logic local_complete, completed;
+    logic local_complete, reply_complete;
     lq_result_valid_select u_select (
         .i_choices({lq_data_valid_choices[3][i], lq_data_valid_choices[2][i],
                     lq_data_valid_choices[1][i], lq_data_valid_choices[0][i]}),
@@ -5068,20 +5068,36 @@ module load_queue #(
         .o_completed(local_complete)
     );
     lq_result_valid_response u_response (
-        .i_local(local_complete),
+        .i_local(1'b0),
         .i_eligible({lq_response_eligible[1][i], lq_response_eligible[0][i]}),
         .i_response(coherent_response_bypass),
         .i_accept(accept_mem_response),
-        .o_completed(completed)
+        .o_completed(reply_complete)
     );
+`ifdef FROST_XILINX_PRIMS
+    // Both completions share the final allocation check. Keep the other
+    // entry flags on their separate allocation gates.
+    (* dont_touch = "true" *) LUT6 #(
+        .INIT(64'h033333FF022222AA)
+    ) u_late_data_valid (
+        .I0(reply_complete),
+        .I1(first_room_oh[i]),
+        .I2(second_room_oh[i]),
+        .I3(i_alloc.valid),
+        .I4(i_alloc_2.valid),
+        .I5(local_complete),
+        .O(lq_data_valid_next[i])
+    );
+`else
     lq_result_valid_allocate u_allocate (
-        .i_completed(completed),
+        .i_completed(local_complete || reply_complete),
         .i_first_room(first_room_oh[i]),
         .i_second_room(second_room_oh[i]),
         .i_alloc(i_alloc.valid),
         .i_alloc_2(i_alloc_2.valid),
         .o_valid(lq_data_valid_next[i])
     );
+`endif
     always_ff @(posedge i_clk) begin
       if (!i_rst_n) lq_data_valid[i] <= 1'b0;
       else lq_data_valid[i] <= lq_data_valid_next[i];
@@ -8805,7 +8821,8 @@ module lq_result_valid_select (
 `endif
 endmodule
 
-// Accepted responses join local completion after entry eligibility selection.
+// A response qualifies after entry selection and acceptance. The data-valid
+// path ties i_local low and merges local completion at the allocation check.
 module lq_result_valid_response (
     input logic i_local,
     input logic [1:0] i_eligible,
