@@ -339,7 +339,10 @@ or `--zvvm-mask N` with the sum of the group values for a partial build.
 The suite includes the check. For ptrace the probe records the kernel
 response to a full-width write, writes the standard eight bits, then
 checks the canonical value after restore. All other vector context cases
-compare the complete `vtype`, including the upper fields.
+compare the complete `vtype`, including the upper fields. After first use,
+fork and exec with vectors enabled, the probe checks that the initial
+`vsetvli` for e16, m1 reports the expected lambda code with `bs` and both
+alternate formats clear.
 
 On the pinned Debian kernel a debugger can read a process's vector
 registers but can write them only with the upper `vtype` bits cleared.

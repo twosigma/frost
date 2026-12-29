@@ -93,6 +93,7 @@ from fpga.load_software.load_software import (  # noqa: E402
     CPU_CLK_ENV,
     MATRIX_TEST_APPS,
     SUPPORTED_VEC_STATE_VLENS,
+    SUPPORTED_VECTOR_VLENS,
     VEC_ADVERTISE_APPS,
     VEC_VLEN_APPS,
     VECTOR_UNIT_APPS,
@@ -2388,10 +2389,13 @@ def _isa_case_problems(
         state = want_int("state")
         if hw is None or hw > 7 or (zvvm_mask is not None and hw != zvvm_mask):
             return [f"zvvm hw_mask={hw}"]
+        # The general Linux probe also accepts wider VLENs. Matrix state
+        # requires a width supported by the vector hardware.
+        matrix_width = vlenb is not None and 8 * vlenb in SUPPORTED_VECTOR_VLENS
         if (
             state not in (0, 1)
             or (hw and not state)
-            or ((expect == "absent" or vlenb not in (16, 32, 64)) and (hw or state))
+            or ((expect == "absent" or not matrix_width) and (hw or state))
             or (zvvm_state is not None and state != int(zvvm_state))
         ):
             problems.append(f"zvvm state={state}")
