@@ -1296,6 +1296,118 @@ static const char *dot4_failure(enum expect_mode expect, bool dt_dot4, const str
     return expect == EXPECT_ABSENT ? "expected_absent_got_present" : NULL;
 }
 
+struct probe_cli_args {
+    const char *cmd;
+    const char *run_id;
+    const char *stack_mode;
+    const char *core_dir;
+    enum expect_mode expect;
+    uint64_t vlenb;
+    int cpu;
+    int rounds;
+    int matrix_mask;
+    int mode_override; /* -1=auto, 0=absent, 1=present */
+};
+
+static enum expect_mode parse_expect_arg(const char *s)
+{
+    if (strcmp(s, "present") == 0)
+        return EXPECT_PRESENT;
+    if (strcmp(s, "absent") == 0)
+        return EXPECT_ABSENT;
+    return EXPECT_AUTO;
+}
+
+static bool is_valid_stack_mode(const char *s)
+{
+    return s != NULL &&
+           (strcmp(s, "both") == 0 || strcmp(s, "normal") == 0 || strcmp(s, "alt") == 0);
+}
+
+static int parse_cli_args(int argc, char **argv, struct probe_cli_args *opts, FILE *err)
+{
+    opts->cmd = (argc >= 2) ? argv[1] : "suite";
+    opts->run_id = "0";
+    opts->stack_mode = "both";
+    opts->core_dir = NULL;
+    opts->expect = EXPECT_AUTO;
+    opts->vlenb = DEFAULT_VLENB;
+    opts->cpu = 0;
+    opts->rounds = -1;
+    opts->matrix_mask = -1;
+    opts->mode_override = -1;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--run-id") == 0 && i + 1 < argc) {
+            opts->run_id = argv[++i];
+        } else if (strcmp(argv[i], "--vlenb") == 0 && i + 1 < argc) {
+            opts->vlenb = strtoull(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--cpu") == 0 && i + 1 < argc) {
+            opts->cpu = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--rounds") == 0 && i + 1 < argc) {
+            opts->rounds = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--stack") == 0 && i + 1 < argc) {
+            opts->stack_mode = argv[++i];
+            if (!is_valid_stack_mode(opts->stack_mode)) {
+                if (err != NULL)
+                    fprintf(err, "frost_isa_probe: --stack requires both, normal or alt\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--dir") == 0 && i + 1 < argc) {
+            opts->core_dir = argv[++i];
+        } else if (strcmp(argv[i], "--zvvm-mask") == 0 && i + 1 < argc) {
+            const char *value = argv[++i];
+            if (opts->matrix_mask != -1 || strlen(value) != 1 || *value < '0' || *value > '7' ||
+                (strcmp(opts->cmd, "suite") && strcmp(opts->cmd, "zvvm"))) {
+                if (err != NULL)
+                    fprintf(err,
+                            "frost_isa_probe: --zvvm-mask requires a single value from 0 to 7\n");
+                return 2;
+            }
+            opts->matrix_mask = *value - '0';
+        } else if (strcmp(argv[i], "--expect") == 0 && i + 1 < argc) {
+            opts->expect = parse_expect_arg(argv[++i]);
+            if (opts->expect == EXPECT_AUTO && strcmp(argv[i], "auto") != 0) {
+                if (err != NULL)
+                    fprintf(err, "frost_isa_probe: --expect requires auto, present or absent\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (strcmp(m, "present") == 0)
+                opts->mode_override = 1;
+            else if (strcmp(m, "absent") == 0)
+                opts->mode_override = 0;
+        } else {
+            if (err != NULL)
+                fprintf(err, "frost_isa_probe: unknown argument: %s\n", argv[i]);
+            return 2;
+        }
+    }
+
+    if (opts->vlenb != 0 && !is_supported_vlenb(opts->vlenb)) {
+        if (err != NULL)
+            fprintf(
+                err,
+                "frost_isa_probe: unsupported --vlenb %llu (supported: power of two in [%u, %u])\n",
+                (unsigned long long) opts->vlenb,
+                MIN_PROBE_VLENB,
+                MAX_PROBE_VLENB);
+        return 2;
+    }
+
+    if (strcmp(opts->cmd, "zvvm") == 0 && opts->expect != EXPECT_AUTO) {
+        int wanted = opts->expect == EXPECT_PRESENT ? 7 : 0;
+        if (opts->matrix_mask != -1 && opts->matrix_mask != wanted) {
+            if (err != NULL)
+                fprintf(err, "frost_isa_probe: conflicting --zvvm-mask and --expect\n");
+            return 2;
+        }
+        opts->matrix_mask = wanted;
+    }
+    return 0;
+}
+
 static int run_selftest(void)
 {
     /* 1. SHA-256 reference vector ("abc"). */
@@ -1570,6 +1682,32 @@ static int run_selftest(void)
         }
     }
     printf("FROST_ISA_SELFTEST inactive-vreg-errno: pass\n");
+
+    char prog[] = "frost_isa_probe";
+    char cmd_sig[] = "signal";
+    char flag_stack[] = "--stack";
+    char mode_both[] = "both";
+    char mode_normal[] = "normal";
+    char mode_alt[] = "alt";
+    char mode_typo[] = "typo";
+    char mode_empty[] = "";
+    struct probe_cli_args cli;
+    char *ok_both[] = {prog, cmd_sig, flag_stack, mode_both};
+    char *ok_norm[] = {prog, cmd_sig, flag_stack, mode_normal};
+    char *ok_alt[] = {prog, cmd_sig, flag_stack, mode_alt};
+    char *bad_typo[] = {prog, cmd_sig, flag_stack, mode_typo};
+    char *bad_empty[] = {prog, cmd_sig, flag_stack, mode_empty};
+    char *bad_missing[] = {prog, cmd_sig, flag_stack};
+    if (parse_cli_args(4, ok_both, &cli, NULL) != 0 || strcmp(cli.stack_mode, "both") != 0 ||
+        parse_cli_args(4, ok_norm, &cli, NULL) != 0 || strcmp(cli.stack_mode, "normal") != 0 ||
+        parse_cli_args(4, ok_alt, &cli, NULL) != 0 || strcmp(cli.stack_mode, "alt") != 0 ||
+        parse_cli_args(4, bad_typo, &cli, NULL) != 2 ||
+        parse_cli_args(4, bad_empty, &cli, NULL) != 2 ||
+        parse_cli_args(3, bad_missing, &cli, NULL) != 2) {
+        printf("FROST_ISA_SELFTEST cli-args: FAIL\n");
+        return 1;
+    }
+    printf("FROST_ISA_SELFTEST cli-args: pass\n");
 
     printf("FROST_ISA_SELFTEST_PASS\n");
     return 0;
@@ -3190,6 +3328,12 @@ static int run_signal(
     uint32_t norm_magic = 0, norm_sz = 0, alt_magic = 0, alt_sz = 0;
     bool do_norm = (strcmp(stack_mode, "both") == 0 || strcmp(stack_mode, "normal") == 0);
     bool do_alt = (strcmp(stack_mode, "both") == 0 || strcmp(stack_mode, "alt") == 0);
+    if (!do_norm && !do_alt) {
+        probe_progress(run_id, "signal", "done");
+        printf(
+            "%s id=%s case=signal verdict=FAIL reason=invalid_stack_mode\n", TOKEN_PREFIX, run_id);
+        return 1;
+    }
 
     if (do_norm) {
         probe_progress(run_id, "signal", "normal_start");
@@ -4622,15 +4766,6 @@ static int run_suite(const char *run_id,
     return (failed == 0 && passed == 5) ? 0 : 1;
 }
 
-static enum expect_mode parse_expect_arg(const char *s)
-{
-    if (strcmp(s, "present") == 0)
-        return EXPECT_PRESENT;
-    if (strcmp(s, "absent") == 0)
-        return EXPECT_ABSENT;
-    return EXPECT_AUTO;
-}
-
 static bool quick_kernel_present(void)
 {
     int ctrl = prctl(PR_RISCV_V_GET_CONTROL);
@@ -4909,74 +5044,22 @@ int main(int argc, char **argv)
         return 126;
     }
 
-    const char *cmd = (argc >= 2) ? argv[1] : "suite";
-    const char *run_id = "0";
-    const char *stack_mode = "both";
-    const char *core_dir = NULL;
-    enum expect_mode expect = EXPECT_AUTO;
-    uint64_t vlenb = DEFAULT_VLENB;
-    int cpu = 0;
-    int rounds = -1;
-    int matrix_mask = -1;
-    int mode_override = -1; /* -1=auto, 0=absent, 1=present */
+    struct probe_cli_args opts;
+    int cli_rc = parse_cli_args(argc, argv, &opts, stderr);
+    if (cli_rc != 0)
+        return cli_rc;
 
-    for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "--run-id") == 0 && i + 1 < argc) {
-            run_id = argv[++i];
-        } else if (strcmp(argv[i], "--vlenb") == 0 && i + 1 < argc) {
-            vlenb = strtoull(argv[++i], NULL, 0);
-        } else if (strcmp(argv[i], "--cpu") == 0 && i + 1 < argc) {
-            cpu = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--rounds") == 0 && i + 1 < argc) {
-            rounds = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--stack") == 0 && i + 1 < argc) {
-            stack_mode = argv[++i];
-        } else if (strcmp(argv[i], "--dir") == 0 && i + 1 < argc) {
-            core_dir = argv[++i];
-        } else if (strcmp(argv[i], "--zvvm-mask") == 0 && i + 1 < argc) {
-            const char *value = argv[++i];
-            if (matrix_mask != -1 || strlen(value) != 1 || *value < '0' || *value > '7' ||
-                (strcmp(cmd, "suite") && strcmp(cmd, "zvvm"))) {
-                fprintf(stderr,
-                        "frost_isa_probe: --zvvm-mask requires a single value from 0 to 7\n");
-                return 2;
-            }
-            matrix_mask = *value - '0';
-        } else if (strcmp(argv[i], "--expect") == 0 && i + 1 < argc) {
-            expect = parse_expect_arg(argv[++i]);
-            if (expect == EXPECT_AUTO && strcmp(argv[i], "auto") != 0) {
-                fprintf(stderr, "frost_isa_probe: --expect requires auto, present or absent\n");
-                return 2;
-            }
-        } else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
-            const char *m = argv[++i];
-            if (strcmp(m, "present") == 0)
-                mode_override = 1;
-            else if (strcmp(m, "absent") == 0)
-                mode_override = 0;
-        } else {
-            fprintf(stderr, "frost_isa_probe: unknown argument: %s\n", argv[i]);
-            return 2;
-        }
-    }
+    const char *cmd = opts.cmd;
+    const char *run_id = opts.run_id;
+    const char *stack_mode = opts.stack_mode;
+    const char *core_dir = opts.core_dir;
+    enum expect_mode expect = opts.expect;
+    uint64_t vlenb = opts.vlenb;
+    int cpu = opts.cpu;
+    int rounds = opts.rounds;
+    int matrix_mask = opts.matrix_mask;
+    int mode_override = opts.mode_override;
 
-    if (vlenb != 0 && !is_supported_vlenb(vlenb)) {
-        fprintf(stderr,
-                "frost_isa_probe: unsupported --vlenb %llu (supported: power of two in [%u, %u])\n",
-                (unsigned long long) vlenb,
-                MIN_PROBE_VLENB,
-                MAX_PROBE_VLENB);
-        return 2;
-    }
-
-    if (strcmp(cmd, "zvvm") == 0 && expect != EXPECT_AUTO) {
-        int wanted = expect == EXPECT_PRESENT ? 7 : 0;
-        if (matrix_mask != -1 && matrix_mask != wanted) {
-            fprintf(stderr, "frost_isa_probe: conflicting --zvvm-mask and --expect\n");
-            return 2;
-        }
-        matrix_mask = wanted;
-    }
     if (strcmp(cmd, "dot4") && strcmp(cmd, "illegal") && !detect_matrix_state()) {
         printf("%s id=%s case=zvvm verdict=FAIL reason=state_detection_failed\n",
                TOKEN_PREFIX,
