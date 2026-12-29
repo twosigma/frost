@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import errno
 from functools import partial
 import hashlib
@@ -1448,6 +1449,63 @@ def _make_in_memory_artifact_opener(
             return _make_http_response(ok_zip_raw)
 
     return _Opener(), counts
+
+
+@pytest.mark.parametrize("checksum_matches", [False, True])
+def test_load_image_checks_checksum_when_deadline_expires_on_close(
+    monkeypatch: pytest.MonkeyPatch, checksum_matches: bool
+) -> None:
+    """A timeout at the end of an archive retries only if its checksum matches."""
+    payload = b"complete image payload"
+    digest = hashlib.sha256(payload).hexdigest() if checksum_matches else "0" * 64
+    opener, requests = _make_in_memory_artifact_opener(payload)
+    delays: list[int] = []
+    events: list[str] = []
+
+    class _DeadlineOnCancel:
+        def __init__(self, _interval: float, expire: Callable[[], None]) -> None:
+            self.expire = expire
+
+        def start(self) -> None:
+            pass
+
+        def cancel(self) -> None:
+            # The watchdog ran after the last byte and before cancellation.
+            self.expire()
+
+        def join(self) -> None:
+            pass
+
+    def fake_popen(cmd: list[str], **_kwargs: object) -> _FakeProcess:
+        sink = bytearray() if cmd[0] == "zstd" else None
+        return _FakeProcess(cmd, sink=sink, events=events)
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        events.append(" ".join(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_API_URL", "https://api.example.test")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "org/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    monkeypatch.setattr(ci, "build_no_auth_opener", lambda: opener)
+    monkeypatch.setattr(ci.time, "sleep", delays.append)
+    monkeypatch.setattr(ci, "Timer", _DeadlineOnCancel)
+    monkeypatch.setattr(ci.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(ci.subprocess, "run", fake_run)
+
+    if checksum_matches:
+        with pytest.raises(TimeoutError, match="stream timed out"):
+            ci.load_image(digest, len(payload))
+        assert delays == list(ci.DELAYS)
+    else:
+        with pytest.raises(ValueError, match="checksum differs"):
+            ci.load_image(digest, len(payload))
+        assert delays == []
+    attempts = 1 + len(delays)
+    assert requests == {"list": attempts, "archive": attempts}
+    attempt_events = ["kill:zstd", "kill:docker", "docker rmi -f frost-dev:latest"]
+    assert events == attempt_events * attempts
 
 
 @pytest.mark.parametrize("target", ["zstd", "docker"])

@@ -426,7 +426,7 @@ def _stream_and_load(
     timeout: int = IMAGE_TIMEOUT,
     _isolate_local: bool = False,
 ) -> None:
-    """Stream expected_bytes into SHA-256 and `zstd -dc | docker load` synchronously."""
+    """Load and verify the archive, giving a complete checksum priority over a timeout."""
     try:
         hasher = hashlib.sha256()
         deadline = time.monotonic() + timeout
@@ -506,25 +506,24 @@ def _stream_and_load(
         finally:
             watchdog.cancel()
             watchdog.join()
-        if expired.is_set():
-            is_transport = True
-            raise TimeoutError(f"Docker image stream timed out after {timeout}s")
-        finish_budget = min(DOCKER_LOAD_FINISH_TIMEOUT, float(timeout))
+        deadline_expired = expired.is_set()
         zstd_rc: int | None = None
         docker_rc: int | None = None
-        try:
-            zstd_rc = proc_zstd.wait(
-                timeout=max(finish_budget, deadline - time.monotonic())
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            wait_error = exc
-        if wait_error is None:
+        if not deadline_expired:
+            finish_budget = min(DOCKER_LOAD_FINISH_TIMEOUT, float(timeout))
             try:
-                docker_rc = proc_docker.wait(
+                zstd_rc = proc_zstd.wait(
                     timeout=max(finish_budget, deadline - time.monotonic())
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 wait_error = exc
+            if wait_error is None:
+                try:
+                    docker_rc = proc_docker.wait(
+                        timeout=max(finish_budget, deadline - time.monotonic())
+                    )
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    wait_error = exc
         if bytes_read != expected_bytes:
             raise EOFError(
                 f"Docker image byte count mismatch: read {bytes_read}, "
@@ -533,6 +532,9 @@ def _stream_and_load(
         actual_digest = hasher.hexdigest()
         if actual_digest != digest:
             raise ValueError("Docker image checksum differs from build-docker")
+        if deadline_expired:
+            is_transport = True
+            raise TimeoutError(f"Docker image stream timed out after {timeout}s")
         if pipe_error is not None:
             raise RuntimeError(
                 f"Docker image stream pipe failed "
