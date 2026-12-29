@@ -79,14 +79,14 @@ module bf16_retire (
         if (fetch || illegal) assert (!(arith && !cpu_ooo.gen_vector_unit.vec_alloc_fault));
         if (!fetch && !illegal) assert (!cpu_ooo.from_id_to_ex.is_illegal_instruction);
         if (arith) begin
-          assert (cpu_ooo.gen_vector_unit.vec_arith_ready);
-          assert (cpu_ooo.gen_vector_unit.vec_tracker_valid);
+          p_bf_alloc_ready : assert (cpu_ooo.gen_vector_unit.vec_arith_ready);
+          p_bf_alloc_tracked : assert (cpu_ooo.gen_vector_unit.vec_tracker_valid);
           assert (cpu_ooo.rob_alloc_req.fp_dyn_rm);
           assert (cpu_ooo.vec_arith_illegal == vector_arith_illegal(vt, x, 256, 0, first));
         end
         if (!fetch && !scalar && !illegal)
           assert (arith && !cpu_ooo.gen_vector_unit.vec_alloc_fault);
-        if (fetch || (!scalar && !vector_bf16(x))) assert (!arith);
+        if (fetch || (!scalar && !vector_bf16(x))) p_bf_alloc_fetch : assert (!arith);
       end
       if (h.valid && cpu_ooo.head_valid && h.fault)
         assert (!cpu_ooo.gen_vector_unit.u_vec_unit.head_uses_viq_q[cpu_ooo.head_tag]);
