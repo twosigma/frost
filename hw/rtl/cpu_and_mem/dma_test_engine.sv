@@ -70,9 +70,12 @@
  *
  * DST and its transfer range must lie within
  * [APERTURE_BASE, APERTURE_BASE + APERTURE_BYTES). Copy mode also checks SRC;
- * status-write mode checks STATUS_ADDR and its word alignment. Invalid START
- * sets ERROR without moving data or raising an interrupt. START snapshots
- * configuration, so writes while BUSY program only the next transfer.
+ * status-write mode checks STATUS_ADDR and its word alignment. Each active
+ * start must be inside both the aperture and the port address space. The
+ * exclusive end, including all four status bytes when enabled, may equal
+ * either limit. Invalid START sets ERROR without moving data or raising an
+ * interrupt. START snapshots configuration, so writes while BUSY program only
+ * the next transfer.
  *
  * A coherent response error aborts the transfer, sets ERROR (not DONE), and
  * suppresses any subsequent data or success-status write.
@@ -205,25 +208,24 @@ module dma_test_engine #(
   assign mode_status = mode_q[1];
 
   // Aperture and alignment checks evaluated at START.
+  localparam logic [64:0] PortEnd = 65'd1 << ADDR_WIDTH;
+  localparam logic [64:0] ApertureEnd = 65'(APERTURE_BASE) + 65'(APERTURE_BYTES);
+  localparam logic [64:0] ReachEnd = (ApertureEnd < PortEnd) ? ApertureEnd : PortEnd;
+  localparam logic [64:0] StatusEnd = {ReachEnd[64:2], 2'b00};
   logic src_ok, dst_ok, status_ok, layout_ok;
-  logic [64:0] dst_end;
-  logic [64:0] aperture_end;
+  logic [64:0] dst_end, src_end;
   assign dst_end = {1'b0, dst_q} + 65'(len_q);
-  assign aperture_end = 65'(APERTURE_BASE) + 65'(APERTURE_BYTES);
+  assign src_end = {1'b0, src_q} + 65'(len_q);
   function automatic logic in_aperture(input logic [63:0] a);
-    in_aperture = (65'(a) >= 65'(APERTURE_BASE)) && (65'(a) < aperture_end);
+    in_aperture = (65'(a) >= 65'(APERTURE_BASE)) && (65'(a) < ReachEnd);
   endfunction
-  assign dst_ok = in_aperture(dst_q) && (dst_end <= aperture_end);
+  assign dst_ok = in_aperture(dst_q) && (dst_end <= ReachEnd);
   assign src_ok = mode_fill || (in_aperture(
       src_q
-  ) && ((65'(src_q) + 65'(len_q)) <= aperture_end) &&
-      (src_q[OffsetBits-1:0] == dst_q[OffsetBits-1:0]));
-  assign status_ok = !mode_status || (in_aperture(status_addr_q) && (status_addr_q[1:0] == 2'b00));
-  // Never let an address above the port's physical width alias a low line.
-  assign layout_ok = dst_ok && src_ok && status_ok &&
-      (ADDR_WIDTH == 64 || (dst_q >> ADDR_WIDTH) == 0) &&
-      (mode_fill || ADDR_WIDTH == 64 || (src_q >> ADDR_WIDTH) == 0) &&
-      (!mode_status || ADDR_WIDTH == 64 || (status_addr_q >> ADDR_WIDTH) == 0);
+  ) && (src_end <= ReachEnd) && (src_q[OffsetBits-1:0] == dst_q[OffsetBits-1:0]));
+  assign status_ok = !mode_status || ((65'(status_addr_q) >= 65'(APERTURE_BASE)) &&
+      (65'(status_addr_q) < StatusEnd) && (status_addr_q[1:0] == 2'b00));
+  assign layout_ok = dst_ok && src_ok && status_ok;
 
   // START clears lines_q and takes the offset of the last byte relative
   // to the first line. The sum of the initial offset and a 32-bit length
@@ -454,11 +456,15 @@ module dma_test_engine #(
   always_ff @(posedge i_clk) begin
     if (!i_rst && state_q == S_IDLE && start_req) expected_end_q <= dst_end;
     if (reset_seen_q && !i_rst && state_q == S_WRITE && o_dma_req_valid) begin
+      assert (65'(cur_line_q) < PortEnd);
       assert (more_lines == (65'(cur_line_q) + 65'(LINE_BYTES) < expected_end_q));
       for (int b = 0; b < int'(LINE_BYTES); b++) begin
         assert (o_dma_req_wstrb[b] == ((65'(cur_line_q) + 65'(b) >= 65'(a_dst_q)) &&
             (65'(cur_line_q) + 65'(b) < expected_end_q)));
       end
+    end
+    if (reset_seen_q && !i_rst && state_q == S_STATUS && o_dma_req_valid) begin
+      assert (65'(a_status_addr_q) < StatusEnd);
     end
   end
 
