@@ -501,8 +501,8 @@ async def make_l2_next_victim(dut: Any, addr: int, read: Any = None) -> list[int
     return lines
 
 
-async def _setup(dut: Any) -> None:
-    """Start the clock, reset, and wait out every level's tag-invalidate sweep."""
+async def _reset(dut: Any) -> None:
+    """Start the clock and monitors, returning on release of reset."""
     Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
     _clear_inputs(dut)
     _aliases_used.clear()
@@ -513,6 +513,11 @@ async def _setup(dut: Any) -> None:
     dut.i_rst.value = 0
     for name in _port_ids:
         ports[name] = LinePort(dut, name)
+
+
+async def _setup(dut: Any) -> None:
+    """Start the clock, reset, and wait out every level's tag-invalidate sweep."""
+    await _reset(dut)
     for _ in range(SWEEP_TIMEOUT_CYCLES):
         await FallingEdge(dut.i_clk)
         if (
@@ -1254,8 +1259,8 @@ async def test_walker_mixed_id_traffic(dut: Any) -> None:
         await task
 
 
-async def _fence_sync(dut: Any) -> None:
-    """Run one fence.i cache-sync handshake (hold sync until done rises)."""
+async def _fence_sync(dut: Any, *, hold_done: int = 0) -> None:
+    """Hold sync through completion and any extra acknowledgement cycles."""
     await FallingEdge(dut.i_clk)
     dut.i_fence_sync.value = 1
     for _ in range(SWEEP_TIMEOUT_CYCLES):
@@ -1264,8 +1269,30 @@ async def _fence_sync(dut: Any) -> None:
             break
     else:
         raise AssertionError("fence sync never completed")
+    for _ in range(hold_done):
+        await FallingEdge(dut.i_clk)
+        assert int(dut.o_fence_done.value), "done dropped while sync was held"
     dut.i_fence_sync.value = 0
     await FallingEdge(dut.i_clk)
+    assert not int(dut.o_fence_done.value)
+
+
+@cocotb.test()
+@drained
+async def test_fence_while_instruction_tags_clear(dut: Any) -> None:
+    """An early sync must wait even when the instruction sweep outlasts data."""
+    await _reset(dut)
+    dut.i_fence_sync.value = 1
+    for _ in range(SWEEP_TIMEOUT_CYCLES):
+        await FallingEdge(dut.i_clk)
+        if int(dut.o_fence_done.value):
+            assert int(dut.o_iup_req_ready.value), "done during instruction sweep"
+            break
+    else:
+        raise AssertionError("early fence did not finish")
+    dut.i_fence_sync.value = 0
+    await FallingEdge(dut.i_clk)
+    assert not int(dut.o_fence_done.value)
 
 
 @cocotb.test()
@@ -1672,7 +1699,7 @@ async def test_fence_sync_idle_cache(dut: Any) -> None:
     """A fence with nothing dirty completes and disturbs nothing."""
     await _setup(dut)
     initial_data = ReferenceModel(dut).read_line(FENCE2_BASE)
-    await _fence_sync(dut)
+    await _fence_sync(dut, hold_done=3)
     await _fence_sync(dut)  # back-to-back syncs from idle
     got = await _port_transaction(dut, "iup", write=False, addr=FENCE2_BASE)
     assert got == initial_data

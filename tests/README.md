@@ -1359,8 +1359,9 @@ Run the memory-region checks with `./scripts/frost.py cocotb <target>`.
 The standalone `frost_cache_errors` bench checks full-line no-fetch installs
 on a cache with no probe port. It holds an older dirty write-back, checks
 that a replacement of the same line waits, and verifies both generations
-at the downstream bus. The hierarchy bench drives dword stores on its
-probed CPU port.
+at the downstream bus. It also holds invalidate-all across a failed
+read and a late fill, then checks that the next load fetches fresh data.
+The hierarchy bench drives dword stores on its probed CPU port.
 
 The Zicbom programs and cluster benches run the following cases.
 
@@ -2807,7 +2808,9 @@ five-line conflict at set 389 and two Sv39 aliases of physical set 426. The
 unsuffixed programs retain the 16 KiB default. Unit Tests I checks the same
 board capacities with `frost_cache_l1i32` and `frost_cache_l1i64`, including
 hardware initialization, instruction invalidation and the data of every L1I
-way.
+way. A fence issued on reset release must wait for the longer instruction
+tag sweep. The fence tests also hold the request after completion to check
+that the acknowledgement stays high until the request drops.
 
 Block benches ignore this setting, and so do applications with a fixed
 layout, such as `opensbi_smoke`. In the DDR tier, pytest skips the programs
