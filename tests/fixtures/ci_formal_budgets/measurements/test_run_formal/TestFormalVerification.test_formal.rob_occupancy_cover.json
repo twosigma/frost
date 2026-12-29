@@ -1,7 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_occupancy_cover]": {
-    "seconds": 26,
-    "source": "local-mem-rs-progress",
-    "memory_peak_bytes": 441565184
+    "seconds": 152.341,
+    "source": "local-response-contracts",
+    "memory_peak_bytes": 3528974336,
+    "observations": [
+      {
+        "seconds": 26,
+        "source": "local-mem-rs-progress",
+        "memory_peak_bytes": 441565184,
+        "memory_source": "local-mem-rs-progress"
+      }
+    ],
+    "memory_source": "local-response-contracts"
   }
 }

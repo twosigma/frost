@@ -4867,7 +4867,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rob_occupancy.sby",
         "The ROB holds at most its depth. For any live entry, at most 31 allocations are "
-        "accepted behind it before it retires or a flush",
+        "accepted behind it before it retires or a flush. Check tag reuse after retirement",
         tasks=("prove_bound", "prove_requests", "cover"),
     ),
     FormalTarget(
