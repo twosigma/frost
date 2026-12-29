@@ -2173,10 +2173,14 @@ two pages are translated first, and each field then either gets its own
 head uncached data port (when uncached), for register
 group `vd + f * EMUL` (EMUL at least one register), so translation, permission,
 PMA, and alignment faults on a segment are reported before any of its fields is
-accessed. RVV leaves partial segment accesses before a trap
-implementation-defined. In FROST, a cached or uncached response error on field `k > 0`
-occurs after fields `0..k-1` have completed. On a trap, the core reports the
-segment index in `vstart` and the failing field's address in `xtval`. A
+accessed. If any page requires natural alignment, an address-misaligned
+trap (cause 4 or 6) reports the segment base in `xtval`. All fields have
+the same alignment. During these checks a page or access fault on the
+second page reports its base. RVV leaves partial segment accesses before a trap
+implementation-defined. In FROST, a cached or uncached response error on
+field `k > 0` occurs after fields `0..k-1` have completed. That error
+reports the failing field or portion in `xtval` as described below.
+In all cases `vstart` holds the segment index on a trap. A
 fault-only-first load past segment zero suppresses the trap and trims `vl`
 to the segment index.
 Restarting a segment load or store at the reported `vstart` starts at field

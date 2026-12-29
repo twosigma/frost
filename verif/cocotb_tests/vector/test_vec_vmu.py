@@ -1877,16 +1877,19 @@ async def test_split_run_responses(dut: Any, offset: int) -> None:
     addresses = [lower, pages[1] << 12 if sector == 127 else lower + 32]
     for store in (0, 1):
         for first in (0, 1):
-            # Errors on neither half, either half, both, then a cancelled
-            # gather or a flush after both requests have been accepted.
+            # Cancel during gather, with the upper request stalled as
+            # the lower error returns, or after both requests issue.
             for errors, cancel in (
                 (0, None),
                 (1, None),
                 (2, None),
                 (3, None),
                 (0, 4),
+                (1, 17),
                 (2, 18),
             ):
+                if cancel == 17 and first:
+                    continue  # Only the lower request will be accepted.
                 put(
                     dut,
                     clk=0,
@@ -1923,16 +1926,19 @@ async def test_split_run_responses(dut: Any, offset: int) -> None:
                 put(dut, cmd_valid=0)
                 ids: list[int] = []
                 written = 0
+                replies = (17,) if cancel == 17 else (17, 30)
                 for cycle in range(60):
                     put(
                         dut,
-                        lc_req_ready=int(cycle >= 10),
+                        lc_req_ready=int(
+                            cycle >= 10 and (cancel != 17 or not ids or cycle >= 17)
+                        ),
                         cancel_run=int(cycle == cancel),
                         lc_resp_valid=0,
                         lc_resp_error=0,
                     )
-                    if cycle in (17, 30) and cancel != 4:
-                        assert len(ids) == 2
+                    if cycle in replies and cancel != 4:
+                        assert len(ids) == len(replies)
                         half = first if cycle == 17 else 1 - first
                         put(
                             dut,
@@ -1945,6 +1951,12 @@ async def test_split_run_responses(dut: Any, offset: int) -> None:
                     assert not int(dut.o_fatal.value) and not int(
                         dut.o_vmt_done_valid.value
                     )
+                    if cancel == 17:
+                        if cycle == 16:
+                            assert int(dut.o_lc_req_valid.value)
+                            assert int(dut.o_lc_req_addr.value) == addresses[1]
+                        if cycle >= 17:
+                            assert not int(dut.o_lc_req_valid.value)
                     if int(dut.o_lc_req_valid.value) and int(dut.i_lc_req_ready.value):
                         assert cancel != 4 and len(ids) < 2
                         assert int(dut.o_lc_req_addr.value) == addresses[len(ids)]
@@ -1970,7 +1982,7 @@ async def test_split_run_responses(dut: Any, offset: int) -> None:
                             0x2211 if be == 0x30 else 0x4433
                         )
                     if int(dut.o_done.value):
-                        assert cancel == 4 or cycle > 30
+                        assert cancel == 4 or cycle > replies[-1]
                         assert int(dut.o_run_error.value) == (
                             bool(errors) and cancel is None
                         )
