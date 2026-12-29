@@ -94,3 +94,95 @@ int main(void)
         timeout=15,
     )
     subprocess.run([exe], cwd=tmp_path, check=True, timeout=5)
+
+
+@pytest.mark.skipif(not shutil.which("gcc"), reason="needs a host C compiler")
+def test_uart_printf_float_truncates(tmp_path: Path) -> None:
+    """Truncate binary64 fractions with each host `fenv` rounding mode."""
+    from fractions import Fraction
+    import struct
+
+    lib = Path(__file__).resolve().parents[1] / "sw/lib"
+    source = tmp_path / "uart_float.c"
+    source.write_text(r"""
+#include <fenv.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+static char out[256];
+static int pos;
+#define MMIO_H
+#define UART_RX_STATUS 0u
+#define UART_RX_DATA 0u
+#define UART_TX_STATUS 1u
+#define UART_TX (*(volatile uint8_t *) (out + (pos < 255 ? pos++ : 255)))
+#define UART_PRINTF_ENABLE_FLOAT 1
+#include "uart.c"
+int main(int argc, char **argv) {
+    int rms[] = {FE_TONEAREST, FE_TOWARDZERO, FE_DOWNWARD, FE_UPWARD};
+    for (int i = 1; i < argc; ++i) {
+        uint64_t bits = strtoull(argv[i], NULL, 16);
+        double val;
+        __builtin_memcpy(&val, &bits, sizeof(val));
+        for (int p = 0; p <= 9; ++p) {
+            for (int r = 0; r < 4; ++r) {
+                fesetround(rms[r]);
+                pos = 0;
+                out[0] = 0;
+                char fmt[16];
+                snprintf(fmt, sizeof(fmt), "%%.%df", p);
+                uart_printf(fmt, val);
+                out[pos] = 0;
+                printf("%016llx %d %d %s\n", (unsigned long long) bits, p, r, out);
+            }
+        }
+    }
+    return 0;
+}
+""")
+    exe = tmp_path / "uart_float"
+    subprocess.run(
+        [
+            "gcc",
+            "-O2",
+            "-frounding-math",
+            "-I",
+            lib / "src",
+            "-idirafter",
+            lib / "include",
+            source,
+            "-lm",
+            "-o",
+            exe,
+        ],
+        check=True,
+        timeout=15,
+    )
+    values = [
+        0.0,
+        -0.0,
+        float.fromhex("0x1.3333333333333p-2"),
+        float.fromhex("0x1.fffffffffffffp-1"),
+        -float.fromhex("0x1.fffffffffffffp-1"),
+        2.0**-1074,
+        2.0**-1022,
+        2.0**-53,
+        2.0**-30,
+        2.0**-29,
+        1.5,
+        4503599627370495.5,
+        18446744073709549568.0,
+    ]
+    args = [f"{struct.unpack('<Q', struct.pack('<d', v))[0]:016x}" for v in values]
+    lines = subprocess.check_output([exe, *args], text=True, timeout=10).splitlines()
+    for line in lines:
+        hx, prec_s, _, got = line.split()
+        prec = int(prec_s)
+        val = struct.unpack("<d", struct.pack("<Q", int(hx, 16)))[0]
+        frac = Fraction(abs(val))
+        whole = int(frac)
+        rem = frac - whole
+        want = ("-" if val < 0.0 else "") + str(whole)
+        if prec > 0:
+            want += "." + f"{int(rem * (10**prec)):0{prec}d}"
+        assert got == want, (hx, prec, got, want)

@@ -49,7 +49,8 @@ void uart_puts(const char *s);
  *   %x, %lx, %llx / uppercase variants - hexadecimal
  *   %f - floating point (default precision 6, precision capped at 9) when uart.c
  *        is built with UART_PRINTF_ENABLE_FLOAT=1, otherwise printed as "%f";
- *        finite magnitudes >= 2^64 are reported as "ovf" / "-ovf"
+ *        fractional digits are truncated, and finite magnitudes >= 2^64
+ *        are reported as "ovf" / "-ovf"
  *   %% - literal percent sign
  * Integer, string, and character conversions support right-aligned field
  * widths up to 255 (e.g., %8d); integers also support zero-padding (e.g.,
