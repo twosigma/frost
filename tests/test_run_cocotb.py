@@ -5952,7 +5952,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_mask_unit",
         hdl_toplevel_module="vec_mask_unit",
         description=(
-            "Vector mask unit: mask logical operations, vcpop, vfirst, vmsbf/vmsif/vmsof, "
+            "Vector mask unit: full logical results, vcpop, vfirst, vmsbf/vmsif/vmsof, "
             "viota and vid against a Python model, including count 512 and first index 511"
         ),
     ),
@@ -6589,7 +6589,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_engine",
             description=(
                 "First-use equal operands across all four executors, split-issue hazards, "
-                f"four-cycle compare spacing, dependent reads, crypto port handoff and o_grp_ready at VLEN {vlen}"
+                "four-cycle compare spacing, dependent reads, mixed-width MAC forwarding, "
+                f"crypto port handoff and o_grp_ready at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GSPLIT_ISSUE=1"),
         )
