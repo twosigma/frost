@@ -8662,7 +8662,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cache_dma_peer": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cache_dma_peer",
         hdl_toplevel_module="cache_dma_peer",
-        description="DMA admission, replay and reservation cancellation with the LQ and SC unit",
+        description=(
+            "DMA admission, replay, reservation cancellation and delayed SC commit "
+            "with the LQ and SC unit"
+        ),
         unit_shard="h",
         verilator_extra_args=("--assert",),
         required_cases=(
