@@ -14,13 +14,13 @@
 
 """Check vec_mul_lane against a Python model of each operation.
 
-Each valid cycle presents a random operation, element width and operand triple;
-each result is compared six cycles after the cycle that takes its input,
+Each valid cycle presents an operation, width and operand triple.
+Each result is compared six cycles after the cycle that takes its input,
 which also checks the fixed latency. Directed operands (zero, one, all ones,
 the signed limits) are mixed in so the sign and overflow cases of every
 element width are reached. The wide products are checked at SEW 8, 16, 32 and 64
 for the three signedness forms. Packed dots sweep every pair of input bytes
-under all four sign combinations and mix independent words and ordinary products.
+under all four sign combinations and check simultaneous wrap limits in both words.
 """
 
 import random
@@ -114,7 +114,7 @@ def operand(rng: random.Random) -> int:
 
 @cocotb.test()
 async def test_vec_mul_lane_random(dut: Any) -> None:
-    """Every operation at every element width, then random bursts with bubbles."""
+    """Check random bursts, every byte pair and packed dot accumulator limits."""
     rng = random.Random(2027)
     Clock(dut.i_clk, 2, unit="ns").start()
     dut.i_rst.value = 1
@@ -134,7 +134,22 @@ async def test_vec_mul_lane_random(dut: Any) -> None:
     names = list(OPS)
     sweep = 8 * len(names)
     dots = list(DOTS)
-    count = 5000 + len(dots) * 65536
+    # Exercise both word adders on the same cycle. Seed the low word
+    # exactly at wrap and the high word one below it. Mixed-sign dots
+    # reach opposite ends of the signed range in the two words.
+    limits = []
+    for op, x, y in (
+        ("DOT_UU", 0xFFFFFFFF_FFFFFFFF, 0xFFFFFFFF_FFFFFFFF),
+        ("DOT_US", 0xFFFFFFFF_FFFFFFFF, 0x80808080_7F7F7F7F),
+        ("DOT_SU", 0x80808080_7F7F7F7F, 0xFFFFFFFF_FFFFFFFF),
+        ("DOT_SS", 0x80808080_80808080, 0x7F7F7F7F_80808080),
+    ):
+        sums, _ = lane(op, 2, x, y, 0)
+        z = ((~sums) & 0xFFFFFFFF00000000) | (-sums & 0xFFFFFFFF)
+        assert lane(op, 2, x, y, z)[0] == 0xFFFFFFFF_00000000
+        limits.append((op, x, y, z))
+    random_and_pairs = 5000 + len(dots) * 65536
+    count = random_and_pairs + len(limits)
     pending = {}
     checked = 0
     for cycle, index in enumerate(issue_slots(count, LATENCY)):
@@ -145,7 +160,10 @@ async def test_vec_mul_lane_random(dut: Any) -> None:
                 op = rng.choice(names + dots)
                 sew = 2 if op in DOTS else rng.randrange(4)
             x, y, z = operand(rng), operand(rng), operand(rng)
-            if index >= 5000:
+            if index >= random_and_pairs:
+                op, x, y, z = limits[index - random_and_pairs]
+                sew = 2
+            elif index >= 5000:
                 pair, mode = divmod(index - 5000, len(dots))
                 op, sew = dots[mode], 2
                 # Four equal products hit both reduction limits. Keep
