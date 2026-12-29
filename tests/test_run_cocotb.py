@@ -9152,7 +9152,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "nic_irq": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_irq",
         hdl_toplevel_module="nic_irq",
-        description=("NIC interrupt status, masking, and moderation"),
+        description="NIC interrupt status, masking, moderation and maximum delay rearm",
     ),
     "nic_dma_front": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_dma_front",
@@ -9178,7 +9178,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.nic.test_nic_rx_engine",
         hdl_toplevel_module="nic_rx_engine",
         description=(
-            "NIC RX data and status byte masks, short page splits, DONE reuse, ring wrap and verified payload rates"
+            "NIC RX data and status byte masks, short page splits, DONE reuse, ring wrap, "
+            "discard and flush cancellation, length saturation and verified payload rates"
         ),
     ),
     "nic_tx_engine": CocotbRunConfig(
@@ -9345,7 +9346,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="nic_engine",
         description=(
             "Standalone NIC engine with core-clock AXI4-Stream and MAC sidebands, "
-            "TX segmentation parameters, open-chain TX ring restart, TX readiness loss, "
+            "TX segmentation parameters, open-chain TX ring restart, RX and TX readiness loss, "
+            "PAUSE threshold limits, "
             "descriptor error accounting and descriptor and status retries"
         ),
     ),
