@@ -2732,9 +2732,9 @@ The other cases have 600-second limits.
 | `bridge_requests:reuse_cover` | 20 | `coherence_control:coh_reader_prove` | An early grant reuses a released identity at a different address. The home must return the current address. |
 | `bridge_requests:dma_write_cover` | 20 | `coherence_control:coh_ingress_prove` | The source-2 DMA bridge accepts a write. |
 | `fp_store_gather:gather_cover` | 20 | `vec_fp_mem_overlap:queue_bmc` | A store promoted from the second descriptor gathers a register during an FP write. The queue cutpoints and all 12 assertions apply. |
-| `array_held_hit:bram_cover`, `bram31_cover` | 30 | `coherence_array_equiv:coh_array_equiv_data0_bmc`, `coh_array_equiv_data31_bmc` | A block RAM hit holds response data for byte 0 or 31 across a stall. |
-| `array_held_hit:uram_cover` | 40 | `coherence_array_equiv:coh_array_equiv_uram_data5_bmc` | The held UltraRAM response compares byte 5. |
-| `array_held_hit:hit_port_cover` | 30 | `coherence_array_equiv:coh_array_equiv_port_data0_bmc` | The held response compares byte 0 with the extra hit port enabled. |
+| `array_held_hit:bram_cover`, `bram31_cover` | 30 | `coherence_array_equiv:coh_array_equiv_data0_bmc`, `coh_array_equiv_data31_bmc` | A block RAM hit holds matching response data for byte 0 or 31 across a stall through acceptance. |
+| `array_held_hit:uram_cover` | 40 | `coherence_array_equiv:coh_array_equiv_uram_data5_bmc` | The held UltraRAM response matches on byte 5 through acceptance. |
+| `array_held_hit:hit_port_cover` | 30 | `coherence_array_equiv:coh_array_equiv_port_data0_bmc` | Byte 0 matches across a stall. The extra port accepts a read of another set during the stall and reports a hit as the held response is taken. |
 | `vmu_forwarding:byte_cover`, `wide_byte_cover` | 16, 15 | `vec_vmu_ctx:route_bmc`, `route_v512_bmc` | A store accepted before the load data arrives sends a changed, nonzero byte at VLEN 128 or 512. |
 | `vmu_forwarding:denied_cover`, `error_wait_cover` | 18 | `vec_vmu_ctx:ctx_fast_bmc`, `err_fast_bmc` | A denied read gets service for the same register, or a load fails while its dependent store waits. |
 | `vmu_forwarding:overwrite_program_cover` | 36 | `vmu_forwarding:overwrite_program_bmc` | Load 1 overwrites load 0's byte and store 2 sends load 1's value. |

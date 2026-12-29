@@ -1801,7 +1801,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "array_held_hit.sby",
-        "Held partial-write hits in the one-way array data comparison lanes",
+        "Held partial-write hits through acceptance, including a concurrent hit on the extra port",
         tasks=("bram_cover", "bram31_cover", "uram_cover", "hit_port_cover"),
     ),
     FormalTarget(
