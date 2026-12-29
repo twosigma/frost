@@ -115,8 +115,45 @@ module zvkt_group_formal #(
         .i_xw_be(xw_be)
     );
   end
+  // An arbitrary induction frame could hold a queued sum and count
+  // a floating-point add while the group owns the engine. No sum
+  // can open from reset. Prove its queue stays empty in each copy.
+  for (genvar c = 0; c < 2; c++) begin : gen_peer_events
+    if (vec_pkg::FpSumUnit) begin : gen_sum_empty
+      always_ff @(posedge i_clk) begin
+        if (started && !rst) begin
+          assert (!gen_copy[c].dut.u_fp_exec.sum_new_q);
+          assert (gen_copy[c].dut.u_fp_exec.sum_free);
+          assert (gen_copy[c].dut.u_fp_exec.g_sum.u_sum.count_q == 0);
+          assert (!gen_copy[c].dut.u_fp_exec.g_sum.u_sum.unordered_q);
+          assert (!gen_copy[c].dut.u_fp_exec.g_sum.u_sum.a_valid_q);
+          assert (!gen_copy[c].dut.u_fp_exec.g_sum.u_sum.b_valid_q);
+          assert (gen_copy[c].dut.u_fp_exec.g_sum.u_sum.in_flight_q == 0);
+        end
+      end
+    end
+    always_ff @(posedge i_clk) begin
+      if (started && !rst) begin
+        assert (!gen_copy[c].dut.u_fp_exec.ordered_launch);
+        assert (!gen_copy[c].dut.u_fp_exec.ordered_valid);
+        assert (!gen_copy[c].dut.pmu_integer);
+        assert (gen_copy[c].dut.o_pmu_beats[5:2] == 0);
+      end
+    end
+  end
   if (!IDLE_FP_UNITS) begin : gen_fp_lanes_empty
     for (genvar c = 0; c < 2; c++) begin : gen_copy_empty
+      // An older add in any format could still set the sum's B valid
+      // bit. Prove the widening registers and each adder are empty.
+      always_ff @(posedge i_clk) begin
+        if (started && !rst) assert (gen_copy[c].dut.u_fp_exec.u_ordered_sum.widen_valid_q == 0);
+      end
+      for (genvar d = 1; d <= 3; d++) begin : gen_adder_empty
+        always_ff @(posedge i_clk) begin
+          if (started && !rst)
+            assert (gen_copy[c].dut.u_fp_exec.u_ordered_sum.g_format[d].u_add.valid_q == 0);
+        end
+      end
       for (genvar l = 2; l < FP_LANES; l++) begin : gen_lite_empty
         always_ff @(posedge i_clk) begin
           if (started && !rst)
@@ -447,6 +484,16 @@ module zvkt_group_formal #(
       assert (ready[0] == ready[1]);
       assert (wr_mask[0] == wr_mask[1]);
       assert (unsupported[0] == unsupported[1]);
+      assert (gen_copy[0].dut.o_pmu_busy == gen_copy[1].dut.o_pmu_busy);
+      assert (gen_copy[0].dut.o_pmu_cmp == gen_copy[1].dut.o_pmu_cmp);
+      assert (gen_copy[0].dut.o_pmu_fp_conflict == gen_copy[1].dut.o_pmu_fp_conflict);
+      assert (gen_copy[0].dut.o_pmu_raw == gen_copy[1].dut.o_pmu_raw);
+      assert (gen_copy[0].dut.o_pmu_iter == gen_copy[1].dut.o_pmu_iter);
+      assert (gen_copy[0].dut.o_pmu_concurrent == gen_copy[1].dut.o_pmu_concurrent);
+      // A valid group beat contributes to event 1 only when an
+      // element is active. Match predicate data only on that beat.
+      if (!gen_copy[0].dut.e2_valid_q || check_bytes[1])
+        assert (gen_copy[0].dut.o_pmu_beats[1] == gen_copy[1].dut.o_pmu_beats[1]);
       assert (gen_copy[0].dut.rf_we == gen_copy[1].dut.rf_we);
       assert (gen_copy[0].dut.seq_issue_fire == gen_copy[1].dut.seq_issue_fire);
       if (gen_copy[0].dut.seq_issue_fire)

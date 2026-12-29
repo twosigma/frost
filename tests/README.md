@@ -4539,10 +4539,11 @@ checks](test_operand_forms.py) separately validate the form selectors
 against the scalar and auxiliary vector proof assumptions. Four inputs run under
 each of two AXI schedules. The test checks both integer issue slots, multiply,
 memory and FP issue, result-bus grants, vector dispatch, register-file reads
-and writes, retired PCs and all five AXI channels every clock through WFI and
-bus drain. It checks vector read ownership every clock and compares active
-row addresses. AXI payloads are compared while valid, including stalls. Only
-the verified input word is removed from the comparison. This finite VLEN 256
+and writes, vector performance events, retired PCs and all five AXI
+channels on every clock through WFI and bus drain. It compares vector
+read ownership on every clock and checks active row addresses. AXI
+payloads are compared while valid, including stalls. Only the verified
+input word is removed from the comparison. This finite VLEN 256
 regression is not a whole-core constant-time proof; it complements the
 [unbounded component proofs](../formal/operand_independence.md).
 
@@ -9231,7 +9232,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests A | 4 | 77 | 2,434 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
 | Unit Tests C | 4 | 16 | 2,562 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
-| Unit Tests D | 4 | 69 | 2,889 | Includes `cpu_top_operand_timing`, `cpu_top_vec_ff_irq` and `cpu_top_writethrough` |
+| Unit Tests D | 4 | 69 | 2,891 | Includes `cpu_top_operand_timing`, `cpu_top_vec_ff_irq` and `cpu_top_writethrough` |
 | Unit Tests E | 4 | 48 | 3,692 | Includes `dmmu_pa56`, tile and matrix tests at all three widths |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,422 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
@@ -9247,12 +9248,12 @@ include the nonzero response codes in their estimates. The five
 The shared-clock NIC configurations use the same overflow and damaged-frame
 estimate. Only `nic_top_unrelated_clocks` includes the limit transfer case.
 
-The `cpu_top_operand_timing` budget allows 454 seconds. This estimate
+The `cpu_top_operand_timing` budget allows 455 seconds. This estimate
 uses local measurements for the new test. It takes
 the larger of 2.2 times the measured cold run and the hosted cost of
 `cpu_top_vec_ff_irq` plus 2.2 times the measured simulation. Both cases
-use the same Verilator parameters. The remeasurement with instruction-path
-checks fits the original allowance, which is retained.
+use the same Verilator parameters. The local run includes instruction
+path checks and samples the vector performance events on every cycle.
 
 The `vec_cfg_unit_v*` budgets keep the hosted allowance and add 2.2 times
 the measured local simulation time for the full AVL sweep, rounded up.
