@@ -25,9 +25,9 @@ lanes: hierarchy -check -top load_unit_formal
 script free_undefined.ys
 ~lanes: prep -flatten -top lq_units_formal
 lanes: prep -flatten -top load_unit_formal
-prove: select -assert-count 117 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 118 t:$check r:FLAVOR=assert %i
 prove: select -assert-count 145 t:$check r:FLAVOR=cover %i
-cover: select -assert-count 103 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 104 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 61 t:$check r:FLAVOR=cover %i
 lanes: select -assert-count 14 t:$check r:FLAVOR=assert %i
 lanes: select -assert-count 84 t:$check r:FLAVOR=cover %i

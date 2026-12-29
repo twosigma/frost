@@ -77,6 +77,7 @@ COVERAGE: dict[str, dict[str, tuple[str, ...] | None]] = {
     "lq_state_pins.sby": {
         LQ: ("u_select", "sq_check_pending_ff", "sq_check_idx_ff", "cs_inval_ff")
     },
+    "lq_result_valid.sby": {LQ: ("u_late_data_valid",)},
     "lq_result_pins.sby": {
         LQ: ("u_late_completion", "u_late_response", "u_late_allocation")
     },
