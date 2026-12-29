@@ -4100,10 +4100,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_vtype_tracker.sby",
-        "A surviving vector allocation (integer, FP, crypto, vector-to-scalar, load or "
-        "store) clears restart state across delayed architectural reload and "
-        "checkpoint recovery; the tracked vtype follows "
-        "configuration allocation, flush, reload and restore",
+        "Track vector restart clears, nonzero restart values and vtype through "
+        "configuration allocation, flush, reload and checkpoint recovery",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
