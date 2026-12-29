@@ -205,7 +205,7 @@ def _pc_selection_equiv_results(
         ROOT / "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_pc_decoupled.sv"
     ).read_text()
     root = tmp_path_factory.mktemp("pc_selection_equiv")
-    workers = bounded_subprocess_workers(len(selected))
+    workers = bounded_subprocess_workers(min(4, len(selected)))
     if workers > 1 and len(selected) > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futs = [

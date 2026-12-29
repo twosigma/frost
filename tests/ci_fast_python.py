@@ -45,7 +45,7 @@ import threading
 import time
 from typing import Any
 
-from subprocess_workers import INNER_WORKERS_ENV
+from subprocess_workers import INNER_WORKERS_ENV, environment_worker_count
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
@@ -123,9 +123,9 @@ class WorkUnit:
 
 def available_cpus() -> int:
     """Return the usable CPU count inside the current container or host."""
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        return int(env_cores)
+    env_cores = environment_worker_count("NUMBER_OF_CPU_CORES")
+    if env_cores:
+        return env_cores
     process_cpus = getattr(os, "process_cpu_count", None)
     if process_cpus is not None:
         count = process_cpus()

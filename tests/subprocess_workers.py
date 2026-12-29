@@ -19,13 +19,24 @@ import os
 INNER_WORKERS_ENV = "FROST_FAST_PYTHON_INNER_WORKERS"
 
 
+def environment_worker_count(name: str) -> int:
+    """Read an optional decimal worker count, using zero for invalid settings."""
+    value = os.environ.get(name, "").strip()
+    if value.isdecimal():
+        try:
+            return int(value)
+        except ValueError:
+            return 0
+    return 0
+
+
 def bounded_subprocess_workers(limit: int) -> int:
-    """Bound parallel subprocesses by their slot allocation or checkout CPU cap."""
-    raw = os.environ.get(INNER_WORKERS_ENV, "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(limit, int(raw))
+    """Use the slot allocation or CPU cap, with at least one worker."""
+    slots = environment_worker_count(INNER_WORKERS_ENV)
+    if slots:
+        return max(1, min(limit, slots))
     cpus = os.cpu_count() or 1
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        cpus = min(cpus, int(env_cores))
+    env_cores = environment_worker_count("NUMBER_OF_CPU_CORES")
+    if env_cores:
+        cpus = min(cpus, env_cores)
     return max(1, min(limit, cpus))

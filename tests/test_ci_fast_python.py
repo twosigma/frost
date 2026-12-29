@@ -41,6 +41,10 @@ from subprocess_workers import INNER_WORKERS_ENV, bounded_subprocess_workers
         (None, "6", 2, 4, 2),
         ("0", " 2 ", 8, 4, 2),
         ("bad", None, 8, 4, 4),
+        ("²", "2", 8, 4, 2),
+        (None, "²", 2, 4, 2),
+        ("3", None, 8, 0, 1),
+        (None, "3", 8, 0, 1),
         (None, "0", None, 3, 1),
     ],
 )
@@ -63,6 +67,13 @@ def test_subprocess_worker_limits(
             monkeypatch.setenv(name, value)
     monkeypatch.setattr(os, "cpu_count", lambda: cpus)
     assert bounded_subprocess_workers(limit) == expected
+
+
+def test_runner_ignores_nondecimal_cpu_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Invalid environment settings fall back to the process's available CPUs."""
+    monkeypatch.setenv("NUMBER_OF_CPU_CORES", "²")
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 3, raising=False)
+    assert ci_fast_python.available_cpus() == 3
 
 
 def test_extract_and_split_pytest_args() -> None:
@@ -560,3 +571,15 @@ def test_workflow_cache_returns_isolated_copies() -> None:
     first["jobs"]["test-python"]["name"] = "mutated"
     second = workflow()
     assert second["jobs"]["test-python"]["name"] == "Fast Python Tests"
+
+
+def test_workflow_cache_rereads_a_same_size_edit(tmp_path: Path) -> None:
+    """A workflow can change even when a copy preserves its modification time."""
+    path = tmp_path / "ci.yml"
+    path.write_text("jobs: {old: {}}\n")
+    original = path.stat()
+    assert workflow_jobs(path) == {"old": {}}
+
+    path.write_text("jobs: {new: {}}\n")
+    os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert workflow_jobs(path) == {"new": {}}
