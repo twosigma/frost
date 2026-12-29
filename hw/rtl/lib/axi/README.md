@@ -225,7 +225,10 @@ the system bench's runtime control. Synthesis and formal omit the checks.
   FROST warns on every accepted exclusive and rejects EXOKAY. A standalone
   checker with `SUPPORT_EXCLUSIVE=1` permits EXOKAY on exclusive reads and
   their paired writes with matching attributes, only if the read returned EXOKAY.
-  It also rejects mixed OKAY and EXOKAY responses in one read burst.
+  A younger exclusive read with the same ID replaces the pending pair,
+  even if the younger read then fails. An ordinary read or an exclusive
+  read with a different ID preserves it. The checker also rejects mixed
+  OKAY and EXOKAY responses in one read burst.
 * W follows AW order. A first AW offer suffices to check WLAST and WSTRB,
   including a stalled W. Earlier W transfers retain their LAST and strobes
   until their addresses arrive. Empty and partial strobes are legal.
