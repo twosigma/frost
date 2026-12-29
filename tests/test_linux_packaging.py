@@ -5468,6 +5468,14 @@ def test_debian_kernel_refuses_a_base_that_cannot_drive_the_gates(
     with pytest.raises(RuntimeError, match="holds no /usr/bin/frost_stress"):
         helper.compose_initramfs(base, tmp_path / "out.cpio", modules=modules)
 
+    # A later archive replaces files of an earlier one, so a stale copy after
+    # (or before) a current one is refused as well.
+    current, outdated = _newc_archive(BASE_ENTRIES), _newc_archive(stale)
+    for layers in (current + outdated, outdated + current):
+        base.write_bytes(layers)
+        with pytest.raises(RuntimeError, match="predates FROST_COUNTERS"):
+            helper.compose_initramfs(base, tmp_path / "out.cpio", modules=modules)
+
     # The current archive passes, and nothing was written for the refusals.
     base.write_bytes(_newc_archive(BASE_ENTRIES))
     assert helper.compose_initramfs(
