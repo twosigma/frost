@@ -265,9 +265,9 @@ def check_dma_transfer_contract(
 ) -> DmaTransferDecision:
     """Model ``hw/rtl/cpu_and_mem/dma_test_engine.sv`` START range/width checks.
 
-    Uses exact 65-bit unsigned end arithmetic so 64-bit address+length overflow
-    never wraps into the aperture, checks ``(addr >> addr_width) == 0`` for
-    port widths below 64, and never treats a CPU Svpbmt alias above the raw DDR
+    Each active start must be inside both the aperture and the port address
+    space. The exclusive end, including all four status bytes when enabled, may
+    equal either limit. Never treats a CPU Svpbmt alias above the raw DDR
     aperture as an authorized DMA address.
     """
     if not 1 <= addr_width <= 64:
@@ -282,19 +282,18 @@ def check_dma_transfer_contract(
         raise ValueError("DMA length register must lie in [0, 2^32)")
 
     aperture_end = aperture_base + aperture_bytes
+    port_end = 1 << addr_width
 
     def in_aperture(addr: int) -> bool:
         return aperture_base <= addr < aperture_end
 
-    def fits_port(addr: int) -> bool:
-        return addr_width == 64 or (addr >> addr_width) == 0
-
-    # Exact 65-bit unsigned sums match dma_test_engine.sv lines 211-226.
+    # Exact 65-bit unsigned sums match dma_test_engine.sv START layout checks.
     dst_end = dst + length
     src_end = src + length
+    status_end = status_addr + 4
     if not in_aperture(dst) or dst_end > aperture_end:
         return DmaTransferDecision(False, "dst out of DMA aperture or overflows end")
-    if not fits_port(dst):
+    if dst >= port_end or dst_end > port_end:
         return DmaTransferDecision(False, "dst exceeds DMA ADDR_WIDTH")
     if not mode_fill:
         if not in_aperture(src) or src_end > aperture_end:
@@ -303,13 +302,17 @@ def check_dma_transfer_contract(
             )
         if (src & (line_bytes - 1)) != (dst & (line_bytes - 1)):
             return DmaTransferDecision(False, "src and dst line offsets differ")
-        if not fits_port(src):
+        if src >= port_end or src_end > port_end:
             return DmaTransferDecision(False, "src exceeds DMA ADDR_WIDTH")
     if mode_status:
-        if not in_aperture(status_addr) or (status_addr & 3) != 0:
+        if (
+            not in_aperture(status_addr)
+            or status_end > aperture_end
+            or (status_addr & 3) != 0
+        ):
             return DmaTransferDecision(
                 False, "status_addr out of DMA aperture or unaligned"
             )
-        if not fits_port(status_addr):
+        if status_addr >= port_end or status_end > port_end:
             return DmaTransferDecision(False, "status_addr exceeds DMA ADDR_WIDTH")
     return DmaTransferDecision(True, "ok")

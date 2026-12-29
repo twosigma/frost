@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import subprocess
 import sys
 from typing import Any
 
@@ -266,10 +267,249 @@ def test_rtl_sources_define_matching_svpbmt_and_dma_equations() -> None:
         encoding="utf-8"
     )
     for token in (
+        "localparam logic [64:0] PortEnd =",
+        "localparam logic [64:0] ApertureEnd =",
+        "localparam logic [64:0] ReachEnd =",
+        "localparam logic [64:0] StatusEnd =",
         "assign dst_end = {1'b0, dst_q} + 65'(len_q);",
-        "assign aperture_end = 65'(APERTURE_BASE) + 65'(APERTURE_BYTES);",
-        "(ADDR_WIDTH == 64 || (dst_q >> ADDR_WIDTH) == 0)",
-        "(mode_fill || ADDR_WIDTH == 64 || (src_q >> ADDR_WIDTH) == 0)",
-        "(!mode_status || ADDR_WIDTH == 64 || (status_addr_q >> ADDR_WIDTH) == 0)",
+        "assign src_end = {1'b0, src_q} + 65'(len_q);",
+        "assign dst_ok = in_aperture(dst_q) && (dst_end <= ReachEnd);",
+        "(65'(status_addr_q) < StatusEnd)",
     ):
         assert token in dma_rtl
+
+
+def test_dma_custom_aperture_end_and_status_bounds_model() -> None:
+    """Reject transfers wrapping ADDR_WIDTH or status words crossing aperture_end."""
+    base = 0x8000_0000
+    # 4 GiB aperture on a 32-bit port: 0xFFFF_FFE0 + 32 fits, + 64 wraps to 0.
+    ok_fill = contract.check_dma_transfer_contract(
+        aperture_base=base,
+        aperture_bytes=1 << 32,
+        addr_width=32,
+        src=base,
+        dst=0xFFFF_FFE0,
+        length=32,
+        mode_fill=True,
+        mode_status=False,
+    )
+    assert ok_fill.accepted, ok_fill.reason
+    for mode_fill, src, dst in (
+        (True, base, 0xFFFF_FFE0),
+        (False, 0xFFFF_FFE0, base),
+    ):
+        rej = contract.check_dma_transfer_contract(
+            aperture_base=base,
+            aperture_bytes=1 << 32,
+            addr_width=32,
+            src=src,
+            dst=dst,
+            length=64,
+            mode_fill=mode_fill,
+            mode_status=False,
+        )
+        assert not rej.accepted
+        assert "exceeds DMA ADDR_WIDTH" in rej.reason
+
+    # Non-word-multiple aperture: status_addr + 4 must stay <= aperture_end.
+    ok_status = contract.check_dma_transfer_contract(
+        aperture_base=base,
+        aperture_bytes=0x1002,
+        addr_width=32,
+        src=base,
+        dst=base,
+        length=32,
+        mode_fill=True,
+        mode_status=True,
+        status_addr=base + 0x0FFC,
+    )
+    assert ok_status.accepted, ok_status.reason
+    bad_status = contract.check_dma_transfer_contract(
+        aperture_base=base,
+        aperture_bytes=0x1002,
+        addr_width=32,
+        src=base,
+        dst=base,
+        length=32,
+        mode_fill=True,
+        mode_status=True,
+        status_addr=base + 0x1000,
+    )
+    assert not bad_status.accepted
+    assert bad_status.reason == "status_addr out of DMA aperture or unaligned"
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["wrap_port_width", "non_word_aperture_status"],
+)
+def test_dma_custom_aperture_bounds_rtl(tmp_path: Path, case: str) -> None:
+    """Verify dma_test_engine RTL rejects ADDR_WIDTH wrap and status overhang."""
+    rtl = REPO_ROOT / "hw/rtl/cpu_and_mem/dma_test_engine.sv"
+    if case == "wrap_port_width":
+        aperture_bytes = "64'h1_0000_0000"
+        checks = r"""
+        // 32 B fill at last 32-bit line succeeds with one write at 0xFFFF_FFE0.
+        run_op(64'h8000_0000, 64'hFFFF_FFE0, 32'd32, 32'h1, 64'h0, 1'b1, 1);
+        if (last_addr != 32'hFFFF_FFE0) $fatal(1, "expected last line 0xFFFF_FFE0, got %h", last_addr);
+        // 64 B fill at 0xFFFF_FFE0 crosses 2^32 and must reject with zero requests.
+        run_op(64'h8000_0000, 64'hFFFF_FFE0, 32'd64, 32'h1, 64'h0, 1'b0, 0);
+        // 64 B copy from 0xFFFF_FFE0 crosses 2^32 and must reject with zero requests.
+        run_op(64'hFFFF_FFE0, 64'h8000_0000, 32'd64, 32'h0, 64'h0, 1'b0, 0);
+        // Zero-length fill at 0x1_0000_0000 must reject with zero requests.
+        run_op(64'h8000_0000, 64'h1_0000_0000, 32'd0, 32'h1, 64'h0, 1'b0, 0);
+        // Status word at 0xFFFF_FFFC ends at 2^32 (legal); 0x1_0000_0000 rejects.
+        run_op(64'h8000_0000, 64'h8000_0000, 32'd32, 32'h3, 64'hFFFF_FFFC, 1'b1, 2);
+        run_op(64'h8000_0000, 64'h8000_0000, 32'd32, 32'h3, 64'h1_0000_0000, 1'b0, 0);
+"""
+    else:
+        aperture_bytes = "64'h1002"
+        checks = r"""
+        // Status word at +0x0FFC ends at +0x1000 <= +0x1002 (legal).
+        run_op(64'h8000_0000, 64'h8000_0000, 32'd32, 32'h3, 64'h8000_0FFC, 1'b1, 2);
+        // Status word at +0x1000 starts in aperture but ends at +0x1004 > +0x1002.
+        run_op(64'h8000_0000, 64'h8000_0000, 32'd32, 32'h3, 64'h8000_1000, 1'b0, 0);
+"""
+    tb = tmp_path / "tb.sv"
+    tb.write_text(
+        f"""module tb;
+  logic clk = 1'b0, rst = 1'b1;
+  logic wr_en = 1'b0, wr64_en = 1'b0;
+  logic [7:0] wr_offset = '0, rd_offset = '0;
+  logic [31:0] wr_data = '0;
+  logic [3:0] wr_strb = 4'hF;
+  logic [63:0] wr64_data = '0, rd_pair;
+  logic irq, burst, req_valid, req_write;
+  logic [31:0] req_addr;
+  logic [255:0] req_wdata;
+  logic [31:0] req_wstrb;
+  logic [2:0] req_id, resp_id = '0;
+  logic resp_valid = 1'b0;
+  int req_count = 0;
+  logic [31:0] last_addr = '0;
+
+  dma_test_engine #(
+      .ADDR_WIDTH(32),
+      .APERTURE_BASE(64'h8000_0000),
+      .APERTURE_BYTES({aperture_bytes})
+  ) dut (
+      .i_clk(clk),
+      .i_rst(rst),
+      .i_wr_en(wr_en),
+      .i_wr_offset(wr_offset),
+      .i_wr_data(wr_data),
+      .i_wr_strb(wr_strb),
+      .i_wr64_en(wr64_en),
+      .i_wr64_data(wr64_data),
+      .i_rd_offset(rd_offset),
+      .o_rd_pair(rd_pair),
+      .o_irq(irq),
+      .o_burst(burst),
+      .o_dma_req_valid(req_valid),
+      .i_dma_req_ready(1'b1),
+      .o_dma_req_write(req_write),
+      .o_dma_req_addr(req_addr),
+      .o_dma_req_wdata(req_wdata),
+      .o_dma_req_wstrb(req_wstrb),
+      .o_dma_req_id(req_id),
+      .i_dma_resp_valid(resp_valid),
+      .i_dma_resp_id(resp_id),
+      .i_dma_resp_rdata(256'd0),
+      .i_dma_resp_error(1'b0)
+  );
+
+  task automatic tick();
+    logic pending_valid;
+    logic [2:0] pending_id;
+    pending_valid = req_valid;
+    pending_id = req_id;
+    if (req_valid) begin
+      req_count++;
+      last_addr = req_addr;
+    end
+    clk = 1'b1; #5;
+    clk = 1'b0; #5;
+    resp_valid = pending_valid;
+    resp_id = pending_id;
+  endtask
+
+  task automatic wr32(input logic [7:0] off, input logic [31:0] val);
+    wr_offset = off; wr_data = val; wr_en = 1'b1;
+    tick();
+    wr_en = 1'b0;
+  endtask
+
+  task automatic wr64(input logic [7:0] off, input logic [63:0] val);
+    wr_offset = off; wr64_data = val; wr64_en = 1'b1;
+    tick();
+    wr64_en = 1'b0;
+  endtask
+
+  task automatic run_op(
+      input logic [63:0] src,
+      input logic [63:0] dst,
+      input logic [31:0] length,
+      input logic [31:0] mode,
+      input logic [63:0] status_addr,
+      input logic expect_done,
+      input int expect_reqs
+  );
+    wr32(8'h04, 32'h1);  // ACK
+    req_count = 0;
+    last_addr = '0;
+    wr64(8'h40, src);
+    wr64(8'h48, dst);
+    wr64(8'h50, status_addr);
+    wr32(8'h10, length);
+    wr32(8'h14, mode);
+    wr32(8'h00, 32'h1);  // START
+    rd_offset = 8'h00;
+    for (int i = 0; i < 64; i++) begin
+      tick();
+      if (rd_pair[2:1] != 2'b00) break;
+    end
+    if (rd_pair[1] != expect_done || rd_pair[2] != !expect_done)
+      $fatal(1, "unexpected CTRL=%h (expect_done=%0b)", rd_pair[31:0], expect_done);
+    if (req_count != expect_reqs)
+      $fatal(1, "expected %0d DMA requests, got %0d (last_addr=%h)", expect_reqs, req_count, last_addr);
+  endtask
+
+  initial begin
+    repeat (3) tick();
+    rst = 1'b0;
+    wr32(8'h28, 32'h1);  // wide_mode
+{checks}
+    $display("PASS");
+    $finish;
+  end
+endmodule
+"""
+    )
+    build = subprocess.run(
+        [
+            "verilator",
+            "--binary",
+            "--assert",
+            "--timing",
+            "-DFROST_SIM_ASSERTIONS",
+            "--top-module",
+            "tb",
+            str(rtl),
+            str(tb),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run(
+        [str(tmp_path / "obj_dir/Vtb")],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert run.returncode == 0 and "PASS" in run.stdout, run.stdout + run.stderr
