@@ -567,8 +567,12 @@ freestanding. Add the matching `lib/src/*.c` file to `SRC_C` for `uart`,
 `string`, `ctype`, `stdlib`, `memory`, `sprintf`, and `fix`. For
 `perf_capture.h`, link `perf_capture.c`, `tomasulo_profile_cache.c` and
 `uart.c` as in [copy_pair](apps/copy_pair/Makefile). See
-`tomasulo_profile.h` for the profiling library's source requirements. The
-remaining headers are self-contained. `stdlib.c` calls into `ctype.c`,
+`tomasulo_profile.h` for the profiling library's source requirements.
+For the vector memory and string routines, add
+[rvv_string.S](lib/src/rvv_string.S) to `EXTRA_ASM_SRC` and enable vector
+state before calling them. The remaining headers are self-contained.
+
+`stdlib.c` calls into `ctype.c`,
 `memory.c` and `sprintf.c` call into `string.c`, and `strdup` needs
 `memory.c`.
 
@@ -576,6 +580,7 @@ remaining headers are self-contained. `stdlib.c` calls into `ctype.c`,
 |--------|---------|
 | [uart.h](lib/include/uart.h) | Console I/O and `uart_printf`; the hardware UART runs at 115200 baud, 8N1 |
 | [string.h](lib/include/string.h), [ctype.h](lib/include/ctype.h) | String and memory functions, character classification |
+| [rvv_string.h](lib/include/rvv_string.h) | Explicit memory and string calls for RV64V with Zbb, including forward and reverse byte searches |
 | [stdlib.h](lib/include/stdlib.h) | Numeric conversion using the toolchain integer limits |
 | [memory.h](lib/include/memory.h) | Arena allocator and a coalescing `malloc`/`free` heap in DDR |
 | [sprintf.h](lib/include/sprintf.h) | `sprintf`/`snprintf` without stdio; link with `EXTRA_LDFLAGS := -lgcc` |
@@ -794,6 +799,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `vec_common/` | Shared by the vector bring-up programs below: the check and trap-recording helpers in `vec_test.h` (UART output on FROST, HTIF console on Spike with `-DVT_SPIKE`), and the Spike start-up, linker script and makefile in `spike/` |
 | `vec_smoke/` | `vsetvli`, `vsetivli` and `vsetvl` for every SEW and LMUL, reserved `vtype` setting `vill`, `vstart`, `vxrm`, `vxsat` and `vcsr`, `mstatus.VS` states, and traps confined to read-only writes and a VS-Off operation. Legal reconfiguration checks `vstart`, `vl`, `vtype` and the destination |
 | `vec_ldst/` | Unit-stride, mask, whole-register, strided, indexed and segment loads and stores, fault-only-first, masked forms, and precise faults reporting `vstart` and `mtval` |
+| [`vec_libc/`](apps/vec_libc/) | Test the vector library with page boundaries, unaligned pointers and overlapping moves. Compare complete calls with scalar code. |
 | `vec_string/` | Vector `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strchr` and `strcpy`, including strings at the end of a mapped page. `-DVT_QUICK` steps the main copy, fill and string loops by 7. The page-end string loop goes up to 200, move and compare use their own length schedules, and directed boundary cases extend to 513 bytes. |
 | `vec_string_sweep/` | String-correctness sweep using the shared `vec_string` routines, partitioned for regular CI. Includes every early offset through 80, seven fill values and 63-, 64- and 65-byte `memmove` calls at 21 displacements. |
 | `vec_dot_int/` | int8, uint8, mixed-sign, int16, int32 and full-width int64 dot products, including widening and tail-undisturbed methods. Both 64-element int64 methods combine a vector reduction with two scalar sums. |
