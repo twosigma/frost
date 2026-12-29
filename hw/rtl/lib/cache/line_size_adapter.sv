@@ -169,10 +169,14 @@ module line_size_adapter #(
 `ifdef FORMAL
   initial assume (i_rst);
 
-  // The master keeps ids unique among its requests in flight, and the level
-  // below answers each request once, after it fires. f_id is an arbitrary id
-  // whose transactions the properties follow.
+  // Follow one arbitrary ID from the external handshakes. An offer
+  // reserves nothing until it fires. The reply uses the old sector even
+  // if its ID is accepted again on the same edge.
   (* anyconst *) logic [ID_BITS-1:0] f_id;
+  wire f_request = i_up_req_valid && i_down_req_ready && i_up_req_id == f_id;
+  wire f_reply = i_down_resp_valid && i_down_resp_id == f_id;
+  wire [SectorBits-1:0] f_addr_sector =
+      SectorBits'((i_up_req_addr % DOWN_LINE_BYTES) / UP_LINE_BYTES);
   logic f_outstanding;
   logic [SectorBits-1:0] f_sector;
   initial f_outstanding = 1'b0;
@@ -180,20 +184,16 @@ module line_size_adapter #(
     if (i_rst) begin
       f_outstanding <= 1'b0;
     end else begin
-      if (i_down_resp_valid && (i_down_resp_id == f_id)) f_outstanding <= 1'b0;
-      if (up_fire && (i_up_req_id == f_id)) begin
+      if (f_reply) f_outstanding <= 1'b0;
+      if (f_request) begin
         f_outstanding <= 1'b1;
-        f_sector <= req_sector;
+        f_sector <= f_addr_sector;
       end
     end
   end
   always_comb begin
-    if (!i_rst && i_up_req_valid && (i_up_req_id == f_id)) begin
-      a_unique_ids : assume (!f_outstanding);
-    end
-    if (!i_rst && i_down_resp_valid && (i_down_resp_id == f_id)) begin
-      a_answers_outstanding : assume (f_outstanding);
-    end
+    if (!i_rst && f_request) a_unique_ids : assume (!f_outstanding || f_reply);
+    if (!i_rst && f_reply) a_answers_outstanding : assume (f_outstanding);
   end
 
   // Reference forms, byte by byte: downstream byte b is in sector
@@ -229,8 +229,9 @@ module line_size_adapter #(
     p_data_in_every_sector : assert (f_wdata_ok);
     p_response_valid_and_id :
     assert ((o_up_resp_valid == i_down_resp_valid) && (o_up_resp_id == i_down_resp_id));
+    p_response_error : assert (o_up_resp_error == i_down_resp_error);
     // A response for f_id returns the sector of the request that took f_id.
-    if (!i_rst && i_down_resp_valid && (i_down_resp_id == f_id)) begin
+    if (!i_rst && f_reply) begin
       p_response_sector : assert (f_rdata_ok);
     end
   end
@@ -239,10 +240,13 @@ module line_size_adapter #(
     if (!i_rst) begin
       for (int s = 0; s < int'(Sectors); s++) begin
         // A response returns each sector, after its request fired.
-        cover (i_down_resp_valid && (i_down_resp_id == f_id) && (int'(f_sector) == s));
+        cover (f_reply && int'(f_sector) == s);
       end
-      // A request and the response to another fire together.
-      cover (up_fire && i_down_resp_valid && (i_down_resp_id != i_up_req_id));
+      c_overlap : cover (f_reply && up_fire && i_up_req_id != f_id);
+      c_turnover :
+      cover (f_reply && $past(!i_rst && f_reply && f_request && f_sector != f_addr_sector));
+      c_stalled_offer :
+      cover (f_outstanding && i_up_req_valid && !i_down_req_ready && i_up_req_id == f_id);
     end
   end
 `endif
