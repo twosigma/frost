@@ -672,6 +672,33 @@ DM_PROGBUF0 = 0x20
 
 
 @cocotb.test()
+async def test_acknowledge_hart_reset(dut: Any) -> None:
+    """Both havereset bits persist until acknowledged and track a new reset."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    mask = 3 << 18  # anyhavereset and allhavereset of the single hart
+
+    async def check(expected: int) -> None:
+        status, value = await _request(dut, OP_READ, DM_DMSTATUS)
+        assert status == STATUS_OK and value & mask == expected, hex(value)
+
+    await check(0)
+    for held in (False, True):
+        await _go_edge(dut, i_core_in_reset=1, i_debug_mode=0, i_parked=0)
+        await _go_edge(dut, i_core_in_reset=int(held))
+        await check(mask)
+        await _request(dut, OP_WRITE, DM_DMCONTROL, 1)
+        await check(mask)
+        await _request(dut, OP_WRITE, DM_DMCONTROL, (1 << 28) | 1)
+        if held:
+            # A continuing reset sets the sticky status again.
+            await _go_edge(dut, i_core_in_reset=0)
+            await check(mask)
+            await _request(dut, OP_WRITE, DM_DMCONTROL, (1 << 28) | 1)
+        await check(0)
+
+
+@cocotb.test()
 async def test_single_hart_dmi_map(dut: Any) -> None:
     """Check the active module's whole DMI map, including unimplemented addresses."""
     await _setup(dut)

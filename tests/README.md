@@ -230,7 +230,7 @@ To select the added cases in the existing fixtures, use
 | `uart_rx_backpressure` | At 16 clocks per bit, vary start phase and bit duration by ±1.75%. Check valid at the synchronized stop midpoint, false starts, bad stops and retention through a second frame. Move ready and clear across normal and BREAK publication and reset during a stalled frame. |
 | `dc_fifo` | Use the UART transmit FIFO's write-side clear snapshot at a reduced depth of 128. Clear a stalled output at every phase of the divided clock, discard any concurrent write and drain the following bytes in order. |
 | `uart_tx_min`, `uart_tx` | Decode 8N1 on the pin at one and 699 clocks per bit. Check every cycle from acceptance through the extra mark clock at the end of stop, continuous offers, ready and a reset in a low data bit. |
-| `jtag_tap` | Traverse both TMS choices in all 16 states. Check five-high reset, instruction capture and installation, all 32 opcodes, bypass latency, TDO after every falling edge in every state, pause and exactly one DR update per data scan. The TAP has no TDO output enable, so a pad on a shared scan chain must add one. |
+| `jtag_tap` | Traverse both TMS choices in all 16 states. Check five-high reset, TRST during a DMI scan with TCK stopped, instruction capture and installation, all 32 opcodes, bypass latency, TDO after every falling edge in every state, pause and exactly one DR update per data scan. The TAP has no TDO output enable, so a pad on a shared scan chain must add one. |
 | `imsic_decode`, `imsic_decode_limits` | Compare the registered hart, level and identity before and after each edge. Sweep both byte orders and every 64-ID boundary on three harts with 191 IDs and four harts with 2047 IDs. Reject unimplemented pages, registers and out-of-range identities. |
 
 The IMSIC decoder accepts qualified word writes. Its low two address bits
@@ -3204,9 +3204,14 @@ width and version in `dtmcs` each time. A successful read returns the
 full seven-bit address alongside its data. The test also checks all
 41 bits after hard reset with and without an outstanding transaction.
 A soft status clear preserves both a pending read and its result.
+The test also captures busy while shifting in a write, then resets the TAP.
+Sticky busy clears, the pending read returns its data and the write never
+reaches the module. On every DMI update the driver checks that a new
+request and a busy transport cannot coincide after a normal capture.
 `debug_module` checks the complete active DMI address map after
 activation, after writes to implemented words and absent addresses,
-and after reactivation. It also probes every unsupported command type
+and after reactivation. It checks that both hart reset bits clear together
+on acknowledgement and return if reset persists. It also probes every unsupported command type
 in both running and halted states and checks individual error clears.
 Further tests check DMI replies, cancellation of a pending write, byte
 enables across program-buffer words, read and write autoexec for each

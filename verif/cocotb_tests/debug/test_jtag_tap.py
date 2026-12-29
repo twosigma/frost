@@ -201,3 +201,16 @@ async def tap_scans(dut: Any) -> None:
     await walk("100111110")
     await scan(False, pattern, idcode)
     assert launch_states == set(NEXT)
+
+    # Assert TRST in Shift-DR with DMI selected and TCK stopped. Both the
+    # state and the instruction must reset before the next clock edge.
+    await scan(True, _bits(17, 5), _bits(1, 5))
+    await walk("100")
+    assert state == "shift_dr" and dut.o_sel_dmi.value
+    dut.i_trst_n.value = 0
+    await Timer(2, unit="ns")
+    state, ir = "reset", 1
+    check()
+    dut.i_trst_n.value = 1
+    await edge(0)
+    await scan(False, pattern, idcode)

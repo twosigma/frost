@@ -8928,7 +8928,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "jtag_tap": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_jtag_tap",
         hdl_toplevel_module="jtag_tap",
-        description="TAP transitions, five-high reset, IR and DR scans, bypass and TDO in every state",
+        description=(
+            "TAP transitions, five-high reset, TRST during DMI, IR and DR scans, "
+            "bypass and TDO in every state"
+        ),
         required_cases=("tap_scans",),
         unit_shard="h",
     ),
@@ -8937,7 +8940,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="dtm_core",
         description=(
             "Debug transport requests, zero capture after power-on and hard reset, "
-            "soft reset during reads, sticky status and replacement requests"
+            "soft and TAP resets during reads, sticky status and replacement requests"
         ),
     ),
     "debug_fetch_barrier": CocotbRunConfig(
@@ -8956,7 +8959,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_debug_module",
         hdl_toplevel_module="debug_module",
         description=(
-            "DMI map and reset, unsupported command types, partial error clears, "
+            "DMI map and hart reset acknowledgement, unsupported command types, partial error clears, "
             "activation, running-hart resume requests, new requests "
             "at resume completion, GO cancellation on reset and "
             "deactivation, reset release during first halt publication, dirty-word priority, "

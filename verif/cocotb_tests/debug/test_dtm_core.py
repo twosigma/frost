@@ -132,6 +132,10 @@ class Bscan:
         dut.i_tdi.value = tdi
         dut.i_tlr.value = int(tlr)
         await Timer(TCK_HALF_NS, unit="ns")
+        if dmi and update:
+            # Every DMI update here follows a capture. A busy capture sets
+            # sticky status, and an idle one cannot start a request by itself.
+            assert not (int(dut.new_request.value) and int(dut.busy.value))
         tdo = int(dut.o_tdo_dmi.value if dmi else dut.o_tdo_dtmcs.value)
         dut.i_tck.value = 1
         await Timer(TCK_HALF_NS, unit="ns")
@@ -462,6 +466,26 @@ async def test_dmistat_reports_the_sticky_status(dut: Any) -> None:
     await jtag.dmi(OP_READ, 0x04)
     assert await jtag.result() == (STATUS_OK, 0)
     await RisingEdge(dut.i_clk)
+
+
+@cocotb.test()
+async def test_tap_reset_clears_busy_without_abandoning_read(dut: Any) -> None:
+    """Reset sticky busy during an outstanding read and collect its one response."""
+    jtag, model = await _setup(dut)
+    model.latency = 1200
+    model.regs[0x04] = 0x1234_5678
+    await jtag.dmi(OP_READ, 0x04)
+    # Capture sees busy. Even a write shifted into this scan must be ignored.
+    status, _ = await jtag.dmi(OP_WRITE, 0x04, 0xBAD0_1234)
+    assert status == STATUS_BUSY
+    assert _dmistat(await jtag.dtmcs()) == STATUS_BUSY
+    await jtag.edge(dtmcs=True)
+    await jtag.edge(tlr=True)
+    assert _dmistat(await jtag.dtmcs()) == STATUS_OK
+    assert int(dut.busy.value), "TAP reset abandoned the pending read"
+    await _wait_answered(jtag, model, 1)
+    assert await jtag.dmi(OP_NOP) == (STATUS_OK, 0x1234_5678)
+    assert model.requests == [(OP_READ, 0x04, 0)]
 
 
 @cocotb.test()
