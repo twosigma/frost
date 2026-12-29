@@ -297,10 +297,12 @@ async def hit_touches_precede_following_lookups(dut: Any) -> None:
         assert (hit, selected) == (0, victim)
 
 
-@cocotb.test(skip=hasattr(getattr(cocotb, "top", None), "i_read_valid"))
+@cocotb.test()
 async def held_early_reply_preserves_payload(dut: Any) -> None:
     """Hold a tag-only response stable when data returns from the bank."""
     b = ResetArray(dut)
+    if b.home:
+        return
     await b.reset()
     first, second = b.row_address(0, 1), b.row_address(1, 2)
     await b.update(first, 0, 0x1111)
@@ -315,6 +317,7 @@ async def held_early_reply_preserves_payload(dut: Any) -> None:
         response = await b.lookup(
             second if hit else b.row_address(1, 3),
             exclude=0 if hit else 0b1101,
+            available=True,
             data_valid=False,
             latency=tag_latency,
             hold=data_latency + 2,

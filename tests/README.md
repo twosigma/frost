@@ -1521,7 +1521,7 @@ The private-array benches alternate data and skipped-data hits, hold replies,
 and check replacement choices at the following lookup in each set.
 For an early reply they hold ready low through the data return. A miss
 requesting only hit data and a hit requesting only victim data must both
-keep the reply stable with data valid low.
+report an available way and keep the reply stable with data valid low.
 They check duplicate-tag priority, modified-only data service, both skip
 flags, maintenance visits and excluded matching ways. Data-valid and complete
 held responses are checked alongside exact tag-only and data-read cycles.
