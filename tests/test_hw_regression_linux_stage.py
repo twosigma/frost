@@ -6608,12 +6608,6 @@ def test_isa_probe_accepts_vlen_128_256_512_and_resolves_from_dtb_or_rtl(
         regset_bytes = 40 + 32 * vlenb
         lines = (
             ISA_PRESENT_LINES.replace("vlenb=32", f"vlenb={vlenb}")
-            .replace(
-                "dt_mask=63 hw_mask=7 checked=255 absent=0 pc_match=0 state=1",
-                "dt_mask=0 hw_mask=0 checked=0 absent=255 pc_match=255 state=0"
-                if vlenb == 64
-                else "dt_mask=63 hw_mask=7 checked=255 absent=0 pc_match=0 state=1",
-            )
             .replace("active_bytes=1064", f"active_bytes={regset_bytes}")
             .replace("note_bytes=1064", f"note_bytes={regset_bytes}")
         )
@@ -6671,6 +6665,81 @@ def test_isa_probe_accepts_vlen_128_256_512_and_resolves_from_dtb_or_rtl(
 
     # Repository's real X3 top resolves to 32 (VLEN=256).
     assert hw.resolve_isa_vlenb(REPO_ROOT, "x3", None) == 32
+
+    # VLEN 512 also accepts mask 0, rejects mask mismatch, and rejects vlenb 128.
+    fields_on = {
+        "dt_mask": "63",
+        "hw_mask": "7",
+        "checked": "255",
+        "absent": "0",
+        "pc_match": "0",
+        "state": "1",
+    }
+    fields_off = {
+        "dt_mask": "0",
+        "hw_mask": "0",
+        "checked": "0",
+        "absent": "255",
+        "pc_match": "255",
+        "state": "0",
+    }
+    assert hw._isa_case_problems("zvvm", fields_on, "present", 64, 7) == []
+    assert hw._isa_case_problems("zvvm", fields_off, "present", 64, 0) == []
+    assert hw._isa_case_problems("zvvm", fields_on, "present", 64, 3) == [
+        "zvvm hw_mask=7"
+    ]
+    assert hw._isa_case_problems("zvvm", fields_on, "present", 128, 7) == [
+        "zvvm state=1"
+    ]
+
+    # Zero-mask transcripts must match profile.has_state in both polarities at every width.
+    for vlenb in (16, 32, 64):
+        regset_bytes = 40 + 32 * vlenb
+        for has_state in (False, True):
+            for observed_state in (0, 1):
+                zvvm_line = (
+                    f"dt_mask=0 hw_mask=0 checked=0 absent=255 pc_match=255 "
+                    f"state={observed_state}"
+                )
+                lines = (
+                    ISA_PRESENT_LINES.replace("vlenb=32", f"vlenb={vlenb}")
+                    .replace(
+                        "dt_mask=63 hw_mask=7 checked=255 absent=0 pc_match=0 state=1",
+                        zvvm_line,
+                    )
+                    .replace("active_bytes=1064", f"active_bytes={regset_bytes}")
+                    .replace("note_bytes=1064", f"note_bytes={regset_bytes}")
+                )
+                transcript = (
+                    MEMERR_TRANSCRIPT
+                    + hw.isa_probe_command(ISA_RUN_ID, "present", vlenb, 0)
+                    + "\r\r\n"
+                    + lines
+                    + SUPM_ECHO
+                    + SUPM_LINES
+                    + NET_ECHO
+                    + NET_START
+                    + NET_PASS
+                    + NET_ALIVE
+                )
+                stage = hw.linux_stage(
+                    ROOT,
+                    isa_expect="present",
+                    isa_run_id=ISA_RUN_ID,
+                    isa_vlenb=vlenb,
+                    isa_zvvm_mask=0,
+                    isa_zvvm_state=has_state,
+                )
+                if observed_state == int(has_state):
+                    assert stage.success_done(transcript)
+                    assert not stage.failure_done(transcript)
+                    assert stage.judge(transcript)[0]
+                else:
+                    assert not stage.success_done(transcript)
+                    assert stage.failure_done(transcript)
+                    passed, note = stage.judge(transcript)
+                    assert not passed
+                    assert f"zvvm state={observed_state}" in note
 
 
 def test_isa_probe_follows_the_board_subsystem_vlen(tmp_path: Path) -> None:
