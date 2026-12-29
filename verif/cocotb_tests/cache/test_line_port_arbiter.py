@@ -507,10 +507,10 @@ async def test_starvation_bound_under_backpressure(dut: Any) -> None:
     """Port 1 fires within the bound while port 0 hogs a slowly accepting downstream.
 
     The downstream accepts once every 20 cycles and port 0 re-presents a
-    write after every fire. A bound counted in waiting cycles saturates for
-    both ports between two acceptances and hands every grant to the lower
-    port; counted in competing grants, port 1 wins after STARVATION_LIMIT of
-    port 0's, and again after the next STARVATION_LIMIT.
+    write after every fire. Counting stalled cycles can promote a waiting
+    port before the required number of competing grants. Counted in
+    competing grants, port 1 wins after STARVATION_LIMIT of port 0's, and
+    again after the next STARVATION_LIMIT.
     """
     await _setup(dut)
     collectors = [_ResponseCollector(dut, port) for port in (0, 1)]
@@ -555,8 +555,9 @@ async def test_starvation_bound_under_backpressure(dut: Any) -> None:
     assert grants.count(1) >= 2, f"port 1 starved: grants {grants}"
     first = grants.index(1)
     second = grants.index(1, first + 1)
-    assert first <= STARVATION_LIMIT + 1, f"port 1 waited {first} grants: {grants}"
-    assert second - first - 1 <= STARVATION_LIMIT + 1, f"port 1 waited again: {grants}"
+    assert first == STARVATION_LIMIT, f"port 1 waited {first} grants: {grants}"
+    wait = second - first - 1
+    assert wait == STARVATION_LIMIT, f"port 1 waited {wait} more grants: {grants}"
 
     # Let the accepted transactions drain before the next test resets.
     for _ in range(4 * MEM_LATENCY_CYCLES):
