@@ -289,8 +289,7 @@ static void test_rv64i(void)
     TEST("SLL by 1", result, 2);
     __asm__ volatile("sll %0, %1, %2" : "=r"(result) : "r"(1), "r"(31));
     TEST("SLL by 31", result, 0x80000000);
-    __asm__ volatile("sll %0, %1, %2" : "=r"(result) : "r"(1), "r"(32));
-    TEST("SLL by 32 (wraps)", result, 0); /* rv64 shamt is 6 bits: 1 << 32 leaves no low bits */
+    TEST_RR64("SLL by 32", "sll", 0x1ull, 32, 0x100000000ull);
     __asm__ volatile("sll %0, %1, %2" : "=r"(result) : "r"(0xFFFFFFFF), "r"(16));
     TEST("SLL MAX<<16", result, 0xFFFF0000);
 
@@ -301,16 +300,14 @@ static void test_rv64i(void)
     TEST("SRL by 1", result, 0xC0000000);
     __asm__ volatile("srl %0, %1, %2" : "=r"(result) : "r"(0x80000000), "r"(31));
     TEST("SRL by 31", result, 0xFFFFFFFF);
-    __asm__ volatile("srl %0, %1, %2" : "=r"(result) : "r"(0x80000000), "r"(32));
-    TEST("SRL by 32 (wraps)", result, 0xFFFFFFFF);
+    TEST_RR64("SRL by 32", "srl", 0x8000000000000000ull, 32, 0x0000000080000000ull);
     __asm__ volatile("srl %0, %1, %2" : "=r"(result) : "r"(0xFFFFFFFF), "r"(16));
     TEST("SRL MAX>>16", result, 0xFFFFFFFF);
 
     /* ===== SRA: rd = rs1 >> rs2[5:0] (arithmetic) ===== */
     __asm__ volatile("sra %0, %1, %2" : "=r"(result) : "r"(0x80000000), "r"(0));
     TEST("SRA neg by 0", result, 0x80000000);
-    __asm__ volatile("sra %0, %1, %2" : "=r"(result) : "r"(0x80000000), "r"(1));
-    TEST("SRA neg by 1", result, 0xC0000000);
+    TEST_RR64("SRA neg by 1", "sra", 0x8000000000000000ull, 1, 0xc000000000000000ull);
     __asm__ volatile("sra %0, %1, %2" : "=r"(result) : "r"(0x80000000), "r"(31));
     TEST("SRA neg by 31", result, 0xFFFFFFFF);
     __asm__ volatile("sra %0, %1, %2" : "=r"(result) : "r"(0x7FFFFFFF), "r"(31));
@@ -374,12 +371,12 @@ static void test_rv64i(void)
     TEST64("SLLI by 31", shifted, 0x80000000ull);
     __asm__ volatile("srli %0, %1, 0" : "=r"(result) : "r"(0x12345678));
     TEST("SRLI by 0", result, 0x12345678);
-    __asm__ volatile("srli %0, %1, 31" : "=r"(result) : "r"(0x80000000));
-    TEST("SRLI by 31", result, 0xFFFFFFFF);
+    __asm__ volatile("srli %0, %1, 31" : "=r"(shifted) : "r"(0x8000000000000000ull));
+    TEST64("SRLI by 31", shifted, 0x0000000100000000ull);
     __asm__ volatile("srai %0, %1, 0" : "=r"(result) : "r"(0x80000000));
     TEST("SRAI by 0", result, 0x80000000);
-    __asm__ volatile("srai %0, %1, 31" : "=r"(result) : "r"(0x80000000));
-    TEST("SRAI by 31", result, 0xFFFFFFFF);
+    __asm__ volatile("srai %0, %1, 31" : "=r"(shifted) : "r"(0x8000000000000000ull));
+    TEST64("SRAI by 31", shifted, 0xffffffff00000000ull);
 
     /* ===== LUI/AUIPC ===== */
     __asm__ volatile("lui %0, 0x12345" : "=r"(result));
@@ -973,17 +970,17 @@ static void test_c_extension(void)
                      : "=r"(result)::"s0");
     TEST("lui", result, 31 << 12);
 
-    __asm__ volatile("li s0, 0x80000000\n"
+    __asm__ volatile("li s0, 0x8000000000000000\n"
                      "c.srli s0, 4\n"
                      "mv %0, s0\n"
-                     : "=r"(result)::"s0");
-    TEST("srli", result, 0x08000000);
+                     : "=r"(result64)::"s0");
+    TEST64("srli", result64, 0x0800000000000000ull);
 
-    __asm__ volatile("li s0, 0x80000000\n"
+    __asm__ volatile("li s0, 0x8000000000000000\n"
                      "c.srai s0, 4\n"
                      "mv %0, s0\n"
-                     : "=r"(result)::"s0");
-    TEST("srai", result, 0x08000000); /* rv64: li 0x80000000 is a positive 64-bit value */
+                     : "=r"(result64)::"s0");
+    TEST64("srai", result64, 0xf800000000000000ull);
 
     __asm__ volatile("li s0, 0xFF\n"
                      "c.andi s0, 0x0F\n"
