@@ -12,7 +12,12 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Observe DDR read traffic in the program's timed pointer walks."""
+"""Observe DDR read traffic in the program's timed pointer walks.
+
+The fence orders setup stores before validation. The 8 KiB ring and
+table use at most two ways per set. The DDR image can add one more,
+so the four-way 32 KiB L2 can retain the entire ring.
+"""
 
 from typing import Any
 
@@ -101,7 +106,7 @@ async def capacity_transition(dut: Any) -> None:
         for windows in boots:
             assert len(windows) == len(HOPS), boots
             small, large = windows
-            assert small <= 4, f"warmed 8 KiB ring missed a 32 KiB L2: {small} reads"
+            assert small == 0, f"warmed 8 KiB ring missed a 32 KiB L2: {small} reads"
             assert large >= 256, (
                 f"128 KiB ring did not exceed L2 capacity: {large} reads"
             )

@@ -3,11 +3,11 @@
 /*
  * l2_capacity_chase: dependent-load latency over working sets around the L2
  * capacity. Each working set is a random cycle through its 64-byte lines, one
- * pointer per line. A checked walk warms it, a second walk is timed: a set that fits
- * the L2 shows the L2-hit latency per hop, a larger one the DDR latency.
+ * pointer per line. A fence orders setup stores before a checked warm
+ * walk. The timed walk averages cycles per hop across cache hits and
+ * DDR accesses.
  *
- * Sizes (KiB) come from L2CC_SIZES_KIB (default 1024, 3072, 4096, 5120); the L2
- * capacity of the build under test only moves where the step falls.
+ * L2CC_SIZES_KIB defaults to 1024, 3072, 4096 and 5120 KiB.
  */
 #include "csr.h"
 #include "uart.h"
@@ -42,6 +42,13 @@ static inline uint32_t rng(void)
     x ^= x << 5;
     rng_state = x;
     return x;
+}
+
+static inline void drain_stores(void)
+{
+#ifdef __riscv
+    __asm__ volatile("fence rw, rw" ::: "memory");
+#endif
 }
 
 /* Link the lines of the working set into one random cycle (Sattolo). */
@@ -101,6 +108,8 @@ int main(void)
         }
         volatile uint64_t *ws = (volatile uint64_t *) WS_BASE;
         build_cycle(ws, (volatile uint32_t *) PERM_BASE, lines);
+        /* Order setup stores before both walks. */
+        drain_stores();
         uint64_t start_p = (uint64_t) (uintptr_t) ws;
         if (!validate_cycle(start_p, lines)) {
             uart_printf("ERROR: invalid working-set cycle\n");
