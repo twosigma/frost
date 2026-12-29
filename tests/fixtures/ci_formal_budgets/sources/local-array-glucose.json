@@ -1,0 +1,5 @@
+{
+  "local-array-glucose": {
+    "description": "Serial test_run_formal.py runs in the pinned frost image on a shared host. ABC rewrites the AIG with dc2 before bmc3 uses Glucose. Each elapsed time includes the formal runner. The container memory high-water mark includes previous tasks in the same serial run."
+  }
+}
