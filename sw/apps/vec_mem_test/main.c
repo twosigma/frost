@@ -1545,14 +1545,14 @@ static void test_speculation_misaligned_and_irqs(void)
     *(uint64_t *) (ref + 0x100) = 1ull;
     check(g_cause == ~0ul, "speculative wrong-path VMEMs squashed cleanly", 0, g_cause, ~0ul);
 
-    /* 7b. Interleaved misaligned scalar ld/sd + vmv.x.s feeding misaligned address + VLOAD/VSTORE
-     */
-    {
-        unsigned long mbase = 0x1100ul;
+    /* 7b. Pass the base through vmv.x.s. Keep the aligned store first,
+     * then place 1..7 of its bytes below a line boundary. The vector
+     * reload sees both pieces and the scalar load overlaps four bytes. */
+    for (unsigned long below = 0; below < 8; below++) {
+        unsigned long mbase = below ? 0x1138ul - below : 0x1100ul;
         for (unsigned long i = 0; i < 2u * g_vlenb; i++)
-            vrf_io[i] = (uint8_t) (0x17u + i * 9u);
-        /* Place exact unaligned target pointer (buf + mbase + 3) in element 0 of v12, read via
-         * vmv.x.s! */
+            vrf_io[i] = (uint8_t) (0x17u + i * 9u + below);
+        /* v12[0] supplies the base. The sd at +5 lands at mbase + 8. */
         uint64_t mis_addr_val = (uint64_t) (uintptr_t) (buf + mbase + 3u);
         *(volatile uint64_t *) (vrf_io + 512) = mis_addr_val;
         load_v8_group(vrf_io);
@@ -1568,8 +1568,8 @@ static void test_speculation_misaligned_and_irqs(void)
                          : "=&r"(elem0), "=r"(vmv_ptr)
                          :
                          : "a0", "memory");
-        setvl(~0ul, 0x01ul);                                 /* e8, m2 */
-        volatile uint8_t *mp = (volatile uint8_t *) vmv_ptr; /* vmv.x.s feeds misaligned address! */
+        setvl(~0ul, 0x01ul); /* e8, m2 */
+        volatile uint8_t *mp = (volatile uint8_t *) vmv_ptr;
         uint64_t mis_st = elem0 ^ 0x0102030405060708ull;
         __asm__ volatile(".insn r 0x27, 0, 0x01, x8, %1, x0\n"
                          "sd %2, 5(%1)\n"
@@ -1578,20 +1578,24 @@ static void test_speculation_misaligned_and_irqs(void)
                          : "=&r"(mis_ld)
                          : "r"(mp), "r"(mis_st)
                          : "memory");
+        check(vmv_ptr == mis_addr_val, "vmv.x.s base", below, vmv_ptr, mis_addr_val);
+        uint64_t want_st = 0x0102030405060708ull;
+        for (int b = 0; b < 8; b++)
+            want_st ^= (uint64_t) vrf_io[b] << (8 * b);
         for (unsigned long i = 0; i < 2u * g_vlenb; i++)
             ref[mbase + 3u + i] = vrf_io[i];
         for (int b = 0; b < 8; b++)
-            ref[mbase + 8u + b] = (uint8_t) (mis_st >> (8 * b));
+            ref[mbase + 8u + b] = (uint8_t) (want_st >> (8 * b));
 
         uint64_t want_mis = 0;
         for (int b = 0; b < 8; b++)
             want_mis |= (uint64_t) ref[mbase + 4u + b] << (8 * b);
-        check(mis_ld == want_mis, "vse8->misaligned sd->misaligned ld", mbase, mis_ld, want_mis);
+        check(mis_ld == want_mis, "vse8->sd->ld", mbase, mis_ld, want_mis);
         store_v8_group(dump);
         for (unsigned long i = 0; i < 2u * g_vlenb; i++)
             check(dump[2u * g_vlenb + i] == ref[mbase + 3u + i],
-                  "misaligned sd->vle8 byte",
-                  i,
+                  "sd->vle8 byte",
+                  mbase + 3u + i,
                   dump[2u * g_vlenb + i],
                   ref[mbase + 3u + i]);
     }

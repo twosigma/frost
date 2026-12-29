@@ -332,17 +332,27 @@ static void run_seg(int mop,
     seed_v8_group(0x5Au);
     if (!vm)
         load_mask();
-    unsigned long vl = setvl(avl, vtype);
+    /* Only whole and fractional groups up to their capacity are active.
+     * Do not let a short grant shrink both the stimulus and its oracle. */
+    unsigned long capacity = regs * g_vlenb / eew;
+    if (vtype & 4u)
+        capacity >>= 8u - (vtype & 7u);
+    unsigned long vl = avl < capacity ? avl : capacity;
+    unsigned long got = setvl(avl, vtype);
+    check(got == vl, "segment load vl", ctx, got, vl);
     if (mop & 1) {
         for (unsigned long i = 0; i < vl; i++)
             g_offs[i] = g_addr[i];
         load_index(2, vl); /* 16-bit indices */
-        vl = setvl(avl, vtype);
+        got = setvl(avl, vtype);
+        check(got == vl, "indexed segment vl", ctx, got, vl);
     }
     if (vstart)
         wr_vstart(vstart);
     exec_vec(vmem_insn(0, nf, mop, vm, mop & 1 ? 5 : width), base, stride, 0);
     check(g_cause == ~0ul, "segment load completes", ctx, g_cause, ~0ul);
+    got = rd_vstart();
+    check(got == 0, "segment load clears vstart", ctx, got, 0);
     store_v8_group(dump);
     for (unsigned f = 0; f < nf; f++) {
         unsigned long lim = vl + 2u;
@@ -367,11 +377,14 @@ stored:
     seed_v8_group(0xC3u);
     if (!vm)
         load_mask();
-    vl = setvl(avl, vtype);
+    got = setvl(avl, vtype);
+    check(got == vl, "segment store vl", ctx, got, vl);
     if (vstart)
         wr_vstart(vstart);
     exec_vec(vmem_insn(1, nf, mop, vm, mop & 1 ? 5 : width), base, stride, 0);
     check(g_cause == ~0ul, "segment store completes", ctx, g_cause, ~0ul);
+    got = rd_vstart();
+    check(got == 0, "segment store clears vstart", ctx, got, 0);
     for (unsigned long i = vstart; i < vl; i++) {
         if (!vm && !mask_bit(i))
             continue;
@@ -405,6 +418,21 @@ static void test_geometry(void)
         {3, 0, 0x07, 1}, /* e8 mf2 */
     };
     fill_buf();
+    /* Restart at segment 1 for every field count and EEW. Two m1
+     * segments fit even at e64 and VLEN 128. Use a fresh window per
+     * shape and put just the last byte across a line boundary. */
+    for (unsigned sew = 0; sew < 4; sew++) {
+        for (unsigned nf = 2; nf <= 8; nf++) {
+            unsigned shape = 7u * sew + nf - 2u;
+            unsigned long boundary = 128u + 192u * shape;
+            unsigned bytes = nf << sew;
+            int width = sew ? (int) sew + 4 : 0;
+            g_addr[0] = boundary + 1u - 2u * bytes;
+            g_addr[1] = g_addr[0] + bytes;
+            run_seg(0, nf, width, sew << 3, 1, 1, 1, 2, 0, 0x100u + shape);
+        }
+    }
+
     for (unsigned c = 0; c < sizeof cfgs / sizeof cfgs[0]; c++) {
         unsigned eew = width_bytes(cfgs[c].width);
         unsigned seg = cfgs[c].nf * eew;
