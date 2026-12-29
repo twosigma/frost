@@ -154,9 +154,10 @@ and offers an opt-in 256-bit vector build
 (`./fpga/build/build.py vcu118 --vector`, see
 [VCU118 guide](vcu118/README.md)) with matching `--vector` options in the
 loader and regression runner. `vec_state_test` runs on both boards. The
-loader uses the recorded VCU118 vector width when available and requires
-an explicit `--vlen` to match it. Use `--vec-advertise` or
-`--no-vec-advertise` to override the advertisement state for this test.
+loader uses the recorded VCU118 vector width when available. If you pass
+`--vlen`, it must match that width. Use `--vec-advertise` or
+`--no-vec-advertise` to set whether `vec_state_test` expects `misa.V` to be
+set.
 
 On X3, Linux `reboot` returns to the BRAM boot shim. Reload BRAM and DDR when
 the shim requests both images. The [Linux guide](../linux/README.md#memory-map)

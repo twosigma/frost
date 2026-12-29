@@ -281,8 +281,8 @@ extending CI use.
 - Add a long-run lane for `amo_irq_torture`, `amo_irq_torture_jitter` and
   `tick_torture` at their full iteration counts. Measure each workload
   and size its watchdog accordingly.
-- Exercise live packet transfer with `frost_nettest` using a second port
-  or compatible hardware loopback.
+- Add an external transfer mode to `frost_nettest`. Exercise live packet
+  transfer through a second port or compatible external loopback.
 - Run the vector-absent and vector-present modes of `frost_isa_probe` on
   scalar and vector targets with matching kernel support. Check the
   reported ISA and vector length against the target.

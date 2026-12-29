@@ -23,15 +23,18 @@
  * SGMII clock output (AT22/AU22) disabled. Because UltraScale+ native HSSIO
  * BITSLICE in vcu118_pcs_pma_1g requires the SGMII clock to be present and
  * stable before releasing reset, this module sequences:
- *   1. Hardware PHY reset assertion (o_phy_rst_n = 0) for ~21 ms.
- *   2. Post-reset wait (~21 ms) for DP83867 internal POR and strap latch.
+ *   1. Hardware PHY reset assertion (o_phy_rst_n = 0) for ~21 ms at 50 MHz
+ *      CPU/4 (200 MHz CPU), or ~42 ms at 25 MHz CPU/4 (100 MHz vector CPU).
+ *   2. Post-reset wait (~21 ms at 50 MHz, ~42 ms at 25 MHz) for DP83867
+ *      internal POR and strap latch.
  *   3. Clause-22 MDIO indirect/direct register writes to PHY_ADDR = 5'h03:
  *      - CFG4 (0x0031) <= 0x0070 (SGMII auto-negotiation timer = 11 ms)
  *      - SGMIICTL1 (0x00D3) <= 0x4000 (enable 6-wire SGMII clock)
  *      - 10M_SGMII_CFG (0x016F) <= 0x0015 (10M SGMII configuration)
  *      - PHYCR (0x0010) <= 0x5848 (SGMII enable, auto MDI/MDIX)
  *      - BMCR (0x0000) <= 0x1340 (1000M full-duplex, enable & restart AN)
- *   4. Clock stabilization wait (~2.6 ms) before releasing vcu118_pcs_pma_1g
+ *   4. Clock stabilization wait (~2.6 ms at 50 MHz, ~5.2 ms at 25 MHz)
+ *      before releasing vcu118_pcs_pma_1g
  *      out of reset.
  *   5. Poll the PHY receive-error counter (RECR, 0x0015), then dummy-write it to clear it.
  *      Publish the sample with an acknowledged toggle through o_phy_diag. The unused FCS
