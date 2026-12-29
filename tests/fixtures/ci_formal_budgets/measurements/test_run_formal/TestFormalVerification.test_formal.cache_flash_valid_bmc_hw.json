@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[cache_flash_valid_bmc_hw]": {
-    "seconds": 80.34,
-    "source": "ci-46098319719",
-    "memory_peak_bytes": 458746676,
-    "memory_source": "ci-50661477473"
+    "seconds": 188.384,
+    "source": "local-response-contracts",
+    "memory_peak_bytes": 575082496,
+    "memory_source": "local-response-contracts",
+    "observations": [
+      {
+        "seconds": 80.34,
+        "source": "ci-46098319719",
+        "memory_peak_bytes": 458746676,
+        "memory_source": "ci-50661477473"
+      }
+    ]
   }
 }

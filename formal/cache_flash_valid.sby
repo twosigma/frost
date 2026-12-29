@@ -7,7 +7,8 @@
 # (8 sets at four ways, 32 sets direct-mapped) with free inputs, from any
 # register state, with the L1I's two miss and two writeback slots.
 # An independent watched-line history checks the hit consumer after an
-# accepted invalidate-all. Covers witness installation, hit, invalidation,
+# accepted invalidate-all, even before any observed installation. Covers
+# witness a miss in that case and also installation, hit, invalidation,
 # miss, reinstallation and hit in fast, hardware and direct-mapped modes.
 # Reset and sweep clear every valid bit, reset clears the read register,
 # and other reads return the selected set's pre-write valid bits.
@@ -60,21 +61,21 @@ opt
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
 bmc_fast: select -assert-count 6 t:$check r:FLAVOR=assert %i
-bmc_fast: select -assert-count 3 t:$check r:FLAVOR=cover %i
+bmc_fast: select -assert-count 4 t:$check r:FLAVOR=cover %i
 bmc_fast_ways1: select -assert-count 6 t:$check r:FLAVOR=assert %i
-bmc_fast_ways1: select -assert-count 3 t:$check r:FLAVOR=cover %i
+bmc_fast_ways1: select -assert-count 4 t:$check r:FLAVOR=cover %i
 bmc_hw: select -assert-count 6 t:$check r:FLAVOR=assert %i
 bmc_hw_l1i64: select -assert-count 6 t:$check r:FLAVOR=assert %i
-bmc_hw: select -assert-count 3 t:$check r:FLAVOR=cover %i
-bmc_hw_l1i64: select -assert-count 3 t:$check r:FLAVOR=cover %i
+bmc_hw: select -assert-count 4 t:$check r:FLAVOR=cover %i
+bmc_hw_l1i64: select -assert-count 4 t:$check r:FLAVOR=cover %i
 cover_fast: select -assert-count 6 t:$check r:FLAVOR=assert %i
 cover_fast_ways1: select -assert-count 6 t:$check r:FLAVOR=assert %i
 cover_hw: select -assert-count 6 t:$check r:FLAVOR=assert %i
 cover_hw_l1i64: select -assert-count 6 t:$check r:FLAVOR=assert %i
-cover_fast: select -assert-count 3 t:$check r:FLAVOR=cover %i
-cover_fast_ways1: select -assert-count 3 t:$check r:FLAVOR=cover %i
-cover_hw: select -assert-count 3 t:$check r:FLAVOR=cover %i
-cover_hw_l1i64: select -assert-count 3 t:$check r:FLAVOR=cover %i
+cover_fast: select -assert-count 4 t:$check r:FLAVOR=cover %i
+cover_fast_ways1: select -assert-count 4 t:$check r:FLAVOR=cover %i
+cover_hw: select -assert-count 4 t:$check r:FLAVOR=cover %i
+cover_hw_l1i64: select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/lib/cache/cache_perf_pkg.sv
