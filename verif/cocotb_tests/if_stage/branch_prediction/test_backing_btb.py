@@ -62,6 +62,8 @@ def _clear_inputs(dut: Any) -> None:
     dut.i_reset.value = 0
     dut.i_redirect.value = 0
     dut.i_lookup_index.value = 0
+    dut.i_lookup_pc.value = 0
+    dut.i_win_pc.value = 0
     dut.i_packet_pc.value = 0
     dut.i_packet_compressed.value = 0
     dut.i_update.value = 0
@@ -198,6 +200,50 @@ async def test_slot2_positions_follow_slot1_size(dut: Any) -> None:
     assert hit[1] and target[1] == _low(dut, TARGET_B)
     hit, size, target = await _lookup(dut, PC_A + 2, compressed=False)
     assert hit[1] and size[1] and target[1] == _low(dut, TARGET_A + 0x40)
+
+
+@cocotb.test()
+async def test_four_halfword_window(dut: Any) -> None:
+    """Check both words of the fetch window, redirects and last-set wrap."""
+    await _setup(dut)
+    bits = _target_bits(dut)
+    targets = [TARGET_A + 0x12 * h for h in range(4)]
+
+    async def lookup(pc: int, *, redirect: bool = False) -> None:
+        dut.i_lookup_index.value = _index(dut, pc)
+        dut.i_lookup_pc.value = pc
+        dut.i_redirect.value = int(redirect)
+        await _cycle(dut)
+        dut.i_redirect.value = 0
+        dut.i_win_pc.value = pc
+        await _settle()
+
+    for half, target in enumerate(targets):
+        await _update(
+            dut, PC_A + 2 * half, target, compressed=half in (0, 3), ret=half in (0, 2)
+        )
+    await lookup(PC_A)
+    assert int(dut.o_win_hit.value) == 0b1111
+    assert int(dut.o_win_compressed.value) == 0b1001
+    assert int(dut.o_win_return.value) == 0b0101
+    assert int(dut.o_win_target.value) == sum(
+        (_low(dut, target) >> 1) << (half * bits) for half, target in enumerate(targets)
+    )
+    await lookup(PC_A, redirect=True)
+    assert not dut.o_win_hit.value
+    await lookup(_same_set_pc(dut, PC_A, 1))
+    assert not dut.o_win_hit.value
+
+    # The next image wraps to set zero with a matching upper tag. It
+    # belongs to a different window and must contribute no fields.
+    first = PC_A - 4 * _index(dut, PC_A)
+    last = first + 4 * (_sets(dut) - 1)
+    await _update(dut, first, TARGET_A, compressed=True, ret=True)
+    await _update(dut, last + 2, TARGET_B)
+    await lookup(last)
+    assert int(dut.o_win_hit.value) == 0b0010
+    assert not dut.o_win_compressed.value and not dut.o_win_return.value
+    assert int(dut.o_win_target.value) == (_low(dut, TARGET_B) >> 1) << bits
 
 
 @cocotb.test()
