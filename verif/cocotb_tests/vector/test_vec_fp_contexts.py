@@ -52,6 +52,41 @@ async def ordered_ownership(dut: Any) -> None:
     for _ in range(3):
         await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
+    # Keep one overlap-enabled owner live with v29 as source and v31 as destination.
+    source, unrelated, dest = (1 << r for r in (29, 30, 31))
+    dut.i_overlap.value = 1
+    dut.i_rw_mask.value = source | dest
+    dut.i_wr_mask.value = dest
+    dut.i_allocate.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_allocate.value = 0
+    assert int(dut.o_busy.value) == 1
+
+    # Test the prepared query while allocation inputs describe unrelated work.
+    dut.i_rw_mask.value = unrelated
+    dut.i_wr_mask.value = unrelated
+    for overlap, read_write, write, ready in (
+        (1, dest | unrelated, unrelated, 0),
+        (1, source, source, 0),
+        (0, unrelated, unrelated, 0),
+        (1, unrelated, unrelated, 1),
+    ):
+        dut.i_query_overlap.value = overlap
+        dut.i_query_rw_mask.value = read_write
+        dut.i_query_wr_mask.value = write
+        await Timer(1, unit="ns")
+        assert int(dut.o_ready.value) == ready, (overlap, read_write, write)
+        await FallingEdge(dut.i_clk)
+
+    dut.i_overlap.value = 0
+    dut.i_rw_mask.value = source | dest
+    dut.i_wr_mask.value = source
+    await Timer(1, unit="ns")
+    assert int(dut.o_ready.value) == 1
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
     rng = random.Random(156921)
     addr_rng = random.Random(156922)
     owners: list[dict[str, int] | None] = [None, None]
