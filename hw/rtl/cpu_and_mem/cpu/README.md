@@ -2335,7 +2335,8 @@ combines byte permutation with round-key addition and the column transforms,
 or produces the next key. All operands follow the same schedule.
 `vec_sha2_group` runs `vsha2ms`, `vsha2cl` and `vsha2ch` on one element group of
 four 32-bit (SHA-256) or 64-bit (SHA-512) words: each round's sums use
-carry-save adders and one carry adder, and the two rounds, like the message
+carry-save stages followed by a carry adder. Each sum uses only the
+stages needed for its operand count. The two rounds, like the message
 schedule's two dependent word pairs, take four fixed cycles.
 The executor reads a 128-bit AES, SHA-256 or GHASH group per beat at VLEN 128
 and two such groups per aligned 256-bit beat at VLEN 256 or 512. A 256-bit

@@ -6772,6 +6772,10 @@ The `synthesis` test `test_vec_clmul_lane_lut_budget` maps the isolated
 carry-less multiplier with `synth_xilinx`. Its LUT budget allows mapping
 variation around the nine small partial products and their XOR trees.
 
+`test_vec_sha2_group_lut_budget` maps the direct-input SHA-2 group and
+bounds the cost of the round and message schedule logic. Short sums
+can stop at the first or second carry-save stage.
+
 Two `synthesis` tests check area in the vector integer lane.
 `test_vec_int_lane_result_mux` limits the number of full-width choices
 after Yosys merges identical result arms. `test_vec_int_lane_lut_budget`

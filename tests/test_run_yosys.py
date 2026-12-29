@@ -1479,6 +1479,20 @@ def test_vec_clmul_lane_lut_budget() -> None:
     )
 
 
+@pytest.mark.synthesis
+def test_vec_sha2_group_lut_budget() -> None:
+    """Keep short sums free of unused compression stages."""
+    vector = "hw/rtl/cpu_and_mem/cpu/vector"
+    _evaluate_module(
+        "read_verilog",
+        "vec_sha2_group",
+        [f"{vector}/vec_pkg.sv", f"{vector}/vec_sha2_group.sv"],
+        {"REG_INPUT": 0},
+        [],
+        _mapped_budget("vec_sha2_group", "LUT", 5100),
+    )
+
+
 def _check_vec_int_lane(commands: Sequence[str]) -> None:
     vector = "hw/rtl/cpu_and_mem/cpu/vector"
     _evaluate_module(
