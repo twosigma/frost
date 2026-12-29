@@ -117,7 +117,7 @@ def _entries(dut: Any) -> list[Entry | None]:
 
 @cocotb.test()
 async def test_vec_page_reuse_directed(dut: Any) -> None:
-    """Exercise eviction, same-page refills, permission changes and clear races."""
+    """Check full-width entries, eviction, refills, rights, and clear races."""
     b = Bench(dut)
     dut.i_clk.value = 0
     await b.step(reset=True)
@@ -136,6 +136,18 @@ async def test_vec_page_reuse_directed(dut: Any) -> None:
     assert await b.step(lookup=(0x403, 0x404), clear=True, fill=Entry(0, 0, 3)) == 0
     assert await b.step(lookup=(0, 0x403)) == 0
 
+    # The two virtual pages differ only in the top implemented VPN bit.
+    # Give them frames that differ in the top implemented PPN bit as well.
+    high_vpn = 0x400 | (1 << (len(dut.i_fill_vpn) - 1))
+    low_ppn = 0x30
+    high_ppn = low_ppn | (1 << (len(dut.i_fill_ppn) - 1))
+    await b.step(fill=Entry(0x400, low_ppn, 3))
+    assert await b.step(lookup=(0x400, high_vpn)) == 1
+    await b.step(fill=Entry(high_vpn, high_ppn, 3))
+    assert await b.step(lookup=(0x400, high_vpn)) == 3
+    assert await b.step(lookup=(high_vpn, 0x400)) == 3
+    await b.step(clear=True)
+
     rng = random.Random(7)
     for _ in range(6000):
         await b.step(
@@ -143,7 +155,9 @@ async def test_vec_page_reuse_directed(dut: Any) -> None:
             clear=rng.random() < 0.05,
             fill=(
                 Entry(
-                    0x400 + rng.randrange(6), rng.randrange(1 << 20), rng.randrange(4)
+                    0x400 + rng.randrange(6),
+                    rng.randrange(1 << len(dut.i_fill_ppn)),
+                    rng.randrange(4),
                 )
                 if rng.random() < 0.35
                 else None
