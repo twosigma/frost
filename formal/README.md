@@ -1511,6 +1511,25 @@ legal trace. These bounds are allowances, not tight maxima.
 An assertion also requires all eight C offers and all four CPU responses by
 cycle 156, inside the 160-frame horizon. The registered load-priority gate
 must clear by cycle 158, allowing two cycles for its sampled waiting flags.
+
+The local `coherence_l1d_arbitration:bmc` task proves that every offered
+G, U or WA in this burst is accepted immediately. Despite the public task
+name it uses four-step induction. It removes all 14 channel assumptions,
+including the deadlines and the requirement to hold stalled packets.
+Twenty-seven helper assertions check the endpoint phases and packet keys
+and rule out absorption in this probe-free burst. The three readiness
+checks and all helpers are proved together from reset.
+
+This also covers the opportunity-based interpretation of the seven
+`progress_bmc` checks. A competing reply loses an opportunity only when
+another reply was stalled on the previous cycle. The readiness proof
+keeps all three stall flags clear from reset. The two ways of counting
+therefore agree on every cycle through the 160-frame progress check.
+The bounded depth-160 local cover (`skip 158`) retains the opportunity
+counters, deadline assumptions and free choices of which packet to offer; pair
+reachability remains open after exhausting the 10 GiB solver limit before frame
+159.
+
 The task timeouts are 2400 seconds for
 `progress_bmc` and 180 seconds for `progress_cover` in the SBY file and runner.
 CI runs both tasks and two progress
@@ -5302,7 +5321,7 @@ operation. Counts alone cannot detect a replacement of an unnamed assertion.
 
 | Target | Scope and reason to run it |
 | --- | --- |
-| `coherence_l1d_arbitration` | Free channels on the original burst. Count arbitration opportunities while another offer is held. Check readiness independently. Cover two distinct pending replies, the first at the age limit, on each of G, U and WA through cycles 156 and 158. |
+| `coherence_l1d_arbitration` | Four-step induction for grant, release and acknowledgement readiness with no channel assumptions. Combine with bounded 160-frame `coherence_l1d_progress:progress_bmc` for burst progress. The bounded depth-160 local cover (`skip 158`) keeps the opportunity counters and searches for two distinct pending replies, the first at the age limit, on each of G, U and WA through cycles 156 and 158; pair reachability remains open (hit 10 GiB OOM before frame 159). |
 | `store_wbuf_responses` | Preserve the scalar next-cycle acknowledgement. Permit an unbounded wait for zero allocation or a serial pass reply, including a pass error. Launch a pass only after idle and empty. Allow two symbolic 128-byte windows. Check response routing, zero retention and byte ordering. The 31 assertions and 16 covers share the same response model and 14 frames from reset. |
 | `tomasulo_memory_boundary` | The concrete wrapper with the coherent memory settings, a 512-entry deferred L0, real SQ and buffer, and the LQ's registered indices. The cut line holds through the cut. The LQ supplies both fill terms without the standalone cache assumption. Replies need outstanding owners, including dropped slots. Zero and pass replies can wait. Translation and CSR flush are free. A successful non-PMA walk response must place the entire 4 KiB, 2 MiB or 1 GiB leaf outside cached DDR. The PTW uses an uncached alias or faults on overlap. Allocation keeps the ROB's one-serializing-class contract, as the dedicated commit-bus target does through the ROB's own assumptions. Commit-time recovery arrives the cycle after a mispredicted branch retires, with the partial flush, as the controller raises it. The BMC keeps all wrapper, buffer and cache assertions, omits the per-frame assumption query and checks frames 0-4. At depth 11 the integrated BMC checks 18 buffer, cache-boundary and index assertions over frames 0-10, including the single-completion check at frame 9. [First legal buffered FENCE](#first-legal-buffered-fence) establishes step 12 as the earliest legal retirement of a watched plain FENCE under the buffer cover's input ties. Four cover tasks separate forwarding and delayed zero, fence drain, L0, and recovery. They drop the assertions and keep the cones of the goals and assumptions. |
 | `coherence_l1d_boundary` | Single-endpoint CPU-side triggers, with the original protocol assumptions. The accepted SC plus simultaneous ordinary store is a negative control, also isolated in `cover_sc_pressure`. LocalCheck, ID reuse, delayed local SC write and checked probe are separate goals. This checks the consumer's scope only. |

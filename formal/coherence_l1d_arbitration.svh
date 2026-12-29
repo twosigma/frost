@@ -59,3 +59,60 @@ always_ff @(posedge i_clk) begin
     end
   end
 end
+
+`ifdef L1D_REPLY_INDUCTION
+// A saved packet names an endpoint in the phase that accepts its reply.
+// Keep the endpoint's own key live through each transition. No assumption
+// about when any contender wins is needed for readiness.
+for (genvar ep = 0; ep < 4; ep++) begin : gen_reply_owner
+  coh_d_t sent_d, held_d;
+  coh_c_t sent_c, held_c;
+  assign sent_d = d_bits[ep];
+  assign sent_c = c_bits[ep];
+  assign held_d = saved_d_q[ep];
+  assign held_c = saved_c_q[ep];
+  wire idle = dut.gen_request[ep].request.idle_phase;
+  wire wait_g = dut.gen_request[ep].request.wait_g_phase;
+  wire wait_u = dut.gen_request[ep].request.wait_u_phase;
+  wire granted = dut.gen_request[ep].request.grant_phase;
+  wire writing = dut.gen_request[ep].request.done_phase;
+  wire [5:0] held_tid = dut.gen_request[ep].request.grant_q.tid;
+  always_ff @(posedge i_clk) begin
+    if (!rst) begin
+      p_reply_phase :
+      assert ($onehot({idle, d_valid[ep], wait_g, granted, writing, c_valid[ep], wait_u}));
+      if (!idle) p_reply_id : assert (sent_d.q == {4'd0, 4'(ep), 1'b0});
+      if (grant_pending_q[ep])
+        p_reply_d : assert (wait_g && held_d.q == sent_d.q && held_d.addr == sent_d.addr);
+      if (c_valid[ep])
+        p_reply_c :
+        assert ({sent_c.q, sent_c.tid, sent_c.addr} == {sent_d.q, held_tid, sent_d.addr});
+      if (release_pending_q[ep])
+        p_reply_u :
+        assert (wait_u && {held_c.q, held_c.tid, held_c.addr} == {sent_d.q, held_tid, sent_d.addr});
+    end
+  end
+end
+// No probe is offered in this burst. No ordinary W can be absorbed.
+always_ff @(posedge i_clk)
+  if (!rst)
+    p_reply_no_probe :
+    assert (!dut.probe_valid_q && !dut.probe_absorbed_q && dut.phase_q != 4'd7);  // ProbeAbsorb
+for (genvar wb = 0; wb < 2; wb++) begin : gen_ack_owner
+  coh_w_t saved, frozen;
+  assign saved  = saved_w_q[wb];
+  assign frozen = dut.gen_put[wb].put.frozen_q;
+  wire [1:0] phase = dut.gen_put[wb].put.phase_q;
+  always_ff @(posedge i_clk) begin
+    if (!rst) begin
+      p_reply_ordinary : assert (!dut.gen_put[wb].put.absorbed_q);
+      if (phase == 2'd1)  // Present
+        p_reply_slot : assert (!frozen.hart && frozen.put_id == 1'(wb));
+      if (ack_pending_q[wb])  // Accepted until the reply transfers.
+        p_reply_put :
+        assert (phase == 2'd2 && !saved.hart && saved.put_id == 1'(wb) &&
+            saved.epoch == frozen.epoch && saved.addr == frozen.addr);
+    end
+  end
+end
+`endif
