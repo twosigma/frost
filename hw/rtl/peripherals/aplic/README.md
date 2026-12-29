@@ -187,7 +187,9 @@ switching back to direct mode resumes following the wire.
 For each IDC, `topi` reports the pending and enabled source of the domain whose
 target names the IDC's hart. A nonzero `ithreshold` admits only priority
 numbers below it. The smallest eligible priority number wins, and the lowest identity number
-breaks a tie. A domain's line reflects the previous cycle. It is asserted if
+breaks a tie. Each group of five sources compares its candidates against
+the best priority from the higher groups. An equal priority can replace
+a higher source ID. A domain's line reflects the previous cycle. It is asserted if
 IE and the hart's `idelivery` were set and either `iforce` was set or `topi` was nonzero. `topi`
 does not depend on IE or `idelivery`.
 

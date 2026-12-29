@@ -232,18 +232,32 @@ module aplic #(
   logic [9:0] top_id[NumIdcs];
   logic [IPRIOLEN-1:0] top_prio[NumIdcs];
   logic [31:0] topi[NumIdcs];
+  // Resolve five consecutive sources in parallel. Each source checks
+  // the previous group's winner and at most four higher IDs. A tie
+  // passes both tests, so descending assignment favors the lower ID.
   always_comb begin
     for (int c = 0; c < NumIdcs; c++) begin
+      logic [NUM_SOURCES:1] eligible;
+      for (int s = 1; s <= NUM_SOURCES; s++) begin
+        eligible[s] = !dom_dm_q[c/NUM_HARTS] && ip_q[s] && ie_q[s] &&
+            (deleg_q[s] == 1'(c / NUM_HARTS)) && (tgt_hart_q[s] == HartBits'(c % NUM_HARTS)) &&
+            ((ithreshold_q[c] == '0) || (tgt_prio_q[s] < ithreshold_q[c]));
+      end
       top_id[c]   = '0;
       top_prio[c] = '1;
-      // Descending with <= keeps the lowest ID on equal priority.
-      for (int s = NUM_SOURCES; s >= 1; s--) begin
-        if (!dom_dm_q[c/NUM_HARTS] && ip_q[s] && ie_q[s] && (deleg_q[s] == 1'(c / NUM_HARTS)) &&
-            (tgt_hart_q[s] == HartBits'(c % NUM_HARTS)) &&
-            ((ithreshold_q[c] == '0) || (tgt_prio_q[s] < ithreshold_q[c])) &&
-            (tgt_prio_q[s] <= top_prio[c])) begin
-          top_id[c]   = 10'(s);
-          top_prio[c] = tgt_prio_q[s];
+      for (int hi = NUM_SOURCES; hi > 0; hi -= 5) begin
+        logic [IPRIOLEN-1:0] limit;
+        limit = top_prio[c];
+        for (int s = hi; s > 0 && s > hi - 5; s--) begin
+          logic take;
+          take = eligible[s] && tgt_prio_q[s] <= limit;
+          for (int j = s + 1; j <= hi; j++) begin
+            if (eligible[j] && tgt_prio_q[j] < tgt_prio_q[s]) take = 1'b0;
+          end
+          if (take) begin
+            top_id[c]   = 10'(s);
+            top_prio[c] = tgt_prio_q[s];
+          end
         end
       end
       topi[c] = (top_id[c] != '0) ? {6'b0, top_id[c], 8'b0, 8'(top_prio[c])} : 32'b0;
