@@ -2230,15 +2230,30 @@ vector arithmetic instruction right behind the load reads it on the next edge,
 with no cycle to spare.
 FROST preserves `vl` when a fault-only-first load completes without a fault.
 
-The X3 configuration and the opt-in VCU118 `--vector` build use `VECTOR=1`,
-`VLEN=256` and `VECTOR_ADVERTISE=1`, so `misa.V` reads one. Their device trees
-advertise V, Zvbb, Zvbc, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh, Zvfhmin,
-Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, and the Zvl32b,
-Zvl64b, Zvl128b and Zvl256b length guarantees. Software enables the state by
-writing `mstatus.VS`.
-`VECTOR_ADVERTISE=0` leaves `misa.V` clear without removing the unit.
+The X3 and VCU118 vector builds set `VECTOR=1` and `VECTOR_ADVERTISE=1`,
+so `misa.V` reads one. X3 uses VLEN 256. VCU118 enables V with `--vector`
+and defaults to 256 bits. Its `--vlen` option selects one of the sizes
+below. Software enables vector state through `mstatus.VS` and reads
+`vlenb` to find the size of one vector register.
+
+| VLEN in bits | `vlenb` in bytes | Largest Zvl in the device tree |
+|---|---|---|
+| 128 | 16 | `Zvl128b` |
+| 256 | 32 | `Zvl256b` |
+| 512 | 64 | `Zvl512b` |
+
+The device tree includes all smaller length guarantees down to Zvl32b.
+It also advertises V, Zvbb, Zvbc, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x,
+Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb
+and Zvkt.
+
+With `VECTOR=1`, the test setting `VECTOR_ADVERTISE=0` hides the unit
+from software probing `misa` while keeping its instructions and CSRs.
+[V 1.0](https://docs.riscv.org/reference/isa/unpriv/v-st-ext.html)
+requires a hart that implements `misa` and supports full V to set `misa.V`.
+
 With `VECTOR=0` the vector CSRs do not exist, VS reads zero and `misa.V`
-reads zero. This configuration requires `VECTOR_ADVERTISE=0`; advertising
+reads zero. This configuration requires `VECTOR_ADVERTISE=0`. Advertising
 V without the vector unit is an elaboration error.
 
 The vector unit's datapath blocks live in `vector/`, each with its own
