@@ -315,52 +315,53 @@ module axi_register_slice_formal (
                     i_axi_s_awlock, i_axi_s_awcache, i_axi_s_awprot, i_axi_s_awqos}, axi_m_awvalid,
                     i_axi_m_awready, {axi_m_awid, axi_m_awaddr, axi_m_awlen, axi_m_awsize,
                                       axi_m_awburst, axi_m_awlock, axi_m_awcache, axi_m_awprot,
-                                      axi_m_awqos}, u_axi.aw_v0_q, u_axi.aw_v1_q, u_axi.aw_ready_q,
-                    u_axi.aw_d0_q, u_axi.aw_d1_q)
+                                      axi_m_awqos}, u_axi.u_aw.v0_q, u_axi.u_aw.v1_q,
+                    u_axi.u_aw.ready_q, u_axi.u_aw.d0_q, u_axi.u_aw.d1_q)
 
   `CHECK_SLICE_CHAN(axi_w, 19, i_axi_s_wvalid, axi_s_wready, {i_axi_s_wdata, i_axi_s_wstrb,
                                                               i_axi_s_wlast}, axi_m_wvalid,
-                    i_axi_m_wready, {axi_m_wdata, axi_m_wstrb, axi_m_wlast}, u_axi.w_v0_q,
-                    u_axi.w_v1_q, u_axi.w_ready_q, u_axi.w_d0_q, u_axi.w_d1_q)
+                    i_axi_m_wready, {axi_m_wdata, axi_m_wstrb, axi_m_wlast}, u_axi.u_w.v0_q,
+                    u_axi.u_w.v1_q, u_axi.u_w.ready_q, u_axi.u_w.d0_q, u_axi.u_w.d1_q)
 
   `CHECK_SLICE_CHAN(axi_b, 4, i_axi_m_bvalid, axi_m_bready, {i_axi_m_bid, i_axi_m_bresp},
-                    axi_s_bvalid, i_axi_s_bready, {axi_s_bid, axi_s_bresp}, u_axi.b_v0_q,
-                    u_axi.b_v1_q, u_axi.b_ready_q, u_axi.b_d0_q, u_axi.b_d1_q)
+                    axi_s_bvalid, i_axi_s_bready, {axi_s_bid, axi_s_bresp}, u_axi.u_b.v0_q,
+                    u_axi.u_b.v1_q, u_axi.u_b.ready_q, u_axi.u_b.d0_q, u_axi.u_b.d1_q)
 
   `CHECK_SLICE_CHAN(axi_ar, 35, i_axi_s_arvalid, axi_s_arready, {
                     i_axi_s_arid, i_axi_s_araddr, i_axi_s_arlen, i_axi_s_arsize, i_axi_s_arburst,
                     i_axi_s_arlock, i_axi_s_arcache, i_axi_s_arprot, i_axi_s_arqos}, axi_m_arvalid,
                     i_axi_m_arready, {axi_m_arid, axi_m_araddr, axi_m_arlen, axi_m_arsize,
                                       axi_m_arburst, axi_m_arlock, axi_m_arcache, axi_m_arprot,
-                                      axi_m_arqos}, u_axi.ar_v0_q, u_axi.ar_v1_q, u_axi.ar_ready_q,
-                    u_axi.ar_d0_q, u_axi.ar_d1_q)
+                                      axi_m_arqos}, u_axi.u_ar.v0_q, u_axi.u_ar.v1_q,
+                    u_axi.u_ar.ready_q, u_axi.u_ar.d0_q, u_axi.u_ar.d1_q)
 
   `CHECK_SLICE_CHAN(axi_r, 21, i_axi_m_rvalid, axi_m_rready, {i_axi_m_rid, i_axi_m_rdata,
                                                               i_axi_m_rresp, i_axi_m_rlast},
                     axi_s_rvalid, i_axi_s_rready, {axi_s_rid, axi_s_rdata, axi_s_rresp, axi_s_rlast
-                    }, u_axi.r_v0_q, u_axi.r_v1_q, u_axi.r_ready_q, u_axi.r_d0_q, u_axi.r_d1_q)
+                    }, u_axi.u_r.v0_q, u_axi.u_r.v1_q, u_axi.u_r.ready_q, u_axi.u_r.d0_q,
+                    u_axi.u_r.d1_q)
 
   `CHECK_SLICE_CHAN(axil_aw, 11, i_axil_s_awvalid, axil_s_awready, {
                     i_axil_s_awaddr, i_axil_s_awprot}, axil_m_awvalid, i_axil_m_awready, {
-                    axil_m_awaddr, axil_m_awprot}, u_axil.aw_v0_q, u_axil.aw_v1_q,
-                    u_axil.aw_ready_q, u_axil.aw_d0_q, u_axil.aw_d1_q)
+                    axil_m_awaddr, axil_m_awprot}, u_axil.u_aw.v0_q, u_axil.u_aw.v1_q,
+                    u_axil.u_aw.ready_q, u_axil.u_aw.d0_q, u_axil.u_aw.d1_q)
 
   `CHECK_SLICE_CHAN(axil_w, 18, i_axil_s_wvalid, axil_s_wready, {i_axil_s_wdata, i_axil_s_wstrb},
-                    axil_m_wvalid, i_axil_m_wready, {axil_m_wdata, axil_m_wstrb}, u_axil.w_v0_q,
-                    u_axil.w_v1_q, u_axil.w_ready_q, u_axil.w_d0_q, u_axil.w_d1_q)
+                    axil_m_wvalid, i_axil_m_wready, {axil_m_wdata, axil_m_wstrb}, u_axil.u_w.v0_q,
+                    u_axil.u_w.v1_q, u_axil.u_w.ready_q, u_axil.u_w.d0_q, u_axil.u_w.d1_q)
 
   `CHECK_SLICE_CHAN(axil_b, 2, i_axil_m_bvalid, axil_m_bready, i_axil_m_bresp, axil_s_bvalid,
-                    i_axil_s_bready, axil_s_bresp, u_axil.b_v0_q, u_axil.b_v1_q, u_axil.b_ready_q,
-                    u_axil.b_d0_q, u_axil.b_d1_q)
+                    i_axil_s_bready, axil_s_bresp, u_axil.u_b.v0_q, u_axil.u_b.v1_q,
+                    u_axil.u_b.ready_q, u_axil.u_b.d0_q, u_axil.u_b.d1_q)
 
   `CHECK_SLICE_CHAN(axil_ar, 11, i_axil_s_arvalid, axil_s_arready, {
                     i_axil_s_araddr, i_axil_s_arprot}, axil_m_arvalid, i_axil_m_arready, {
-                    axil_m_araddr, axil_m_arprot}, u_axil.ar_v0_q, u_axil.ar_v1_q,
-                    u_axil.ar_ready_q, u_axil.ar_d0_q, u_axil.ar_d1_q)
+                    axil_m_araddr, axil_m_arprot}, u_axil.u_ar.v0_q, u_axil.u_ar.v1_q,
+                    u_axil.u_ar.ready_q, u_axil.u_ar.d0_q, u_axil.u_ar.d1_q)
 
   `CHECK_SLICE_CHAN(axil_r, 18, i_axil_m_rvalid, axil_m_rready, {i_axil_m_rdata, i_axil_m_rresp},
-                    axil_s_rvalid, i_axil_s_rready, {axil_s_rdata, axil_s_rresp}, u_axil.r_v0_q,
-                    u_axil.r_v1_q, u_axil.r_ready_q, u_axil.r_d0_q, u_axil.r_d1_q)
+                    axil_s_rvalid, i_axil_s_rready, {axil_s_rdata, axil_s_rresp}, u_axil.u_r.v0_q,
+                    u_axil.u_r.v1_q, u_axil.u_r.ready_q, u_axil.u_r.d0_q, u_axil.u_r.d1_q)
 
   `undef CHECK_SLICE_CHAN
 

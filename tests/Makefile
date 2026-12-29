@@ -643,9 +643,11 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/axi/axil_reg_bridge.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),axi_register_slice)
-VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_register_slice.sv
+VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_channel_register.sv \
+        $(ROOT)/hw/rtl/lib/axi/axi_register_slice.sv
 else ifeq ($(TOPLEVEL),axil_register_slice)
-VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axil_register_slice.sv
+VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_channel_register.sv \
+        $(ROOT)/hw/rtl/lib/axi/axil_register_slice.sv
 else ifeq ($(TOPLEVEL),axi_checker)
 COCOTB_PLUSARGS += +axi_check_drain=1
 VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_checker.sv
