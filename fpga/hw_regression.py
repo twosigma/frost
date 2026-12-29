@@ -124,14 +124,16 @@ from vcu118_metadata import (  # noqa: E402
     verify_dtb_vector_config,
 )
 
-# Only the sweep uses this table. The original single CoreMark entry
-# is superseded by the per-configuration measurements in scores.json.
-BASELINE_SCORES: dict[str, dict[str, float | None]] = {
-    "x3": {"coremark": 1374.88, "coremark_pro": 91.15},
+# CoreMark-PRO totals keyed by (board, CPU clock in Hz).
+BASELINE_SCORES: dict[tuple[str, int], float] = {
+    ("x3", 161_132_812): 139.92,
+    # The 2026-10-13 measurement on f88a828521 is a lower bound for the
+    # current design.
+    ("x3", 322_265_625): 91.15,
 }
 
 # Allow for predictor state across resets. Linux also measures scheduling
-# and interrupt time. Keep the existing CoreMark-PRO allowance.
+# and interrupt time.
 BARE_COREMARK_TOLERANCE_PCT = 0.5
 DEFAULT_SCORE_TOLERANCE_PCT = 1.0
 
@@ -513,42 +515,29 @@ DEFAULT_LINUX_TIMEOUT = 1200.0
 COREMARK_TICKS_RE = re.compile(r"Total 64-bit ticks : ([0-9]{1,20})")
 
 
-def check_score(
+def check_coremark_pro_score(
     board: str,
-    key: str,
     measured: float,
     tolerance_pct: float,
     *,
     vector: bool | None = None,
 ) -> tuple[bool, str]:
-    """Judge a measured score against BASELINE_SCORES[board][key].
-
-    Returns (ok, note). At the rated frequency, fail a score more than
-    tolerance_pct percent below a recorded baseline. Report the measured
-    value without comparison at other frequencies or with no baseline.
-    """
-    effective, _ = board_clock_freq(board, vector=vector)
-    rated, _ = board_clock_freq(board, {}, vector=vector)
-    if effective != rated:
-        return True, (
-            f"{key} score {measured:.2f} at the {CPU_CLK_ENV} clock override "
-            f"of {effective} Hz, baseline check skipped outside the rated frequency"
-        )
-    baseline = BASELINE_SCORES.get(board, {}).get(key)
+    """Judge the sweep total against the baseline for this board and CPU clock."""
+    clock_hz, _ = board_clock_freq(board, vector=bool(vector))
+    baseline = BASELINE_SCORES.get((board, clock_hz))
     if baseline is None:
         return True, (
-            f"{key} score {measured:.2f} -- no {board} baseline recorded; "
-            "paste it into BASELINE_SCORES to arm the regression check"
+            f"WARNING: no CoreMark-PRO baseline for {board} at {clock_hz} Hz. "
+            f"Score {measured:.2f} is informational."
         )
+    score_note = f"CoreMark-PRO score {measured:.2f} at {clock_hz} Hz"
     delta_pct = (measured - baseline) / baseline * 100.0
     if measured < baseline * (1.0 - tolerance_pct / 100.0):
         return False, (
-            f"{key} score {measured:.2f} regressed vs baseline {baseline:.2f} "
+            f"{score_note} regressed vs baseline {baseline:.2f} "
             f"({delta_pct:+.2f}%, tolerance -{tolerance_pct:g}%)"
         )
-    return True, (
-        f"{key} score {measured:.2f} vs baseline {baseline:.2f} ({delta_pct:+.2f}%)"
-    )
+    return True, f"{score_note} vs baseline {baseline:.2f} ({delta_pct:+.2f}%)"
 
 
 def marker_verdict(serial_buf: str) -> tuple[bool, str]:
@@ -4185,7 +4174,8 @@ def run_sweep_stage(
     """Check the status and estimate from one -v0 CoreMark-PRO sweep.
 
     The sweep holds the UART exclusively. Each workload's registry minimum can
-    raise the base timeout; check the printed mark against the board baseline.
+    raise the base timeout. The mark is checked against the baseline for the
+    configured board and CPU clock.
     """
     cmd = [
         "./fpga/sweep_coremark_pro.py",
@@ -4237,9 +4227,8 @@ def run_sweep_stage(
             "elapsed": elapsed,
             "note": "sweep passed but printed no CoreMark-PRO estimate",
         }
-    ok, note = check_score(
+    ok, note = check_coremark_pro_score(
         board,
-        "coremark_pro",
         float(score_match.group(1)),
         tolerance_pct,
         vector=vector,

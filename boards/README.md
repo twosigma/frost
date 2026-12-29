@@ -320,7 +320,8 @@ To support another Xilinx FPGA board:
 9. Calibrate the board's CoreMark-PRO `hardware_iterations` in
    `sw/apps/software_registry.py`, and set `hardware_timeout_minimums` if
    setup takes longer than the board's default timeout. Optionally record
-   score gates in `BASELINE_SCORES` in `fpga/hw_regression.py`.
+   the total score for the board and CPU clock in `BASELINE_SCORES`
+   in `fpga/hw_regression.py`.
 10. Add the board to this README.
 
 Before the first build, check that:
