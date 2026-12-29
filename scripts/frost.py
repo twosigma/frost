@@ -311,7 +311,7 @@ def _non_negative_int(raw: str) -> int:
 
 
 def _app_name(raw: str) -> str:
-    """Validate an application directory or registry name."""
+    """Check the syntax of an application name."""
     if not APP_NAME_PATTERN.fullmatch(raw):
         raise argparse.ArgumentTypeError(f"invalid application name: {raw!r}")
     return raw
@@ -1180,8 +1180,8 @@ def run_fast_checks(
     command_runner: Callable[[Sequence[str]], int] = run_streaming_command,
     clock: Callable[[], float] = time.monotonic,
 ) -> int:
-    """Run CI's Lint and Fast Python jobs and summarize the results."""
-    print("Running CI's Lint and Fast Python jobs.")
+    """Run local lint and CI's fast Python test selection."""
+    print("Running local lint and fast Python checks.")
     print("Note: lint hooks may update files; review the worktree if lint fails.")
     results: list[CheckStepResult] = []
     first_failure = 0
@@ -1281,15 +1281,15 @@ def _doctor_argument_parser() -> argparse.ArgumentParser:
 
 
 def _check_argument_parser() -> argparse.ArgumentParser:
-    """Create the parser for CI's aggregate fast checks."""
+    """Create the parser for the local fast checks."""
     parser = argparse.ArgumentParser(
         prog=f"{Path(sys.argv[0]).name} check",
-        description="Run CI's Lint and Fast Python jobs in the pinned image.",
+        description="Run local lint and fast Python checks in the pinned image.",
     )
     parser.add_argument(
         "--fail-fast",
         action="store_true",
-        help="stop after the first failed job instead of running both",
+        help="Stop after the first failed check.",
     )
     return parser
 

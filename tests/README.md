@@ -333,10 +333,10 @@ configuration is consistent.
 
 ```bash
 ./scripts/frost.py doctor   # read-only check of Docker, the image, submodules, and file ownership
-./scripts/frost.py check    # CI's Lint and Fast Python Tests jobs
+./scripts/frost.py check    # Local lint and fast Python checks
 ```
 
-`check` reports both jobs; `--fail-fast` stops after the first failure. The
+`check` normally reports both checks. `--fail-fast` stops after the first failure. The
 lint hooks can modify files, so review the working tree afterward. The
 whitespace fixers skip the board UART captures in `tests/fixtures/*.log`,
 which must keep their exact bytes. To run only the fast Python tests:
@@ -8126,7 +8126,9 @@ pull requests cancel earlier runs on the same label. Main CI and ASIC also retai
 one running and one waiting main run. In CI, a push that is marked
 [`[no-rtl]`](#landing-without-rtl) runs beside them in a group of its own. The
 ASIC flow and the equivalence workflow queue its commit like any other.
-`./scripts/frost.py check` runs the Lint and Fast Python Tests jobs locally.
+Use `./scripts/frost.py check` for local lint and the fast Python test
+selection used in CI. CI prepares the lint dependencies and supplies
+the vector performance baseline for its run.
 
 The AXI Checker Four-State job runs on Ubuntu in regular CI. It installs
 `iverilog` (which supplies `iverilog` and `vvp`) and `python3-pytest`.
