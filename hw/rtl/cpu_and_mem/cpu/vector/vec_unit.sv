@@ -2774,7 +2774,7 @@ module vec_unit #(
     logic [Depth-1:0] f_desc_code, f_tail_code;
     logic [2*Depth-1:0] f_ctx_code, f_ctx_older;
     logic [1:0] f_take, f_take_q, f_take_early_q, f_early_q, f_hold_q, f_issue_q, f_may_end_q;
-    logic [1:0] f_load_q, f_store_q;
+    logic [1:0] f_load_q, f_store_q, f_older_issued_q;
     logic f_cmd_q, f_cmd_store_q, f_verdict, f_over_q, f_fits;
     logic [63:0] f_mask_q;
     logic [31:0] f_cmd_mask_q;
@@ -2805,7 +2805,8 @@ module vec_unit #(
         if (vmu_wb_hold[c] != (f_take_q[c] ? f_take_early_q[c] : (vmu_wb_hold[c] && f_hold_q[c])))
           v_hold_contract = 1'b1;
         if (f_early_q[c] && (f_ctx_q[4*c+:4] != '0) && !vmu_wb_hold[c]) v_hold_early = 1'b1;
-        if (f_hold_q[c] && !f_take_q[c] && !vmu_wb_hold[c] && !f_may_end_q[c]) v_hold_end = 1'b1;
+        // A held context must release on its first eligible edge.
+        if (f_hold_q[c] && !f_take_q[c] && (vmu_wb_hold[c] != !f_may_end_q[c])) v_hold_end = 1'b1;
       end
     end
     always_ff @(posedge i_clk) begin
@@ -2821,8 +2822,11 @@ module vec_unit #(
       f_cmd_store_q <= vmem_desc_is_store_q;
       f_cmd_mask_q <= vmem_desc_mask_q;
       for (int c = 0; c < 2; c++) begin
-        f_ctx_q[4*c+:4] <= i_rst ? '0 : (f_take[c] ? f_desc_n : f_ctx_n[4*c+:4]);
+        f_ctx_q[4*c+:4]   <= i_rst ? '0 : (f_take[c] ? f_desc_n : f_ctx_n[4*c+:4]);
         f_take_early_q[c] <= desc_early;
+        // Follow one held load across an older issue and its own release.
+        if (i_rst || f_take[c] || !vmu_wb_hold[c]) f_older_issued_q[c] <= 1'b0;
+        else if (pop && f_ctx_q[4*c+:4] != '0) f_older_issued_q[c] <= 1'b1;
         f_early_q[c] <= !i_rst && (f_take[c] ? desc_early : f_early_q[c]);
         // An older instruction that issued on the previous edge is not in
         // the registered reservations yet.
@@ -2864,7 +2868,7 @@ module vec_unit #(
         p_issue_verdict : assert ((count_q == '0) || (vmu_hazard_q == f_verdict));
         c_load_enters_early : cover (vmu_accept && desc_early && (f_desc_q != '0));
         c_older_issues_beside_load : cover (pop && (|vmu_wb_hold) && (|f_ctx_q));
-        c_hold_ends_after_issue : cover (|(f_hold_q & ~f_take_q & ~vmu_wb_hold));
+        c_hold_ends_after_issue : cover (|(f_hold_q & ~f_take_q & f_older_issued_q & ~vmu_wb_hold));
       end
     end
   end
