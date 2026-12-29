@@ -232,7 +232,7 @@ def test_scrub_line_size_matches_the_ddr_port() -> None:
 def replay(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., list[str]]:
     """Compile the real driver paths with the MMIO, kernel log and workqueue fixture.
 
-    The fixture requires interrupts to be masked when probe acknowledges STATUS.
+    Probe must mask the device and exclude IRQ dispatch while acknowledging STATUS.
     """
     driver = DRIVER_SOURCE.read_text()
 
@@ -264,9 +264,17 @@ def replay(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., list[str]]
         check=True,
     )
 
-    def run(entry: str, event: str, variant: str = "different") -> list[str]:
+    def run(
+        entry: str,
+        event: str,
+        first: int = 0x180000040,
+        *captures: tuple[str, int],
+    ) -> list[str]:
+        args = [str(binary), entry, event, str(first)]
+        for when, addr in captures:
+            args.extend([when, str(addr)])
         result = subprocess.run(
-            [str(binary), entry, event, variant],
+            args,
             capture_output=True,
             text=True,
             timeout=5,
@@ -286,9 +294,9 @@ def test_ce_capture_across_ack(
     replay: Callable[..., list[str]], entry: str, address: str, event: str
 ) -> None:
     """A pending second capture belongs to the next IRQ, even at the same address."""
-    lines = replay(entry, event, address)
-    a = "0x180000040"
-    b = a if address == "same" else "0x280000080"
+    a = 0x180000040
+    b = a if address == "same" else 0x280000080
+    lines = replay(entry, "ce", a, (event, b))
     pending = event in ("on-clear", "after-clear", "log")
     if event == "before-sample":
         expected = [b]  # A was overwritten before the first read.
@@ -296,13 +304,15 @@ def test_ce_capture_across_ack(
         expected = [a]  # No change in either the address or the sticky bit.
     else:
         expected = [a, b]
-    assert [line.split()[1] for line in lines if line.startswith("queue ")] == expected
+    assert [line for line in lines if line.startswith("queue ")] == [
+        f"queue {addr:#x}" for addr in expected
+    ]
     assert lines.count("schedule") == len(expected)
     assert [
         line
         for line in lines
         if line.startswith("warn corrected memory error captured")
-    ] == [f"warn corrected memory error captured at {addr}" for addr in expected]
+    ] == [f"warn corrected memory error captured at {addr:#x}" for addr in expected]
     assert [line for line in lines if line.startswith("pending")] == [
         "pending 17" if pending else "pending 0",
         "pending 0",
@@ -315,6 +325,104 @@ def test_ce_capture_across_ack(
         int(line.split()[1]) for line in lines if " corrected memory errors" in line
     ]
     assert deltas == ([1, 1] if event == "log" else [2])
+    assert [line for line in lines if line.startswith("clear ")] == ["clear 17"] * (
+        2 if pending else 1
+    )
+
+
+CE_A, CE_B, CE_C = 0x84000040, 0x84000080, 0x840000C0
+
+
+def _ce_report(addr: int) -> list[str]:
+    return [
+        f"warn corrected memory error captured at {addr:#x}",
+        f"queue {addr:#x}",
+        "schedule",
+    ]
+
+
+@pytest.mark.parametrize("entry", ["irq", "probe"])
+@pytest.mark.parametrize(
+    ("second", "third", "next_lines"),
+    [
+        (("before-clear", CE_B), ("after-readback", CE_C), [CE_B, CE_C]),
+        (("on-clear", CE_B), ("next-irq", CE_C), [CE_B, CE_C]),
+        (("after-clear", CE_B), ("next-irq", CE_A), [CE_B, CE_A]),
+        (("before-clear", CE_B), ("after-readback", CE_B), [CE_B]),
+        (("before-clear", CE_A), ("after-readback", CE_C), [CE_C]),
+        (("before-clear", CE_B), ("on-clear", CE_C), [CE_C]),  # B never read.
+    ],
+)
+def test_ce_readback_across_overwrite(
+    replay: Callable[..., list[str]],
+    entry: str,
+    second: tuple[str, int],
+    third: tuple[str, int],
+    next_lines: list[int],
+) -> None:
+    """Keep a distinct readback even if the pending bit outlives its address."""
+    lines = replay(entry, "ce", CE_A, second, third)
+    late = third[0] == "next-irq"
+    count = 2 if late else 3
+    assert lines == [
+        "clear 17",
+        f"warn {count} corrected memory errors ({count} so far)",
+        *_ce_report(CE_A),
+        "pending 17",
+        "clear 17",
+        *(["warn 1 corrected memory errors (3 so far)"] if late else []),
+        *(line for addr in next_lines for line in _ce_report(addr)),
+        "pending 0",
+        "pending 0",
+        "pending 0",
+    ]
+
+
+@pytest.mark.parametrize(
+    "event", ["mixed", "muted", "ce-limit", "address-only", "full"]
+)
+def test_ce_readback_reporting(replay: Callable[..., list[str]], event: str) -> None:
+    """Address ownership is independent of counts, UE, rate limits and FIFO space."""
+    lines = replay("irq", event, CE_A, ("before-clear", CE_B), ("after-readback", CE_C))
+    mask = 16 if event == "address-only" else 17
+    pending = mask | 34 if event == "mixed" else mask
+    assert [s for s in lines if s.startswith(("clear ", "pending "))] == [
+        f"clear {mask}",
+        f"pending {pending}",
+        f"clear {pending}",
+        "pending 0",
+        "pending 0",
+        "pending 0",
+    ]
+    addresses = [CE_A, CE_B, CE_C]
+    accepted = [CE_A] if event == "full" else addresses
+    assert [s for s in lines if s.startswith("queue ")] == [
+        f"queue {addr:#x}" for addr in accepted
+    ]
+    assert lines.count("schedule") == len(accepted)
+    assert [s for s in lines if s.startswith(("full ", "skipped "))] == (
+        [f"full {CE_B:#x}", "skipped 1", f"full {CE_C:#x}", "skipped 2"]
+        if event == "full"
+        else []
+    )
+    if event == "muted":
+        assert not any(s.startswith("warn ") for s in lines)
+    else:
+        assert [
+            s for s in lines if s.startswith("warn corrected memory error captured")
+        ] == [_ce_report(addr)[0] for addr in addresses]
+    if event == "mixed":
+        assert [s for s in lines if s.startswith("crit ")] == [
+            "crit uncorrectable memory error (1 so far)",
+            "crit uncorrectable memory error captured at 0x280000080",
+        ]
+    if event == "ce-limit":
+        assert [s for s in lines if "saturated" in s] == [
+            "warn at least 4294967295 corrected memory errors (4294967295 so far, saturated)",
+            "warn corrected memory error (counter saturated)",
+        ]
+    if event == "address-only":
+        assert not any("corrected memory errors" in s for s in lines)
 
 
 def test_continuous_captures_leave_an_interrupt_pending(
@@ -323,6 +431,7 @@ def test_continuous_captures_leave_an_interrupt_pending(
     """One acknowledgement per entry bounds work under continuous captures."""
     lines = replay("probe", "continuous")
     assert lines.count("pending 17") == 4
+    assert lines.count("clear 17") == 4
     assert [line for line in lines if line.startswith("queue")] == [
         f"queue {0x180000040 + 64 * i:#x}" for i in range(4)
     ]
@@ -333,10 +442,28 @@ def test_remove_excludes_late_irq(replay: Callable[..., list[str]]) -> None:
     assert replay("probe", "remove") == ["pending 17"]
 
 
+def test_remove_with_ce_readback(replay: Callable[..., list[str]]) -> None:
+    """Removal accounts for a deferred scrub without clearing the pending report."""
+    assert replay(
+        "probe",
+        "remove-pending",
+        CE_A,
+        ("before-clear", CE_B),
+        ("after-readback", CE_C),
+    ) == [
+        "clear 17",
+        "warn 3 corrected memory errors (3 so far)",
+        *_ce_report(CE_A),
+        "pending 17",
+        "skipped 1",
+        "stopped 17",
+    ]
+
+
 def test_muted_warning_still_queues_a_scrub(replay: Callable[..., list[str]]) -> None:
     """A rate-limited message must not suppress the scrub."""
     lines = replay("irq", "muted")
-    assert lines[:3] == ["queue 0x180000040", "schedule", "pending 0"]
+    assert lines[:4] == ["clear 17", "queue 0x180000040", "schedule", "pending 0"]
 
 
 def test_ue_capture_and_unsampled_status(replay: Callable[..., list[str]]) -> None:
@@ -388,7 +515,7 @@ def test_saturated_counts_still_report_sticky_errors(
     replay: Callable[..., list[str]], bit: int
 ) -> None:
     """Check the last visible increase and another event after saturation."""
-    lines = replay("probe", "saturate", str(bit))
+    lines = replay("probe", "saturate", bit)
     assert lines.count("pending 0") == 4
     startup, limit, repeat, quiet, _ = "\n".join(lines).split("pending 0")
     kinds = ("corrected memory", "uncorrectable memory", "DDR read", "DDR write")
