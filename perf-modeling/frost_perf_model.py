@@ -4175,6 +4175,8 @@ class CpuTopMemoryHierarchy:
         loop: EventLoop,
         controller: DdrController | None = None,
         soc: SocTopPort | None = None,
+        *,
+        coherent_home_type: type[CoherentHome] = CoherentHome,
     ) -> None:
         """Build the L1I, coherent L1D, sector adapter, prefetcher, L2, and AXI bridge.
 
@@ -4197,7 +4199,7 @@ class CpuTopMemoryHierarchy:
             config.axi_id_bits,
             config.axi_id_pool_size,
         )
-        l2_cls = CoherentHome if config.l2_coherent_home else CacheLevel
+        l2_cls = coherent_home_type if config.l2_coherent_home else CacheLevel
         self.l2 = l2_cls(
             "l2",
             loop,

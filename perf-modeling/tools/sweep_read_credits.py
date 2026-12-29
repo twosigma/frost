@@ -34,6 +34,13 @@ from typing import Any
 PERF = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PERF))
 import frost_perf_model as model  # noqa: E402
+from vector_memory import (  # noqa: E402
+    PREFETCH_INTERVAL,
+    VECTOR_FILL_BUDGET,
+    VectorHome,
+    VectorPrefetcher,
+    prime_resident_line,
+)
 
 READS = (8, 16, 24, 32, 40, 48)
 CHANNELS = (1, 2)
@@ -227,136 +234,345 @@ def vector_home(
     *,
     contexts: int = 2,
     sectors: int = 6,
+    resident: bool = False,
+    dirty_victims: bool = True,
+    prefetch_budget: int = VECTOR_FILL_BUDGET,
+    prefetch_interval: int = PREFETCH_INTERVAL,
 ) -> Window:
     """Drive the home with per-command dependencies and one posted store."""
     loop = model.EventLoop()
-    memory = model.MemoryHierarchy(config, loop)
+    memory = model.MemoryHierarchy(config, loop, coherent_home_type=VectorHome)
     home = memory.l2
-    assert isinstance(home, model.CoherentHome)
-    prime_dirty_victims(home, commands)
+    assert isinstance(home, VectorHome)
+    prefetch = VectorPrefetcher(
+        home, config, fill_budget=prefetch_budget, interval=prefetch_interval
+    )
+    home.vector_prefetch = prefetch
+    if resident:
+        for cmd in commands:
+            for sector in range(0, cmd.size, SECTOR):
+                prime_resident_line(home, cmd.address + sector)
+    elif dirty_victims:
+        prime_dirty_victims(home, commands)
     remaining: dict[int, int] = {}
     free_contexts = set(range(contexts))
     context_owner: dict[int, int] = {}
+    retiring_contexts: set[int] = set()
     captured_stores: set[int] = set()
     posted_store: int | None = None
+    posted_retiring = False
+    posted_done = False
     sector_owners: Counter[int] = Counter()
+    written_sectors: dict[int, set[int]] = defaultdict(set)
     finished: set[int] = set()
     pressure: Counter[str] = Counter()
-    outstanding = cursor = offset = next_issue = 0
+    outstanding = cursor = offset = next_issue = next_writeback = 0
+    allocated_slots: set[int] = set()
+    allocation_slot = 0
+    st_l_offset: int | None = None
+    st_l_fwd_ready = False
+    st_g_offset: int | None = None
+    st_g_state = "empty"
+    st_g_fwd_ready = False
+    clock = config.l2_clock_cycles
 
-    def release_posted() -> None:
-        nonlocal posted_store
-        posted_store = None
-
-    def complete(command: int, identity: tuple[int, int], ok: bool) -> None:
-        nonlocal outstanding
+    def complete(command: int, slot: int, sector_offset: int, ok: bool) -> None:
+        nonlocal outstanding, posted_retiring
         if not ok:
             raise RuntimeError("vector sector request failed")
-        home.release_request(identity)
         outstanding -= 1
+        allocated_slots.remove(slot)
         sector_owners[command] -= 1
         remaining[command] -= 1
+        if not commands[command].write:
+            written_sectors[command].add(sector_offset)
         if remaining[command] == 0:
             del remaining[command]
             del sector_owners[command]
             finished.add(command)
             if command == posted_store:
-                # The record enters Done after its last identity is free, then
-                # leaves Done before it can take the next captured store.
-                loop.after(2, release_posted)
+                # buf_valid_q cleared on this edge; the record now waits for
+                # retirement arbitration and one Done cycle before rec_free.
+                posted_retiring = True
             else:
-                free_contexts.add(context_owner.pop(command))
                 captured_stores.discard(command)
+                retiring_contexts.add(command)
 
-    def offer(cmd: Command) -> None:
+    def return_sector(
+        command: int, slot: int, sector_offset: int, write: bool, ok: bool
+    ) -> None:
+        nonlocal next_writeback
+        if write:
+            # Store ack clears buf_valid_q on the posedge, freeing the slot
+            # and clearing ctx/rec_slot_busy on the next clock edge.
+            loop.after(clock, lambda: complete(command, slot, sector_offset, ok))
+            return
+        # WB_IDLE takes a buffered reply or bypasses the arriving beat.
+        # WB_BEAT frees its slot; the following edge can allocate it.
+        writeback = max(loop.cycle, next_writeback) + clock
+        next_writeback = writeback + clock
+        loop.at(writeback + clock, lambda: complete(command, slot, sector_offset, ok))
+
+    def start(cmd: Command) -> None:
+        nonlocal \
+            next_issue, \
+            st_l_offset, \
+            st_l_fwd_ready, \
+            st_g_offset, \
+            st_g_state, \
+            st_g_fwd_ready
+        remaining[cursor] = math.ceil(cmd.size / SECTOR)
+        slot = min(free_contexts)
+        free_contexts.remove(slot)
+        context_owner[cursor] = slot
+        st_l_offset = None
+        st_l_fwd_ready = False
+        st_g_offset = None
+        st_g_state = "empty"
+        st_g_fwd_ready = False
+        # vec_vmu.sv short_load requires an aligned retired 16- or 32-byte load
+        # (1 clock to L). Other loads (including 8-byte pointers) traverse A, M,
+        # L (3 clocks); stores enter L at +3 and use the L/G forwarding pipeline.
+        short_load = (
+            not cmd.write
+            and cmd.size in (16, 32)
+            and cmd.address % 16 == 0
+            and (cmd.size == 16 or cmd.address % SECTOR == 0)
+        )
+        if cmd.write:
+            st_l_offset = 0
+            startup = 3
+        elif short_load:
+            startup = 1
+        else:
+            startup = 3
+        next_issue = loop.cycle + startup * clock
+        pressure["peak_vector_contexts"] = max(
+            pressure["peak_vector_contexts"], len(context_owner)
+        )
+
+    def offer(cmd: Command, sector_offset: int) -> None:
         nonlocal outstanding, offset, cursor, next_issue
-        address = cmd.address + offset
-        identity = (cursor, offset)
+        address = cmd.address + sector_offset
+        identity = (cursor, sector_offset)
+        slot = allocation_slot
         request = model.Request(
             address,
             cmd.write,
             "dma",  # The hart line client uses the home's DMA-style service.
             identity,
-            lambda ok: loop.after(
-                config.coherence_release_cycles,
-                lambda: complete(identity[0], identity, ok),
-            ),
+            lambda ok: return_sector(identity[0], slot, sector_offset, cmd.write, ok),
             bytes_size=SECTOR,
         )
-        if not memory.adapter.submit(request):
-            pressure["home_input"] += 1
-            return
-        if not cmd.write:
-            # Share the model's generic four-stream table. Its policy
-            # approximates the vector-specific admission in the home.
-            memory.prefetcher.observe(address // LINE)
-        if offset == 0:
-            remaining[cursor] = math.ceil(cmd.size / SECTOR)
-            slot = min(free_contexts)
-            free_contexts.remove(slot)
-            context_owner[cursor] = slot
+        allocated_slots.add(slot)
+        home.offer_sector(request, slot)
         outstanding += 1
         sector_owners[cursor] += 1
-        pressure["peak_vector_contexts"] = max(
-            pressure["peak_vector_contexts"], len(context_owner)
-        )
         pressure["peak_vector_sectors"] = max(
             pressure["peak_vector_sectors"], outstanding
         )
         pressure["peak_command_sectors"] = max(
             pressure["peak_command_sectors"], sector_owners[cursor]
         )
-        offset += SECTOR
-        if offset >= cmd.size:
-            if cmd.write:
-                captured_stores.add(cursor)
+        if not cmd.write:
+            offset += SECTOR
+            if offset >= cmd.size:
+                cursor += 1
+                offset = 0
+            next_issue = loop.cycle + clock
+        elif sector_offset + SECTOR >= cmd.size:
+            captured_stores.add(cursor)
             cursor += 1
             offset = 0
-        next_issue = loop.cycle + (2 if cmd.write else 1)
+            next_issue = loop.cycle + clock
+
+    def select_next_slot() -> None:
+        nonlocal allocation_slot
+        preferred = (allocation_slot + 1) % sectors
+        if preferred not in allocated_slots:
+            allocation_slot = preferred
+            return
+        for candidate in range(sectors):
+            if candidate not in allocated_slots:
+                allocation_slot = candidate
+                return
+        allocation_slot = preferred
 
     deadline = len(commands) * (config.ddr.latency_cycles + 128) * 8
-    while cursor < len(commands) or remaining or not loop.empty:
+    run_ready = loop.run_ready
+    pf_step = prefetch.step
+    lc_step = home.step_line_client
+    l1d_probes = memory.l1d.probes
+    l1d_step = memory.l1d.step
+    l1d_after = memory.l1d.step_after_loads
+    l1d_obj = memory.l1d
+    while (
+        cursor < len(commands)
+        or remaining
+        or retiring_contexts
+        or posted_retiring
+        or posted_done
+        or not loop.empty
+    ):
         if loop.cycle > deadline:
             raise RuntimeError(
                 f"vector-home probe drained {len(finished)}/{len(commands)} commands, "
                 f"{memory.l2.occupancy()} at cycle {loop.cycle}"
             )
-        loop.run_ready()
-        memory.l1d.step()
+        run_ready()
+        if l1d_probes:
+            l1d_step()
+        pf_step()
+        payload_count = len(home.payloads)
+        lc_step()
+        # Sample rec_free before this edge's retirement/done updates so the
+        # record cannot be reused on the same edge it leaves Done.
+        rec_free_now = posted_store is None and not posted_done
         deferred = None
-        if posted_store is None and captured_stores:
-            deferred = min(captured_stores, key=context_owner.__getitem__)
+        if rec_free_now and captured_stores:
+            eligible_def = [c for c in captured_stores if c in remaining]
+            if eligible_def:
+                deferred = min(eligible_def, key=context_owner.__getitem__)
+        if loop.cycle % clock == 0:
+            had_ctx_retire = False
+            if retiring_contexts:
+                had_ctx_retire = True
+                retire_cmd = min(retiring_contexts, key=context_owner.__getitem__)
+                retiring_contexts.remove(retire_cmd)
+                captured_stores.discard(retire_cmd)
+                ctx = context_owner.pop(retire_cmd)
+                loop.after(clock, lambda c=ctx: free_contexts.add(c))
+            if posted_done:
+                posted_done = False
+            elif posted_retiring and not had_ctx_retire:
+                posted_retiring = False
+                posted_store = None
+                posted_done = True
         if cursor < len(commands) and loop.cycle >= next_issue:
             cmd = commands[cursor]
-            if cmd.after is not None and cmd.after not in finished:
-                pressure["dependency"] += 1
-            elif offset == 0 and not free_contexts:
-                pressure["vector_contexts"] += 1
-            elif outstanding >= sectors:
-                pressure["vector_sectors"] += 1
-            else:
-                offer(cmd)
-        if posted_store is None and captured_stores:
-            # Deferred stores take priority over a capture on this edge. The
-            # move frees a command slot while responses retain their identities.
-            posted_store = (
-                deferred if deferred is not None else next(iter(captured_stores))
+            # FORWARD=1 in vec_vmu.sv lets a dependent store allocate its
+            # context concurrently and wait only per sector for VRF writeback.
+            command_blocked = (
+                cmd.after is not None and not cmd.write and cmd.after not in finished
             )
-            captured_stores.remove(posted_store)
-            free_contexts.add(context_owner.pop(posted_store))
-            pressure["posted_stores"] += 1
-            pressure["deferred_store_posts"] += deferred is not None
-        memory.l1d.step_after_loads()
+            if command_blocked:
+                pressure["dependency"] += 1
+            elif cursor not in context_owner:
+                if free_contexts:
+                    start(cmd)
+                else:
+                    pressure["vector_contexts"] += 1
+            elif cmd.write:
+                if loop.cycle % clock == 0:
+                    l_pending = (
+                        cmd.after is not None
+                        and st_l_offset is not None
+                        and st_l_offset not in written_sectors[cmd.after]
+                    )
+                    g_pending = (
+                        cmd.after is not None
+                        and st_g_offset is not None
+                        and st_g_offset not in written_sectors[cmd.after]
+                    )
+                    # vec_vmu.sv:1644 guarantees slot and payload space were
+                    # already free at l_handoff, so a captured sector in G
+                    # allocates unconditionally on its g_last_cap edge.
+                    g_alloc = st_g_state == "cap"
+                    if g_alloc:
+                        assert st_g_offset is not None
+                        assert allocation_slot not in allocated_slots
+                        assert payload_count < 2
+                        offer(cmd, st_g_offset)
+                        select_next_slot()
+                    # vec_vmu.sv:729-735,1131-1133,1220-1254 gates l_handoff on
+                    # slot and payload space sampled before this edge's client
+                    # pop (payload_count + int(g_alloc) < 2 matches
+                    # !pay_valid_q[!pay_wr_q]).
+                    l_handoff = False
+                    if st_l_offset is not None and (st_g_state == "empty" or g_alloc):
+                        if allocation_slot in allocated_slots:
+                            pressure["vector_sectors"] += 1
+                            if not g_alloc and outstanding < sectors:
+                                select_next_slot()
+                        elif payload_count + int(g_alloc) >= 2:
+                            pressure["home_input"] += 1
+                        else:
+                            l_handoff = True
+                    # vec_vmu.sv:743: streaming VRF read only fires on g_last_cap.
+                    l_stream_rd_fire = (
+                        l_handoff and g_alloc and st_l_fwd_ready and not l_pending
+                    )
+                    if l_handoff:
+                        st_g_offset = st_l_offset
+                        if l_stream_rd_fire:
+                            st_g_state = "cap"
+                            st_g_fwd_ready = True
+                        else:
+                            st_g_state = "rd"
+                            st_g_fwd_ready = not l_pending
+                    elif g_alloc:
+                        st_g_offset = None
+                        st_g_state = "empty"
+                    elif st_g_state == "rd":
+                        if st_g_fwd_ready and not g_pending:
+                            st_g_state = "cap"
+                        else:
+                            if g_pending:
+                                pressure["dependency"] += 1
+                            st_g_fwd_ready = not g_pending
+                    if l_handoff:
+                        assert st_l_offset is not None
+                        nxt = st_l_offset + SECTOR
+                        st_l_offset = nxt if nxt < cmd.size else None
+                        st_l_fwd_ready = False
+                    elif st_l_offset is not None:
+                        st_l_fwd_ready = not l_pending
+            elif allocation_slot in allocated_slots:
+                pressure["vector_sectors"] += 1
+                if outstanding < sectors:
+                    select_next_slot()
+                    next_issue = loop.cycle + clock
+            elif payload_count == 2:
+                pressure["home_input"] += 1
+            else:
+                offer(cmd, offset)
+                select_next_slot()
+        if rec_free_now and captured_stores:
+            eligible_cap = [c for c in captured_stores if c in remaining]
+            if deferred is not None or eligible_cap:
+                # Deferred stores take priority over a fresh capture on this edge.
+                # The move frees the context on the next edge while responses
+                # retain their identities.
+                posted_store = deferred if deferred is not None else min(eligible_cap)
+                captured_stores.remove(posted_store)
+                ctx = context_owner.pop(posted_store)
+                loop.after(clock, lambda c=ctx: free_contexts.add(c))
+                pressure["posted_stores"] += 1
+                pressure["deferred_store_posts"] += deferred is not None
+        if l1d_probes or l1d_obj._probe_local_turn:
+            l1d_after()
         loop.cycle += 1
     summary = memory.summary()
+    assert not any(memory.l1d.occupancy().values())
     assert len(finished) == len(commands) and outstanding == 0
-    assert not context_owner and not captured_stores and posted_store is None
+    assert (
+        not context_owner
+        and not retiring_contexts
+        and not captured_stores
+        and posted_store is None
+        and not posted_retiring
+        and not posted_done
+    )
+    assert not home.early_responses and not home.release_responses
     assert not any(summary["l2"]["occupancy"].values()) and not home._home_live
     pressure["home_fills"] = summary["l2"]["stats"].get("mshr_backpressure", 0)
     pressure["home_writebacks"] = summary["l2"]["stats"].get(
         "writeback_backpressure", 0
     )
     pressure["prefetch_fills"] = summary["l2"]["stats"].get("prefetch_fills", 0)
+    pressure["tag_lookups"] = home.stats["tag_lookups"]
+    pressure["tag_hits"] = home.stats["hits"]
+    pressure["same_set_bubbles"] = home.stats["same_set_bubbles"]
     return Window(
         loop.cycle, sum(cmd.size for cmd in commands), summary["ddr"], dict(pressure)
     )
@@ -773,6 +989,113 @@ def vector_points(
     return results
 
 
+def scan_control_row(job: tuple[str, int, int, int]) -> dict[str, Any]:
+    """Vary fills, prefetch budget/interval and resource controls on each scan."""
+    workload, vlen, lmul, latency = job
+    baseline = vector_configuration(
+        configuration(8, 1, 64, latency, NOMINAL[1]), workload
+    )
+    reads16 = replace(baseline, ddr=replace(baseline.ddr, read_credits=16))
+    reads48 = replace(baseline, ddr=replace(baseline.ddr, read_credits=48))
+    fills12 = replace(reads16, l2_mshrs=12)
+    fills16_r8 = replace(baseline, l2_mshrs=16)
+    fills16_r16 = replace(reads16, l2_mshrs=16)
+    fills16_r48 = replace(reads48, l2_mshrs=16)
+    dual = replace(baseline, ddr=replace(baseline.ddr, channels=2))
+    fills16_dual = replace(fills16_r16, ddr=replace(fills16_r16.ddr, channels=2))
+    fast = replace(baseline, l2_lookup_interval_cycles=2)
+    ideal = replace(baseline, l2_lookup_interval_cycles=1)
+    fills16_fast = replace(fills16_r16, l2_lookup_interval_cycles=2)
+    commands = vector_commands(workload, vlen, lmul)
+    total_bytes = sum(command.size for command in commands)
+
+    def rate(
+        config: model.ModelConfig,
+        *,
+        contexts: int = 2,
+        sectors: int = 6,
+        budget: int = VECTOR_FILL_BUDGET,
+        interval: int = PREFETCH_INTERVAL,
+    ) -> float:
+        window = vector_home(
+            config,
+            commands,
+            contexts=contexts,
+            sectors=sectors,
+            prefetch_budget=budget,
+            prefetch_interval=interval,
+        )
+        return total_bytes / window.cycles
+
+    base = rate(baseline)
+
+    def gain(
+        config: model.ModelConfig,
+        *,
+        contexts: int = 2,
+        sectors: int = 6,
+        budget: int = VECTOR_FILL_BUDGET,
+        interval: int = PREFETCH_INTERVAL,
+    ) -> float:
+        return 100 * (
+            rate(
+                config,
+                contexts=contexts,
+                sectors=sectors,
+                budget=budget,
+                interval=interval,
+            )
+            / base
+            - 1
+        )
+
+    return dict(
+        workload=workload,
+        vlen=vlen,
+        lmul=lmul,
+        read_hit_cycles=latency,
+        base_fills=8,
+        base_prefetch_budget=VECTOR_FILL_BUDGET,
+        base_prefetch_interval=PREFETCH_INTERVAL,
+        base_useful_B_per_cycle=base,
+        reads16_b6_i15_gain_pct=gain(reads16),
+        reads48_b6_i15_gain_pct=gain(reads48),
+        channels2_b6_i15_gain_pct=gain(dual),
+        lookup2_b6_i15_gain_pct=gain(fast),
+        lookup1_b6_i15_gain_pct=gain(ideal),
+        contexts8_b6_i15_gain_pct=gain(baseline, contexts=8),
+        sectors12_b6_i15_gain_pct=gain(baseline, sectors=12),
+        f8_b9_i15_gain_pct=gain(baseline, budget=9, interval=15),
+        f8_b12_i15_gain_pct=gain(baseline, budget=12, interval=15),
+        f8_b6_i8_gain_pct=gain(baseline, budget=6, interval=8),
+        f8_b8_i8_gain_pct=gain(baseline, budget=8, interval=8),
+        f8_b9_i8_gain_pct=gain(baseline, budget=9, interval=8),
+        f8_b12_i8_gain_pct=gain(baseline, budget=12, interval=8),
+        f12_r16_b6_i15_gain_pct=gain(fills12, budget=6, interval=15),
+        f12_r16_b9_i15_gain_pct=gain(fills12, budget=9, interval=15),
+        f12_r16_b12_i15_gain_pct=gain(fills12, budget=12, interval=15),
+        f12_r16_b6_i8_gain_pct=gain(fills12, budget=6, interval=8),
+        f12_r16_b9_i8_gain_pct=gain(fills12, budget=9, interval=8),
+        f12_r16_b12_i8_gain_pct=gain(fills12, budget=12, interval=8),
+        f16_r8_b6_i15_gain_pct=gain(fills16_r8, budget=6, interval=15),
+        f16_r16_b6_i15_gain_pct=gain(fills16_r16, budget=6, interval=15),
+        f16_r16_b9_i15_gain_pct=gain(fills16_r16, budget=9, interval=15),
+        f16_r16_b12_i15_gain_pct=gain(fills16_r16, budget=12, interval=15),
+        f16_r16_b6_i8_gain_pct=gain(fills16_r16, budget=6, interval=8),
+        f16_r16_b9_i8_gain_pct=gain(fills16_r16, budget=9, interval=8),
+        f16_r16_b12_i8_gain_pct=gain(fills16_r16, budget=12, interval=8),
+        f16_r48_b12_i15_gain_pct=gain(fills16_r48, budget=12, interval=15),
+        f16_r48_b12_i8_gain_pct=gain(fills16_r48, budget=12, interval=8),
+        f16_r16_b6_i15_lookup2_gain_pct=gain(fills16_fast, budget=6, interval=15),
+        f16_r16_b12_i15_lookup2_gain_pct=gain(fills16_fast, budget=12, interval=15),
+        f16_r16_b12_i8_lookup2_gain_pct=gain(fills16_fast, budget=12, interval=8),
+        f16_r16_b12_i8_channels2_gain_pct=gain(fills16_dual, budget=12, interval=8),
+        f16_r16_b12_i8_sectors12_gain_pct=gain(
+            fills16_r16, sectors=12, budget=12, interval=8
+        ),
+    )
+
+
 def sweep(args: argparse.Namespace) -> Iterable[dict[str, Any]]:
     """Cross the offered channel rates and run the hierarchy controls."""
     stripes = sorted(set(args.stripes))
@@ -888,11 +1211,26 @@ def main() -> None:
         "--nominal", action="store_true", help="omit latency and row sensitivity"
     )
     parser.add_argument(
-        "--group", choices=("all", "transport", "vector", "archives"), default="all"
+        "--group",
+        choices=("all", "transport", "vector", "archives", "scan-controls"),
+        default="all",
     )
     args = parser.parse_args()
-    points = list(sweep(args))
     args.out.mkdir(parents=True, exist_ok=True)
+    if args.group == "scan-controls":
+        delays = (
+            (NOMINAL[0],)
+            if args.nominal
+            else (FITTED_LATENCIES[0], NOMINAL[0], FITTED_LATENCIES[1])
+        )
+        jobs = itertools.product(WORKLOADS[:6], VLENS, sorted(set(args.lmuls)), delays)
+        with ProcessPoolExecutor(max_workers=args.jobs) as pool:
+            write_table(
+                args.out / "scan-controls.csv",
+                pool.map(scan_control_row, jobs, chunksize=2),
+            )
+        return
+    points = list(sweep(args))
     transport_rows = [row for row in points if row["profile"] == "transport"]
     if transport_rows:
         retained = transport_witnesses(transport_rows, list(knees(transport_rows)))
