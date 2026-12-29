@@ -386,8 +386,7 @@ async def _write_word(dut: Any, word_index: int, word: int) -> None:
 
 
 async def _read_word(dut: Any, word_index: int, expected: int) -> None:
-    """Read one word through port A to independently check its selected bank."""
-    await FallingEdge(dut.i_port_a_clk)
+    """Read through port A starting on the caller's falling edge."""
     dut.i_port_a_enable.value = 1
     dut.i_port_a_byte_address.value = 4 * word_index
     dut.i_port_a_write_enable.value = 0
@@ -681,6 +680,8 @@ async def test_programmed_fast_replica_and_parity_swap(dut: Any) -> None:
 
     for word_index, word in enumerate(words):
         await _write_word(dut, word_index, word)
+        # The staged write reaches this bank on the read edge.
+        await _read_word(dut, word_index, word)
 
     dut.i_port_a_enable.value = 0
     dut.i_port_a_write_enable.value = 0

@@ -388,23 +388,12 @@ module imem_predecode #(
   (* max_fanout = 512 *)logic [ADDR_WIDTH-2:0] port_a_half_address_q;
   (* max_fanout = 512 *)logic [ DataWidth-1:0] port_a_write_data_q;
 `ifdef FROST_RANDOM_START
-  localparam bit RandomStart = 1'b1;
-`else
-  localparam bit RandomStart = 1'b0;
-`endif
-
-`ifdef FROST_RANDOM_START
-`ifdef SYNTHESIS
-  // The arbitrary-start synthesis view has no initial write enable.
+  // Let the simulator seed the enables in arbitrary-start runs.
   (* max_fanout = 512 *)logic port_a_write_even_q;
   (* max_fanout = 512 *)logic port_a_write_odd_q;
 `else
-  (* max_fanout = 512 *)logic port_a_write_even_q = RandomStart ? 'x : 1'b0;
-  (* max_fanout = 512 *)logic port_a_write_odd_q = RandomStart ? 'x : 1'b0;
-`endif
-`else
-  (* max_fanout = 512 *)logic port_a_write_even_q = RandomStart ? 'x : 1'b0;
-  (* max_fanout = 512 *)logic port_a_write_odd_q = RandomStart ? 'x : 1'b0;
+  (* max_fanout = 512 *)logic port_a_write_even_q = 1'b0;
+  (* max_fanout = 512 *)logic port_a_write_odd_q = 1'b0;
 `endif
 
   always_ff @(posedge i_port_a_clk) begin
@@ -445,6 +434,10 @@ module imem_predecode #(
     if (i_port_a_enable) begin
       if (i_port_a_write_enable) begin
         o_port_a_read_data <= i_port_a_write_data;
+      end else if (port_a_half_address == port_a_half_address_q &&
+                   (port_a_bank_sel ? port_a_write_odd : port_a_write_even)) begin
+        // The preceding request reaches the array on this read edge.
+        o_port_a_read_data <= port_a_write_data_q;
       end else begin
         o_port_a_read_data <= port_a_bank_sel ? join_data_banks(
             u_odd_cold.ram[port_a_half_address], u_odd_frontend_hot.ram[port_a_half_address]) :
@@ -686,7 +679,11 @@ module imem_predecode #(
     // trail the changed BRAM word by one read. Staged write enables precede
     // array commit by a div4 cycle, allowing this synchronizer to block readiness
     // first. This requires the clock relationship documented above.
-    (* ASYNC_REG = "TRUE" *) logic [1:0] port_a_write_active_sync_q = RandomStart ? 'x : 2'b00;
+`ifdef FROST_RANDOM_START
+    (* ASYNC_REG = "TRUE" *) logic [1:0] port_a_write_active_sync_q;
+`else
+    (* ASYNC_REG = "TRUE" *) logic [1:0] port_a_write_active_sync_q = 2'b00;
+`endif
     logic port_a_write_quarantine;
     always_ff @(posedge i_port_b_clk) begin
       if (i_port_b_rst) port_a_write_active_sync_q <= '0;
@@ -772,13 +769,19 @@ module imem_predecode #(
     logic [SidebandWidth-1:0] even_sideband_redecoded;
     logic [SidebandWidth-1:0] odd_sideband_redecoded;
     logic pc_metadata_overlay_window_hit;
-    logic pc_metadata_overlay_window_hit_q = RandomStart ? 'x : 1'b0;
-    logic pc_metadata_response_ready_q = RandomStart ? 'x : 1'b0;
-    logic pc_metadata_response_history_valid_q = RandomStart ? 'x : 1'b0;
+`ifdef FROST_RANDOM_START
+    logic pc_metadata_overlay_window_hit_q;
+    logic pc_metadata_response_ready_q;
+    logic pc_metadata_response_history_valid_q;
+`else
+    logic pc_metadata_overlay_window_hit_q = 1'b0;
+    logic pc_metadata_response_ready_q = 1'b0;
+    logic pc_metadata_response_history_valid_q = 1'b0;
+`endif
     logic [31:0] pc_metadata_response_address_q;
     logic [31:0] pc_metadata_response_next_address_q;
-    logic [3:0] even_pc_metadata;
-    logic [3:0] odd_pc_metadata;
+    logic [ 3:0] even_pc_metadata;
+    logic [ 3:0] odd_pc_metadata;
 
     assign pc_metadata_overlay_window_hit = pc_metadata_overlay_contains(
         i_port_b_byte_address
