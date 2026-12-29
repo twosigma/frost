@@ -199,7 +199,7 @@ functional tests.
 | VRGATHER.{VV,VX,VI}, VRGATHEREI16.VV | `int*`; index operands are public controls |
 | VSLL, VSRL, VSRA in .VV/.VX/.VI forms; VNSRL/VNSRA in .WV/.WX/.WI forms | `zvkt_lane`, `zvkt_group` |
 | VSLIDEUP/DOWN.{VX,VI}, VSLIDE1UP/DOWN.VX | `int*`; only the variable slide amount is public |
-| VFSLIDE1UP/DOWN.VF | `zvkt_exec:slide*`; scalar FP bits, including NaNs, remain free |
+| VFSLIDE1UP/DOWN.VF | `zvkt_exec:slide*` (executor only; scalar FP bits, including NaNs, remain free; `fp_shim`/ROB scalar handoff is simulated at VLEN 256, not formally proved) |
 | VAESDF/DM/EF/EM.{VV,VS}, VAESZ.VS, VAESKF1/2.VI; VSHA2MS.VV, VSHA2CH/CL.VV at SEW32/64; VGHSH.VV, VGMUL.VV | `crypto*`, including real AES, SHA-2 and GHASH groups |
 
 Vector SM3/SM4 are not implemented. Storage, divide/remainder, saturating and
@@ -378,6 +378,28 @@ slide-one, VMU serialization, and the off-head path's upstream hazards and CDB
 arbitration can interact with variable-latency peers. That integration
 part of route T10 remains open. They also do not prove functional instruction
 results, analog leakage or whole-program constant-time behavior.
+
+## Whole-core finite simulation comparison
+
+`./scripts/frost.py cocotb cpu_top_operand_timing` checks a single VLEN 256
+binary on `cpu_top`. One load supplies a private word. Its address,
+all instructions, configuration, gather indices and variable slide distances
+stay fixed. The program uses v0 as carry and merge data, never as a secret
+execution predicate. It ends with a vector-to-scalar round trip and a fixed
+MMIO success store. The test requires the complete sequence
+of retired PCs before WFI, different multiply results and different
+enabled vector write bytes.
+
+The four input words run once with periodic backpressure and delayed reads
+and once with always-ready request channels and short reads. Within each
+schedule the cycle counts and sampled records must match. Each record
+includes both integer issue ports, multiply issue, early wakeups, CDB
+grants and destinations, vector queue and write activity, retirement and
+AXI ready and valid. Valid AXI packets include addresses, IDs, sidebands,
+byte strobes and data even when stalled. The test identifies the one
+input response by accepted address and ID, verifies the entire beat and
+normalizes just that word. Coherence requests stay disabled. This is
+a finite integration regression with interrupts and debug inactive.
 
 Run the targets through the pinned image:
 
