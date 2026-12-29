@@ -184,7 +184,7 @@ static int enqueue(u64 *fifo, u64 addr)
 
 @QUEUE_AND_REPORTING@
 
-/* Successful platform setup, no RAM patrol or debugfs consumers. */
+/* Platform setup without RAM patrol or debugfs consumers. */
 #define devm_kzalloc(...) (&unit)
 #define INIT_KFIFO(...)
 #define spin_lock_init(...)
@@ -199,7 +199,9 @@ static int enqueue(u64 *fifo, u64 addr)
 #define dev_err_probe(dev, err, ...) (err)
 #define devm_request_irq(dev, n, fn, flags, ...) \
     (assert(!enabled), irq_enabled = !((flags) & IRQF_NO_AUTOEN), 0)
-#define devm_add_action_or_reset(...) 0
+#define devm_add_action(...) (!strcmp(event, "action-failure") ? -ENOMEM : 0)
+#define devm_add_action_or_reset(dev, action, data) \
+    (devm_add_action(dev, action, data) ? (action(data), -ENOMEM) : 0)
 #define debugfs_create_dir(...) NULL
 #define debugfs_create_file_unsafe(...)
 #define debugfs_create_file(...)
@@ -212,8 +214,14 @@ static int enqueue(u64 *fifo, u64 addr)
 /* An MSI sent before the unit was masked can be dispatched just after
  * cancellation. Waiting for running handlers alone leaves it eligible. */
 #define synchronize_irq(irq) ((void)0)
-#define enable_irq(n) do { assert((n) == 5 && !enabled); irq_enabled = true; } while (0)
-#define disable_irq(n) do { assert((n) == 5 && !enabled); irq_enabled = false; } while (0)
+#define enable_irq(n) do { \
+    assert((n) == 5 && !enabled && !irq_enabled); \
+    irq_enabled = true; \
+} while (0)
+#define disable_irq(n) do { \
+    assert((n) == 5 && !enabled && irq_enabled); \
+    irq_enabled = false; \
+} while (0)
 #define debugfs_remove_recursive(...)
 #define cancel_delayed_work_sync(...)
 #define cancel_work_sync(work) do { \
@@ -237,6 +245,14 @@ int main(int argc, char **argv)
     unit.base = base;
     enabled = MEMERR_ALL;
     patrol_seconds = 0;
+    if (!strcmp(event, "action-failure")) {
+        struct platform_device pdev = {0};
+        capture(first);
+        assert(probe && frost_memerr_probe(&pdev) == -ENOMEM);
+        assert(!enabled && !irq_enabled);
+        printf("pending %u\n", status);
+        return 0;
+    }
     if (!strcmp(event, "remove")) {
         struct platform_device pdev = {0};
         assert(probe && !frost_memerr_probe(&pdev));
@@ -272,6 +288,8 @@ int main(int argc, char **argv)
     for (int i = 0; i < 4; i++) {
         if (i == 1)
             inject("next-irq");
+        if (i == 2)
+            inject("after-drain");
         if (!strcmp(event, "saturate")) {
             /* Reach all four limits together, then repeat just one kind. */
             if (i == 1)
