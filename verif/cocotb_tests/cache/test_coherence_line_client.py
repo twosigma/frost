@@ -309,3 +309,53 @@ async def line_request_beside_dma(dut: Any) -> None:
     assert cluster.dma_grants[-1] < cluster.history[-1].replied
     cluster.check_sector(cold, rdata)
     cluster.check_sector(dma_sector, await cluster.line_read(dma_sector))
+
+
+@cocotb.test()
+async def recall_line_and_dma_writes(dut: Any) -> None:
+    """Evict two dirty sectors after the line client and DMA update the same one."""
+    b = await setup(dut)
+    address = BASE + 0x8000
+    original = bytes(range(2 * SECTOR))
+    assert b.line == len(original)
+    b.memory[address] = int.from_bytes(original, "little")
+    b.ref.update(enumerate(original, address))
+    await b.l1d_store(address + 24, 0xABCD_9876_5432_10EF, 0xFF)
+
+    # The two writers touch disjoint bytes of the dirty sector. The
+    # reference is independent of which request the home takes first.
+    line = int.from_bytes(bytes(range(0x80, 0xA0)), "little")
+    dma = bytes(range(0xC0, 0xE0))
+    line_mask, dma_mask = 0xC000_03C3, 0x1800_0C3C
+    assert not line_mask & dma_mask
+    await b.line_request(address, 7, line, line_mask)
+    assert 7 in b.live
+    await b.dma(address, int.from_bytes(dma, "little"), dma_mask)
+    for i, value in enumerate(dma):
+        if dma_mask >> i & 1:
+            b.ref[address + i] = value
+    ident, _, error = await b.line_response()
+    assert ident == 7 and not error
+
+    # Give each half a newer private image. Force a home eviction with
+    # line reads so the scalar cache keeps both copies until recall.
+    await b.l1d_store(address + 16, 0xA5, 1)
+    await b.l1d_store(address + 56, 0xFE << 56, 0x80)
+    expected = b.ref_bytes(address, b.line)
+    before = len(b.probe_replies)
+    for i in range(1, 9):
+        alias = b.home_alias(address, address + 0x1000 * i)
+        assert await b.line_read(alias, ident=7) == 0
+        if b.mem.writes:
+            break
+    assert len(b.mem.writes) == 1
+    write = b.mem.writes[0]
+    dirty = [(r[4], r[8]) for r in b.probe_replies[before:] if r[7]]
+    assert sorted(dirty) == [
+        (sector, b.ref_bytes(sector, SECTOR)) for sector in (address, address + SECTOR)
+    ]
+    assert (write.address, write.data) == (address, expected)
+    b.check_sector(address, await b.dma(address))
+    assert b.memory[address] == expected
+    b.check_sector(address + SECTOR, await b.line_read(address + SECTOR, ident=7))
+    assert await b.read(address + 24) == b.ref_bytes(address + 24, 8)
