@@ -77,7 +77,27 @@ static void setup(void)
     VT_CSR_WRITE(mhpmevent10, 0x2c); /* VMU starvation */
 }
 
-static void measure(const struct row_case *job, const uint8_t *w, const char *tier)
+/* Each 64-bit multiply lane processes two e32 elements per beat.
+ * Use an ordinary multiply to determine the dot capacity independently
+ * of the kernels under test. At VLEN 512 either lane count is supported. */
+static unsigned dot_slots(int vlen)
+{
+    VT_CSR_WRITE(mhpmcounter3, 0);
+    __asm__ volatile("csrc mcountinhibit, %0\n\t"
+                     "vsetivli zero, 16, e32, m2, ta, ma\n\t"
+                     "vmv.v.i v8, 1\n\t"
+                     "vmul.vv v10, v8, v8"
+                     :
+                     : "r"(INHIBIT)
+                     : "v8", "v9", "v10", "v11", "memory");
+    drain(output);
+    stop();
+    unsigned long beats = VT_CSR_READ(mhpmcounter3);
+    VT_TRUE(beats == 2 || (vlen == 512 && beats == 1), "multiply width");
+    return beats == 1 ? 16 : 8;
+}
+
+static void measure(const struct row_case *job, const uint8_t *w, const char *tier, unsigned slots)
 {
     uint32_t *out = output;
     int k = job->k, r = job->rows;
@@ -121,15 +141,19 @@ static void measure(const struct row_case *job, const uint8_t *w, const char *ti
     }
     VT_EQ(vt_trap_count, 0, "unexpected trap");
     VT_TRUE(hpm[9] > 0, "elapsed cycles");
-    /* Each rows4/rows8 dot or widening multiply fits in one product beat.
-     * A 32-row panel takes four beats per dot on four multiply lanes. */
+    /* A short prefix fits in one beat. The tall panels have 32
+     * destinations per dot. Each destination consumes four bytes. */
     int wide = job->fn == wide4 || job->fn == wide8;
-    unsigned beats = wide || r == ROWS ? k : k / 4;
+    unsigned beats = wide ? k : k / 4;
+    if (!wide && r == ROWS)
+        beats *= ROWS / slots;
     if (job->fn == fold4 || job->fn == fold8) {
-        /* One beat per block and row. Each of the two Q4 dots needs
-         * a final half-filled beat when the block count is odd. */
+        /* Each eight-block group fills whole beats. Round the tail
+         * separately for the two Q4 dots or the single Q8 dot. */
+        unsigned dots = job->fn == fold4 ? 2 : 1;
+        unsigned blocks_per_beat = slots * dots / 8;
         unsigned blocks = k / 32;
-        beats = r * (blocks + (job->fn == fold4 && blocks % 2));
+        beats = r * dots * ((blocks + blocks_per_beat - 1) / blocks_per_beat);
     }
     VT_EQ(hpm[3], beats, "multiply beats");
     VT_EQ(hpm[4], wide ? 0 : beats, "dot beats");
@@ -148,17 +172,18 @@ int main(void)
         return 1;
     }
     setup();
+    const unsigned slots = dot_slots(vlen);
     vt_puts("ROW fn bits K rows tier mul dot prefetch demand fp port cycles starve\r\n");
     for (unsigned i = 0; i < count; ++i) {
         const struct row_case *job = jobs + i;
         if (job->vlen && job->vlen != vlen)
             continue;
         size_t bytes = job->rows * (job->k / 32) * (4 * job->bits + 2);
-        measure(job, job->cold, "DDR");
+        measure(job, job->cold, "DDR", slots);
         warm_l2(job->hot, bytes);
-        measure(job, job->hot, "L2");
+        measure(job, job->hot, "L2", slots);
         warm_l1(job->hot, bytes);
-        measure(job, job->hot, "L1");
+        measure(job, job->hot, "L1", slots);
     }
     return vt_finish("vec_dot_rows");
 }
