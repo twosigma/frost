@@ -4251,6 +4251,11 @@ and nonzero `vstart`),
 precise faults with the faulting element's `vstart` and failing-part address, pointer
 masking and the VS-dirty report. `FROST_VEC_STRIDE_SPAN=1` turns some of the
 strided runs into spans, as described below.
+The head tests also remap a page during its physical attribute check,
+verify both frames and the retry order of a split access, and switch
+between cached and uncached ports within one segment. They check the
+fault address when a misaligned word reaches an uncached alias and the
+trimmed length when a fault-only-first load restarts at a nonzero element.
 
 `test_indexed_segments_after_index_reload` uses a masked indexed load to
 replace elements of its last index register. The bench supplies the loaded

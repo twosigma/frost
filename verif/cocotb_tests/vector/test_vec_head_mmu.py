@@ -307,8 +307,8 @@ async def _strided_case(
     bus_error_elem: int | None = None,
     bus_error_field: int = 0,
     bus_error_upper: bool = False,
-) -> None:
-    """Run one strided or indexed instruction; check every descriptor, fault and pulse.
+) -> list[int]:
+    """Check a strided or indexed instruction and return the VPNs accepted by the walker.
 
     leaf_of, if given, maps a page number to its walker leaf (fields of
     PTW_RESP_FIELDS other than vpn and fault_kind). invalidate_when, if given,
@@ -758,11 +758,12 @@ async def _strided_case(
         assert irq_flushed and irq_boundary_seen is not None
         assert not freed
         assert dirty == (0 if store else len(launches) - errors), (dirty, launches)
-        return
+        return walks
     if irq_at_launch is not None and irq_withdraw_cycles is not None:
         assert irq_boundary_seen is not None
     assert freed == (fault is None), "the VMT entry is freed exactly at retirement"
     assert dirty == (0 if store else len(launches) - errors), (dirty, launches)
+    return walks
 
 
 @cocotb.test()
@@ -2698,6 +2699,7 @@ async def test_reuse_fills_normalized_pages(dut: Any) -> None:
 
 # hm_state_e values the reuse races aim at
 _CHECK_P0, _WALK_WAIT_P0, _CHECK_P1, _WALK_WAIT_P1, _RUN_ARM = 11, 13, 14, 16, 34
+_WALK_REQ_P1, _WALK_EVAL_P0, _WALK_EVAL_P1 = 15, 47, 48
 
 
 @cocotb.test()
@@ -2826,6 +2828,7 @@ async def test_reuse_invalidation_races(dut: Any) -> None:
         "wait_p0": lambda st, d: st == _WALK_WAIT_P0,
         # After page 0 took a hit: both pages walk again.
         "check_p1": lambda st, d: st == _CHECK_P1,
+        "request_p1": lambda st, d: st == _WALK_REQ_P1,
         "wait_p1": lambda st, d: st == _WALK_WAIT_P1,
         # Before the element arms.
         "arm": lambda st, d: st == _RUN_ARM and int(d.run_started_q.value),
@@ -2845,7 +2848,7 @@ async def test_reuse_invalidation_races(dut: Any) -> None:
             # Elements straddle pages 0x400/0x401 and 0x401/0x402 and reuse
             # 0x401; every launch checks its frames and that its pages were
             # answered since the last invalidation.
-            await _strided_case(
+            walks = await _strided_case(
                 dut,
                 store=store,
                 eew_log2=2,
@@ -2855,6 +2858,12 @@ async def test_reuse_invalidation_races(dut: Any) -> None:
                 invalidate_when=when,
             )
             assert seen, f"race {name} never occurred"
+            if name == "request_p1":
+                # Cancel each of the first two second-page requests before
+                # acceptance. Each retry must recheck the first page before
+                # asking for the second, even if both frames are unchanged.
+                assert len(seen) == 2
+                assert walks[:4] == [0x400, 0x400, 0x400, 0x401], walks
 
 
 # Ssnpm pointer masking: pm_mode 2 ignores the top 7 address bits (PMLEN 7) and
@@ -2868,6 +2877,170 @@ VSE32 = VLE32 | 0x20
 VLE32FF = VLE32 | (0x10 << 20)
 VLSE32 = VLE32 | (2 << 26) | (11 << 20)
 VLSEG3E32 = VLE32 | (2 << 29)
+
+
+@cocotb.test()
+async def test_invalidate_during_leaf_check(dut: Any) -> None:
+    """A mapping change during PMA evaluation discards every stale frame."""
+    for split, span in ((False, False), (True, False), (True, True)):
+        pages = {0x400: {"ppn": 0x83000}, 0x401: {"ppn": 0x18}}
+        if not split:
+            pages[0x400] = {"ppn": 0x18}
+        target = _WALK_EVAL_P1 if split else _WALK_EVAL_P0
+        invalidated = False
+
+        def remap(_cycle: int) -> None:
+            nonlocal invalidated
+            pulse = not invalidated and int(dut.state_q.value) == target
+            if pulse:
+                invalidated = True
+                # A span retries just the second walk. A run repeats both.
+                if not span:
+                    pages[0x400] = {"ppn": 0x84000}
+                pages[0x401] = {"ppn": 0x85000}
+            put(dut, tlb_invalidate=int(pulse))
+
+        result = await _uncached_case(
+            dut,
+            insn=VLE32 if span else VLSE32,
+            base=0x400FFE if split else 0x400100,
+            stride=12,
+            vl=1,
+            eew_log2=2,
+            store=0,
+            translate=1,
+            page_map=pages,
+            observe=remap,
+        )
+        assert invalidated and result["exc"] is None, result
+        # A regular span hands its range to the VMU. A completed run
+        # releases its own VMT entry at retirement.
+        assert result["vmt_range_writes"] == int(span)
+        assert result["freed"] == (not span)
+        retry = [0x400, 0x401] if split else [0x400]
+        assert result["walks"] == ([0x400, 0x401, 0x401] if span else retry * 2)
+        assert result["unc_beats"] == []
+        assert [d["ppn0"] for d in result["cached_descs"]] == [
+            0x83000 if span else 0x84000
+        ]
+        if split:
+            assert result["desc_ppn1"] == [0x85000]
+
+
+@cocotb.test()
+async def test_segment_switches_ports_within_element(dut: Any) -> None:
+    """A page crossing can change the port between fields of one element."""
+    for store in (0, 1):
+        for frames in ((0x18, 0x83000), (0x83000, 0x18), None):
+            # The Bare case crosses between two consecutive uncached pages.
+            result = await _uncached_case(
+                dut,
+                insn=VLSEG3E32 | (store << 5),
+                base=0x400FFC if frames else 0x18FFC,
+                vl=1,
+                eew_log2=2,
+                store=store,
+                translate=int(frames is not None),
+                page_map=(
+                    {0x400: {"ppn": frames[0]}, 0x401: {"ppn": frames[1]}}
+                    if frames
+                    else None
+                ),
+                port_ready_mod=5,
+            )
+            assert result["exc"] is None and result["freed"], result
+            cached = ["desc", "cached_done"]
+            uncached = ["unc"] if store else ["unc", "write"]
+            first, second = frames or (0x18, 0x19)
+            expected_events = []
+            descriptors = []
+            beats = []
+            for field, ppn, off in ((8, first, 0xFFC), (9, second, 0), (10, second, 4)):
+                if ppn == 0x83000:
+                    expected_events.extend(cached)
+                    descriptors.append((field, ppn, off))
+                else:
+                    expected_events.extend(uncached)
+                    beats.append((ppn << 12) + off)
+            assert result["events"] == expected_events + ["publish", "complete"] + (
+                [] if store else ["retire"]
+            )
+            assert [
+                (d["vd"], d["ppn0"], d["off"]) for d in result["cached_descs"]
+            ] == descriptors
+            assert [b["addr"] for b in result["unc_beats"]] == beats
+
+
+@cocotb.test()
+async def test_straddle_fault_priority_and_trim(dut: Any) -> None:
+    """Report the second page for an alias or a hole, and trim a later FoF fault."""
+    # Two words finish on the first page. Word 2 straddles the boundary.
+    for leaf in ({"ppn": ALIAS_PPN, "pbmt": 1}, {"ppn": 0x40}):
+        for insn in (VLE32, VSE32, VLE32FF):
+            store = int(insn == VSE32)
+            result = await _uncached_case(
+                dut,
+                insn=insn,
+                base=0x400FF6,
+                vl=4,
+                eew_log2=2,
+                store=store,
+                translate=1,
+                page_map={0x400: {"ppn": 0x83000}, 0x401: leaf},
+            )
+            assert result["unc_beats"] == [] and result["vrf_writes"] == []
+            if insn == VLE32FF:
+                assert result["exc"] is None and result["vl_trim"] == 2, result
+                assert result["freed"]
+            else:
+                assert result["exc"] == (7 if store else 5, 0x401000, 1, 2), result
+            assert [(d["first"], d["last"]) for d in result["cached_descs"]] == (
+                [(0, 1)]
+                if leaf["ppn"] == 0x40 and insn != VLE32FF
+                else [(0, 0), (1, 1)]
+            ), result
+
+    # With no complete word on page zero there is no prefix to issue.
+    result = await _uncached_case(
+        dut,
+        insn=VLE32,
+        base=0x400FFE,
+        vl=2,
+        eew_log2=2,
+        store=0,
+        translate=1,
+        page_map={0x400: {"ppn": 0x83000}, 0x401: {"ppn": 0x40}},
+    )
+    assert result["exc"] == (5, 0x401000, 1, 0), result
+    assert result["unc_beats"] == [] and result["cached_descs"] == []
+    assert result["vmt_range_writes"] == 0
+
+
+@cocotb.test()
+async def test_first_active_fof_fault_at_restart(dut: Any) -> None:
+    """At nonzero vstart even the first active fault trims without issuing a beat."""
+    for base, pages in (
+        (0x18002, None),
+        (0x400002, {0x400: {"ppn": 0x18}}),
+        (0x400000, {0x400: {"ppn": 0x40}}),
+        (0x400FFA, {0x400: {"ppn": 0x83000}, 0x401: {"ppn": 0x40}}),
+        (DDR_LIMIT - 6, None),
+        ((1 << 38) - 6, {(1 << 26) - 1: {"ppn": 0x83000}}),
+    ):
+        result = await _uncached_case(
+            dut,
+            insn=VLE32FF,
+            base=base,
+            vl=3,
+            vstart=1,
+            eew_log2=2,
+            store=0,
+            translate=int(pages is not None),
+            page_map=pages,
+        )
+        assert result["exc"] is None and result["vl_trim"] == 1, (hex(base), result)
+        assert result["freed"] and result["vrf_writes"] == []
+        assert result["cached_descs"] == [] and result["unc_beats"] == []
 
 
 def _tagged(address: int, pm_mode: int) -> int:

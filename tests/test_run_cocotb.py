@@ -6352,7 +6352,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_head_mmu",
         hdl_toplevel_module="vec_head_mmu",
         description=(
-            "Head vector translation, walk-fault cause and latency, commit shield, "
+            "Head vector translation, split-page retries, invalidation during leaf "
+            "checks, walk-fault cause and latency, "
+            "mixed cached and uncached fields, restart trims, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
             "index register reuse across mask gaps, index reload with retained translations, "
             "indexed faults without the cached tier, mid-run interrupts, segment device prechecks "
@@ -6369,7 +6371,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_head_mmu",
         hdl_toplevel_module="vec_head_mmu",
         description=(
-            "Head vector translation, walk-fault cause and latency, commit shield, "
+            "Head vector translation, split-page retries, invalidation during leaf "
+            "checks, walk-fault cause and latency, "
+            "mixed cached and uncached fields, restart trims, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
             "index register reuse across mask gaps, index reload with retained translations, "
             "indexed faults without the cached tier, mid-run interrupts, segment device prechecks "
@@ -6386,7 +6390,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_head_mmu",
         hdl_toplevel_module="vec_head_mmu",
         description=(
-            "Head vector translation, walk-fault cause and latency, commit shield, "
+            "Head vector translation, split-page retries, invalidation during leaf "
+            "checks, walk-fault cause and latency, "
+            "mixed cached and uncached fields, restart trims, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
             "index register reuse across mask gaps, index reload with retained translations, "
             "indexed faults without the cached tier, mid-run interrupts, segment device prechecks "
