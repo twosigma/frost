@@ -6706,3 +6706,66 @@ def test_frost_stress_survives_rename_after_starting(tmp_path: Path) -> None:
             proc.kill()
             proc.wait(timeout=5)
     assert not shm_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("child_exit", "expect_pass"),
+    [(7, True), (0, False), (127, False)],
+)
+def test_frost_stress_counters_require_expected_child_exit_status(
+    tmp_path: Path, child_exit: int, expect_pass: bool
+) -> None:
+    """--counters must fail unless the exec child exits normally with status 7."""
+    shm_path = tmp_path / f"stress_counters_{child_exit}.shm"
+
+    def stub_perf_and_child_exit(src: str) -> str:
+        src = re.sub(
+            r"static int perf_open_child\(uint32_t config, pid_t pid\)\s*\{[^}]*\}",
+            (
+                "static int perf_open_child(uint32_t config, pid_t pid)\n"
+                "{\n"
+                "    (void) config;\n"
+                "    (void) pid;\n"
+                '    return open("/dev/null", O_RDONLY);\n'
+                "}"
+            ),
+            src,
+            count=1,
+        )
+        src = re.sub(
+            r"static int perf_read\(int fd, uint64_t \*value\)\s*\{[^}]*\}",
+            (
+                "static int perf_read(int fd, uint64_t *value)\n"
+                "{\n"
+                "    (void) fd;\n"
+                "    *value = 50000;\n"
+                "    return 0;\n"
+                "}"
+            ),
+            src,
+            count=1,
+        )
+        if child_exit != 7:
+            target = "        execvp(g_self, argv);"
+            assert target in src
+            src = src.replace(target, f"        _exit({child_exit});\n" + target, 1)
+        return src
+
+    binary = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=shm_path,
+        mutate=stub_perf_and_child_exit,
+        name=f"stress_counters_{child_exit}",
+    )
+    result = subprocess.run(
+        [str(binary), "--counters"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if expect_pass:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "verdict=PASS" in result.stdout
+    else:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "verdict=FAIL" in result.stdout

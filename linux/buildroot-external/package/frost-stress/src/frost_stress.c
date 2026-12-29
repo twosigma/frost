@@ -553,7 +553,8 @@ static int child_counter_deltas(uint64_t *cycles, uint64_t *instret, uint64_t *t
         __asm__ volatile("andi zero, %0, 127" : : "r"(status));
 #endif
     }
-    if (reaped && WIFEXITED(status) && released && fd_cycles >= 0 && fd_instr >= 0) {
+    if (reaped && WIFEXITED(status) && WEXITSTATUS(status) == 7 && released && fd_cycles >= 0 &&
+        fd_instr >= 0) {
         uint64_t c = 0, i = 0;
         uint64_t t1 = read_time64();
         /* Disable first: the counts of an exited child are already folded in,
