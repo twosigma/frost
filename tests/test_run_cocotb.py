@@ -5380,7 +5380,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "store_queue_axi": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue_axi",
         hdl_toplevel_module="store_queue",
-        description="Head-only uncached stores, precise payloads, shield arming, AXI faults, SC and ordering",
+        description=(
+            "Head-only uncached stores, precise payloads, shield arming, AXI faults "
+            "across cbo.zero beats, SC and ordering"
+        ),
         verilator_extra_args=("-GPRECISE_UNCACHED=1",),
     ),
     "int_alu_shim": CocotbRunConfig(

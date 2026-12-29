@@ -2262,6 +2262,12 @@ independently of `i_act`. The caller selects which bits to keep. The
 random instruction test starts with XNOR of two zero words and no active
 bits and requires all ones. The prefix operations clear inactive bits.
 
+With precise uncached stores enabled, `store_queue_axi` checks all
+eight writes of an uncached `cbo.zero`. It injects an error at each
+position and errors on two writes in one block. The queue must report
+one result after the last reply, preserve it until accepted and start
+the next block with the error cleared.
+
 The standalone `load_queue`, `reservation_station` and `store_queue` suites
 include `test_capacity_rejection_and_recovery`. It offers a pair with one
 vacancy, then each slot alone and both together at full capacity. These
