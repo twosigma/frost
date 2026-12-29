@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -226,8 +227,21 @@ def test_default_profiles_pass_validation() -> None:
                     sail_config="verif/testrig/sail_custom.json",
                 ),
             ),
-            "custom sail_config",
+            "missing sail_config",
             id="custom-sail-config-enabled",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="a",
+                    display_name="A",
+                    tier=0,
+                    enabled=True,
+                    sail_config="verif/testrig/sail_frost_vlen256.json",
+                ),
+            ),
+            "must use default sail_config",
+            id="tier0-non-default-sail-config",
         ),
         pytest.param(
             (
@@ -509,6 +523,7 @@ def test_stage1_and_stage3_synthetic_profiles_validate() -> None:
             tier=1,
             enabled=True,
             verilator_extra_args=("-GRVY=0",),
+            sail_config="verif/testrig/sail_frost_vlen256.json",
             supports_vector=True,
             identity_check=True,
         ),
@@ -526,6 +541,21 @@ def test_stage1_and_stage3_synthetic_profiles_validate() -> None:
     assert ci_config.default_profile(stage3).name == "rvy-hybrid"
     sec3 = ci_config.secondary_profile(stage3)
     assert sec3 is not None and sec3.name == "non-rvy"
+
+    bad_stage3 = (
+        ci_config.ConfigProfile(
+            name="rvy-hybrid",
+            display_name="RVY hybrid",
+            tier=0,
+            enabled=True,
+            sail_config="verif/testrig/sail_frost_vlen256.json",
+            supports_vector=True,
+        ),
+        stage3[1],
+        stage3[2],
+    )
+    with pytest.raises(ValueError, match="must use default sail_config"):
+        ci_config.validate_profiles(bad_stage3)
 
 
 def test_identity_normalization_ignores_verilator_locations_preserves_user_strings() -> (
@@ -2218,31 +2248,30 @@ def test_tier1_identity_cli_compute_end_to_end_both_native_modes(
         matrix_file.write_text(
             json.dumps(sec["tier1_verilator_matrix"]), encoding="utf-8"
         )
-        rc = identity.main(
-            [
-                "compute",
-                "--profile",
-                "rvy-hybrid",
-                "--tools-id",
-                "image-" + "a" * 64,
-                "--model-configs-file",
-                str(models_file),
-                "--verilator-matrix-file",
-                str(matrix_file),
-                "--main-lifetime",
-                "1000",
-                "--main-block",
-                "100",
-                "--verilator-version",
-                "5.054",
-                "--workers",
-                "2",
-                "--image-root",
-                "/workspace",
-                "--output-file",
-                str(out_file),
-            ]
-        )
+        command = [
+            "compute",
+            "--profile",
+            "rvy-hybrid",
+            "--tools-id",
+            "image-" + "a" * 64,
+            "--model-configs-file",
+            str(models_file),
+            "--verilator-matrix-file",
+            str(matrix_file),
+            "--main-lifetime",
+            "1000",
+            "--main-block",
+            "100",
+            "--verilator-version",
+            "5.054",
+            "--workers",
+            "2",
+            "--image-root",
+            "/workspace",
+            "--output-file",
+            str(out_file),
+        ]
+        rc = identity.main(command)
         assert rc == 0
         parsed_out = dict(
             line.split("=", 1)
@@ -2258,4 +2287,127 @@ def test_tier1_identity_cli_compute_end_to_end_both_native_modes(
             assert len(seen_cocotb) == 26
             assert len(seen_native) == 0
 
+            # Keep every other input fixed. Only --root's Sail base changes.
+            monkeypatch.setattr(
+                identity, "tier1_non_rtl_inputs_digest", lambda *args, **kwargs: "same"
+            )
+            sail = tmp_path / profiles[1].sail_config
+            sail.parent.mkdir(parents=True)
+            keys = []
+            for value in (1, 2, 1):
+                sail.write_text(json.dumps({"probe": value}))
+                out_file.unlink()
+                assert identity.main([*command, "--root", str(tmp_path)]) == 0
+                values = dict(
+                    line.split("=", 1) for line in out_file.read_text().splitlines()
+                )
+                keys.append(values["identity_key"])
+            assert keys[0] == keys[2] != keys[1]
+            sail.unlink()
+            with pytest.raises(ValueError, match="sail_config"):
+                identity.main([*command, "--root", str(tmp_path)])
+
     assert outputs["1"]["identity_key"] != outputs["0"]["identity_key"]
+
+
+def test_profile_sail_file_reaches_runner_and_identity(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Follow the selected file through matrix selection, TestRIG and reuse."""
+    import ci_testrig
+    import test_testrig
+
+    directory = tmp_path / "verif" / "testrig"
+    directory.mkdir(parents=True)
+    config = test_testrig.load_sail_json(test_testrig.SAIL_CONFIG)
+    (directory / "sail_frost.json").write_text(json.dumps(config))
+    original = test_testrig.SAIL_CONFIG
+    overlay = original.with_name("sail_frost_wfi.json")
+    (directory / overlay.name).write_bytes(overlay.read_bytes())
+    path = directory / "custom.json"
+    config["probe"] = 37
+    path.write_text(json.dumps(config))
+    monkeypatch.setattr(ci_config, "__file__", str(tmp_path / "tests" / "ci_config.py"))
+    base, hybrid, purecap = ci_config.PROFILES
+    hybrid = replace(
+        hybrid,
+        enabled=True,
+        verilator_extra_args=("-GRVY=1",),
+        sail_config="verif/testrig/custom.json",
+    )
+    purecap = replace(
+        purecap,
+        enabled=True,
+        verilator_extra_args=("-GRVY=2",),
+        sail_config=hybrid.sail_config,
+    )
+    profiles = (base, hybrid, purecap)
+    push = ci_sim_plan.plan_secondary(profiles)
+    weekly = ci_sim_plan.plan_tier3(profiles)
+    resolve = ci_config.resolve_profile
+    monkeypatch.setattr(
+        ci_config, "resolve_profile", lambda: resolve(profiles=profiles)
+    )
+
+    def probe() -> int:
+        output = test_testrig.write_sail_config(31, tmp_path, wfi_mode=True)
+        actual = test_testrig.load_sail_json(output)
+        assert actual["probe"] == 37
+        assert any(
+            region["size"]["value"] == "0x80000000"
+            for region in actual["memory"]["regions"]
+        )
+        return 17
+
+    monkeypatch.setattr(test_testrig, "main", probe)
+    monkeypatch.delenv("FROST_CI_PROFILE", raising=False)
+    with pytest.raises(ValueError, match="requires FROST_CI_PROFILE"):
+        ci_testrig.main()
+    for matrix in (
+        push["tier1_testrig_matrix"],
+        weekly["tier3_testrig_matrix"],
+        weekly["tier2_weekly_matrix"],
+    ):
+        for row in matrix["include"]:
+            monkeypatch.setenv("FROST_CI_PROFILE", row["config_profile"])
+            monkeypatch.setenv("FROST_SAIL_CONFIG", row["sail_config"])
+            assert ci_testrig.main() == 17
+            assert test_testrig.SAIL_CONFIG == original
+    monkeypatch.setenv("FROST_SAIL_CONFIG", ci_config.DEFAULT_SAIL_CONFIG)
+    with pytest.raises(ValueError, match="disagrees"):
+        ci_testrig.main()
+
+    def key() -> str:
+        return identity.compute_identity_key(
+            hybrid,
+            tools_id="tools",
+            models_cpp_digests={"model": "cpp"},
+            non_rtl_digest="inputs",
+            main_lifetime="20",
+            main_block="2",
+        )
+
+    before = key()
+    config["probe"] = 42
+    path.write_text(json.dumps(config))
+    assert key() != before
+    assert ci_config.effective_build_signature(
+        hybrid
+    ) == ci_config.effective_build_signature(
+        replace(hybrid, sail_config=ci_config.DEFAULT_SAIL_CONFIG)
+    )
+    for invalid in (
+        "../custom.json",
+        "verif/testrig/../testrig/custom.json",
+        str(path),
+    ):
+        with pytest.raises(ValueError, match="sail_config"):
+            ci_config.validate_profiles((base, replace(hybrid, sail_config=invalid)))
+    with pytest.raises(ValueError, match="ordinary programs"):
+        ci_config.validate_profiles(
+            (base, replace(hybrid, software_abi="rv64y_purecap"))
+        )
+    with pytest.raises(ValueError, match="reserved"):
+        ci_config.validate_profile_env_mapping(
+            {"FROST_SAIL_CONFIG": hybrid.sail_config}
+        )

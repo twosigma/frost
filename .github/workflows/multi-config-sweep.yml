@@ -695,6 +695,7 @@ jobs:
       FROST_CI_PROFILE: ${{ matrix.config_profile }}
       FROST_VERILATOR_EXTRA_ARGS: ${{ matrix.verilator_extra_args }}
       FROST_SAIL_RISCV_SIM: ${{ matrix.sail_sim || 'sail_riscv_sim' }}
+      FROST_SAIL_CONFIG: ${{ matrix.sail_config }}
       FROST_STARTUP_SWEEP: "1"
       FROST_STARTUP_SEED_BASE: ${{ github.run_id }}-${{ github.job }}-${{ matrix.config_profile }}-${{ matrix.shard }}
       FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ matrix.config_profile }}-${{ matrix.shard }}
@@ -738,25 +739,25 @@ jobs:
         run: |
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/ci_parallel.py commands --workers 3 -- \
-            "python3 tests/test_testrig.py --trace-dir verif/testrig/traces --continue-on-fail --log-dir tests/testrig_logs/traces --save-dir tests/testrig_failures/traces" \
-            "python3 tests/test_testrig.py --misaligned --continue-on-fail --log-dir tests/testrig_logs/misaligned --save-dir tests/testrig_failures/misaligned" \
-            "python3 tests/test_testrig.py --page-transitions --log-dir tests/testrig_logs/page-transitions --save-dir tests/testrig_failures/page-transitions" \
-            "python3 tests/test_testrig.py --page-transition-controls --log-dir tests/testrig_logs/page-transition-controls --save-dir tests/testrig_failures/page-transition-controls" \
-            "python3 tests/test_testrig.py --crypto 50 --continue-on-fail --log-dir tests/testrig_logs/crypto --save-dir tests/testrig_failures/crypto" \
-            "python3 tests/test_testrig.py --svinval 50 --continue-on-fail --log-dir tests/testrig_logs/svinval --save-dir tests/testrig_failures/svinval" \
-            "python3 tests/test_testrig.py --sscofpmf --log-dir tests/testrig_logs/sscofpmf --save-dir tests/testrig_failures/sscofpmf"
+            "python3 tests/ci_testrig.py --trace-dir verif/testrig/traces --continue-on-fail --log-dir tests/testrig_logs/traces --save-dir tests/testrig_failures/traces" \
+            "python3 tests/ci_testrig.py --misaligned --continue-on-fail --log-dir tests/testrig_logs/misaligned --save-dir tests/testrig_failures/misaligned" \
+            "python3 tests/ci_testrig.py --page-transitions --log-dir tests/testrig_logs/page-transitions --save-dir tests/testrig_failures/page-transitions" \
+            "python3 tests/ci_testrig.py --page-transition-controls --log-dir tests/testrig_logs/page-transition-controls --save-dir tests/testrig_failures/page-transition-controls" \
+            "python3 tests/ci_testrig.py --crypto 50 --continue-on-fail --log-dir tests/testrig_logs/crypto --save-dir tests/testrig_failures/crypto" \
+            "python3 tests/ci_testrig.py --svinval 50 --continue-on-fail --log-dir tests/testrig_logs/svinval --save-dir tests/testrig_failures/svinval" \
+            "python3 tests/ci_testrig.py --sscofpmf --log-dir tests/testrig_logs/sscofpmf --save-dir tests/testrig_failures/sscofpmf"
 
       - name: Compare FROST with Sail on random instruction suites
         if: ${{ !cancelled() }}
         run: |
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/ci_parallel.py commands --workers 3 -- \
-            "python3 tests/test_testrig.py --tests 100 --continue-on-fail --log-dir tests/testrig_logs/tests --save-dir tests/testrig_failures/tests" \
-            "python3 tests/test_testrig.py --atomics 200 --continue-on-fail --log-dir tests/testrig_logs/atomics --save-dir tests/testrig_failures/atomics" \
-            "python3 tests/test_testrig.py --mmu 40 --continue-on-fail --log-dir tests/testrig_logs/mmu --save-dir tests/testrig_failures/mmu" \
-            "python3 tests/test_testrig.py --cmo 80 --continue-on-fail --log-dir tests/testrig_logs/cmo --save-dir tests/testrig_failures/cmo" \
-            "python3 tests/test_testrig.py --fp-ext 60 --test-length 250 --continue-on-fail --log-dir tests/testrig_logs/fp-ext --save-dir tests/testrig_failures/fp-ext" \
-            "python3 tests/test_testrig.py --zcb 50 --test-length 200 --continue-on-fail --log-dir tests/testrig_logs/zcb --save-dir tests/testrig_failures/zcb"
+            "python3 tests/ci_testrig.py --tests 100 --continue-on-fail --log-dir tests/testrig_logs/tests --save-dir tests/testrig_failures/tests" \
+            "python3 tests/ci_testrig.py --atomics 200 --continue-on-fail --log-dir tests/testrig_logs/atomics --save-dir tests/testrig_failures/atomics" \
+            "python3 tests/ci_testrig.py --mmu 40 --continue-on-fail --log-dir tests/testrig_logs/mmu --save-dir tests/testrig_failures/mmu" \
+            "python3 tests/ci_testrig.py --cmo 80 --continue-on-fail --log-dir tests/testrig_logs/cmo --save-dir tests/testrig_failures/cmo" \
+            "python3 tests/ci_testrig.py --fp-ext 60 --test-length 250 --continue-on-fail --log-dir tests/testrig_logs/fp-ext --save-dir tests/testrig_failures/fp-ext" \
+            "python3 tests/ci_testrig.py --zcb 50 --test-length 200 --continue-on-fail --log-dir tests/testrig_logs/zcb --save-dir tests/testrig_failures/zcb"
 
       - name: Compare FROST with Sail on directed WFI traces
         if: ${{ !cancelled() && matrix.shard == 1 }}
@@ -765,7 +766,7 @@ jobs:
         run: |
           ./scripts/frost.py --image frost-dev:latest run make -C tests clean
           ./scripts/frost.py --image frost-dev:latest run \
-            python3 tests/test_testrig.py --wfi --log-dir tests/testrig_logs/wfi-run
+            python3 tests/ci_testrig.py --wfi --log-dir tests/testrig_logs/wfi-run
 
       - name: Verify scalar TestRIG logs
         run: |
@@ -819,6 +820,7 @@ jobs:
       FROST_CI_PROFILE: ${{ matrix.config_profile }}
       FROST_VERILATOR_EXTRA_ARGS: ${{ matrix.verilator_extra_args }}
       FROST_SAIL_RISCV_SIM: ${{ matrix.sail_sim || 'sail_riscv_sim' }}
+      FROST_SAIL_CONFIG: ${{ matrix.sail_config }}
       FROST_VERILATOR_THREADS: "1"
     steps:
       - name: Checkout repository
@@ -866,7 +868,7 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run \
             make -C tests clean sim_build/Vtop TOPLEVEL="$TOPLEVEL"
           ./scripts/frost.py --image frost-dev:latest run \
-            python3 tests/test_testrig.py --tests 100 --continue-on-fail \
+            python3 tests/ci_testrig.py --tests 100 --continue-on-fail \
               --log-dir tests/testrig_logs/purecap \
               --save-dir tests/testrig_failures/purecap
 

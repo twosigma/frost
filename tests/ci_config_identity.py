@@ -88,6 +88,7 @@ CORE_NON_RTL_FILES: tuple[str, ...] = (
     "tests/ci_verilator.py",
     "tests/ci_config.py",
     "tests/ci_config_identity.py",
+    "tests/ci_testrig.py",
     "tests/random_start_sweep.py",
     "tests/cocotb_report.py",
     "tests/coverage_report.py",
@@ -1012,6 +1013,7 @@ def compute_identity_key(
     main_block: str,
     env: Mapping[str, str] | None = None,
     native_models: Mapping[str, Mapping[str, Any]] | None = None,
+    root: Path | None = None,
 ) -> str:
     """Compute the full Tier-1 identity key binding cocotb, native, and non-RTL inputs."""
     if not tools_id.strip():
@@ -1054,6 +1056,12 @@ def compute_identity_key(
     payload = {
         "schema": SCHEMA,
         "profile": profile.name,
+        "software_abi": profile.software_abi,
+        "supports_vector": profile.supports_vector,
+        "sail_config": profile.sail_config,
+        "sail_sha256": hashlib.sha256(
+            ci_config.sail_config_path(profile, root=root).read_bytes()
+        ).hexdigest(),
         "verilator_extra_args": list(profile.verilator_extra_args),
         "profile_env": dict(sorted(profile.env)),
         "tools_id": tools_id,
@@ -1838,6 +1846,7 @@ def _cmd_compute(args: argparse.Namespace) -> int:
         main_lifetime=args.main_lifetime,
         main_block=args.main_block,
         env=env,
+        root=root,
     )
     prefix = cache_key_prefix(profile.name, identity_key)
     _write_step_output("identity_key", identity_key, args.output_file)

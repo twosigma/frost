@@ -1423,6 +1423,7 @@ def test_secondary_tier_and_sweep_workflow_routes() -> None:
     }
     assert t1_testrig["permissions"] == {"contents": "read", "actions": "read"}
     assert t1_testrig["env"]["FROST_CI_PROFILE"] == "${{ matrix.config_profile }}"
+    assert t1_testrig["env"]["FROST_SAIL_CONFIG"] == "${{ matrix.sail_config }}"
     assert t1_testrig["env"]["FROST_SAIL_RISCV_SIM"] == (
         "${{ matrix.sail_sim || 'sail_riscv_sim' }}"
     )
@@ -1500,6 +1501,18 @@ def test_secondary_tier_and_sweep_workflow_routes() -> None:
         "test-purecap-weekly",
         "coverage-report-tier3",
     }
+    for profiled in (
+        t1_testrig,
+        sweep_jobs["test-testrig-tier3"],
+        sweep_jobs["test-purecap-weekly"],
+    ):
+        commands = "\n".join(step.get("run", "") for step in profiled["steps"])
+        assert "python3 tests/ci_testrig.py " in commands
+        assert "python3 tests/test_testrig.py " not in commands
+    for name in ("test-testrig-tier3", "test-purecap-weekly"):
+        assert (
+            sweep_jobs[name]["env"]["FROST_SAIL_CONFIG"] == "${{ matrix.sail_config }}"
+        )
     sweep_plan = next(
         s for s in sweep_jobs["build-docker"]["steps"] if s.get("id") == "models"
     )
