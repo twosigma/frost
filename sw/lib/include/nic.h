@@ -22,13 +22,14 @@
  * a 4 KiB window of 32-bit registers at NIC_BASE (64-bit counters from
  * NIC_COUNTERS and NIC_COUNTERS_EXT, read with one 64-bit load), an RX and a TX descriptor ring
  * in cached DDR, and one APLIC interrupt. Descriptors are 16 bytes, two per
- * 32-byte line; software fills words 0 and 1, zeroes word 2, orders those
- * stores before the doorbell with "fence w, o" (memory writes before the
- * I/O write), then writes TAIL; hardware writes word 2 (DONE and the outcome)
- * when it is done with the descriptor, and a reader that has seen DONE orders
- * its data reads behind it with "fence r, r". See "Registers" and "Reset and
- * clock domains" in hw/rtl/peripherals/nic/README.md for the enable, quiesce,
- * and RESET rules.
+ * 32-byte line. For data descriptors, the buffer address and length/flags
+ * use words 0 and 1 in legacy mode, or words 0 through 2 in wide mode.
+ * The status word is word 2 in legacy mode and word 3 in wide mode.
+ * Software fills the descriptor, zeroes status, orders the stores with
+ * "fence w, o", and writes TAIL. Hardware writes DONE and the outcome to
+ * status. After observing DONE, order data reads with "fence r, r".
+ * See "Registers" and "Reset and clock domains" in
+ * hw/rtl/peripherals/nic/README.md for enable, quiesce, and RESET rules.
  */
 #ifndef NIC_H
 #define NIC_H
@@ -214,7 +215,7 @@
 /** One ring descriptor: 16 bytes, two per line; the ring base is 32-byte aligned. */
 struct nic_desc {
     uint32_t addr;   /* buffer address, any byte alignment */
-    uint32_t len;    /* RX: buffer length; TX: frame length | FIRST | LAST */
+    uint32_t len;    /* RX: buffer length. TX: segment length and flags. */
     uint32_t status; /* written by hardware; software zeroes it when posting */
     uint32_t reserved;
 };

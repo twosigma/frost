@@ -5,8 +5,8 @@ Software sees a 4 KiB register window at `0x4003_0000` and one interrupt
 (APLIC source 4). Frames move through RX and TX descriptor rings in cached
 DDR, which the NIC reads and writes through its AXI4 master and the
 cache hierarchy's coherent DMA port, so the driver needs no cache
-maintenance. Packet FIFOs cross between
-the CPU clock and the MAC's two transceiver user clocks (TX and RX). This file
+maintenance. Packet FIFOs cross between the SoC clock (`i_clk`) and the
+MAC's TX and RX user clocks. This file
 is the hardware reference the Linux
 driver ([`frost_net10g`](../../../../linux/frost-net10g/README.md)) follows.
 
@@ -45,10 +45,10 @@ The crossing primitives live in `hw/rtl/lib/cdc` (`cdc_sync`,
 ## Integration
 
 `soc_top.sv` instantiates `nic_engine` beside `nic_mac_10g` for the 10GBASE-R
-port (or omits `nic_mac_10g` and exports `nic_engine`'s core-clock AXI4-Stream
+port (or omits `nic_mac_10g` and exports `nic_engine`'s SoC-clock AXI4-Stream
 and sideband ports up to `frost.sv` when `EXTERNAL_MAC != 0`), and when
 `ENABLE_1G_ETH != 0` instantiates a second `nic_engine` beside
-`nic_mac_1g` for the 1 Gb/s GMII port. Each pair connects in the core clock
+`nic_mac_1g` for the 1 Gb/s GMII port. Each pair connects in the SoC clock
 domain (`i_clk`) over 64-bit AXI4-Stream TX/RX ports plus reset, flow-control,
 link-status, and counter-total sideband signals. A different MAC block that
 implements this boundary attaches to `nic_engine` without changing the engine.
@@ -310,7 +310,7 @@ Descriptors are 16 bytes, two per 32-byte line:
 | Word | Contents |
 | --- | --- |
 | 0 | Buffer address, any byte alignment |
-| 1 | Length in `[15:0]`: the buffer length for RX, the frame length for TX. TX also sets FIRST (bit 16) and LAST (bit 17) |
+| 1 | Length in `[15:0]`: the buffer length for RX, the segment length for TX. TX also sets FIRST (bit 16) and LAST (bit 17) |
 | 2 | Status, written by hardware: `[15:0]` received length (RX), 16 DONE, 17 TRUNC, 18 ERR, 19 ABORT |
 | 3 | Reserved (ignored even if nonzero in legacy mode) |
 
