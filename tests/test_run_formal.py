@@ -4028,7 +4028,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_fp_contexts.sby",
         "Two FP owners interlock unsupported dependencies, admit qualified rounded forwarding, "
-        "and account for every reserved write through simultaneous events and reset",
+        "and count pending writes given room for each reservation",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
