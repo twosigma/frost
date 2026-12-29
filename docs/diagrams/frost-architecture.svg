@@ -67,8 +67,8 @@
     cache, L0 data reads and write-through stores) and SoC MMIO. SoC devices
     include UART, FIFO0/1, CLINT, a five-source APLIC with direct and MSI
     delivery to the CPU's M/S IMSIC files, the memory error unit, SYSRESET, and
-    the NIC and DMA engine's 64-bit AXI4-Lite registers. JTAG connects through
-    the DTM to the debug module for halt, resume and single-step. Capacities
+    the NIC and DMA engine registers on 64-bit AXI4-Lite ports. JTAG connects
+    through the DTM to the debug module for halt, resume and single-step. Capacities
     show the X3 configuration. Only selected connections are drawn; memory
     arrows follow requests, with responses omitted.
   </desc>
