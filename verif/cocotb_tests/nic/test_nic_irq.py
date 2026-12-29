@@ -285,10 +285,22 @@ async def test_count_saturates(dut: Any) -> None:
     await _setup(dut)
     await _write(dut, RX_ITR, (255 << 16) | 1000)
     await _write(dut, TICK, 1)
-    for _ in range(300):
+    for _ in range(254):
         await _pulse(dut, dut.i_rx_done)
-    await _cycles(dut, 3)
-    assert _status(dut) & BIT_RX
+    await _cycles(dut, 1)
+    assert not (_status(dut) & BIT_RX), "raised before 255 completions"
+    await _pulse(dut, dut.i_rx_done)
+    # The active interval must still use its original moderation settings.
+    await _write(dut, RX_ITR, 0)
+    assert _status(dut) & BIT_RX, "255 completions must raise"
+    # With a wrapping counter these completions zero the count and then
+    # start an unintended immediate interval. Its raise defeats this W1C.
+    await _pulse(dut, dut.i_rx_done)
+    await _pulse(dut, dut.i_rx_done)
+    await _write(dut, STATUS, BIT_RX)
+    assert not (_status(dut) & BIT_RX), "completion wrap rearmed before W1C"
+    await _cycles(dut, 2)
+    assert not (_status(dut) & BIT_RX), "old interval raised after W1C"
 
 
 @cocotb.test()
@@ -309,10 +321,14 @@ async def test_long_masking_keeps_state(dut: Any) -> None:
     """Counting and latching go on while masked; the line asserts on unmask."""
     await _setup(dut)
     await _write(dut, MASK, 0)
-    await _write(dut, TX_ITR, (2 << 16) | 0)
+    await _write(dut, TICK, 1)
+    await _write(dut, TX_ITR, (2 << 16) | 1000)
     await _pulse(dut, dut.i_tx_done)
     await _cycles(dut, 300)
-    assert _status(dut) & BIT_TX
+    assert not (_status(dut) & BIT_TX)
+    await _pulse(dut, dut.i_tx_done)
+    await _cycles(dut, 2)
+    assert _status(dut) & BIT_TX, "the two masked completions must raise"
     assert int(dut.o_irq.value) == 0
     await _write(dut, MASK_SET, BIT_TX)
     await _cycles(dut, 2)
