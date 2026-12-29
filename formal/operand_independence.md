@@ -408,7 +408,8 @@ these witnesses.
 the connections around the paired units. Slang and Yosys elaborate the
 production scheduling paths at VLEN 128, 256 and 512. The standalone
 scalar register files are common to all widths. These checks map RAMs
-to registers. Each observed control bit has a cone of possible
+to registers except in the dedicated vector register-file check, which
+keeps the memory ports visible. Each observed control bit has a cone of possible
 drivers. The check walks back through every data choice and select,
 including register inputs, enables and resets, until it reaches a fixed
 point. It preserves bit positions through storage and multiplexers. For
@@ -472,6 +473,14 @@ the handshakes.
   and write owners, port 4, register selectors, write strobes and
   vector-to-scalar result control. These checks include arbitration with
   busy peers whose control signals are equal across copies.
+* A standalone check of `vec_vrf` follows all five readers and both
+  writers at each width. Write data and every storage read may differ.
+  Given equal addresses, write strobes and byte enables, the check
+  traces all physical memory control pins, including each storage
+  copy's per-byte write enables. It checks the same-address reader
+  selection and the complete last-writer table per byte, including
+  each table's write data and the registered writer selection at
+  each read port.
 
 ### Limits
 
@@ -514,6 +523,9 @@ In dispatch and the scalar register files, gate dispatch valid with a raw
 integer operand or a bank write or bypass hit with the incoming word.
 In the core, gate vector allocation with a commit value bit, or invert
 one bit on the scalar path into the vector unit.
+In the vector register file, gate one byte write or last-writer update
+with a bit of write data, or let the choice between equal-address readers
+depend on one of the stored bits.
 For the paired checks, gating a lane's valid strobe with an operand bit
 in both copies must break the equality. A bounded failure from reset
 demonstrates reachability. An induction failure alone may start in an
