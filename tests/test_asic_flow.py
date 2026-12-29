@@ -562,6 +562,37 @@ def test_memory_report_describes_the_host_and_the_flow_container(
     assert orfs.MemoryReport(None, tmp_path / "missing")() is None
 
 
+def test_memory_report_keeps_the_peak_and_kill_count_between_samples(
+    tmp_path: Path,
+) -> None:
+    """Low current usage can follow a short peak or the death of a worker."""
+    proc, cgroups = tmp_path / "proc", tmp_path / "cgroup"
+    _write_memory_files(proc, None, "unused")
+    cidfile = tmp_path / "container"
+    cidfile.write_text("c0ffee")
+    group = cgroups / "docker" / "c0ffee"
+    group.mkdir(parents=True)
+    (group / "memory.current").write_text(f"{2 * orfs.GIB}\n")
+    (group / "memory.max").write_text(f"{12 * orfs.GIB}\n")
+    peak = group / "memory.peak"
+    peak.write_text(f"{int(11.5 * orfs.GIB)}\n")
+    events = group / "memory.events"
+    events.write_text("low 0\nhigh 0\nmax 7\noom 0\noom_kill 1\noom_group_kill 0\n")
+    report = orfs.MemoryReport(cidfile, proc, cgroups)
+    line = report()
+    assert line is not None
+    assert line.endswith(
+        "flow container 2.0 of 12.0 GiB, peak 11.5 GiB, "
+        "memory.events max=7 oom=0 oom_kill=1"
+    )
+
+    peak.write_text("unavailable\n")
+    events.write_text("max invalid\noom_kill 2\n")
+    assert (report() or "").endswith("2.0 of 12.0 GiB, memory.events oom_kill=2")
+    events.unlink()
+    assert (report() or "").endswith("flow container 2.0 of 12.0 GiB")
+
+
 def test_run_logged_kills_a_command_that_ignores_the_stop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
