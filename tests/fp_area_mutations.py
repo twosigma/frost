@@ -27,6 +27,7 @@ from pathlib import Path
 import re
 import subprocess
 
+import formal_process
 import sby_config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -928,7 +929,7 @@ def run(mutation: Mutation, folder: Path) -> None:
         dest = folder / label
         log = folder / (label + ".log")
         with log.open("w") as output:
-            result = subprocess.run(
+            result = formal_process.run(
                 ["sby", "-f", "-d", str(dest), proof.name, mutation.task],
                 cwd=proof.parent,
                 stdout=output,

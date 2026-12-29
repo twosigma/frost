@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -333,7 +334,7 @@ def test_predictor_rejects_difference(tmp_path: Path, case: str) -> None:
     run = tmp_path / "counterexample"
     logfile = tmp_path / "sby.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", "-d", str(run), proof.name, mutation.task],
             cwd=proof.parent,
             stdout=log,

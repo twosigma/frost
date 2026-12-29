@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,7 +76,7 @@ def test_l1d_progress_rejects_planted_bug(tmp_path: Path, case: str) -> None:
     (tmp_path / L1D).write_text(source.replace(original, replacement))
     logfile = tmp_path / "sby.log"
     with logfile.open("w") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, "progress_bmc"],
             cwd=proof.parent,
             stdout=log,

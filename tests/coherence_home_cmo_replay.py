@@ -22,6 +22,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import formal_process
+
 DRIVER = "verilog_defines -D COHERENCE_HOME_CMO_WITNESS"
 SLANG_DRIVER = "-DCOHERENCE_HOME_CMO_WITNESS"
 SLANG_FAST_COVER = "-DCOHERENCE_HOME_CMO_FAST_COVER"
@@ -133,7 +135,7 @@ def run_cover(sby: Path, task: str, timeout: int, work: Path) -> None:
     """Search the registered cover, then replay its inputs within the same budget."""
     deadline = time.monotonic() + timeout
     driven = work / "driven"
-    subprocess.run(
+    formal_process.run(
         ["sby", "-f", "-d", str(driven), str(sby), task],
         cwd=sby.parent,
         check=True,

@@ -1895,7 +1895,7 @@ def stage_proof(path: Path, root: Path, fixture: Path) -> Path:
     root = Path(os.path.abspath(root))
     sources = proof_inputs(path)
     if replay := cmo_replay_helper(path):
-        sources.append(replay)
+        sources.extend((replay, replay.with_name("formal_process.py")))
     if projection := store_completion_cone_helper(path):
         sources.append(projection)
     sources.extend(zvkt_vtox_projection_inputs(path))

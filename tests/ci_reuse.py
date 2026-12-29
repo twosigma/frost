@@ -94,12 +94,13 @@ SYNTHESIS_BY_VALUE = frozenset(
 
 # The wrapper that CI runs every check through.
 WRAPPERS = ("scripts/frost.py",)
-# Parser, configuration dump and elaborated-model checks used by formal runs.
+# Process runner, parser, configuration dump and elaborated-model checks.
 FORMAL_HELPERS = (
     "tests/sby_config.py",
     "tests/sby_dump.sby",
     "tests/formal_model.cc",
     "tests/formal_predicates.py",
+    "tests/formal_process.py",
 )
 # Target-specific validators called by the formal runner before accepting a pass.
 FORMAL_MODEL_CHECKS = {

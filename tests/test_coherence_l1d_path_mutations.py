@@ -29,6 +29,7 @@ from pathlib import Path
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
 
 MUTATION_TIMEOUT_S = 900
@@ -176,7 +177,7 @@ def test_l1d_path_request_rejects_planted_bug(tmp_path: Path, case: str) -> None
 
     logfile = tmp_path / "sby.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, mutation.task],
             cwd=proof.parent,
             stdout=log,

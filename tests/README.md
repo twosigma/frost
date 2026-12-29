@@ -9195,7 +9195,7 @@ computes a key for each one, a SHA-256 over:
   registry tables, whose entries for the task enter the key by value. Each
   formal key also includes the task's entry in `tests/formal_define_inputs.json`
   and hashes `tests/sby_config.py`, `tests/sby_dump.sby`,
-  `tests/formal_model.cc` and `tests/formal_predicates.py`.
+  `tests/formal_model.cc`, `tests/formal_predicates.py` and `tests/formal_process.py`.
   The `rs_int_equiv`, `dmmu_ppn_equiv` and `l0_store_boundary_twin` keys
   include the Python validator for the corresponding elaborated model. The
   reuse tests copy these validators into their fixtures after `stage_proof`.

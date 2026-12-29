@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
 
 MUTATION_TIMEOUT_S = 540
@@ -574,7 +575,7 @@ def test_fp_forward_wake_rejects_fault(tmp_path: Path, case: str) -> None:
     run = tmp_path / "counterexample"
     logfile = tmp_path / "sby.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", "-d", str(run), proof.name, mutation.task],
             cwd=proof.parent,
             stdout=log,

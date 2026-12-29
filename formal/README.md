@@ -2639,7 +2639,10 @@ timeouts live in `formal/*.sby` and
 `tests/test_run_formal.py`; the runner's timeout controls wall-clock allowance,
 and proof depths and engines come from each SBY file.
 `--verbose` prints solver output, and timeouts report up to the last 40
-captured log lines.
+captured log lines, including output from shutdown. On Linux the runner
+starts a private session for each proof. On a timeout, interrupt or termination
+request it signals the proof command, then stops surviving processes in
+that session, including solver commands in separate process groups.
 
 If Yosys aborts model preparation on the RTLIL `memory_strings.count`
 assertion for `MEMID`, the runner logs the error and retries once in a

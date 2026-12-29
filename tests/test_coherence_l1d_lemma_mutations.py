@@ -28,6 +28,7 @@ import shutil
 import subprocess
 
 import pytest
+import formal_process
 from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,7 +55,7 @@ def _run_mutant(
     source.write_text(text.replace(rtl_old, rtl_new), encoding="utf-8")
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, task],
             cwd=proof.parent,
             stdout=log,
