@@ -213,6 +213,12 @@ def _directed_cases(width: int) -> list[tuple[bool, int, int, int]]:
         (three, one_half),
         (one_half, three),
         (sub_1p5, three),
+        # Maximum divisor significand and its predecessor maximize
+        # the doubled initial remainder in the less-than path.
+        (two_minus_ulp - 1, two_minus_ulp),
+        # Digit two leaves 2*D - 2, the largest reduced remainder
+        # in native significand units. The next trial shifts it by two.
+        (one_half - 1, two_minus_ulp),
         (four_minus_ulp, two_minus_ulp),
         (one, one_half),
         (one_half, one),
