@@ -101,9 +101,55 @@ async def wait_done(dut: Any) -> int:
     raise AssertionError("DMA transfer did not complete")
 
 
+async def abort_request(dut: Any, request: int, addr: int, *, accept: bool) -> None:
+    """Abort a stalled operation with or without acceptance on the abort edge."""
+    # Start at the read, fill write or status write by selecting copy, fill
+    # or zero length. Enable status and IRQ for all three.
+    await wr32(dut, 0x10, 0 if request == 3 else 32)
+    await wr32(dut, 0x14, 0x6 | int(request == 2))
+    await wr32(dut, 0x00, 1)
+    for _ in range(3):
+        assert (await rd64(dut, 0)) & 0xF == 1
+        assert dut.o_dma_req_valid.value
+        assert int(dut.o_dma_req_id.value) == request
+        assert int(dut.o_dma_req_addr.value) == addr
+        assert bool(dut.o_dma_req_write.value) == (request != 1)
+
+    # Keep READY low through this edge. The following edge samples both
+    # the ABORT command and our choice of whether to accept the request.
+    await RisingEdge(dut.i_clk)
+    await Timer(1, unit="ps")
+    dut.i_dma_req_ready.value = int(accept)
+    await wr32(dut, 0x00, 4)
+    dut.i_dma_req_ready.value = 1
+    assert not dut.o_dma_req_valid.value
+    if accept:
+        for _ in range(4):
+            assert (await rd64(dut, 0)) & 0xF == 1
+            assert not dut.o_irq.value and not dut.o_dma_req_valid.value
+        dut.i_dma_resp_id.value = request
+        dut.i_dma_resp_valid.value = 1
+        await RisingEdge(dut.i_clk)
+        await Timer(1, unit="ps")
+        dut.i_dma_resp_valid.value = 0
+
+    # Without acceptance there is no response to wait for. With it the
+    # response must not start another request or report a successful copy.
+    for _ in range(5):
+        status = await rd64(dut, 0)
+        assert not dut.o_dma_req_valid.value
+        if not status & 1:
+            break
+    assert status & 0xF == 0xC and dut.o_irq.value
+    assert (await rd64(dut, 0x20)) >> 32 == int(accept and request == 2)
+    dut.i_dma_req_ready.value = 0
+    await wr32(dut, 0x04, 1)
+    assert not (await rd64(dut, 0)) & 0xF and not dut.o_irq.value
+
+
 @cocotb.test()
 async def test_wide_copy_status_and_range(dut: Any) -> None:
-    """Check last-line copies, status writes and fail-closed range checks."""
+    """Check wide address programming, aborts, last-line copies and range errors."""
     Clock(dut.i_clk, 10, unit="ns").start()
     for name in (
         "i_wr_en",
@@ -114,6 +160,7 @@ async def test_wide_copy_status_and_range(dut: Any) -> None:
         "i_rd_offset",
         "i_dma_req_ready",
         "i_dma_resp_valid",
+        "i_dma_resp_error",
         "i_dma_resp_id",
         "i_dma_resp_rdata",
     ):
@@ -131,12 +178,6 @@ async def test_wide_copy_status_and_range(dut: Any) -> None:
     src, dst = end - 96, end - 64
     status_line, status = end - 32, end - 4
     low_addr = base + 0x40
-    mem = MemoryPort(dut, end)
-    mem.line(src)[:] = bytes(range(32))
-    low_sentinel = bytes([0xA5] * 32)
-    mem.line(low_addr)[:] = low_sentinel
-    status_sentinel = bytes(range(0xC0, 0xE0))
-    mem.line(status_line)[:] = status_sentinel
     assert await rd64(dut, 0x28) == 2
     await wr32(dut, 0x28, 1)
     assert await rd64(dut, 0x28) == 3
@@ -145,6 +186,29 @@ async def test_wide_copy_status_and_range(dut: Any) -> None:
     await wr64(dut, 0x50, status)
     await wr32(dut, 0x40, 0)  # a legacy lane write cannot tear SRC64
     await wr64(dut, 0x44, 0)  # an unaligned wide-register offset is ignored
+    # Legacy address words are read-only views in wide mode.
+    for offset, wide, expected in (
+        (0x08, 0x40, src),
+        (0x0C, 0x48, dst),
+        (0x1C, 0x50, status),
+    ):
+        await wr32(dut, offset, 0xBAD0)
+        assert await rd64(dut, wide) == expected
+        pair = await rd64(dut, offset & ~7)
+        low = pair >> (32 if offset & 4 else 0)
+        assert low & 0xFFFFFFFF == expected & 0xFFFFFFFF
+
+    for request, addr in enumerate((src, dst, status_line), start=1):
+        await abort_request(dut, request, addr, accept=False)
+        await abort_request(dut, request, addr, accept=True)
+
+    # The next transfer must complete normally without resetting the engine.
+    mem = MemoryPort(dut, end)
+    mem.line(src)[:] = bytes(range(32))
+    low_sentinel = bytes([0xA5] * 32)
+    mem.line(low_addr)[:] = low_sentinel
+    status_sentinel = bytes(range(0xC0, 0xE0))
+    mem.line(status_line)[:] = status_sentinel
     await wr32(dut, 0x10, 32)
     await wr32(dut, 0x14, 0x2)
     await wr32(dut, 0x20, 0x12345678)

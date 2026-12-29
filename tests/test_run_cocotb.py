@@ -9430,7 +9430,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_dma_test_engine_wide",
         required_cases=("test_wide_copy_status_and_range",),
         hdl_toplevel_module="dma_test_engine",
-        description="64 GiB coherent-DMA address ABI and out-of-range rejection",
+        description="64 GiB coherent-DMA address ABI, aborts and range rejection",
         include_in_pytest=False,
         verilator_extra_args=(
             "-GADDR_WIDTH=37",
@@ -9443,7 +9443,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             required_cases=("test_wide_copy_status_and_range",),
             hdl_toplevel_module="dma_test_engine",
             description=(
-                f"Wide DMA last-line and range checks at {1 << (bits - 30)} GiB "
+                f"Wide DMA last-line, abort and range checks at {1 << (bits - 30)} GiB "
                 f"with a {width}-bit port"
             ),
             include_in_pytest=False,
