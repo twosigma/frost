@@ -244,10 +244,11 @@ static inline uint32_t nic_read(uint32_t offset)
     return *nic_reg(offset);
 }
 
-/** Call only when RX and TX are disabled and idle; mode change resets rings. */
+/** Call only when RX and TX are disabled and idle; mode change resets rings.
+ * Serialize writes to ABI_CTRL across the read and write. */
 static inline void nic_select_wide(void)
 {
-    nic_write(NIC_ABI_CTRL, NIC_ABI_WIDE);
+    nic_write(NIC_ABI_CTRL, (nic_read(NIC_ABI_CTRL) & NIC_ABI_RX_SUM) | NIC_ABI_WIDE);
 }
 
 static inline void nic_write64(uint32_t offset, uint64_t value)

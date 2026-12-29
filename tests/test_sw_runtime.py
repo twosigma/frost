@@ -508,3 +508,37 @@ int main(void) {
         check=True,
     )
     subprocess.run([exe], check=True, timeout=5)
+
+
+@pytest.mark.skipif(not shutil.which("gcc"), reason="needs a host C compiler")
+def test_nic_select_wide_preserves_rx_sum(tmp_path: Path) -> None:
+    """Selecting wide mode must preserve the independent RX checksum bit."""
+    drv = tmp_path / "nic_abi.c"
+    drv.write_text(
+        """#include <assert.h>
+#include <stdint.h>
+#define MMIO_H
+typedef uint32_t mmio_u32_t;
+static uint32_t fake_regs[64];
+#define NIC_BASE ((uintptr_t) fake_regs)
+#include "nic.h"
+int main(void) {
+    volatile uint32_t *abi = (volatile uint32_t *) (NIC_BASE + NIC_ABI_CTRL);
+    *abi = NIC_ABI_WIDE_SUPPORTED | NIC_ABI_RX_SUM_SUPPORTED;
+    nic_select_wide();
+    assert((*abi & (NIC_ABI_WIDE | NIC_ABI_RX_SUM)) == NIC_ABI_WIDE);
+
+    *abi = NIC_ABI_WIDE_SUPPORTED | NIC_ABI_RX_SUM_SUPPORTED | NIC_ABI_RX_SUM;
+    nic_select_wide();
+    assert((*abi & (NIC_ABI_WIDE | NIC_ABI_RX_SUM)) == (NIC_ABI_WIDE | NIC_ABI_RX_SUM));
+
+    *abi = NIC_ABI_WIDE_SUPPORTED | NIC_ABI_RX_SUM_SUPPORTED | NIC_ABI_WIDE | NIC_ABI_RX_SUM;
+    nic_select_wide();
+    assert((*abi & (NIC_ABI_WIDE | NIC_ABI_RX_SUM)) == (NIC_ABI_WIDE | NIC_ABI_RX_SUM));
+    return 0;
+}
+"""
+    )
+    exe = tmp_path / "nic_abi"
+    subprocess.run(["gcc", "-O2", "-I", SW / "lib/include", drv, "-o", exe], check=True)
+    subprocess.run([exe], check=True, timeout=5)
