@@ -815,11 +815,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zkt_scalar", "alu_hint_prove"): 120,
     ("zkt_scalar", "alu_hint_cover"): 120,
     ("zkt_scalar", "mul_prove"): 180,
-    ("zkt_scalar", "mul_cover"): 180,
+    ("zkt_scalar", "mul_cover"): 300,
     ("zkt_scalar", "mul_direct_prove"): 120,
     ("zkt_scalar", "mul_direct_cover"): 120,
     ("zkt_scalar", "mul_full_prove"): 180,
-    ("zkt_scalar", "mul_full_cover"): 120,
+    ("zkt_scalar", "mul_full_cover"): 300,
     ("zkt_scalar", "mul_direct_full_prove"): 120,
     ("zkt_scalar", "mul_direct_full_cover"): 120,
     ("zkt_products", "prove"): 60,
@@ -2106,7 +2106,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zkt_scalar.sby",
-        "Scalar ALU and multiply shims plus CDB adapters: two executions with equal controls and independent data have equal completion, busy and pending signals",
+        "Scalar ALU and multiply shims with CDB adapters compare busy, pending, completion and direct product tag previews with independent operands",
         tasks=(
             "alu_prove",
             "alu_cover",
