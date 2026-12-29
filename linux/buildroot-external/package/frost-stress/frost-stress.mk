@@ -24,8 +24,13 @@ FROST_STRESS_SITE_METHOD = local
 FROST_STRESS_LICENSE = Apache-2.0
 FROST_STRESS_LICENSE_FILES =
 
+# The stress program reads time. Preserve the compiler wrapper's target
+# when explicitly passing -march, including any configured ISA extensions.
+FROST_STRESS_COUNTER = $(if $(filter zicntr,$(subst _, ,$(GCC_TARGET_ARCH))),,_zicntr)
+
 define FROST_STRESS_BUILD_CMDS
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) \
+		-march=$(GCC_TARGET_ARCH)$(FROST_STRESS_COUNTER) \
 		-o $(@D)/frost_stress $(@D)/frost_stress.c
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) \
 		-o $(@D)/frost_sigprobe $(@D)/frost_sigprobe.c

@@ -18,7 +18,7 @@ MEM_CONFIG ?= ddr
 ifneq ($(MEM_CONFIG),ddr)
 $(error vm_retry_test requires MEM_CONFIG=ddr)
 endif
-ARCH = $(FROST_XLEN_PREFIX)imafdcv_zicsr_zifencei_zicbom_svinval
+ARCH = $(FROST_XLEN_PREFIX)imafdcv_zicsr_zihpm_zifencei_zicbom_svinval
 ABI = $(FROST_INT_ABI)
 ASM_SRC := main.S
 include ../../common/standalone_asm.mk

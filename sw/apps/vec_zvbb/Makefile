@@ -20,6 +20,6 @@ VLEN ?= 128
 SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c
 
 INCLUDE_DIR := ../vec_common
-FROST_MARCH_EXTENSIONS := imafdcv_zicsr_zicntr_zifencei_zba_zbb_zbs_zicond_zfh_zvfh_zvfhmin_zvbb_zvbc_zvkt_zvkg_zvkned_zvknhb_zvksed_zvksh_zvl$(VLEN)b
+FROST_MARCH_EXTENSIONS := imafdcv_zicsr_zicntr_zifencei_zba_zbb_zbs_zicond_zfh_zvfh_zvfhmin_zvbb_zvbc_zvkt_zvkg_zvkned_zvknhb_zvl$(VLEN)b
 APP_TUNE_FLAGS := -fno-tree-vectorize
 include ../../common/common.mk

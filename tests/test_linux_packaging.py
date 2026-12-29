@@ -2537,6 +2537,87 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
                 assert expected_vlen in command
 
 
+def _app_arches(app: Path) -> set[str]:
+    """Read the effective assembler or compiler flags without rebuilding the app."""
+    commands = subprocess.check_output(
+        ["make", "--no-print-directory", "-Bn", "sw.elf", "VLEN=256"],
+        cwd=app,
+        env={"PATH": os.environ["PATH"]},
+        text=True,
+        timeout=15,
+    )
+    arches = set(re.findall(r"(?:^|\s)-march=(rv64\w+)", commands))
+    assert arches, app
+    return arches
+
+
+def test_vector_app_arches_fit_the_board() -> None:
+    """A target build must stay within the ISA advertised at the same VLEN.
+
+    Spike's reference-only builds can cover additional instructions.
+    """
+    packer = _load_module(SBI_PACKER)
+    extensions = set(packer.vector_length_extensions(packer.X3_ISA_EXTENSIONS, 256))
+    makefiles = sorted(APPS.glob("vec_*/Makefile"))
+    assert makefiles
+    unsupported = {}
+    for makefile in makefiles:
+        for arch in _app_arches(makefile.parent):
+            head, *multi = arch.removeprefix("rv64").split("_")
+            extra = set(head.replace("g", "imafd")).union(multi) - extensions
+            if extra:
+                unsupported[makefile.parent.name, arch] = sorted(extra)
+    assert not unsupported
+
+
+@pytest.mark.parametrize(
+    ("app", "required"),
+    [
+        ("operand_retirement", {"zihpm"}),
+        ("rva23_dma_progress", {"zicntr"}),
+        ("rva23_u_edge", {"zicntr"}),
+        ("rva23_u_exec", {"zicntr", "zihpm"}),
+        ("rva23_u_state", {"zicntr"}),
+        ("vm_retry_test", {"zihpm"}),
+    ],
+)
+def test_counter_app_arches(app: str, required: set[str]) -> None:
+    """Zicsr alone permits CSR instructions without naming the counters read."""
+    for arch in _app_arches(APPS / app):
+        assert required <= set(arch.split("_")), arch
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "rv64imafd_zicsr_zifencei",
+        "rv64imafdc_zicsr_zifencei",
+        "rv64imafd_zicsr_zifencei_zicntr",
+    ],
+)
+def test_linux_stress_arch_includes_time(target: str) -> None:
+    """Add time support to the configured ISA without changing other extensions."""
+    commands = subprocess.check_output(
+        ["make", "--no-print-directory", "-Bnf", "-", "all"],
+        cwd=REPO_ROOT / "linux/buildroot-external/package/frost-stress",
+        input=(
+            f"GCC_TARGET_ARCH = {target}\n"
+            "TARGET_CC = cc\n"
+            "TARGET_CFLAGS = -Os -mabi=lp64d\n"
+            "include frost-stress.mk\n"
+            "all:\n\t$(FROST_STRESS_BUILD_CMDS)\n"
+        ),
+        env={"PATH": os.environ["PATH"]},
+        text=True,
+        timeout=15,
+    )
+    [command] = [line for line in commands.splitlines() if "/frost_stress.c" in line]
+    arches = re.findall(r"-march=(\w+)", command)
+    arch = arches[-1] if arches else target
+    assert arch.split("_").count("zicntr") == 1
+    assert set(arch.split("_")) == set(target.split("_")) | {"zicntr"}
+
+
 def test_advertised_isa_lists_agree() -> None:
     """Board DTs agree with the packer, and docs match the advertised ISAs.
 
@@ -5504,14 +5585,14 @@ def test_counter_token_matches_the_program_that_prints_it() -> None:
 
 
 def test_linux_boot_make_rebuilds_a_stale_test_userspace() -> None:
-    """The Makefile names the userspace sources, so an edit rebuilds the archive.
+    """Changes to the package recipe or sources must rebuild the archive.
 
-    Buildroot has no idea a package source changed; without this the cached
-    rootfs.cpio keeps the old programs.
+    Without explicit prerequisites the cached rootfs.cpio keeps the old programs.
     """
     text = LINUX_BOOT_MAKEFILE.read_text()
     assert "FROST_STRESS_SRC := $(wildcard" in text
     assert "package/frost-stress/src/*.c" in text
+    assert "package/frost-stress/frost-stress.mk" in text
     assert "$(BR2_INITRD): $(FROST_STRESS_SRC)" in text
     assert "frost-stress-rebuild" in text
     # The cold path runs the defconfig; a warm one must not, or it would discard

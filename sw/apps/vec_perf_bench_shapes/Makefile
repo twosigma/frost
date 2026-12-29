@@ -18,7 +18,7 @@ SRC_C := ../../lib/src/uart.c ../../lib/src/string.c ../vec_perf_bench/shapes_ma
 EXTRA_ASM_SRC := ../vec_perf_bench/kernels.S ../vec_string/string_rvv.S ../vec_dot_int/dot_rvv.S \
                  ../vec_dot_fp/dot_fp_rvv.S ../vec_perf_bench/fp_shapes.S
 INCLUDE_DIR := ../vec_common
-FROST_MARCH_EXTENSIONS := imafdcv_zicsr_zicntr_zifencei_zba_zbb_zbs_zicond_zfhmin_zvfh_zvfhmin_zvbb_zvbc_zvkt_zvkg_zvkned_zvknhb_zvksed_zvksh_zvl128b
+FROST_MARCH_EXTENSIONS := imafdcv_zicsr_zicntr_zifencei_zba_zbb_zbs_zicond_zfhmin_zvfh_zvfhmin_zvbb_zvbc_zvkt_zvkg_zvkned_zvknhb_zvl128b
 OPT_LEVEL := -O2
 UNROLL_LOOPS :=
 APP_TUNE_FLAGS := -DVEC_PERF_FP_SHAPES -fno-tree-vectorize -fno-tree-loop-distribute-patterns -ffp-contract=off -fno-math-errno
