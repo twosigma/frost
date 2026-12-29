@@ -4693,7 +4693,8 @@ FORMAL_TARGETS = [
         "line_client_link.sby",
         "The hart's line client through its links at zero and one stage against an "
         "abstract home: legal identities, never one already live, C after G, every "
-        "always-taken G and U taken, one response per request and D held across fatal stop",
+        "always-taken G and U taken, at most one response per request, next-cycle "
+        "service of outstanding replies after U and D held across fatal stop",
         tasks=(
             "line_link0_bmc",
             "line_link0_cover",
