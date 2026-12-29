@@ -14,8 +14,8 @@
 
 """Independent X3 oracles for tests that need implementation-specific choices.
 
-Only instruction locations and signature bounds come from the link. The
-expected values, exception streams and permission cases are specified here.
+The link supplies instruction, page-table, data and signature addresses.
+Expected contents, exception streams and permission cases are specified here.
 """
 
 import re
@@ -32,17 +32,121 @@ ACCESS = {
     "mxr": ["x", "rx"] * 3,
     "sum_set": ["rw", "", "r", "rw", "r"] * 3,
     "sum_unset": [""] * 15,
+    # A/D = 10, 11, 01, 00. Svade traps skip the failing instruction.
+    "A_and_D": ["rx", "rwx", "", ""] * 3,
+    "reserved_rsw_pte": ["rwx"] * 9,
+    # The mapping is unchanged across each ASID-specific fence. Retaining
+    # a global translation and rewalking it give the same visible result.
+    "res_global_pte": ["rwx"] * 6,
+    "spage_access": [""] * 3,
+    "sum_set_U_bit_unset": ["rwx", "r", "x"] * 3,
+    # MPRV changes data permissions only. JALR uses the physical address.
+    "mprv_U_set_sum_set": ["rwx"] * 3,
+    "mprv_U_set_sum_unset": ["x"] * 3,
+    "misaligned": [""] * 2,
+    "pte_reserved_field": [""] * 7,
+    "reserved_svpbmt": [""] * 3,  # PBMTE clear
+    "reserved_svnapot": ["rwx"],  # N=1 and PPN[3:0]=8 is a 64 KiB leaf.
+}
+VM_MODES = {
+    "spage_access": "U",
+    "sum_set": "S",
+    "sum_unset": "S",
+    "sum_set_U_bit_unset": "S",
+    "mprv_U_set_sum_set": "S",
+    "mprv_U_set_sum_unset": "S",
+    "pte_reserved_field": "S",
+    "reserved_svpbmt": "S",
+    "reserved_svnapot": "S",
 }
 VM_SOURCES = {
-    f"vm_{case}_{mode}_mode.S"
-    for case in ACCESS
-    for mode in ("S" if case.startswith("sum_") else "SU")
-} | {"vm_mstatus_tvm_test.S", "vm_satp_access_tests.S"}
+    f"vm_{case}_{mode}_mode.S" for case in ACCESS for mode in VM_MODES.get(case, "SU")
+} | {
+    "vm_mstatus_tvm_test.S",
+    "vm_satp_access_tests.S",
+    "vm_mprv_bare_mode.S",
+    "vm_VA_all_zeros_S_mode.S",
+    "vm_VA_all_ones_S_mode.S",
+}
 
 
 def hex_words(values: list[int]) -> list[str]:
     """Low word first, in the same order as the hardware signature reader."""
     return [f"{(v >> shift) & 0xFFFFFFFF:08x}" for v in values for shift in (0, 32)]
+
+
+ZCMOP_SOURCES = {f"c.mop.{n}-01.S": n for n in range(1, 16, 2)}
+
+
+def zcmop_signature(name: str, symbols: dict[str, int], disasm: Path) -> list[str]:
+    """Check the seven C.MOP sites and the entire linked RV64 signature."""
+    opcode = 0x6001 | (ZCMOP_SOURCES[name] << 7)
+    sites = [
+        int(match[1], 16)
+        for match in re.finditer(
+            rf"^\s*([0-9a-f]+):\s+{opcode:04x}\s", disasm.read_text(), re.M
+        )
+    ]
+    # A missing instruction would preserve the register just like a C.MOP.
+    # Each inst_i starts with the two-byte C.MV from x1.
+    if sites != [symbols[f"inst_{i}"] + 2 for i in range(7)]:
+        raise ValueError(f"Expected seven C.MOP sites in {name}")
+    # TEST_CMOP_OP copies x1 into x[n] before each instruction. The store
+    # must see that same pointer, including when x[n] is x1 itself.
+    pointer = symbols["signature_x1_1"]
+    begin = symbols["begin_signature"]
+    if pointer != begin + 8 or symbols["end_signature"] != begin + 80:
+        raise ValueError(f"Unexpected Zcmop signature layout in {name}")
+    canary = 0x6F5CA309E7D4B281
+    return hex_words([canary] + [pointer] * 7 + [canary, 0])
+
+
+def expected_page_entries(case: str, user: bool, symbols: dict[str, int]) -> list[int]:
+    """Return expected (slot PA, PTE) pairs independently of the traps."""
+    # All regular data VAs have VPN[2:0] = 5,0,0, even with bit 63 set.
+    # Flags are D,A,G,U,X,W,R,V from bit 7 through bit 0. The same setup
+    # can serve multiple accesses, e.g. on either side of an ASID change.
+    pages = {
+        2: symbols["root_pt"] + 5 * 8,
+        1: symbols["rvtest_slvl2_pg_tbl"],
+        0: symbols["rvtest_slvl1_pg_tbl"],
+    }
+    flags = {
+        "canonical": [0xCF],
+        "invalid_pte": [0xCE],
+        "nleaf_pte_level0": [0x01],
+        "reserved_rwx_pte": [0xCD, 0xC5],
+        "mprv": [0xCF],
+        "mxr": [0xC9, 0xC9],
+        "sum_set": [0xDF, 0xD9, 0xDB, 0xD7, 0xD3],
+        "sum_unset": [0xDF, 0xD9, 0xDB, 0xD7, 0xD3],
+        "A_and_D": [0x4F, 0xCF, 0x8F, 0x0F],
+        "reserved_rsw_pte": [0x1CF, 0x2CF, 0x3CF],
+        "res_global_pte": [0xEF],
+        "spage_access": [0xCF],
+        "sum_set_U_bit_unset": [0xCF, 0xC3, 0xC9],
+        "mprv_U_set_sum_set": [0xDF],
+        "mprv_U_set_sum_unset": [0xDF],
+        "misaligned": [0xCF],
+        "pte_reserved_field": [0xCF | (1 << n) for n in range(54, 61)],
+        "reserved_svpbmt": [0xCF | (n << 61) for n in (1, 2, 3)],
+        "reserved_svnapot": [(1 << 63) | (1 << 13) | 0xCF],
+    }
+    levels = {
+        "nleaf_pte_level0": (0,),
+        "misaligned": (2, 1),
+        "pte_reserved_field": (2,),
+        "reserved_svpbmt": (2,),
+        "reserved_svnapot": (0,),
+    }.get(case, (2, 1, 0))
+    u_bit = 0x10 if user and case != "spage_access" else 0
+    values: list[int] = []
+    for level in levels:
+        size = 4096 if case == "misaligned" else 4096 << (9 * level)
+        ppn = (symbols["rvtest_data_1"] & -size) >> 2
+        for bits in flags[case]:
+            values.extend((pages[level], ppn | bits | u_bit))
+    return values
 
 
 def vm_signature(name: str, symbols: dict[str, int], disasm: Path) -> list[str]:
@@ -62,6 +166,7 @@ def vm_signature(name: str, symbols: dict[str, int], disasm: Path) -> list[str]:
 
     exits = pcs(0x73)
     log: list[int] = []
+    entries: list[int] = []
     data = [0xCEED, 0xBEED]
     ra = 0
 
@@ -87,10 +192,58 @@ def vm_signature(name: str, symbols: dict[str, int], disasm: Path) -> list[str]:
             trap(2, pcs(opcode)[2], opcode)
         trap(8, exits[1])
         trap(11, exits[2])
+    elif name == "vm_mprv_bare_mode.S":
+        # MPP=S then U. The target adds eight to ra, skipping both
+        # instructions of the signature update immediately after JALR.
+        data.extend((16, 16, 32, 32))
+        first, second = exits
+        for store, load, jump, exit_pc in zip(
+            pcs(0x00C7AA23),
+            pcs(0x0147A703),
+            pcs(0x000780E7),
+            (first, second),
+            strict=True,
+        ):
+            if not store < load < jump < exit_pc:
+                raise ValueError("Unexpected Bare access sequence")
+            ra = jump + 12
+            trap(11, exit_pc)
+    elif name.startswith("vm_VA_all_"):
+        # The first page maps a word at 0 or a byte at -1. After remapping,
+        # address 0 executes nop/addi/jr, while -4 executes only jr.
+        first, second = exits
+        zero = name == "vm_VA_all_zeros_S_mode.S"
+        slot = symbols["rvtest_slvl1_pg_tbl"] + (0 if zero else 511 * 8)
+        for label, bits in (
+            ("rvtest_data_1_l0_rw", 0xC7),
+            ("rvtest_data_1_l0_x", 0xC9),
+        ):
+            entries.extend((slot, (symbols[label] >> 2) | bits))
+        (store,) = pcs(0x00C7A023 if zero else 0x00C78023)
+        (load,) = pcs(0x0007A703 if zero else 0x0007C703)
+        (jump,) = pcs(0x000780E7)
+        if not store < load < first < jump < second:
+            raise ValueError("Unexpected VA boundary access sequence")
+        data.extend((16, 16))
+        trap(9, first)
+        ra = jump + (12 if zero else 4)
+        trap(9, second)
     else:
         case = name.removeprefix("vm_")[: -len("_S_mode.S")]
-        va = 0x140000404 | (1 << 63 if case == "canonical" else 0)
-        cause = 11 if case == "mprv" else 8 if name.endswith("_U_mode.S") else 9
+        va = 0x140000404
+        if case == "canonical":
+            va |= 1 << 63
+        elif case in ("misaligned", "reserved_svnapot"):
+            va = 0x140000000
+            page = symbols["rvtest_data_1"]
+            if case == "misaligned" and (page % 4096 or page % (1 << 21) == 0):
+                raise ValueError("Expected a misaligned superpage")
+            if case == "reserved_svnapot" and page % (1 << 16):
+                raise ValueError("Expected a 64 KiB aligned NAPOT region")
+        cause = (
+            11 if case.startswith("mprv") else 8 if name.endswith("_U_mode.S") else 9
+        )
+        entries = expected_page_entries(case, name.endswith("_U_mode.S"), symbols)
         memory = 0xFFFFFFFFBEEFCAF2
         loaded = 0xBEED
         # These are sw a2,20(a5), lw a4,20(a5), jalr ra,a5 and ecall.
@@ -102,7 +255,11 @@ def vm_signature(name: str, symbols: dict[str, int], disasm: Path) -> list[str]:
             exits,
             strict=True,
         )
+        previous = symbols["main"] - 1
         for index, (allowed, store, load, jump, exit_pc) in enumerate(attempts, 1):
+            if not previous < store < load < jump < exit_pc:
+                raise ValueError(f"Unexpected access sequence in {name}")
+            previous = exit_pc
             value = 16 * index
             if "w" in allowed:
                 memory = value
@@ -122,14 +279,15 @@ def vm_signature(name: str, symbols: dict[str, int], disasm: Path) -> list[str]:
 
     sig_slots = (symbols["mtrap_sigptr"] - symbols["signature_x13_1"]) // 8
     reserved = (symbols["trap_log"] - symbols["mtrap_sigptr"]) // 8 - 1
-    if len(data) > sig_slots or len(log) > 256:
+    if len(data) > sig_slots or len(entries) > reserved or len(log) > 256:
         raise ValueError("Sv39 signature exceeds its allocation")
     canary = 0x0123456789ABCDEF
     return hex_words(
         [canary]
         + data
         + [0xCAFEBEEFCAFEBEEF] * (sig_slots - len(data))
-        + [0xDEADBEEFDEADBEEF] * reserved
+        + entries
+        + [0xDEADBEEFDEADBEEF] * (reserved - len(entries))
         + [canary]
         + log
         + [0] * (256 - len(log))

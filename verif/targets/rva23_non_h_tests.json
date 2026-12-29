@@ -55,7 +55,8 @@
       "F_Zfa",
       "D_Zfa",
       "Zfh",
-      "Zimop"
+      "Zimop",
+      "Zcmop"
     ],
     "include_large": true,
     "nested_fp": "732 b15 sources inventoried, eight full programs plus a directed rounding and flags companion selected by b15",
@@ -1623,6 +1624,7 @@
           "required": "128 dependent reads, x0, alias, no write, reserved 6201/6801 cause 2 with original PC and tval",
           "additional": [
             "Zimop",
+            "Zcmop",
             "zcb_zimop_zcmop_ntl.S"
           ]
         },
