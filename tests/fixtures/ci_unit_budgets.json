@@ -213,7 +213,7 @@
     "cpu_debug_slice_cross_page": 22,
     "cpu_memory_fabric": 28,
     "cpu_memory_fabric_line": 16,
-    "cpu_top_boundary": 631,
+    "cpu_top_boundary": 636,
     "cpu_top_custom_map": 292,
     "cpu_top_debug_vector": 547,
     "cpu_top_early_jal_ras_flush": 200,
@@ -221,7 +221,7 @@
     "cpu_top_misaligned_assist": 275,
     "cpu_top_misaligned_no_assist": 191,
     "cpu_top_mov_load_steer": 263,
-    "cpu_top_strict_map": 191,
+    "cpu_top_strict_map": 196,
     "cpu_top_vec_ff_irq": 326,
     "cpu_top_vector_store_routes": 275,
     "cpu_top_writethrough": 735,
@@ -3862,6 +3862,22 @@
         "vec_fp_refill_identity_v512": 447852544,
         "vec_fp_roll_stall_v512": 507645952
       }
+    },
+    {
+      "base_commit": "bad2d2239c14676c54dfaf6d642817dfb3d5a9ea",
+      "description": "Clean Clang builds with four compiler jobs, one simulation thread, random start 270129, assertions and toggle coverage. Add the eight acquire-ordering cases in test_cpu_top_strict_map.py to the hosted allowances for cpu_top_strict_map and cpu_top_boundary.",
+      "measured_seconds": {
+        "cpu_top_strict_map": 219.019,
+        "cpu_top_boundary": 1004.71
+      },
+      "container_memory_peak_bytes": {
+        "cpu_top_strict_map": 4507742208,
+        "cpu_top_boundary": 4323254272
+      },
+      "additional_simulation_seconds": {
+        "cpu_top_strict_map": 5.31,
+        "cpu_top_boundary": 4.95
+      }
     }
   ],
   "hosted_measurements": [
@@ -3960,7 +3976,7 @@
     "allowance_multiplier": 2.2
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 2426,
+    "Unit Tests A": 2427,
     "Unit Tests B": 7017,
     "Unit Tests C": 2551,
     "Unit Tests D": 2889,

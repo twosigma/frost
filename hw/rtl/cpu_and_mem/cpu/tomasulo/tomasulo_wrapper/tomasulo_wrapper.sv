@@ -1966,7 +1966,8 @@ module tomasulo_wrapper #(
   riscv_pkg::fu_complete_t sc_resolution;
   riscv_pkg::fu_complete_t uncached_store_complete;
   logic uncached_store_result_ready;
-  // A Normal SC installs its bytes at launch like any write-through store.
+  // A Normal SC can update L0 unless a full clear takes priority. With Normal
+  // caching and `NORMAL_MEMORY_WRITER=1`, `SC.aqrl` clears L0 even on success.
   // It launches alone at the ROB head, with older stores drained. Keep its
   // physical address until the SQ reports the precise response. Only the
   // first error cycle arms the LQ's registered port 2 clear. Even if the
@@ -4955,14 +4956,16 @@ module tomasulo_wrapper #(
   // ===========================================================================
   // The ROB drains older accesses before retiring FENCE. On a strict
   // Normal port or a platform with a second writer, the LQ must also keep
-  // younger loads from sampling memory early. Include input successors
+  // younger loads from sampling memory early across read fences, LR.aq/aqrl,
+  // and SC.aqrl (AMOs use older_amo_dep). Include input successors
   // conservatively for FIOM. Svinval also uses is_fence, with a CSR opcode.
   logic read_fence_valid;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] read_fence_tag;
   if (!CACHE_NORMAL_MEMORY || NORMAL_MEMORY_WRITER) begin : gen_read_fences
     function automatic logic orders_reads(input riscv_pkg::reorder_buffer_alloc_req_t req);
-      orders_reads = req.is_fence && req.insn_bits[6:0] == riscv_pkg::OPC_MISC_MEM &&
-          (|req.insn_bits[27:24]) && (req.insn_bits[23] || req.insn_bits[21]);
+      orders_reads = (req.is_fence && req.insn_bits[6:0] == riscv_pkg::OPC_MISC_MEM &&
+          (|req.insn_bits[27:24]) && (req.insn_bits[23] || req.insn_bits[21])) ||
+          (req.insn_bits[26] && (req.is_lr || (req.is_sc && req.insn_bits[25])));
     endfunction
 
     // Both dispatch lanes write on the same edge as the ROB. Its valid

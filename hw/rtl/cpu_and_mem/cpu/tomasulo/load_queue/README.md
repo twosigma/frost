@@ -709,7 +709,7 @@ Head-serialized operations share port 2.
 
 | Source | Granule | When |
 |--------|---------|------|
-| Direct SQ write or plain write-buffer drain | Dword | Launch suppresses a hit on the dword. Normal write-through stores, including SC, update the enabled bytes on a hit and can allocate with a full-dword write. In the core, plain cached stores do the same outside a coherent cut hold; see [Cached stores](#cached-stores). Stores with zero L0 strobes clear a matching entry. The update or clear occurs in the launch cycle with `L0_STORE_DEFER=0` and one cycle later with `L0_STORE_DEFER=1`. |
+| Direct SQ write or plain write-buffer drain | Dword | Launch suppresses a hit on the dword. Normal write-through stores update the enabled bytes on a hit and can allocate with a full-dword write. A Normal SC can update L0 unless a full clear takes priority. With Normal caching and `NORMAL_MEMORY_WRITER=1`, `SC.aqrl` clears L0 even on success. Outside a coherent cut hold, eligible plain cached stores update matching bytes and can allocate on a full-dword write (see [Cached stores](#cached-stores)). Stores with zero L0 strobes clear a matching entry. The update or clear occurs in the launch cycle with `L0_STORE_DEFER=0` and one cycle later with `L0_STORE_DEFER=1`. |
 | Rejected Normal SC | Dword | `i_sc_fault_valid` captures a clear for the saved physical dword. Port 2 applies it one cycle later, before trap redirect. |
 | Cached `cbo.zero` | 64-byte block (eight entries, tag-blind) | At the direct SQ launch or the buffer drain, suppress same-cycle hits and clear the block. An in-flight load of the block fills no L0 entry. |
 | SQ cbo.flush / cbo.inval | 64-byte block (eight entries, tag-blind) | The cycle the entry frees, without a write; as for cached cbo.zero, including an in-flight load of the block |
@@ -720,8 +720,10 @@ The wrapper passes the byte enables of a store with the registered
 write-through PMA, from the SQ on direct writes and from the buffer on
 drains, and of a plain cached store, described next. Every other store
 gets zero strobes.
-SC.W merges into a matching dword and SC.D can allocate one before B.
-An OKAY response leaves those bytes in place. SC entries never forward,
+A Normal SC can update L0 unless a full clear takes priority. With Normal
+caching and `NORMAL_MEMORY_WRITER=1`, `SC.aqrl` clears L0 even on success.
+Otherwise, SC.W merges into a matching dword and SC.D can allocate one before
+B, and an OKAY response leaves those bytes in place. SC entries never forward,
 so the SQ holds overlapping loads until the SC completes. On a precise
 write error, the wrapper pulses `i_sc_fault_valid` on the first cycle of the
 SQ result. The LQ registers the pulse, physical address and low hash bits.
@@ -754,10 +756,11 @@ dword, and filtered successful loads fill with what memory returned, so a
 mispredict leaves no speculative store data in the L0. A branch recovery
 cannot kill a precise SC that has launched at the ROB head. CPU reset
 invalidates the L0.
-With Normal read caching and an independent writer, a read fence at the ROB
-head also clears all valid bits. The second BRAM port can change a dword
-without a store or DMA snoop. At this point all older loads have completed,
-and the registered fence hold still prevents younger hits and fills.
+With Normal read caching and an independent writer, a read fence or acquire
+`LR`/`SC.aqrl` at the ROB head also clears all valid bits. The second BRAM port
+can change a dword without a store or DMA snoop. At this point all older loads
+have completed, and the registered fence hold still prevents younger hits and
+fills.
 A response that arrives with the
 partial flush that kills its load may therefore still fill. A lookup sees a
 fill only from the next cycle; forwarding the fill would put the flush logic
@@ -880,11 +883,14 @@ loop progress rule.
 
 ### Read fences
 
-On the strict Normal port and when `NORMAL_MEMORY_WRITER=1`,
-`tomasulo_wrapper` selects the oldest live FENCE with a nonempty
-predecessor mask and a read or input successor. The latter includes input fences that FIOM
-can extend to memory reads. The ROB retires these fences only after the
-older instructions and committed stores have completed.
+With strict Normal reads or `NORMAL_MEMORY_WRITER=1`, the wrapper selects the
+oldest live instruction among qualifying read fences, `LR.aq`, `LR.aqrl` and
+`SC.aqrl`, counting from the ROB head across wrap. Qualifying read fences have
+a nonempty predecessor mask and a read or input successor (the input successor
+covers fences that FIOM can extend to memory reads), while AMOs already
+interlock younger loads through `older_amo_dep`. The ROB retires these fences
+and acquire atomics only after older instructions and committed stores have
+completed.
 
 For every live LQ entry, `fence_hold_d` compares its tag with that fence's
 tag relative to the ROB head. It joins the AMO and vector holds in
