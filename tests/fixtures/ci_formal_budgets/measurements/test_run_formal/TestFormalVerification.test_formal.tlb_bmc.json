@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tlb_bmc]": {
-    "seconds": 69.64,
-    "source": "ci-46807564232",
+    "seconds": 123,
+    "source": "local-formal-watched-lookup",
     "memory_peak_bytes": 938034381,
     "memory_source": "ci-51040281951"
   }

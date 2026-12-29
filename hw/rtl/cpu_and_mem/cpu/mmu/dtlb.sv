@@ -956,19 +956,22 @@ module dtlb #(
   // ASID, and each flush form.
   always_ff @(posedge i_clk) begin
     if (f_past_valid && i_rst_n) begin
-      c_watch_hit : cover (f_watch_live && o_hit[0] && f_masked_match(i_lookup_vpn[0]));
-      c_super_1g : cover (f_watch_live && (f_watch.level == 2'd2) && o_hit[0]);
+      // Overlapping translations can match together. Require the watched
+      // entry to supply port zero's selected translation.
+      c_watch_hit :
+      cover (f_watch_live && o_hit[0] && lowest_match[0][f_slot] &&
+             f_masked_match(i_lookup_vpn[0]));
+      c_super_1g :
+      cover (f_watch_live && f_watch.level == 2'd2 && o_hit[0] && lowest_match[0][f_slot] &&
+             f_masked_match(i_lookup_vpn[0]));
       // A hit on an NC or IO superpage returns its field.
       c_pbmt_super_hit :
       cover (f_watch_live && (f_watch.level != 2'd0) && (f_watch.pbmt != 2'd0) && o_hit[0] &&
-             f_masked_match(
-          i_lookup_vpn[0]
-      ) && (o_pbmt[0] == f_watch.pbmt));
+             lowest_match[0][f_slot] && f_masked_match(i_lookup_vpn[0]) &&
+             (o_pbmt[0] == f_watch.pbmt));
       c_global_other_asid :
       cover (f_watch_live && f_watch.perm_g && (f_watch_asid != i_asid) && o_hit[0] &&
-             f_masked_match(
-          i_lookup_vpn[0]
-      ));
+             lowest_match[0][f_slot] && f_masked_match(i_lookup_vpn[0]));
       c_flush_all : cover (i_flush.en && !i_flush.use_va && !i_flush.use_asid);
       c_flush_asid : cover (f_watch_live && f_watch_killed && i_flush.use_asid && !i_flush.use_va);
       c_flush_va : cover (f_watch_live && f_watch_killed && i_flush.use_va && !i_flush.use_asid);
