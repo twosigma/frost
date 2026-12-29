@@ -5370,7 +5370,14 @@ this runs in the Fast Python job and needs no vector hardware.
 ./scripts/frost.py run pytest tests/test_vector_reference.py -v
 ```
 
-The registry runs vector programs at each vector length as
+[`vec_libc`](../sw/apps/vec_libc/) checks all pairs of byte offsets modulo
+64 and both directions of overlapping moves on Spike. It also places
+each input next to an inaccessible page and checks the first differing
+byte, terminator, search result and destination bounds. Its native DDR
+build reports cycle counts for the twelve library calls. This program
+runs in the Spike suite and has no cocotb registry entry.
+
+For programs in the cocotb registry, each vector length is available as
 `vec_<program>_v<VLEN>`, for example
 `./scripts/frost.py cocotb vec_smoke_v128` (`VLEN` 128, 256 or 512).
 `vec_smoke` and `vec_vsetvl_test` check `vlenb` and compute expected results from

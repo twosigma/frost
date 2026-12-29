@@ -50,6 +50,7 @@ PROGRAMS = (
     "vec_ldst",
     "vec_string",
     "vec_string_sweep",
+    "vec_libc",
     "vec_dot_int",
     "vec_dot_fp",
     "vec_crypto",
