@@ -68,7 +68,7 @@ module bf16_lane_timing (
       p_ready : assert (ready && ready_next && latency == 9);
       p_returns : assert (valid == launched_q[8]);
       c_every_clock : cover (&launched_q && valid);
-      c_mixed : cover (launched_q == 9'h1ff && $past(mac) && !mac && !rst);
+      c_mixed : cover (&launched_q && $past(mac && ready) && !rst && launch && ready && !mac);
     end
   end
 endmodule
