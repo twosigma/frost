@@ -9699,7 +9699,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         unit_shard="d",
         description=(
             "Finite VLEN 256 Zkt/Zvkt trace with four inputs under two AXI schedules. "
-            "Compare all five issue ports, grants, VRF use, retire and bus cycles."
+            "Check each listed form's issue path. Compare all five issue ports, "
+            "grants, VRF use, retire and bus cycles."
         ),
         verilator_extra_args=(
             "--assert",

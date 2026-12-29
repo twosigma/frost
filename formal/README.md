@@ -59,7 +59,10 @@ issue and vector arbitration under equal peer controls. At equal byte
 enables they also check the vector register file's banks and selectors. The
 `cpu_top_operand_timing` cocotb program runs a finite VLEN 256 simulation
 comparing all five issue ports, grants, active vector register
-addresses and bus traces.
+addresses and bus traces. The [form checks](../tests/test_operand_forms.py)
+test the assembled selectors against the actual scalar and auxiliary
+vector proof assumptions. The simulation checks the corresponding issue
+ports and instruction words.
 
 At VLEN 256 and 512 the default slide and group tasks use four FP lanes.
 The local `slide256_lanes2_prove` and `slide512_lanes2_prove` tasks in
