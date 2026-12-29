@@ -386,11 +386,16 @@ def write_manifest(root: Path) -> None:
 def manifest_holds(root: Path) -> bool:
     """Return True when every required file is present at its recorded size."""
     manifest = root / MANIFEST_NAME
-    if not manifest.exists():
+    recorded: dict[str, str] = {}
+    try:
+        for line in manifest.read_text().splitlines():
+            name, size = line.split(" ", 1)
+            if name in recorded:
+                return False
+            recorded[name] = size
+    except (FileNotFoundError, IsADirectoryError, ValueError):
+        # A missing file, directory, partial record or decoding error requires repair.
         return False
-    recorded = dict(
-        line.split(" ", 1) for line in manifest.read_text().splitlines() if line
-    )
     paths = required_files(root)
     if set(recorded) != set(paths):
         return False

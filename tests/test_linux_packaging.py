@@ -4788,6 +4788,39 @@ def test_debian_kernel_revalidates_a_damaged_entry(
     assert helper.kernel_image(cache).is_file()
 
 
+@pytest.mark.parametrize(
+    "damage",
+    ["partial", "utf8", "duplicate", "directory"],
+)
+def test_debian_kernel_recovers_from_malformed_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    """Malformed records, invalid UTF-8, duplicate keys, or a directory re-extract cleanly."""
+    helper = _load_module(DEBIAN_KERNEL)
+    fetched = _offline_download(helper, monkeypatch)
+    cache = tmp_path / "cache"
+    root = helper.fetch(cache)
+    assert helper.manifest_holds(root)
+    downloads = len(fetched)
+
+    manifest = root / helper.MANIFEST_NAME
+    original = manifest.read_bytes()
+    if damage == "partial":
+        manifest.write_bytes(original + b"image\n")
+    elif damage == "utf8":
+        manifest.write_bytes(original + b"\xff")
+    elif damage == "duplicate":
+        manifest.write_bytes(original + original)
+    else:
+        manifest.unlink()
+        manifest.mkdir()
+
+    assert not helper.manifest_holds(root)
+    assert helper.fetch(cache) == root
+    assert helper.manifest_holds(root)
+    assert len(fetched) == downloads
+
+
 def test_debian_kernel_rebuilds_an_incomplete_toolchain_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
