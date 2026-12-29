@@ -926,8 +926,10 @@ module vec_fp_exec #(
   assign read_first_elem = beat_to_elem(cur_grp_q, read_b_pos);
   wire snap_direct = (state == SNAP) && stream_q && !broadcast_q && first_snapshot_q &&
       !(roll_q && roll_short) && (!mask_skip || snap_b0_active);
+  (* keep = "true" *) logic capture_direct;
+  assign capture_direct = (state == CAPTURE) && stream_q;
   assign snap_to_stream = snap_direct && operands_ready;
-  assign capture_to_stream = (state == CAPTURE) && stream_q && operands_ready;
+  assign capture_to_stream = capture_direct && operands_ready;
   assign eff_following_idx = mask_skip ? (skip_next_final_q ? limit_q : 16'(skip_next_idx_q)) :
       following_idx;
   assign eff_group_end = mask_skip ? skip_next_group_end_q : group_end;
@@ -1041,8 +1043,9 @@ module vec_fp_exec #(
     // instruction while the unit adds.
     assign sum_issue_q = state == STREAM && sum_q;
     assign sum_step = sum_issue_q && sum_ready;
-    assign sum_open = (extract_q || snap_to_stream || capture_to_stream) &&
-        sum_new_q && operands_ready;
+    // Share the direct transitions with the state machine. Check operand
+    // readiness once for all three ways of starting a sum.
+    assign sum_open = (extract_q || snap_direct || capture_direct) && sum_new_q && operands_ready;
     // The result takes the serial write registers and the flag port in a clock
     // that neither a returned beat nor a broadcast uses. The write follows.
     assign sum_take = sum_done && !stream_result && !cmp_emit_write && !mm_emit_write &&
