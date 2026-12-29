@@ -8226,7 +8226,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_array",
         description=(
             "Metadata reset, replacement choices, duplicate tags, held early "
-            "replies and data-service cycles"
+            "replies, way availability and data-service cycles"
         ),
         verilator_extra_args=(
             "--assert",
@@ -8241,7 +8241,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_array",
         description=(
             "Metadata reset, replacement choices, duplicate tags, held early "
-            "replies and data-service cycles"
+            "replies, way availability and data-service cycles"
         ),
         verilator_extra_args=(
             "--assert",
@@ -8256,7 +8256,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_array",
         description=(
             "Metadata reset, replacement choices, duplicate tags, held early "
-            "replies and data-service cycles"
+            "replies, way availability and data-service cycles"
         ),
         verilator_extra_args=(
             "--assert",
@@ -8271,7 +8271,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_array",
         description=(
             "Metadata reset, replacement choices, duplicate tags, held early "
-            "replies and data-service cycles"
+            "replies, way availability and data-service cycles"
         ),
         verilator_extra_args=(
             "--assert",
