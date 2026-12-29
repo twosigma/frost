@@ -87,9 +87,11 @@ own result writes through the serial write port.
 The executor reserves the write when it captures the first beat. Each
 beat carries two or four source positions in index order. The last beat releases
 the source registers. The sum result itself is never forwarded.
+The source queue stores each beat as one packed word in distributed RAM.
+The head read is asynchronous, so the unit can select the next lane in
+the same cycle. An arriving beat bypasses the array when the queue is empty.
 
 For `vfredosum` and `vfwredosum`, the unit skips inactive elements.
-A beat that finds the queue empty goes straight to the operand register.
 With active elements waiting, same-width additions start three clocks
 apart for FP16 or four for FP32 and FP64, including across register
 boundaries. An empty beat can delay the next launch. A widening addition

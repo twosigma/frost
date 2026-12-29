@@ -6774,6 +6774,12 @@ after Yosys merges identical result arms. `test_vec_int_lane_lut_budget`
 maps the isolated lane with `synth_xilinx` and checks that the LUT count
 stays within the budget for one shared shifter.
 
+`test_vec_fp_sum_flat_words` checks the packed dimension of the sum
+queue that Vivado needs for RAM inference. At both FP lane counts,
+`test_vec_fp_sum_beat_ram` checks that Yosys sees a single memory
+marked for distributed RAM with a whole-beat asynchronous read and
+a synchronous write.
+
 `test_vec_engine_byte_enables` and `test_axi_bridge_read_ids`, also marked
 `synthesis`, evaluate two selects of the design whose index is computed from
 a loop variable. A size cast keeps the sign of its operand, so an index cast
