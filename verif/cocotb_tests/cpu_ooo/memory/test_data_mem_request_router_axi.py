@@ -50,6 +50,9 @@ class Bench:
             "lq_mem_read_is_cached",
             "lq_mem_read_id",
             "lq_mem_request_valid",
+            "lq_mem_request_is_mmio",
+            "coherent_read_kind",
+            "coherent_read_tag",
             "device_request_pending",
             "mmio_read_pulse",
             "cached_read_ready",
@@ -70,6 +73,8 @@ class Bench:
         _clear_inputs(self.dut)
         await self.step(
             rst=1,
+            lq_mem_read_is_mmio=0,
+            coherent_read_tag=0,
             lq_mem_read_size=0,
             uncached_read_request_ready=1,
             uncached_read_valid=0,
@@ -138,14 +143,66 @@ async def nc_memory_reads_accept_live(dut: Any) -> None:
             lq_mem_read_en=1,
             lq_mem_addr_valid=1,
             lq_mem_read_addr=addr,
+            lq_mem_read_is_mmio=1,
             coherent_read_kind=0,
             sq_committed_empty=0,
             device_start_hold=1,
         )
         assert s["uncached_read_enable"] and s["data_mem_addr"] == addr
+        assert s["lq_mem_request_is_mmio"]
         assert not s["mmio_read_pulse"] and not s["device_request_pending"]
         s = await b.step(lq_mem_read_en=0, uncached_read_valid=1)
         assert s["lq_mem_read_valid"] and not s["lq_mem_request_valid"]
+
+
+@cocotb.test()
+async def held_nc_read_across_store(dut: Any) -> None:
+    """Keep the parked read's attributes when a store borrows its address bus."""
+    b = Bench(dut)
+    for store, bram_mask in ((0x1004, 0xF0), (0xC000_1004, 0)):
+        await b.reset()
+        s = await b.step(
+            lq_mem_read_en=1,
+            lq_mem_addr_valid=1,
+            lq_mem_read_addr=0x106,
+            lq_mem_read_size=1,
+            lq_mem_read_is_mmio=1,
+            coherent_read_tag=31,
+            uncached_read_request_ready=0,
+        )
+        assert not s["uncached_read_enable"]
+        # Perturb the live load while a PBMT store uses the same port.
+        s = await b.step(
+            lq_mem_read_en=0,
+            lq_mem_addr_valid=0,
+            lq_mem_read_addr=0x208,
+            lq_mem_read_size=3,
+            lq_mem_read_is_mmio=0,
+            coherent_read_tag=0,
+            sq_mem_write_en=1,
+            sq_mem_write_addr=store,
+            sq_mem_write_size=2,
+            sq_mem_write_is_mmio=1,
+            sq_mem_write_byte_en=0xF0,
+            sq_committed_empty=0,
+        )
+        assert s["lq_mem_request_valid"] and not s["uncached_read_enable"]
+        assert s["data_mem_addr"] == store and s["uncached_write_byte_en"] == 0xF0
+        assert s["data_mem_bram_byte_wr_en"] == bram_mask
+        s = await b.step(sq_mem_write_en=0, uncached_write_inflight=1)
+        assert s["lq_mem_request_valid"] and not s["uncached_read_enable"]
+        s = await b.step(uncached_write_inflight=0, uncached_write_done=1)
+        assert s["sq_mem_write_done"] and not s["uncached_read_enable"]
+        s = await b.step(
+            uncached_write_done=0, uncached_read_request_ready=1, device_start_hold=1
+        )
+        assert s["uncached_read_enable"] and s["data_mem_addr"] == 0x106
+        assert s["lq_mem_request_is_mmio"] and s["uncached_read_size"] == 1
+        assert s["coherent_read_kind"] == 0 and s["coherent_read_tag"] == 31
+        assert not s["device_request_pending"] and not s["mmio_read_pulse"]
+        s = await b.step(uncached_read_valid=1)
+        assert s["lq_mem_read_valid"] and not s["uncached_read_enable"]
+        assert not s["lq_mem_request_valid"] and not s["lq_mem_request_is_mmio"]
 
 
 @cocotb.test()
@@ -158,6 +215,7 @@ async def io_memory_reads_wait_without_peripheral_strobes(dut: Any) -> None:
             lq_mem_read_en=1,
             lq_mem_addr_valid=1,
             lq_mem_read_addr=addr,
+            lq_mem_read_is_mmio=1,
             coherent_read_kind=3,  # LqReadDevice
             sq_committed_empty=0,
         )
@@ -166,13 +224,17 @@ async def io_memory_reads_wait_without_peripheral_strobes(dut: Any) -> None:
         # owns the request. Keep the drain closed past the arming delay.
         for _ in range(4):
             s = await b.step(
-                lq_mem_read_en=0, lq_mem_read_addr=0x200, coherent_read_kind=0
+                lq_mem_read_en=0,
+                lq_mem_read_addr=0x200,
+                lq_mem_read_is_mmio=0,
+                coherent_read_kind=0,
             )
             assert s["device_request_pending"] and not s["uncached_read_enable"]
         s = await b.step(sq_committed_empty=1)
         assert not s["uncached_read_enable"]
         s = await b.step()
         assert s["uncached_read_enable"] and s["data_mem_addr"] == addr
+        assert s["lq_mem_request_is_mmio"] and s["coherent_read_kind"] == 3
         assert not s["mmio_read_pulse"]
         s = await b.step(uncached_read_valid=1)
         assert s["lq_mem_read_valid"] and not s["uncached_read_enable"]
