@@ -320,20 +320,23 @@ stable until the NIC acknowledges them. Missing PHY responses leave the last
 sample unchanged. The FCS diagnostic slots are reserved and read zero because
 this PHY exposes no FCS error count; use the MAC's `rx_mac_bad_fcs` instead. See the [NIC counter map](../../hw/rtl/peripherals/nic/README.md).
 
-The boot controller at `0x40023000` provides SPI transfers through STARTUPE3,
-DDR status and a programming port that writes low data SRAM and the
-instruction copy in the code region. SPI control and the
-SRAM address register honor byte strobes. The byte-transfer command uses
-the low byte, and the word-transfer and SRAM-data commands require a full
-word payload. To consume programmed data, wait for
-bit 1 of `0x40023004` to clear, then execute `FENCE I,R` before reading
-it. Executing new code also requires `FENCE.I`. The initial BRAM
-application loads an FSBL from flash into executable SRAM. The FSBL waits
-for DDR calibration and ECC scrub, then checks for aliasing by flushing and
-rereading address probes. For each of
+The boot controller at `0x40023000` provides SPI transfers through
+STARTUPE3, DDR status and a programming port that writes low data SRAM and
+the instruction copy in the code region. SPI control and the SRAM address
+register honor byte strobes. The byte-transfer command uses the low byte,
+and the word-transfer and SRAM-data commands require a full word payload.
+Write the byte address to `0x40023010` and each data word to `0x40023014`.
+Present limitation: VCU118 boot SRAM writes through port A do not invalidate
+CPU reservations. Keep the writer off every byte of the target from `LR.W`
+or `LR.D` through its `SC`. After programming, wait for bit 1 of
+`0x40023004` to clear and execute `FENCE I,R` before reading the data. Begin
+any LR/SC update with a fresh `LR`. Executing new code also requires
+`FENCE.I`. The initial BRAM application loads an FSBL from flash into
+executable SRAM. The FSBL waits for DDR calibration and ECC scrub, then
+checks for aliasing by flushing and rereading address probes. For each of
 OpenSBI, the device tree and U-Boot, the FSBL validates the flash header,
-copies the payload into DDR and checks the CRC-32 over the loaded bytes.
-A CRC mismatch halts the FSBL before handoff and leaves the payload in DDR.
+copies the payload into DDR and checks the CRC-32 over the loaded bytes. A
+CRC mismatch halts the FSBL before handoff and leaves the payload in DDR.
 With this flash boot path, Linux `reboot` requests SYSRESET, re-enters the
 surviving BRAM ROM and reloads these stages before U-Boot follows its boot
 command; `poweroff` halts with power still applied.

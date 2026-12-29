@@ -127,24 +127,27 @@ over misalignment. A denied Sv39 permission raises a page fault even when
 the physical address would be unmapped.
 
 The ROM, DEBUG, and RAM regions divide the 256 KiB low BRAM as the unified
-linker script (`sw/common/link.ld`) does. Low BRAM holds separate instruction
-and data copies. The data copy covers all 256 KiB; the instruction copy
-covers only the first 128 KiB, the code region, which holds ROM, DEBUG, and
-the first 32 KiB of RAM. The JTAG loader writes both copies (the instruction
-copy only below 128 KiB). Outside Debug Mode, ordinary CPU stores reach
-only the data copy. The VCU118 [boot controller](soc_top/README.md) has
-a separate programming path to both copies. It reports completion through
-its status register. Use `FENCE I,R` after observing completion before
-reading the programmed data. Put self-modifying code in DDR.
-Low-BRAM data and instruction accesses cross
-the same variable-latency AXI boundary as other CPU requests. FROST enables
-Normal read caching: 32-byte fetches fill an 8 KiB direct instruction cache,
-and aligned dword data reads fill L0. Stores remain narrow write-through
-accesses, and the debug data page bypasses the read cache. The standalone
-CPU defaults to strict uncached access with 8-byte instruction fetches.
-The CPU computes predecode metadata from the returned bytes. The SoC executes
-each local access once and buffers its completion independently of AXI
-backpressure; see the [CPU interface](cpu_top/README.md).
+linker script (`sw/common/link.ld`) does. Low BRAM holds separate
+instruction and data copies. The data copy covers all 256 KiB; the
+instruction copy covers only the first 128 KiB, the code region, which holds
+ROM, DEBUG, and the first 32 KiB of RAM. The JTAG loader writes both copies
+(the instruction copy only below 128 KiB). Outside Debug Mode, ordinary CPU
+stores reach only the data copy. The VCU118 [boot
+controller](soc_top/README.md) has a separate programming path to both
+copies. Present limitation: VCU118 boot SRAM writes through port A do not
+invalidate CPU reservations. Keep the writer off every byte of the target
+from `LR.W` or `LR.D` through its `SC`. After programming, wait for bit 1 of
+`0x40023004` to clear and execute `FENCE I,R` before reading the data. Begin
+any LR/SC update with a fresh `LR`. Put self-modifying code in DDR. Low-BRAM
+data and instruction accesses cross the same variable-latency AXI boundary
+as other CPU requests. FROST enables Normal read caching: 32-byte fetches
+fill an 8 KiB direct instruction cache, and aligned dword data reads fill
+L0. Stores remain narrow write-through accesses, and the debug data page
+bypasses the read cache. The standalone CPU defaults to strict uncached
+access with 8-byte instruction fetches. The CPU computes predecode metadata
+from the returned bytes. The SoC executes each local access once and buffers
+its completion independently of AXI backpressure; see the [CPU
+interface](cpu_top/README.md).
 
 Instruction fetch and data accesses both reach the cached region. The
 default hierarchy has a 128 KiB L1D, a 16 KiB L1I and a shared 2 MiB L2.

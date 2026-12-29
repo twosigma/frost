@@ -42,16 +42,18 @@ commands on the halted hart, and mirroring a store only writes the
 instruction copy. There is no independent debug system bus master.
 
 On VCU118 (`ENABLE_1G_ETH=1`), the boot controller also uses
-`debug_slice_writer`. A hart store to `0x40023010` selects a byte address.
-A word store to `0x40023014` queues a write there and the address advances
-by four on acceptance. The writer updates the data copy throughout low RAM
-and the instruction copy in the code region. It runs on the divided clock
-while the hart executes. Bit 1 of `0x40023004` stays high until the writer
-drains. The boot ROM also stores each word through the CPU data path to
-keep L0 current. Software reading data written through the boot port
-can wait for bit 1 to clear, then execute `FENCE I,R` before loading
-the programmed data. The platform enables `NORMAL_MEMORY_WRITER` with
-this controller. The fence holds younger loads and clears L0.
+`debug_slice_writer`. A hart store to `0x40023010` selects a byte address. A
+word store to `0x40023014` queues a write there and the address advances by
+four on acceptance. The writer updates the data copy throughout low RAM and
+the instruction copy in the code region. It runs on the divided clock while
+the hart executes. Bit 1 of `0x40023004` stays high until the writer drains.
+The boot ROM also stores each word through the CPU data path to keep L0
+current. The platform enables `NORMAL_MEMORY_WRITER` so `FENCE I,R` holds
+younger loads and clears L0. Present limitation: VCU118 boot SRAM writes
+through port A do not invalidate CPU reservations. Keep the writer off every
+byte of the target from `LR.W` or `LR.D` through its `SC`. After
+programming, wait for bit 1 of `0x40023004` to clear and execute `FENCE I,R`
+before reading the data. Begin any LR/SC update with a fresh `LR`.
 
 The DMA test engine, both NICs, optional external DMA ports and the CPU's
 Svpbmt DDR alias share the bridge to cached DDR through the coherent home and
