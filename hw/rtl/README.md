@@ -411,10 +411,14 @@ ignored. All loads in the 2 MiB window return zero without side effects.
 The SoC registers the decoded MSI in the CPU clock domain. With the optional
 asynchronous boundary, a FIFO carries the MSI stores to that decoder.
 
-MMIO is strongly ordered: accesses from one hart complete in program order
-without fences. Uncached stores retire only after B; reads wait for R. Errors
-raise precise access faults. Failed cached reads do not fill caches, and late
-errors on buffered cached stores stop the CPU with a sticky fatal indication.
+Physical device accesses from one hart complete in program order without
+fences. Stores to those devices wait for B before retirement, reads wait
+for R, and errors raise precise access faults. With Normal read caching
+enabled, plain scalar stores to write-through BRAM can retire before B,
+including through Svpbmt NC and IO mappings. A late error on such a store
+or a buffered cached store stops the CPU with a sticky fatal indication.
+Failed cached reads do not fill caches. See the [CPU interface](cpu_top/README.md).
+
 Scalar reads of physical devices and Svpbmt IO pages wait for committed
 stores to drain. The interrupt and debug shield stays up from before
 acceptance through retirement, so a UART RX pop or an APLIC claim happens
